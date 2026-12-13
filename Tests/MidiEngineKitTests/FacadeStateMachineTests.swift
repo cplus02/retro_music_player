@@ -956,6 +956,54 @@ private final class PumpDriver: Sendable {
         #expect(await engine.currentState() == .playing)
     }
 
+    @Test func orphanCompletionsDoNotDesyncBackendSwitch() async throws {
+        // AudioEngine posts pause/play from notification threads and never
+        // reads their completions. The actor must pair every await with its
+        // own command, or the handoff commits early and playback goes silent.
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let body: [UInt8] =
+            SMF.vlq(0) + [0x90, 60, 90] + SMF.vlq(19200)
+            + [0x80, 60, 0] + SMF.vlq(0) + [0xFF, 0x2F, 0x00]
+        let url = try writeTemp(SMF.file(tracks: [body]), name: "orphan")
+        try await engine.load(url: url)
+        try await engine.play()
+        engine.postOrphanCommandsForTesting(count: 6)
+        try await engine.setBackend(.fixed(.audiounit))
+        try await engine.setBackend(.fixed(.fluidsynth))
+        #expect(await engine.currentState() == .playing)
+        // All six orphans were skipped, none mistaken for a command's own.
+        #expect(await engine.staleCompletionsDiscardedForTesting() == 6)
+        let tap = await engine.realtimePCMTap()
+        var spins = 0
+        let start = tap.totalWritten
+        while tap.totalWritten < start + 24000 && spins < 150 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            spins += 1
+        }
+        var window: [Float] = []
+        tap.readLatest(&window, count: 16384)
+        #expect(bandEnergy(window, freq: 261.63) > 0)
+    }
+
+    @Test func configurationChangeReconnectsAfterDeviceLoss() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "reconnect")
+        try await engine.load(url: url)
+        try await engine.play()
+        await engine.simulateDeviceLossForTesting()
+        #expect(await engine.currentState() == .failed(.audioDeviceUnavailable))
+        // A later successful rebuild is the device coming back: no manual
+        // retry needed, commands work again and the song waits paused.
+        await engine.simulateConfigurationChangeForTesting()
+        #expect(await engine.currentState() == .paused)
+        try await engine.play()
+        #expect(await engine.currentState() == .playing)
+    }
+
     @Test func fluidReuseGateMatrix() {
         // Narrow-gate decision matrix (E19d): exact backend/stack/DLS
         // match reuses; any DLS presence/bytes difference forces fresh.

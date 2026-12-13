@@ -24,7 +24,6 @@ public struct AppleMusicWindow: View {
     @State private var exportShown = false
     @State private var exportTargets: [ExportTarget] = []
     @State private var exportSkipped = 0
-    @State private var soundPopover = false
     @State private var searchText = ""
     @State private var selectedIDs = Set<UUID>()
     @State private var queueSelectedIDs = Set<UUID>()
@@ -563,15 +562,7 @@ public struct AppleMusicWindow: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            Button { soundPopover = true } label: {
-                Label("音源", systemImage: "speaker.wave.2")
-            }
-            .buttonStyle(.glass)
-            .popover(isPresented: $soundPopover) {
-                BackendPicker()
-                    .padding(DesignTokens.panelInset)
-                    .frame(minWidth: 280)
-            }
+            BackendMenu(player: shell)
             Menu {
                 let mainSel = selectedMainItems()
                 let queueSel = selectedQueueItems()

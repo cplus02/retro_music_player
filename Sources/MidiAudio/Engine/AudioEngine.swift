@@ -34,10 +34,15 @@ public final class AudioEngine: @unchecked Sendable {
     public var onDeviceEvent: ((AudioDeviceEvent) -> Void)?
 
     private let stateLock = NSLock()
+    /// Serializes start/rebuild: a device-change notification fires on its own
+    /// thread, often right after the first `start()`, and must not tear the
+    /// graph down under a concurrent control-side start.
+    private let startLock = NSRecursiveLock()
     private var avEngine: AVAudioEngine?
     private var sourceNode: AVAudioSourceNode?
     private var observers: [NSObjectProtocol] = []
     private var running = false
+    private var lastStartError: String?
 
     public init(sampleRate: Double = AudioEngine.masterSampleRate) {
         self.core = EngineRenderCore(sampleRate: sampleRate)
@@ -63,22 +68,65 @@ public final class AudioEngine: @unchecked Sendable {
     /// `.audioDeviceUnavailable` with no usable output (E19 → failed state).
     /// Boots paused (E19 loads, then sends `.play` — never auto-sounds).
     public func start() throws {
-        stateLock.withLock {
+        startLock.lock()
+        defer { startLock.unlock() }
+        // Output devices can be briefly unavailable right after launch or a
+        // device switch (Bluetooth/USB negotiating, HAL reconfiguring): retry
+        // with a fresh graph before declaring the device gone.
+        // Back-off 0.15/0.3/0.6/1.0 s (~2 s total): slow devices (Bluetooth,
+        // USB, a HAL still switching sample rate) need longer than a blip.
+        let backoff: [TimeInterval] = [0.15, 0.3, 0.6, 1.0]
+        let attempts = backoff.count + 1
+        for attempt in 1...attempts {
+            if startOnce() {
+                updateLatency()
+                return
+            }
+            if attempt < attempts {
+                resetGraph()
+                Thread.sleep(forTimeInterval: backoff[attempt - 1])
+            }
+        }
+        NSLog("AudioEngine: giving up after %d start attempts; last error: %@",
+              attempts, lastStartError ?? "none (graph missing)")
+        notify(.noDevice)
+        throw EngineError.audioDeviceUnavailable
+    }
+
+    /// One build+start attempt; the engine is captured under the lock (a
+    /// concurrent rebuild nil-ing `avEngine` used to read back as "no device").
+    private func startOnce() -> Bool {
+        let engine: AVAudioEngine? = stateLock.withLock {
             if avEngine == nil {
                 buildGraph()
             }
+            return avEngine
         }
-        guard let avEngine else {
-            throw EngineError.audioDeviceUnavailable
+        guard let engine else {
+            lastStartError = "graph could not be built"
+            return false
         }
         do {
-            try avEngine.start()
+            try engine.start()
         } catch {
-            notify(.noDevice)
-            throw EngineError.audioDeviceUnavailable
+            lastStartError = "\(error)"
+            NSLog("AudioEngine: engine.start() failed: %@", "\(error)")
+            return false
         }
         stateLock.withLock { running = true }
-        updateLatency()
+        return true
+    }
+
+    private func resetGraph() {
+        stateLock.withLock {
+            avEngine?.stop()
+            if let node = sourceNode {
+                avEngine?.detach(node)
+            }
+            sourceNode = nil
+            avEngine = nil
+            running = false
+        }
     }
 
     /// Stops rendering (restartable via `start()`; graph persists).
@@ -120,7 +168,13 @@ public final class AudioEngine: @unchecked Sendable {
             return noErr
         }
         engine.attach(node)
-        _ = try? engine.connectNode(node, to: engine.outputNode, format: format)
+        // Source → mainMixer (our fixed 48 kHz format) → output (device
+        // format, nil): the mixer owns sample-rate/channel conversion, so a
+        // 44.1 kHz / 96 kHz / Bluetooth-HFP device no longer makes start()
+        // fail on a format mismatch (a direct source→output connect did).
+        let mixer = engine.mainMixerNode
+        engine.connect(node, to: mixer, format: format)
+        engine.connect(mixer, to: engine.outputNode, format: nil)
         engine.prepare()
         self.avEngine = engine
         self.sourceNode = node
@@ -164,23 +218,17 @@ public final class AudioEngine: @unchecked Sendable {
     /// Device change (§7.3): pause → rebuild graph → resume from position.
     /// E13's cursors froze at pause, so playback continues gaplessly.
     private func handleConfigurationChange() {
+        startLock.lock()
+        defer { startLock.unlock() }
         let wasPlaying = core.isPlaying
         if wasPlaying {
             _ = core.commands.post(.pause, generation: 0, timeout: 2)
         }
-        stateLock.withLock {
-            avEngine?.stop()
-            if let node = sourceNode {
-                avEngine?.detach(node)
-            }
-            sourceNode = nil
-            avEngine = nil
-            running = false
-        }
+        resetGraph()
+        // start() retries and reports `.noDevice` itself when it gives up.
         do {
             try start()
         } catch {
-            notify(.noDevice)
             return
         }
         if wasPlaying {

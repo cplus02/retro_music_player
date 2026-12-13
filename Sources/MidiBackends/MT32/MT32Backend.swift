@@ -3,7 +3,8 @@
 // sample-count SysEx pacing (E14) and shadow-diff state restore (§6.3/§6.4).
 //
 // Design notes (all verified against the vendored munt sources):
-// - Short messages bypass the pacer (play_msg_now, immediate): the pacer
+// - Short messages bypass the pacer (queued "now" via play_msg — never
+//   play_msg_now, which loses note-ons that need a poly abort): the pacer
 //   models the 31,250 bps SysEx wire only. Paced shorts exist solely inside
 //   reset(), where CC defaults must land AFTER the reset DT1 in wire order.
 //   Ordering guard: send() pops already-due SysEx before every event, so a
@@ -93,8 +94,10 @@ public final class LibMT32EmuEngine: MT32Emulator, @unchecked Sendable {
         )
         mt32emu_set_stereo_output_samplerate(context, sampleRate)
         mt32emu_set_midi_delay_mode(context, MT32EMU_MDM_IMMEDIATE)
-        _ = mt32emu_set_midi_event_queue_size(context, 1024)
-        mt32emu_configure_midi_event_queue_sysex_storage(context, 4096)
+        // Sized for seek/restore bursts (hundreds of shorts + paced SysEx
+        // per block); the queue is drained by every render call.
+        _ = mt32emu_set_midi_event_queue_size(context, 8192)
+        mt32emu_configure_midi_event_queue_sysex_storage(context, 65536)
         mt32emu_preallocate_reverb_memory(context, MT32EMU_BOOL_TRUE)
         let rc = mt32emu_open_synth(context).rawValue
         if rc == MT32EMU_RC_MISSING_ROMS.rawValue {
@@ -118,14 +121,27 @@ public final class LibMT32EmuEngine: MT32Emulator, @unchecked Sendable {
         }
     }
 
+    /// Messages go through libmt32emu's MIDI event queue (stamped "now"),
+    /// never `play_*_now`: a note-on whose key still sounds (single-assign
+    /// parts) first aborts the old poly, and the synth then has to replay the
+    /// note-on once the abort finishes. Only the render-driven queue can do
+    /// that; a direct `_now` call silently loses the note — and every
+    /// note-on arriving during the abort — which is the "notes vanish at a
+    /// regular pattern" bug on every MT-32 song. `_now` stays as the
+    /// fallback for a full queue (degraded, never worse than before).
     public func playMessage(_ packed: UInt32) {
         guard let context, isOpen else { return }
-        mt32emu_play_msg_now(context, packed)
+        if mt32emu_play_msg(context, packed).rawValue != MT32EMU_RC_OK.rawValue {
+            mt32emu_play_msg_now(context, packed)
+        }
     }
 
     public func playSysexNow(_ bytes: UnsafeBufferPointer<UInt8>) {
         guard let context, isOpen, let base = bytes.baseAddress else { return }
-        mt32emu_play_sysex_now(context, base, UInt32(clamping: bytes.count))
+        let count = UInt32(clamping: bytes.count)
+        if mt32emu_play_sysex(context, base, count).rawValue != MT32EMU_RC_OK.rawValue {
+            mt32emu_play_sysex_now(context, base, count)
+        }
     }
 
     public func renderFloat(

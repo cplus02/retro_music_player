@@ -14,7 +14,7 @@ public struct SafariSettingsView: View {
             Tab("一般", systemImage: "gearshape") {
                 GeneralSettingsPage()
             }
-            Tab("音源", systemImage: "speaker.wave.2") {
+            Tab("音源", systemImage: "cable.connector") {
                 SourceSettingsPage()
             }
             Tab("音色庫", systemImage: "music.note") {

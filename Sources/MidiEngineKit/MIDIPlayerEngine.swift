@@ -195,6 +195,11 @@ public actor MIDIPlayerEngine {
     /// fast with audioDeviceUnavailable instead of stalling on timeouts.
     /// Cleared by wake, unload, or a successful audio start.
     private var deviceDown = false
+    /// Master gain set while the render shell was not running (applied by
+    /// `ensureAudio` once it starts; see `setMasterGainDB`).
+    private var pendingMasterGain: Float?
+    /// Orphan completions skipped by `awaitCompletion` (test visibility).
+    private var staleCompletionsDiscarded = 0
     private var mutedKeys: Set<MuteKey> = []
     private var soloKeys: Set<MuteKey> = []
     /// E26/E27 hot-swap coordination (latest-wins + serialized handoff).
@@ -363,8 +368,11 @@ public actor MIDIPlayerEngine {
         mutedKeys = []
         soloKeys = []
         if !deviceDown {
-            _ = audio.core.commands.post(.unload, generation: generation, timeout: 5)
-            _ = audio.core.commands.receiveCompletion(timeout: 5)
+            if let sequence = audio.core.commands.post(
+                .unload, generation: generation, timeout: 5)
+            {
+                _ = awaitCompletion(sequence: sequence, timeout: 5)
+            }
         }
         deviceDown = false  // fresh start; the next load re-probes
         if let song = current {
@@ -650,6 +658,10 @@ public actor MIDIPlayerEngine {
             throw EngineError.audioDeviceUnavailable
         }
         deviceDown = false  // a live device clears any earlier outage
+        if let gain = pendingMasterGain {
+            pendingMasterGain = nil
+            _ = try? runCommand(.setMasterGain(gain), timeout: 2)
+        }
     }
 
     /// Posts one command and awaits its sequenced completion (E14 1:1).
@@ -659,12 +671,33 @@ public actor MIDIPlayerEngine {
         if deviceDown {
             throw EngineError.audioDeviceUnavailable
         }
-        guard audio.core.commands.post(command, generation: generation, timeout: timeout) != nil
+        guard
+            let sequence = audio.core.commands.post(
+                command, generation: generation, timeout: timeout)
         else {
             throw EngineError.audioDeviceUnavailable
         }
-        guard audio.core.commands.receiveCompletion(timeout: timeout) != nil else {
+        guard awaitCompletion(sequence: sequence, timeout: timeout) else {
             throw EngineError.audioDeviceUnavailable
+        }
+    }
+
+    /// Waits for the completion of `sequence`, discarding older ones.
+    /// AudioEngine posts its own pause/play from notification threads
+    /// (config change, sleep) and never reads their completions; this actor
+    /// is the only reader, so those orphans arrive ahead of ours. Matching
+    /// on sequence keeps every wait paired with its own command (otherwise
+    /// each orphan makes all later awaits return one command early and the
+    /// handoff commits before RT finished release/acquire/seek).
+    private func awaitCompletion(sequence: UInt64, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            let remaining = max(0, deadline.timeIntervalSinceNow)
+            guard let done = audio.core.commands.receiveCompletion(timeout: remaining) else {
+                return false
+            }
+            if done.sequence == sequence { return true }
+            staleCompletionsDiscarded += 1
         }
     }
 
@@ -860,7 +893,7 @@ public actor MIDIPlayerEngine {
             throw EngineError.audioDeviceUnavailable
         }
         guard
-            audio.core.commands.post(
+            let seekSequence = audio.core.commands.post(
                 .seek(
                     package: SeekPackage(
                         engines: engines, applies: applies, mt32Writes: mt32Targets,
@@ -868,7 +901,7 @@ public actor MIDIPlayerEngine {
                         eventIndex: eventIndex, songSeconds: songSeconds, tick: tick
                     ), expectPacing: needsPacing
                 ), generation: generation, timeout: 10
-            ) != nil
+            )
         else {
             throw EngineError.audioDeviceUnavailable
         }
@@ -885,9 +918,9 @@ public actor MIDIPlayerEngine {
                 // Budget spent: fall through to resume (see above).
             }
             guard
-                audio.core.commands.post(
+                let resumeSequence = audio.core.commands.post(
                     .resumeFromPacing, generation: generation, timeout: 5
-                ) != nil
+                )
             else {
                 throw EngineError.audioDeviceUnavailable
             }
@@ -899,11 +932,15 @@ public actor MIDIPlayerEngine {
             // E14 1:1 protocol: the seek's completion lands first (full await
             // semantics), the resume's own right after — consume both so the
             // return reservation is released.
-            guard audio.core.commands.receiveCompletion(timeout: 10) != nil else {
+            guard awaitCompletion(sequence: seekSequence, timeout: 10) else {
                 throw EngineError.audioDeviceUnavailable
             }
+            guard awaitCompletion(sequence: resumeSequence, timeout: 10) else {
+                throw EngineError.audioDeviceUnavailable
+            }
+            return
         }
-        guard audio.core.commands.receiveCompletion(timeout: 10) != nil else {
+        guard awaitCompletion(sequence: seekSequence, timeout: 10) else {
             throw EngineError.audioDeviceUnavailable
         }
     }
@@ -1498,7 +1535,17 @@ public actor MIDIPlayerEngine {
 
     public func setMasterGainDB(_ db: Float) throws {
         // dB → linear; E17 applies it as a 5 ms smoothed gain (no zipper).
-        try runCommand(.setMasterGain(pow(10, db / 20)))
+        let linear = pow(10, db / 20)
+        if startAudio, !audio.isRunning {
+            // No render callback yet (launch: the volume slider restores its
+            // saved value before any song loads). Posting now would wait the
+            // full timeout for a completion nobody renders and surface as a
+            // false audioDeviceUnavailable; apply it on the next start.
+            pendingMasterGain = linear
+            return
+        }
+        pendingMasterGain = nil
+        try runCommand(.setMasterGain(linear))
     }
 
     /// MT-32 ROM directory for future loads (BYOR; saved only — the current
@@ -1822,6 +1869,21 @@ public actor MIDIPlayerEngine {
         noteDeviceEvent(.noDevice)
     }
 
+    func staleCompletionsDiscardedForTesting() -> Int { staleCompletionsDiscarded }
+
+    /// Simulates a successful device-change rebuild (E17 notification).
+    public func simulateConfigurationChangeForTesting() {
+        noteDeviceEvent(.configurationChanged)
+    }
+
+    /// Posts commands the way AudioEngine's notification threads do (config
+    /// change / sleep): sequenced, never read by this actor's own awaits.
+    public nonisolated func postOrphanCommandsForTesting(count: Int) {
+        for _ in 0..<count {
+            _ = unsafeCore.commands.post(.pause, generation: 0, timeout: 2)
+        }
+    }
+
     /// Simulates system sleep (E17 would already have paused RT).
     public func simulateSleepForTesting() {
         noteDeviceEvent(.willSleep)
@@ -1848,6 +1910,10 @@ public actor MIDIPlayerEngine {
     private func noteDeviceEvent(_ event: AudioDeviceEvent) {
         switch event {
         case .noDevice:
+            // Events hop onto the actor asynchronously: a transient failure
+            // may be reported after a later restart already succeeded. A live
+            // render shell means the device is up — never mark it down then.
+            if startAudio, audio.isRunning { return }
             deviceDown = true
             if current != nil {
                 transition(to: .failed(.audioDeviceUnavailable))
@@ -1875,7 +1941,14 @@ public actor MIDIPlayerEngine {
                 fireFoldResume()
             }
         case .configurationChanged:
-            break  // E17 paused/rebuilt/resumed gaplessly; E19 holds state.
+            // E17 paused/rebuilt/resumed gaplessly; E19 holds state. A rebuild
+            // that succeeds after an earlier failure is the device coming
+            // back: reconnect by itself (stays paused — never auto-sounds).
+            deviceDown = false
+            if state == .failed(.audioDeviceUnavailable), current != nil {
+                _ = try? runCommand(.pause, timeout: 2)
+                transition(to: .paused)
+            }
         }
     }
 
@@ -1911,12 +1984,13 @@ public actor MIDIPlayerEngine {
     private func postFoldResume() {
         // No callbacks, no resume (re-fired on wake if still frozen).
         guard !deviceDown else { return }
-        _ = audio.core.commands.post(
-            .resumeFromPacing, generation: generation, timeout: 5
-        )
+        guard
+            let sequence = audio.core.commands.post(
+                .resumeFromPacing, generation: generation, timeout: 5)
+        else { return }
         // E14 1:1 protocol: consume the resume's own completion (applies next
         // render; stale resumes complete too) so its return slot releases.
-        _ = audio.core.commands.receiveCompletion(timeout: 5)
+        _ = awaitCompletion(sequence: sequence, timeout: 5)
     }
 
     private func enrichment(for song: ActiveSong) -> [TelemetryEnrichment] {
