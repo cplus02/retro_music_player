@@ -8,28 +8,62 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Sidebar destinations (Music-style: Now Playing, library, playlists).
+/// Sidebar destinations: Now Playing, synth categories, saved playlists.
 enum AppleMusicSelection: Hashable {
     case nowPlaying
-    case recent
-    case songs
-    case folders
-    case standards
+    case synth(SynthCategory)
     case playlist(UUID)
+}
+
+/// A song the search jumped to: shown with a soft highlight in its playlist for a few seconds.
+struct HighlightedPlaylistTrack: Equatable {
+    let playlistID: UUID
+    let itemID: UUID
+}
+
+/// What the shared name dialog is for (new list, rename, queue → list).
+enum PlaylistNaming {
+    case create(items: [PlaylistItem])
+    case rename(id: UUID)
+    case saveQueue
+}
+
+/// Everything that changes the 合成器種類 grouping (drives a coalesced refresh).
+private struct SynthCatalogSignature: Equatable {
+    var queueIDs: Set<UUID>
+    var lists: [PlaylistSummary]
+    var libraryRevision: Int
+}
+
+/// One export-sheet presentation: the scopes on offer and the one preselected.
+struct ExportRequest: Identifiable {
+    let id = UUID()
+    let choices: [ExportScopeChoice]
+    let scope: ExportScope
 }
 
 public struct AppleMusicWindow: View {
     @Environment(PlayerViewModel.self) private var shell
     @State private var selection: AppleMusicSelection? = .nowPlaying
-    @State private var exportShown = false
-    @State private var exportTargets: [ExportTarget] = []
-    @State private var exportSkipped = 0
+    /// The export sheet is item-driven so its choices and starting scope are
+    /// delivered atomically with the presentation (a separate flag + data
+    /// could present the sheet before the data landed).
+    @State private var exportRequest: ExportRequest?
     @State private var searchText = ""
     @State private var selectedIDs = Set<UUID>()
     @State private var queueSelectedIDs = Set<UUID>()
+    @State private var naming: PlaylistNaming?
+    @State private var namingText = ""
+    @State private var deleteTarget: PlaylistSummary?
+    @State private var dropTargetID: UUID?
+    @State private var highlightedTrack: HighlightedPlaylistTrack?
+    @State private var highlightClearTask: Task<Void, Never>?
+    @State private var preserveSelectionOnNextNav = false
+    @State private var searchDocuments: [PlaylistDocument] = []
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
 
     public init() {}
 
@@ -46,15 +80,67 @@ public struct AppleMusicWindow: View {
         .navigationSplitViewColumnWidth(min: 200, ideal: AppleMusicTokens.sidebarWidth, max: 300)
         .toolbar { toolbar }
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
-        .searchable(text: $searchText, prompt: "搜尋")
+        .searchable(text: $searchText, prompt: "搜尋播放清單或曲目")
         .onChange(of: selection) { _, _ in
             searchText = ""
+            // A search jump sets its own selection/highlight for the new page; keep it once.
+            if preserveSelectionOnNextNav {
+                preserveSelectionOnNextNav = false
+                return
+            }
             selectedIDs = []
+            clearHighlight(animated: false)
         }
-        .sheet(isPresented: $exportShown) {
-            ExportView(targets: exportTargets, skipped: exportSkipped)
+        .onChange(of: selectedIDs) { _, ids in
+            // Picking anything else by hand ends the highlight immediately.
+            if let highlight = highlightedTrack, ids != [highlight.itemID] {
+                clearHighlight(animated: true)
+            }
+        }
+        .onChange(of: query.isEmpty, initial: true) { _, empty in
+            if !empty { reloadSearchDocuments() }
+        }
+        .onChange(of: shell.playlistStore.summaries) { _, _ in
+            if !query.isEmpty { reloadSearchDocuments() }
+        }
+        .onChange(of: synthSignature, initial: true) { _, _ in
+            shell.requestSynthRefresh()
+        }
+        .alert(
+            namingTitle, isPresented: namingPresented, presenting: naming
+        ) { request in
+            TextField("播放清單名稱", text: $namingText)
+            Button(namingConfirmTitle(request)) { commitNaming(request) }
+            Button("取消", role: .cancel) {}
+        } message: { request in
+            Text(namingMessage(request))
+        }
+        .alert(
+            "清空待播清單？",
+            isPresented: Binding(
+                get: { shell.pendingPlayDoc != nil },
+                set: { if !$0 { shell.pendingPlayDoc = nil } }
+            ),
+            presenting: shell.pendingPlayDoc
+        ) { _ in
+            Button("清空並播放", role: .destructive) {
+                Task { await shell.confirmPlayPendingPlaylist() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { doc in
+            Text("播放「\(doc.name)」會先清空目前的待播清單，再加入此清單的曲目並開始播放。")
+        }
+        .confirmationDialog(
+            "刪除播放清單？", isPresented: deletePresented, presenting: deleteTarget
+        ) { target in
+            Button("刪除「\(target.name)」", role: .destructive) { performDelete(target) }
+            Button("取消", role: .cancel) {}
+        } message: { target in
+            Text("只會刪除播放清單「\(target.name)」，不會刪除電腦上的 MIDI 檔案。刪除後可在提示中復原。")
+        }
+        .sheet(item: $exportRequest) { request in
+            ExportView(choices: request.choices, initialScope: request.scope, sheetSizing: true)
                 .padding(DesignTokens.panelInset)
-                .frame(minWidth: 460, minHeight: 380)
         }
         .sheet(isPresented: fileSheetBinding) {
             FileSheetView()
@@ -80,25 +166,38 @@ public struct AppleMusicWindow: View {
                     Label("正在播放", systemImage: "play.circle")
                 }
             }
-            Section("資料庫") {
-                NavigationLink(value: AppleMusicSelection.recent) {
-                    Label("最近加入", systemImage: "clock")
+            Section("合成器種類") {
+                ForEach(SynthCategory.primaryCategories, id: \.self) { category in
+                    synthSidebarRow(category)
                 }
-                NavigationLink(value: AppleMusicSelection.songs) {
-                    Label("全部歌曲", systemImage: "music.note.list")
-                }
-                NavigationLink(value: AppleMusicSelection.folders) {
-                    Label("資料夾", systemImage: "folder")
-                }
-                NavigationLink(value: AppleMusicSelection.standards) {
-                    Label("MIDI 標準", systemImage: "tag")
+                if shell.synthCount(for: .unidentified) > 0 || selection == .synth(.unidentified) {
+                    synthSidebarRow(.unidentified)
                 }
             }
-            Section("播放清單") {
+            Section {
                 ForEach(shell.playlistStore.summaries, id: \.id) { summary in
-                    NavigationLink(value: AppleMusicSelection.playlist(summary.id)) {
-                        Label(summary.name, systemImage: "music.note")
+                    playlistSidebarRow(summary)
+                }
+                if shell.playlistStore.summaries.isEmpty {
+                    Button { beginCreate() } label: {
+                        Label("新增播放清單…", systemImage: "plus.circle")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.secondary)
+                    .help("新增播放清單")
+                }
+            } header: {
+                HStack {
+                    Text("播放清單")
+                    Spacer()
+                    Button { beginCreate() } label: {
+                        Image(systemName: "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("新增播放清單")
+                    .accessibilityLabel("新增播放清單")
                 }
             }
         }
@@ -106,15 +205,30 @@ public struct AppleMusicWindow: View {
         .navigationTitle("MIDI Player")
     }
 
+    private func synthSidebarRow(_ category: SynthCategory) -> some View {
+        // badge/help live INSIDE the link's label: modifiers wrapped around the
+        // NavigationLink itself hide its value from the List, so the row would
+        // highlight without ever updating `selection`.
+        NavigationLink(value: AppleMusicSelection.synth(category)) {
+            Label(category.title, systemImage: category.symbolName)
+                .badge(shell.synthCount(for: category))
+                .help(category.detail)
+        }
+    }
+
+    private var synthSignature: SynthCatalogSignature {
+        SynthCatalogSignature(
+            queueIDs: Set(shell.queue.queue.map(\.id)),
+            lists: shell.playlistStore.summaries,
+            libraryRevision: shell.library.revision)
+    }
+
     // MARK: - Detail (main content + permanent queue)
 
     private var pageTitle: String {
         switch selection ?? .nowPlaying {
         case .nowPlaying: "正在播放"
-        case .recent: "最近加入"
-        case .songs: "歌曲"
-        case .folders: "資料夾"
-        case .standards: "MIDI 標準"
+        case .synth(let category): category.title
         case .playlist(let id):
             shell.playlistStore.loadDocument(id: id)?.name ?? "播放清單"
         }
@@ -133,130 +247,97 @@ public struct AppleMusicWindow: View {
 
     @ViewBuilder
     private var mainList: some View {
+        if !query.isEmpty {
+            playlistSearchResultsView
+        } else {
+            pageContent
+        }
+    }
+
+    @ViewBuilder
+    private var pageContent: some View {
         switch selection ?? .nowPlaying {
         case .nowPlaying:
             NowPlayingStage()
                 .padding(DesignTokens.blockGap)
-                .padding(.bottom, 72)
-        case .songs:
-            libraryList(title: "全部歌曲", entries: shell.library.entries)
-        case .recent:
-            libraryList(title: "最近加入", entries: recentEntries)
-        case .folders:
-            librarySections(title: "資料夾", groups: folderGroups)
-        case .standards:
-            librarySections(title: "MIDI 標準", groups: standardGroups)
+        case .synth(let category):
+            synthCategoryView(category)
         case .playlist(let id):
             playlistDetail(id: id)
         }
     }
 
-    // MARK: - Library index lists (E29 metadata, never queue-backed)
+    // MARK: - 合成器種類 (songs of saved playlists + queue, by detected standard)
 
-    private var recentEntries: [LibraryEntry] {
-        shell.library.entries.sorted { $0.addedAt > $1.addedAt }
-    }
-
-    private var folderGroups: [(key: String, entries: [LibraryEntry])] {
-        Dictionary(grouping: shell.library.entries, by: \.folderName)
-            .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
-            .map { (key: $0.key, entries: $0.value) }
-    }
-
-    private var standardGroups: [(key: String, entries: [LibraryEntry])] {
-        let order = ["MT-32", "GS", "XG", "GM2", "GM", "待辨識"]
-        let grouped = Dictionary(grouping: shell.library.entries, by: \.primaryStandardLabel)
-        return order.compactMap { key in
-            grouped[key].map { (key: key, entries: $0) }
-        }
-    }
-
-    private func filteredLibrary(_ entries: [LibraryEntry]) -> [LibraryEntry] {
+    private func filteredSynth(_ entries: [SynthTrackEntry]) -> [SynthTrackEntry] {
         guard !query.isEmpty else { return entries }
-        return entries.filter {
-            $0.item.title.localizedCaseInsensitiveContains(query)
-                || $0.folderName.localizedCaseInsensitiveContains(query)
+        return entries.filter { entry in
+            entry.item.title.localizedCaseInsensitiveContains(query)
+                || entry.folderName.localizedCaseInsensitiveContains(query)
+                || entry.sourceNames.contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
 
-    private func libraryHeader(title: String, count: Int) -> some View {
-        HStack {
-            Text(title).font(DesignTokens.songTitleFont)
+    private func synthHeader(_ category: SynthCategory, entries: [SynthTrackEntry]) -> some View {
+        HStack(spacing: DesignTokens.space12) {
+            Image(systemName: category.symbolName)
+                .font(.system(size: DesignTokens.songTitleSize))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 32)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(category.title).font(DesignTokens.songTitleFont)
+                Text("\(category.detail) · \(entries.count) 首")
+                    .font(DesignTokens.auxFont)
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+            }
             Spacer()
             if !selectedIDs.isEmpty {
                 Text("已選 \(selectedIDs.count) 首")
                     .font(DesignTokens.auxFont)
                     .foregroundStyle(Color.secondary)
             }
-            Button("加入檔案／資料夾…") { shell.addLibraryFiles() }
+            if !entries.isEmpty {
+                Button("全部加入待播") { shell.appendSynthEntriesToQueue(entries) }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .controlSize(.small)
+            }
+            Button("重新偵測") { shell.reinspectSynthTracks(entries) }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(entries.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor)
                 .controlSize(.small)
+                .disabled(entries.isEmpty)
+                .help("重新讀取這些檔案，更新合成器種類")
         }
         .padding(DesignTokens.panelInset)
     }
 
-    private func libraryList(title: String, entries: [LibraryEntry]) -> some View {
-        let items = filteredLibrary(entries)
+    private func synthCategoryView(_ category: SynthCategory) -> some View {
+        let entries = shell.synthEntries(for: category)
+        let shown = filteredSynth(entries)
         return VStack(alignment: .leading, spacing: 0) {
-            libraryHeader(title: title, count: entries.count)
+            synthHeader(category, entries: entries)
             if entries.isEmpty {
-                libraryEmptyNote
-            } else if items.isEmpty {
+                synthEmptyNote(category)
+            } else if shown.isEmpty {
                 Text(DesignTokens.Copy.noSearchResult)
                     .foregroundStyle(Color.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(selection: $selectedIDs) {
-                    ForEach(items) { entry in
-                        LibraryEntryRow(entry: entry, isMissing: shell.library.isMissing(entry))
-                            .tag(entry.item.id)
-                            .contentShape(Rectangle())
-                            .simultaneousGesture(
-                                TapGesture(count: 2).onEnded {
-                                    Task { await shell.playLibraryEntry(entry) }
-                                }
-                            )
-                    }
-                    Color.clear
-                        .frame(height: 72)
-                        .listRowSeparator(.hidden)
-                }
-                .listStyle(.inset)
-                .contextMenu(forSelectionType: UUID.self) { ids in
-                    libraryMenu(ids: ids, in: entries)
-                }
-            }
-        }
-    }
-
-    private func librarySections(
-        title: String, groups: [(key: String, entries: [LibraryEntry])]
-    ) -> some View {
-        let all = groups.flatMap(\.entries)
-        return VStack(alignment: .leading, spacing: 0) {
-            libraryHeader(title: title, count: all.count)
-            if all.isEmpty {
-                libraryEmptyNote
-            } else {
-                List(selection: $selectedIDs) {
-                    ForEach(groups, id: \.key) { group in
-                        let items = filteredLibrary(group.entries)
-                        if !items.isEmpty {
-                            Section("\(group.key)（\(group.entries.count)）") {
-                                ForEach(items) { entry in
-                                    LibraryEntryRow(
-                                        entry: entry, isMissing: shell.library.isMissing(entry))
-                                        .tag(entry.item.id)
-                                        .contentShape(Rectangle())
-                                        .simultaneousGesture(
-                                            TapGesture(count: 2).onEnded {
-                                                Task { await shell.playLibraryEntry(entry) }
-                                            }
-                                        )
-                                }
+                    ForEach(shown) { entry in
+                        SynthTrackRow(
+                            entry: entry, isMissing: shell.playlistStore.isMissing(entry.item)
+                        )
+                        .tag(entry.id)
+                        .contentShape(Rectangle())
+                        .simultaneousGesture(
+                            TapGesture(count: 2).onEnded {
+                                Task { await shell.playSynthEntry(entry) }
                             }
-                        }
+                        )
                     }
                     Color.clear
                         .frame(height: 72)
@@ -264,49 +345,52 @@ public struct AppleMusicWindow: View {
                 }
                 .listStyle(.inset)
                 .contextMenu(forSelectionType: UUID.self) { ids in
-                    libraryMenu(ids: ids, in: all)
+                    synthMenu(ids: ids, in: entries)
                 }
             }
         }
     }
 
-    private var libraryEmptyNote: some View {
+    private func synthEmptyNote(_ category: SynthCategory) -> some View {
         VStack(spacing: DesignTokens.space8) {
-            Image(systemName: "music.note.list")
+            Image(systemName: category.symbolName)
                 .font(.system(size: DesignTokens.songTitleSize))
                 .foregroundStyle(Color.secondary)
                 .accessibilityHidden(true)
-            Text("資料庫還沒有歌曲")
-                .font(DesignTokens.bodyFont)
-            Text("用「加入檔案／資料夾…」加入；開啟檔案、加入待播清單或拖放檔案也會自動登錄。只記錄位置，絕不複製檔案。")
-                .font(DesignTokens.auxFont)
-                .foregroundStyle(Color.secondary)
-                .multilineTextAlignment(.center)
+            if category == .unidentified {
+                Text("沒有待辨識的曲目")
+                    .font(DesignTokens.bodyFont)
+                Text("所有曲目都已偵測完成。")
+                    .font(DesignTokens.auxFont)
+                    .foregroundStyle(Color.secondary)
+            } else {
+                Text("沒有 \(category.title) 曲目")
+                    .font(DesignTokens.bodyFont)
+                Text("目前播放清單與待播清單中沒有 \(category.title) 曲目。將 MIDI 加入待播清單或播放清單後，會自動偵測合成器種類。")
+                    .font(DesignTokens.auxFont)
+                    .foregroundStyle(Color.secondary)
+                    .multilineTextAlignment(.center)
+            }
         }
         .padding(.horizontal, DesignTokens.space32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// Library right-click menu: export, queue, index-remove (never deletes files).
+    /// Category right-click menu: play, queue, export (never deletes files).
     @ViewBuilder
-    private func libraryMenu(ids: Set<UUID>, in entries: [LibraryEntry]) -> some View {
-        let picked = entries.filter { ids.contains($0.item.id) }
+    private func synthMenu(ids: Set<UUID>, in entries: [SynthTrackEntry]) -> some View {
+        let picked = entries.filter { ids.contains($0.id) }
         if picked.count == 1, let entry = picked.first {
-            Button("播放") { Task { await shell.playLibraryEntry(entry) } }
-            Button("匯出為 WAV…") { prepareExport(items: [entry.item]) }
+            Button("播放") { Task { await shell.playSynthEntry(entry) } }
+            Button("匯出…") { prepareExport(items: [entry.item]) }
         } else if picked.count > 1 {
-            Button("匯出已選的 \(picked.count) 首為 WAV…") {
+            Button("匯出已選的 \(picked.count) 首…") {
                 prepareExport(items: picked.map(\.item))
             }
         }
-        Button("加入待播清單") { shell.appendLibraryEntriesToQueue(picked) }
+        Button("加入待播清單") { shell.appendSynthEntriesToQueue(picked) }
             .disabled(picked.isEmpty)
-        Divider()
-        Button("從資料庫移除（不刪檔）", role: .destructive) {
-            shell.library.remove(ids: Set(picked.map(\.id)))
-        }
-        .disabled(picked.isEmpty)
-        .help("只從索引移除，磁碟上的原檔不受影響")
+        addToPlaylistMenu(picked.map(\.item))
     }
 
     private var query: String {
@@ -315,13 +399,17 @@ public struct AppleMusicWindow: View {
 
     // MARK: - Selection-backed lists
 
-    /// Indexed song row: title, source folder, standard badge, mono duration.
-    private struct LibraryEntryRow: View {
-        let entry: LibraryEntry
+    /// Category song row: synth icon, title, source lists + folder, mono duration.
+    private struct SynthTrackRow: View {
+        let entry: SynthTrackEntry
         let isMissing: Bool
 
         var body: some View {
-            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.space8) {
+            HStack(alignment: .center, spacing: DesignTokens.space8) {
+                Image(systemName: entry.category.symbolName)
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.item.title)
                         .font(DesignTokens.bodyFont)
@@ -329,13 +417,9 @@ public struct AppleMusicWindow: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     HStack(spacing: DesignTokens.space4) {
+                        Text(entry.sourceNames.joined(separator: "、"))
+                        Text("·")
                         Text(entry.folderName)
-                        if entry.primaryStandardLabel != "待辨識" {
-                            Text(entry.primaryStandardLabel)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(Color.accentColor.opacity(0.15)))
-                        }
                         if isMissing {
                             Text(DesignTokens.Copy.missingFile)
                         }
@@ -355,13 +439,14 @@ public struct AppleMusicWindow: View {
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
             .accessibilityLabel(
-                "\(entry.item.title)（\(entry.folderName)，\(entry.primaryStandardLabel)）\(isMissing ? "，找不到檔案" : "")"
+                "\(entry.item.title)（\(entry.category.title)，\(entry.sourceNames.joined(separator: "、"))）\(isMissing ? "，找不到檔案" : "")"
             )
         }
 
         private var clock: String {
-            let seconds = entry.durationSeconds ?? entry.item.durationSec
-            if let seconds, seconds > 0 { return DesignTokens.Copy.formatClock(seconds) }
+            if let seconds = entry.durationSeconds, seconds > 0 {
+                return DesignTokens.Copy.formatClock(seconds)
+            }
             return "--:--"
         }
     }
@@ -374,41 +459,211 @@ public struct AppleMusicWindow: View {
                     guard !query.isEmpty else { return all }
                     return all.filter { $0.element.title.localizedCaseInsensitiveContains(query) }
                 }()
-                HStack {
-                    Text(doc.name).font(DesignTokens.songTitleFont)
-                    Spacer()
-                    if !selectedIDs.isEmpty {
-                        Text("已選 \(selectedIDs.count) 首")
-                            .font(DesignTokens.auxFont)
-                            .foregroundStyle(Color.secondary)
-                    }
-                }
-                .padding(DesignTokens.panelInset)
-                List(selection: $selectedIDs) {
-                    ForEach(items, id: \.element.id) { offset, item in
-                        Text(item.title).font(DesignTokens.bodyFont)
+                playlistHeader(doc)
+                if doc.items.isEmpty {
+                    playlistEmptyState(id: id)
+                } else if items.isEmpty {
+                    Text(DesignTokens.Copy.noSearchResult)
+                        .foregroundStyle(Color.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollViewReader { proxy in
+                    List(selection: $selectedIDs) {
+                        ForEach(items, id: \.element.id) { offset, item in
+                            let isHighlighted =
+                                highlightedTrack == HighlightedPlaylistTrack(playlistID: id, itemID: item.id)
+                            HStack(spacing: DesignTokens.space8) {
+                                Text(item.title).font(DesignTokens.bodyFont)
+                                    .lineLimit(1)
+                                Spacer(minLength: DesignTokens.space4)
+                                let category = shell.synthCategory(for: item)
+                                Label(category.title, systemImage: category.symbolName)
+                                    .font(DesignTokens.auxFont)
+                                    .foregroundStyle(Color.secondary)
+                                    .labelStyle(.titleAndIcon)
+                                    .help(category.detail)
+                            }
                             .tag(item.id)
                             .contentShape(Rectangle())
+                            .overlay(alignment: .leading) {
+                                if isHighlighted {
+                                    Capsule().fill(Color.accentColor).frame(width: 3)
+                                        .padding(.vertical, 1).offset(x: -6)
+                                }
+                            }
+                            .listRowBackground(
+                                isHighlighted
+                                    ? RoundedRectangle(cornerRadius: 6)
+                                        .fill(Color.accentColor.opacity(0.22)).padding(.horizontal, 4)
+                                    : nil
+                            )
                             .simultaneousGesture(
                                 TapGesture(count: 2).onEnded {
                                     shell.openList(doc, force: true)
                                     Task { await shell.playQueueItem(at: min(offset, shell.queue.queue.count - 1)) }
                                 }
                             )
+                        }
+                        // Reordering only makes sense on the unfiltered list.
+                        .onMove(
+                            perform: query.isEmpty
+                                ? { source, destination in
+                                    shell.movePlaylistItems(from: source, to: destination, in: id)
+                                }
+                                : nil)
+                        Color.clear
+                            .frame(height: 72)
+                            .listRowSeparator(.hidden)
                     }
-                    Color.clear
-                        .frame(height: 72)
-                        .listRowSeparator(.hidden)
-                }
-                .listStyle(.inset)
-                .contextMenu(forSelectionType: UUID.self) { ids in
-                    selectionExportMenu(ids: ids, in: doc.items)
+                    .listStyle(.inset)
+                    .onDeleteCommand { removeSelected(from: doc) }
+                    .contextMenu(forSelectionType: UUID.self) { ids in
+                        playlistItemMenu(ids: ids, in: doc)
+                    }
+                    .onChange(of: highlightedTrack, initial: true) { _, target in
+                        guard let target, target.playlistID == id else { return }
+                        Task { @MainActor in
+                            // Let the list lay out its rows before scrolling.
+                            try? await Task.sleep(for: .milliseconds(120))
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                proxy.scrollTo(target.itemID, anchor: .center)
+                            }
+                        }
+                    }
+                    }
                 }
             } else {
                 Text("找不到這張清單").foregroundStyle(Color.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .overlay {
+            if dropTargetID == id {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: dropBinding(for: id)) { providers in
+            handlePlaylistDrop(providers, listID: id)
+        }
+    }
+
+    private func playlistHeader(_ doc: PlaylistDocument) -> some View {
+        HStack(spacing: DesignTokens.space8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: DesignTokens.space8) {
+                    Text(doc.name)
+                        .font(DesignTokens.songTitleFont)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Button { beginRename(doc.id) } label: {
+                        Image(systemName: "pencil")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.secondary)
+                    .help("重新命名播放清單")
+                    .accessibilityLabel("重新命名播放清單")
+                }
+                Text("\(doc.items.count) 首")
+                    .font(DesignTokens.auxFont)
+                    .foregroundStyle(Color.secondary)
+            }
+            Spacer(minLength: DesignTokens.space8)
+            if !selectedIDs.isEmpty {
+                Text("已選 \(selectedIDs.count) 首")
+                    .font(DesignTokens.auxFont)
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            Button { shell.pickFilesForPlaylist(listID: doc.id) } label: {
+                Image(systemName: "plus")
+            }
+            .help("新增曲目…")
+            .accessibilityLabel("新增曲目")
+            Button { shell.playPlaylist(id: doc.id) } label: {
+                Image(systemName: "play.fill")
+            }
+            .disabled(doc.items.isEmpty)
+            .help("播放此清單")
+            .accessibilityLabel("播放")
+            Button { shell.appendListToQueue(id: doc.id) } label: {
+                Image(systemName: "text.badge.plus")
+            }
+            .disabled(doc.items.isEmpty)
+            .help("加入待播清單")
+            .accessibilityLabel("加入待播")
+            Menu {
+                playlistManageItems(id: doc.id, name: doc.name)
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("更多")
+            .accessibilityLabel("更多")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+        .padding(DesignTokens.panelInset)
+    }
+
+    private func playlistEmptyState(id: UUID) -> some View {
+        VStack(spacing: DesignTokens.space12) {
+            Image(systemName: "music.note.list")
+                .font(.system(size: DesignTokens.songTitleSize))
+                .foregroundStyle(Color.secondary)
+                .accessibilityHidden(true)
+            Text("這張播放清單還沒有曲目。可將 MIDI 檔案拖放到這裡，或點擊下方按鈕加入。")
+                .font(DesignTokens.bodyFont)
+                .foregroundStyle(Color.secondary)
+                .multilineTextAlignment(.center)
+            Button("新增曲目…") { shell.pickFilesForPlaylist(listID: id) }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(.horizontal, DesignTokens.space32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// Right-click menu on playlist songs (blank area → 新增曲目…). Removing
+    /// only edits the list; MIDI files on disk stay.
+    @ViewBuilder
+    private func playlistItemMenu(ids: Set<UUID>, in doc: PlaylistDocument) -> some View {
+        let picked = doc.items.filter { ids.contains($0.id) }
+        if picked.isEmpty {
+            Button("新增曲目…") { shell.pickFilesForPlaylist(listID: doc.id) }
+        } else {
+            if picked.count == 1, let item = picked.first,
+               let index = doc.items.firstIndex(where: { $0.id == item.id })
+            {
+                Button("播放") {
+                    shell.openList(doc, force: true)
+                    Task { await shell.playQueueItem(at: min(index, shell.queue.queue.count - 1)) }
+                }
+            }
+            Button("加入待播清單") { shell.appendItemsToQueue(picked) }
+            addToPlaylistMenu(picked, excluding: doc.id, title: "加入到其他播放清單")
+            Divider()
+            if picked.count == 1, let item = picked.first {
+                Button("匯出…") { prepareExport(items: [item]) }
+            } else {
+                Button("匯出已選的 \(picked.count) 首…") { prepareExport(items: picked) }
+            }
+            Divider()
+            Button("從此播放清單移除", role: .destructive) {
+                shell.removeItemsFromPlaylist(ids: Set(picked.map(\.id)), listID: doc.id)
+                selectedIDs.subtract(picked.map(\.id))
+            }
+        }
+    }
+
+    private func removeSelected(from doc: PlaylistDocument) {
+        let ids = selectedIDs.intersection(doc.items.map(\.id))
+        guard !ids.isEmpty else { return }
+        shell.removeItemsFromPlaylist(ids: ids, listID: doc.id)
+        selectedIDs.subtract(ids)
     }
 
     /// Export menu for a right-click selection (single → that song only,
@@ -417,13 +672,26 @@ public struct AppleMusicWindow: View {
     private func selectionExportMenu(ids: Set<UUID>, in items: [PlaylistItem]) -> some View {
         let picked = items.filter { ids.contains($0.id) }
         if picked.count == 1, let item = picked.first {
-            Button("匯出為 WAV…") { prepareExport(items: [item]) }
+            Button("匯出…") { prepareExport(items: [item]) }
         } else if picked.count > 1 {
-            Button("匯出已選的 \(picked.count) 首為 WAV…") { prepareExport(items: picked) }
+            Button("匯出已選的 \(picked.count) 首…") { prepareExport(items: picked) }
         }
     }
 
     // MARK: - Permanent queue column (only the queue, nothing else)
+
+    @ViewBuilder
+    private func autoSortOption(_ title: String, _ mode: QueueAutoSort) -> some View {
+        Button {
+            shell.setQueueAutoSort(mode)
+        } label: {
+            if shell.settings.queueAutoSort == mode {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+    }
 
     private var queueColumn: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -434,6 +702,33 @@ public struct AppleMusicWindow: View {
                     .font(DesignTokens.auxFont)
                     .foregroundStyle(Color.secondary)
                 Spacer()
+                Button { beginSaveQueue() } label: {
+                    Image(systemName: "text.badge.plus")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(shell.queue.queue.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor)
+                .disabled(shell.queue.queue.isEmpty)
+                .help("將待播清單存成播放清單…")
+                .accessibilityLabel("存成播放清單")
+                Menu {
+                    Button("依名稱 A → Z") { shell.sortQueue(ascending: true) }
+                        .disabled(shell.queue.queue.count < 2)
+                    Button("依名稱 Z → A") { shell.sortQueue(ascending: false) }
+                        .disabled(shell.queue.queue.count < 2)
+                    Divider()
+                    Section("新增檔案後自動排序") {
+                        autoSortOption("A → Z（預設）", .ascending)
+                        autoSortOption("Z → A", .descending)
+                        autoSortOption("不自動排序", .off)
+                    }
+                } label: {
+                    Label("排序", systemImage: "arrow.up.arrow.down")
+                        .labelStyle(.iconOnly)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("排序待播清單")
                 Button("清空") {
                     Task { await shell.clearQueue() }
                 }
@@ -483,10 +778,11 @@ public struct AppleMusicWindow: View {
                        let idx = shell.queue.queue.firstIndex(where: { $0.id == item.id })
                     {
                         Button("播放") { Task { await shell.playQueueItem(at: idx) } }
-                        Button("匯出為 WAV…") { prepareExport(items: [item]) }
+                        Button("匯出…") { prepareExport(items: [item]) }
                     } else if picked.count > 1 {
-                        Button("匯出已選的 \(picked.count) 首為 WAV…") { prepareExport(items: picked) }
+                        Button("匯出已選的 \(picked.count) 首…") { prepareExport(items: picked) }
                     }
+                    addToPlaylistMenu(picked)
                     Divider()
                     Button("從待播清單移除", role: .destructive) {
                         let offsets = IndexSet(picked.compactMap { item in
@@ -514,7 +810,7 @@ public struct AppleMusicWindow: View {
     private func mainItems() -> [PlaylistItem] {
         switch selection ?? .nowPlaying {
         case .nowPlaying: []
-        case .songs, .recent, .folders, .standards: shell.library.entries.map(\.item)
+        case .synth(let category): shell.synthEntries(for: category).map(\.item)
         case .playlist(let id):
             shell.playlistStore.loadDocument(id: id)?.items ?? []
         }
@@ -531,30 +827,68 @@ public struct AppleMusicWindow: View {
         return shell.queue.queue.filter { queueSelectedIDs.contains($0.id) }
     }
 
-    private var canExport: Bool {
-        !selectedMainItems().isEmpty || !selectedQueueItems().isEmpty
-            || shell.hasSong || !mainItems().isEmpty
+    private var isListPage: Bool {
+        switch selection ?? .nowPlaying {
+        case .nowPlaying: false
+        case .synth, .playlist: true
+        }
     }
 
-    private func prepareExport(items: [PlaylistItem]) {
-        let (targets, skipped) = ExportTarget.resolve(items: items)
-        guard !targets.isEmpty else {
+    /// Toolbar/menu can open the sheet when anything could be exported.
+    private var canExport: Bool {
+        shell.hasSong || !shell.queue.queue.isEmpty || !mainItems().isEmpty
+    }
+
+    /// Selection that export follows (main list first, then the queue).
+    private func effectiveSelection() -> [PlaylistItem] {
+        let main = selectedMainItems()
+        return main.isEmpty ? selectedQueueItems() : main
+    }
+
+    /// Opens the export sheet at `scope`. `selected` overrides the live
+    /// selection (right-click menus pass their own items).
+    private func presentExport(_ scope: ExportScope, selected: [PlaylistItem]? = nil) {
+        let choices = ExportScopePlanner.choices(
+            currentTitle: shell.songTitle, currentURL: shell.songMetadata?.url,
+            queue: shell.queue.queue, selected: selected ?? effectiveSelection(),
+            listItems: isListPage ? mainItems() : nil)
+        guard let chosen = choices.first(where: { $0.scope == scope }), chosen.isAvailable else {
+            let skipped = choices.first(where: { $0.scope == scope })?.skipped ?? 0
+            shell.toasts.enqueue(
+                skipped > 0
+                    ? "找不到檔案，已略過 \(skipped) 首"
+                    : (scope == .currentSong ? "還沒有載入歌曲" : "沒有可匯出的曲目"))
+            return
+        }
+        exportRequest = ExportRequest(choices: choices, scope: scope)
+    }
+
+    /// Sidebar / ⋯ menu: export a whole saved playlist without leaving the
+    /// current page. The sheet opens on 「清單名」全部曲目.
+    func presentPlaylistExport(id: UUID) {
+        guard let doc = shell.playlistStore.loadDocument(id: id) else {
+            shell.toasts.enqueue(DesignTokens.Copy.listUnreadable)
+            return
+        }
+        guard !doc.items.isEmpty else {
+            shell.toasts.enqueue("這張播放清單還沒有曲目")
+            return
+        }
+        let choices = ExportScopePlanner.choices(
+            currentTitle: shell.songTitle, currentURL: shell.songMetadata?.url,
+            queue: shell.queue.queue, selected: [],
+            listItems: doc.items, listName: doc.name)
+        guard let chosen = choices.first(where: { $0.scope == .wholeList }), chosen.isAvailable else {
+            let skipped = choices.first(where: { $0.scope == .wholeList })?.skipped ?? doc.items.count
             shell.toasts.enqueue("找不到檔案，已略過 \(skipped) 首")
             return
         }
-        exportTargets = targets
-        exportSkipped = skipped
-        exportShown = true
+        exportRequest = ExportRequest(choices: choices, scope: .wholeList)
     }
 
-    private func prepareCurrentSong() {
-        guard let url = shell.songMetadata?.url else {
-            shell.toasts.enqueue("還沒有載入歌曲")
-            return
-        }
-        exportTargets = [ExportTarget(title: shell.songTitle ?? "MIDI", url: url)]
-        exportSkipped = 0
-        exportShown = true
+    /// Right-click menus: export exactly these items (scope switchable in the sheet).
+    private func prepareExport(items: [PlaylistItem]) {
+        presentExport(.selected, selected: items)
     }
 
     // MARK: - Toolbar (minimal: sound + dynamic export + settings)
@@ -562,28 +896,8 @@ public struct AppleMusicWindow: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            BackendMenu(player: shell)
-            Menu {
-                let mainSel = selectedMainItems()
-                let queueSel = selectedQueueItems()
-                let effective = !mainSel.isEmpty ? mainSel : queueSel
-                if effective.count == 1, let item = effective.first {
-                    Button("匯出「\(item.title)」…") { prepareExport(items: effective) }
-                } else if effective.count > 1 {
-                    Button("匯出已選的 \(effective.count) 首…") { prepareExport(items: effective) }
-                }
-                if shell.hasSong {
-                    Button("匯出目前曲目…") { prepareCurrentSong() }
-                }
-                let whole = mainItems()
-                if !whole.isEmpty {
-                    Divider()
-                    Button("匯出整張清單（共 \(whole.count) 首）…") { prepareExport(items: whole) }
-                }
-            } label: {
-                Label("匯出", systemImage: "square.and.arrow.up")
-            }
-            .disabled(!canExport)
+            BackendMenu(player: shell, openSettings: { openSettings() })
+            exportMenu
             Button { openSettings() } label: {
                 Label("設定", systemImage: "gearshape")
             }
@@ -591,26 +905,81 @@ public struct AppleMusicWindow: View {
         }
     }
 
+    /// Safari-style export dropdown: current song / whole queue on top,
+    /// selection and page list below when they exist.
+    private var exportMenu: some View {
+        let selected = effectiveSelection()
+        let queueCount = shell.queue.queue.count
+        let list = isListPage ? mainItems() : []
+        return Menu {
+            Button(shell.hasSong ? "當前曲目（\(shell.songTitle ?? "MIDI")）…" : "當前曲目…") {
+                presentExport(.currentSong)
+            }
+            .disabled(!shell.hasSong)
+            Button("全部待播曲目（共 \(queueCount) 首）…") {
+                presentExport(.allQueued)
+            }
+            .disabled(queueCount == 0)
+            if !selected.isEmpty || !list.isEmpty {
+                Divider()
+                if !selected.isEmpty {
+                    Button("已選曲目（共 \(selected.count) 首）…") {
+                        presentExport(.selected)
+                    }
+                }
+                if !list.isEmpty {
+                    Button("此清單全部曲目（共 \(list.count) 首）…") {
+                        presentExport(.wholeList)
+                    }
+                }
+            }
+        } label: {
+            ToolbarDropdownLabel(systemImage: "square.and.arrow.up", title: "匯出")
+        }
+        .menuIndicator(.hidden)
+        .disabled(!canExport)
+        .help("匯出音訊")
+    }
+
     // MARK: - Floating Liquid Glass transport capsule
 
+    /// Apple-Music-style translucent capsule: light tinted glass, a thin
+    /// white rim and a soft shadow; never a solid black block. With
+    /// "Reduce transparency" it falls back to a solid system fill.
     @ViewBuilder
     private var bottomCapsule: some View {
+        let dark = colorScheme == .dark
         if reduceTransparency {
             capsuleContent
                 .padding(.horizontal, DesignTokens.space16)
                 .padding(.vertical, DesignTokens.space8)
                 .frame(height: 54)
-                .background(Capsule().fill(Color(nsColor: .windowBackgroundColor)))
+                .background(
+                    Capsule().fill(
+                        dark
+                            ? AnyShapeStyle(Color.white.opacity(0.12))
+                            : AnyShapeStyle(Color(nsColor: .controlBackgroundColor))))
                 .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+                .shadow(color: .black.opacity(dark ? 0.22 : 0.08), radius: 14, y: 4)
         } else {
             capsuleContent
                 .padding(.horizontal, DesignTokens.space16)
                 .padding(.vertical, DesignTokens.space8)
                 .frame(height: 54)
-                .glassEffect(.regular, in: Capsule())
-                .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+                .glassEffect(
+                    .regular.tint(.white.opacity(dark ? 0.14 : 0.32)), in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        .white.opacity(dark ? 0.18 : 0.55), lineWidth: 0.75)
+                )
+                .shadow(color: .black.opacity(dark ? 0.22 : 0.08), radius: 14, y: 4)
         }
+    }
+
+    /// Soft transport glyph colours (never full-strength black/white).
+    private var transportTint: Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.86 : 0.68)
     }
 
     /// Single clean row: transport | mini spectrum + title/progress | volume.
@@ -621,7 +990,7 @@ public struct AppleMusicWindow: View {
                 capsuleButton(icon: "shuffle", selected: shell.queue.shuffleEnabled, label: "隨機") {
                     shell.toggleShuffle()
                 }
-                capsuleButton(icon: "backward.fill", label: "上一首") {
+                capsuleButton(icon: "backward.fill", tint: transportTint, label: "上一首") {
                     Task { await shell.stepPrevious() }
                 }
                 Button {
@@ -630,12 +999,13 @@ public struct AppleMusicWindow: View {
                     Image(systemName: shell.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: DesignTokens.secondaryGlyphSize, weight: .semibold))
                         .frame(width: DesignTokens.minHeatSize, height: DesignTokens.minHeatSize)
+                        .foregroundStyle(transportTint)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!shell.hasSong && shell.queue.queue.isEmpty && !shell.isPlaying)
                 .accessibilityLabel(shell.isPlaying ? DesignTokens.Copy.pause : DesignTokens.Copy.play)
-                capsuleButton(icon: "forward.fill", label: "下一首") {
+                capsuleButton(icon: "forward.fill", tint: transportTint, label: "下一首") {
                     Task { await shell.stepNext() }
                 }
                 let mode = shell.queue.repeatMode
@@ -649,7 +1019,6 @@ public struct AppleMusicWindow: View {
                     openWindow(id: "mini-player")
                 }
             }
-            Divider().frame(height: 28)
             Button {
                 selection = .nowPlaying
             } label: {
@@ -660,10 +1029,9 @@ public struct AppleMusicWindow: View {
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(shell.songTitle ?? "未載入歌曲")
-                                .font(DesignTokens.bodyFont)
-                                .fontWeight(.semibold)
-                                .lineLimit(1)
+                            MarqueeLabel(
+                                text: shell.songTitle ?? "未載入歌曲",
+                                font: DesignTokens.bodyFont.weight(.semibold))
                             Text(shell.exportBatchStatus ?? DesignTokens.Copy.timeLine(position: shell.displaySeconds, duration: shell.durationSeconds))
                                 .font(DesignTokens.auxFont)
                                 .foregroundStyle(Color.secondary)
@@ -679,7 +1047,7 @@ public struct AppleMusicWindow: View {
                     } else if shell.exportProgress != nil {
                         // Background batch export with no song loaded (item: 膠囊進度).
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("正在匯出 WAV…")
+                            Text("正在匯出 \(shell.exportFormatLabel ?? "音訊")…")
                                 .font(DesignTokens.bodyFont)
                                 .fontWeight(.semibold)
                                 .lineLimit(1)
@@ -705,19 +1073,22 @@ public struct AppleMusicWindow: View {
             .buttonStyle(.plain)
             .keyboardShortcut("1", modifiers: .command)
             .accessibilityLabel("回到正在播放")
-            Divider().frame(height: 28)
             CapsuleVolumeControl()
         }
     }
 
-    private func capsuleButton(icon: String, selected: Bool = false, label: String, action: @escaping () -> Void) -> some View {
+    private func capsuleButton(
+        icon: String, selected: Bool = false, tint: Color? = nil, label: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: DesignTokens.toolbarGlyphSize, weight: .semibold))
-                .foregroundStyle(selected ? DesignTokens.accentAmber : Color.primary)
+                .foregroundStyle(
+                    selected ? DesignTokens.accentAmber : (tint ?? Color.primary.opacity(0.45))
+                )
                 .frame(width: DesignTokens.minHeatSize, height: DesignTokens.minHeatSize)
                 .contentShape(Circle())
-                .opacity(0.9)
         }
         .buttonStyle(.plain)
         .onHover { _ in }
@@ -742,7 +1113,7 @@ private struct CapsuleVolumeControl: View {
         HStack(spacing: 4) {
             Image(systemName: "speaker.wave.2.fill")
                 .font(.system(size: 13))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(Color.primary.opacity(0.65))
                 .accessibilityHidden(true)
             Slider(value: $gain, in: -60...6)
                 .frame(width: 72)
@@ -755,6 +1126,290 @@ private struct CapsuleVolumeControl: View {
             task = Task {
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                 await shell.setMasterGain(value)
+            }
+        }
+    }
+}
+
+
+// MARK: - Playlist management (sidebar, dialogs, drop)
+
+extension AppleMusicWindow {
+    private func playlistSidebarRow(_ summary: PlaylistSummary) -> some View {
+        // Everything lives INSIDE the link's label (see synthSidebarRow).
+        NavigationLink(value: AppleMusicSelection.playlist(summary.id)) {
+            Label(summary.name, systemImage: "music.note")
+                .badge(summary.count)
+                .onDrop(of: [.fileURL], isTargeted: dropBinding(for: summary.id)) { providers in
+                    handlePlaylistDrop(providers, listID: summary.id)
+                }
+                .contextMenu {
+                    Button("播放此清單") { shell.playPlaylist(id: summary.id) }
+                    Button("加入待播清單") { shell.appendListToQueue(id: summary.id) }
+                    Divider()
+                    playlistManageItems(id: summary.id, name: summary.name)
+                }
+        }
+    }
+
+    /// Rename / duplicate / export / delete (shared by sidebar menu and ⋯ menu).
+    @ViewBuilder
+    func playlistManageItems(id: UUID, name: String) -> some View {
+        Button("重新命名…") { beginRename(id) }
+        Button("複製播放清單") { shell.duplicatePlaylist(id: id) }
+        Button("匯出全部曲目…") { presentPlaylistExport(id: id) }
+            .disabled(isPlaylistEmptyOrUnreadable(id))
+        Button("匯出清單為 M3U…") { shell.exportPlaylistM3U(id: id) }
+        Divider()
+        Button("刪除播放清單…", role: .destructive) {
+            deleteTarget = shell.playlistStore.summaries.first { $0.id == id }
+        }
+    }
+
+    /// True when the list has no tracks or cannot be read (menu item disabled).
+    func isPlaylistEmptyOrUnreadable(_ id: UUID) -> Bool {
+        guard let summary = shell.playlistStore.summaries.first(where: { $0.id == id }) else {
+            return true
+        }
+        return summary.count == 0 || summary.isUnreadable || summary.needsUpdate
+    }
+
+    /// 加入播放清單 ▸ existing lists, then 新建播放清單並加入….
+    @ViewBuilder
+    func addToPlaylistMenu(
+        _ items: [PlaylistItem], excluding: UUID? = nil, title: String = "加入播放清單"
+    ) -> some View {
+        if !items.isEmpty {
+            let targets = shell.playlistStore.summaries.filter {
+                $0.id != excluding && !$0.isUnreadable && !$0.needsUpdate
+            }
+            Menu(title) {
+                ForEach(targets, id: \.id) { summary in
+                    Button(summary.name) { shell.addItemsToPlaylist(items, listID: summary.id) }
+                }
+                if !targets.isEmpty { Divider() }
+                Button("新建播放清單並加入…") { beginCreate(items: items) }
+            }
+        }
+    }
+
+    // MARK: Drop
+
+    func dropBinding(for id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { dropTargetID == id },
+            set: { targeted in
+                if targeted { dropTargetID = id } else if dropTargetID == id { dropTargetID = nil }
+            })
+    }
+
+    func handlePlaylistDrop(_ providers: [NSItemProvider], listID: UUID) -> Bool {
+        Task { @MainActor in
+            let urls = await MIDIFileIntake.urls(from: providers)
+            shell.addFilesToPlaylist(urls, listID: listID)
+        }
+        return true
+    }
+
+    // MARK: Name dialog
+
+    func beginCreate(items: [PlaylistItem] = []) {
+        namingText = ""
+        naming = .create(items: items)
+    }
+
+    func beginRename(_ id: UUID) {
+        namingText = shell.playlistStore.loadDocument(id: id)?.name ?? ""
+        naming = .rename(id: id)
+    }
+
+    func beginSaveQueue() {
+        guard !shell.queue.queue.isEmpty else { return }
+        namingText = shell.queue.sourceListName.map { "\($0) 複本" } ?? ""
+        naming = .saveQueue
+    }
+
+    var namingPresented: Binding<Bool> {
+        Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })
+    }
+
+    var deletePresented: Binding<Bool> {
+        Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })
+    }
+
+    var namingTitle: String {
+        switch naming {
+        case .rename: "重新命名播放清單"
+        case .saveQueue: "存成播放清單"
+        case .create, .none: "新增播放清單"
+        }
+    }
+
+    func namingConfirmTitle(_ request: PlaylistNaming) -> String {
+        if case .rename = request { return "重新命名" }
+        return "建立"
+    }
+
+    func namingMessage(_ request: PlaylistNaming) -> String {
+        switch request {
+        case .create(let items):
+            items.isEmpty ? "輸入新播放清單的名稱。" : "輸入名稱，建立後會加入已選的 \(items.count) 首。"
+        case .rename: "輸入新的名稱。"
+        case .saveQueue: "將目前的待播清單（\(shell.queue.queue.count) 首）存成新的播放清單。"
+        }
+    }
+
+    func commitNaming(_ request: PlaylistNaming) {
+        switch request {
+        case .create(let items):
+            let doc = shell.createPlaylist(named: namingText, items: items)
+            if items.isEmpty { selection = .playlist(doc.id) }
+        case .rename(let id):
+            if !shell.renamePlaylist(id: id, to: namingText) {
+                shell.toasts.enqueue("播放清單名稱不能是空白")
+            }
+        case .saveQueue:
+            shell.saveQueueAsPlaylist(named: namingText)
+        }
+        namingText = ""
+    }
+
+    func performDelete(_ target: PlaylistSummary) {
+        if selection == .playlist(target.id) { selection = .nowPlaying }
+        shell.deletePlaylist(id: target.id)
+    }
+
+    // MARK: - Search (saved playlists + the songs inside them)
+
+    func reloadSearchDocuments() {
+        searchDocuments = shell.playlistStore.summaries.compactMap {
+            shell.playlistStore.loadDocument(id: $0.id)
+        }
+    }
+
+    func clearHighlight(animated: Bool) {
+        highlightClearTask?.cancel()
+        highlightClearTask = nil
+        guard highlightedTrack != nil else { return }
+        if animated {
+            withAnimation(.easeOut(duration: 0.4)) { highlightedTrack = nil }
+        } else {
+            highlightedTrack = nil
+        }
+    }
+
+    /// Open the playlist that holds the song, select it, and highlight it for ~3.5 s.
+    func jumpToSearchResult(playlistID: UUID, itemID: UUID) {
+        let target = AppleMusicSelection.playlist(playlistID)
+        // `.onChange(of: selection)` must not wipe what we set here; only arm the flag
+        // when the page really changes (otherwise the flag would swallow the next nav).
+        if selection != target { preserveSelectionOnNextNav = true }
+        searchText = ""
+        selection = target
+        selectedIDs = [itemID]
+        highlightClearTask?.cancel()
+        highlightedTrack = HighlightedPlaylistTrack(playlistID: playlistID, itemID: itemID)
+        highlightClearTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3.5))
+            guard !Task.isCancelled else { return }
+            clearHighlight(animated: true)
+        }
+    }
+
+    var playlistSearchResultsView: some View {
+        let result = PlaylistSearchEngine.search(query: query, in: searchDocuments)
+        return Group {
+            if result.isEmpty {
+                VStack(spacing: DesignTokens.space8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: DesignTokens.songTitleSize))
+                        .foregroundStyle(Color.secondary)
+                        .accessibilityHidden(true)
+                    Text("在播放清單中找不到「\(query)」")
+                        .font(DesignTokens.bodyFont)
+                    Text("此搜尋涵蓋所有播放清單名稱與清單內的曲目")
+                        .font(DesignTokens.auxFont)
+                        .foregroundStyle(Color.secondary)
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, DesignTokens.space32)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    if !result.playlists.isEmpty {
+                        Section("播放清單（\(result.playlists.count)）") {
+                            ForEach(result.playlists) { match in
+                                Button {
+                                    searchText = ""
+                                    selection = .playlist(match.id)
+                                } label: {
+                                    HStack(spacing: DesignTokens.space8) {
+                                        Image(systemName: "music.note.list")
+                                            .foregroundStyle(Color.accentColor)
+                                            .frame(width: 20)
+                                            .accessibilityHidden(true)
+                                        Text(match.name).font(DesignTokens.bodyFont)
+                                            .lineLimit(1)
+                                        Spacer(minLength: DesignTokens.space4)
+                                        Text("\(match.trackCount) 首")
+                                            .font(DesignTokens.auxFont)
+                                            .monospacedDigit()
+                                            .foregroundStyle(Color.secondary)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("播放清單 \(match.name)，\(match.trackCount) 首")
+                            }
+                        }
+                    }
+                    if !result.tracks.isEmpty {
+                        Section("播放清單內的曲目（\(result.tracks.count)）") {
+                            ForEach(result.tracks) { match in
+                                let category = shell.synthCategory(for: match.item)
+                                Button {
+                                    jumpToSearchResult(
+                                        playlistID: match.playlistID, itemID: match.item.id)
+                                } label: {
+                                    HStack(spacing: DesignTokens.space8) {
+                                        Image(systemName: "music.note")
+                                            .foregroundStyle(Color.secondary)
+                                            .frame(width: 20)
+                                            .accessibilityHidden(true)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(match.item.title).font(DesignTokens.bodyFont)
+                                                .lineLimit(1)
+                                            Text("位於「\(match.playlistName)」")
+                                                .font(DesignTokens.auxFont)
+                                                .foregroundStyle(Color.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: DesignTokens.space4)
+                                        Label(category.title, systemImage: category.symbolName)
+                                            .font(DesignTokens.auxFont)
+                                            .foregroundStyle(Color.secondary)
+                                            .help(category.detail)
+                                        Text(
+                                            match.item.durationSec.flatMap {
+                                                $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil
+                                            } ?? "--:--"
+                                        )
+                                        .font(DesignTokens.auxFont)
+                                        .monospacedDigit()
+                                        .foregroundStyle(Color.secondary)
+                                        .frame(width: 44, alignment: .trailing)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("\(match.item.title)，位於 \(match.playlistName)")
+                            }
+                        }
+                    }
+                    // Keep the last rows clear of the floating player capsule.
+                    Color.clear.frame(height: 72).listRowSeparator(.hidden)
+                }
+                .listStyle(.inset)
             }
         }
     }

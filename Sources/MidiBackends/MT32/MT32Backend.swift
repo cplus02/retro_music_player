@@ -431,8 +431,10 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
                 // Native path: every CC passes through raw for the
                 // library to interpret (unknown CCs are ignored there).
                 emulator.playMessage(pack(0xB0 | ch, controller, value))
+                shadow.noteShort(status: 0xB0 | ch, data1: controller)
             case .programChange(let program):
                 emulator.playMessage(pack(0xC0 | ch, program, 0))
+                shadow.noteShort(status: 0xC0 | ch, data1: program)
             case .pitchBend(let value):
                 emulator.playMessage(
                     pack(0xE0 | ch, UInt8(value & 0x7F), UInt8((value >> 7) & 0x7F))
@@ -729,6 +731,7 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
         } else if bytes.count >= 2 {
             let d2: UInt8 = bytes.count >= 3 ? bytes[2] : 0
             emulator.playMessage(pack(bytes[0], bytes[1], d2))
+            shadow.noteShort(status: bytes[0], data1: bytes[1])
         }
     }
 

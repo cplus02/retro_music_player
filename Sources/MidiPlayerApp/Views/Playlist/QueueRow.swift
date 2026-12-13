@@ -34,12 +34,7 @@ public struct QueueRow: View {
             .monospacedDigit()
             .frame(width: DesignTokens.minHeatSize, alignment: .trailing)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
-                    .font(DesignTokens.bodyFont)
-                    .fontWeight(isCurrent ? .semibold : .regular)
-                    .foregroundStyle(isMissing ? Color.secondary : Color.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                titleLabel
                 if let detail {
                     HStack(spacing: DesignTokens.space4) {
                         if isMissing {
@@ -74,6 +69,22 @@ public struct QueueRow: View {
         .help(isMissing ? DesignTokens.Copy.missingFileTip(path: item.fallbackPath) : "")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(item.title)\(isMissing ? "，找不到檔案" : "")\(isCurrent ? "，播放中" : "")")
+    }
+
+    /// Only the playing row scrolls long titles; the rest stay still (no page-wide motion).
+    @ViewBuilder private var titleLabel: some View {
+        if isCurrent {
+            MarqueeLabel(
+                text: item.title, font: DesignTokens.bodyFont.weight(.semibold)
+            )
+            .foregroundStyle(isMissing ? Color.secondary : Color.primary)
+        } else {
+            Text(item.title)
+                .font(DesignTokens.bodyFont)
+                .foregroundStyle(isMissing ? Color.secondary : Color.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
     }
 
     private var detail: String? {

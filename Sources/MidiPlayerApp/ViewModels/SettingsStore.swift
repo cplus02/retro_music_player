@@ -32,6 +32,11 @@ public struct SoundFontEntry: Sendable, Codable, Equatable, Identifiable {
     }
 }
 
+/// 待播清單「新增檔案後自動排序」模式（預設 A → Z）。
+public enum QueueAutoSort: String, Sendable, CaseIterable {
+    case ascending, descending, off
+}
+
 @MainActor
 @Observable
 public final class SettingsStore {
@@ -52,11 +57,18 @@ public final class SettingsStore {
         static let showEmptyChannels = "showEmptyChannels"
         static let encodingRegion = "encodingRegion"
         static let scoreZoom = "scoreZoom"
+        static let queueAutoSort = "queueAutoSort"
     }
 
     /// Production uses `.standard`; tests inject an ephemeral suite.
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        queueAutoSort = QueueAutoSort(rawValue: defaults.string(forKey: Key.queueAutoSort) ?? "") ?? .ascending
+    }
+
+    /// Stored (not computed) so SwiftUI menus that show it refresh on change.
+    public var queueAutoSort: QueueAutoSort = .ascending {
+        didSet { defaults.set(queueAutoSort.rawValue, forKey: Key.queueAutoSort) }
     }
 
     public var displayMode: DisplayMode {

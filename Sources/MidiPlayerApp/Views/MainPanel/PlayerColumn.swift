@@ -79,37 +79,29 @@ public struct PlayerColumn: View {
 
 struct ProgressSlider: View {
     @Environment(PlayerViewModel.self) private var shell
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var dragging = false
     @State private var dragFraction = 0.0
+    @State private var hovering = false
+
+    private var active: Bool { hovering || dragging }
+    private var dark: Bool { colorScheme == .dark }
 
     var body: some View {
         GeometryReader { geo in
             let fraction = dragging ? dragFraction : currentFraction
+            let trackHeight: CGFloat = active ? 10 : 8
+            let thumbSize: CGFloat = active ? 18 : 14
             ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.secondary.opacity(DesignTokens.lcdInsetShadeOpacity))
-                if let loop = shell.loopRange {
-                    Capsule()
-                        .fill(DesignTokens.accentAmber.opacity(DesignTokens.lcdInsetShadeOpacity))
-                        .padding(.leading, geo.size.width * loop.lowerBound)
-                        .padding(
-                            .trailing, geo.size.width * (1 - loop.upperBound)
-                        )
-                }
-                Capsule()
-                    .fill(DesignTokens.accentAmber)
-                    .frame(width: geo.size.width * fraction)
-                Circle()
-                    .fill(Color.white)
-                    .frame(
-                        width: DesignTokens.space12, height: DesignTokens.space12
-                    )
-                    .shadow(radius: DesignTokens.space4)
-                    .offset(x: geo.size.width * fraction - DesignTokens.space12 / 2)
+                glassTrack(width: geo.size.width, fraction: fraction, height: trackHeight)
+                glassThumb(size: thumbSize)
+                    .offset(x: geo.size.width * fraction - thumbSize / 2)
             }
-            .frame(height: DesignTokens.space8)
             .frame(maxHeight: .infinity)
+            .animation(.easeOut(duration: 0.16), value: active)
             .contentShape(Rectangle())
+            .onHover { hovering = $0 }
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
@@ -144,6 +136,78 @@ struct ProgressSlider: View {
         .tip(DesignTokens.Copy.progressLabel)
     }
 
+    // MARK: Glass pieces
+
+    /// Frosted-glass capsule track; the played fill and the A-B band sit inside it
+    /// as translucent light bands so the glass still shows what is behind it.
+    private func glassTrack(width: CGFloat, fraction: Double, height: CGFloat) -> some View {
+        let rim = Color.white.opacity(dark ? 0.22 : 0.58)
+        return Group {
+            if reduceTransparency {
+                // High-contrast frosted fallback: opaque-ish track, strong rim.
+                Capsule().fill(Color.primary.opacity(dark ? 0.28 : 0.2))
+            } else {
+                Capsule().fill(Color.clear)
+                    .glassEffect(
+                        .regular.tint(.white.opacity(dark ? 0.10 : 0.28)), in: Capsule())
+            }
+        }
+        .frame(height: height)
+        .overlay {
+            ZStack(alignment: .leading) {
+                if let loop = shell.loopRange {
+                    // Soft translucent A-B band.
+                    Capsule()
+                        .fill(DesignTokens.accentAmber.opacity(reduceTransparency ? 0.5 : 0.28))
+                        .padding(.leading, width * loop.lowerBound)
+                        .padding(.trailing, width * (1 - loop.upperBound))
+                }
+                // Played progress: glossy translucent band (soft top highlight → amber).
+                Capsule()
+                    .fill(
+                        reduceTransparency
+                            ? AnyShapeStyle(DesignTokens.accentAmber)
+                            : AnyShapeStyle(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .white.opacity(0.38), location: 0),
+                                        .init(
+                                            color: DesignTokens.accentAmber.opacity(0.78),
+                                            location: 0.5),
+                                    ], startPoint: .top, endPoint: .bottom))
+                    )
+                    .frame(width: max(0, width * fraction))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .clipShape(Capsule())
+        }
+        .overlay {
+            Capsule().strokeBorder(
+                reduceTransparency ? Color.primary.opacity(0.55) : rim, lineWidth: 0.75)
+        }
+        .shadow(color: .black.opacity(dark ? 0.28 : 0.12), radius: 3, y: 1)
+    }
+
+    private func glassThumb(size: CGFloat) -> some View {
+        Group {
+            if reduceTransparency {
+                Circle().fill(Color.white)
+            } else {
+                Circle().fill(Color.clear)
+                    .glassEffect(
+                        .regular.tint(.white.opacity(dark ? 0.28 : 0.55)), in: Circle())
+            }
+        }
+        .frame(width: size, height: size)
+        .overlay {
+            Circle().strokeBorder(
+                reduceTransparency
+                    ? Color.primary.opacity(0.6) : Color.white.opacity(dark ? 0.55 : 0.85),
+                lineWidth: 0.75)
+        }
+        .shadow(color: .black.opacity(dark ? 0.35 : 0.2), radius: 3, y: 1)
+    }
+
     private var currentFraction: Double {
         guard let duration = shell.durationSeconds, duration > 0 else { return 0 }
         return min(max(shell.displaySeconds / duration, 0), 1)
@@ -162,16 +226,25 @@ struct ProgressSlider: View {
         VStack(spacing: 0) {
             Text(DesignTokens.Copy.formatClock(previewSeconds(fraction)))
                 .font(DesignTokens.timeFont)
+                .monospacedDigit()
             // Bar readout needs the engine meter map (U04); time is exact now.
             Text(
                 DesignTokens.Copy.measureLine(bar: shell.bar, meter: shell.meter)
             )
             .font(DesignTokens.auxFont)
+            .monospacedDigit()
             .foregroundStyle(Color.secondary)
         }
         .padding(.horizontal, DesignTokens.space12)
         .padding(.vertical, DesignTokens.space4)
-        .glassCapsule(.l2)
+        .background {
+            if reduceTransparency {
+                Capsule().fill(Color(nsColor: .windowBackgroundColor))
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.5), lineWidth: 1))
+            } else {
+                Capsule().fill(Color.clear).glassEffect(.regular, in: Capsule())
+            }
+        }
     }
 }
 

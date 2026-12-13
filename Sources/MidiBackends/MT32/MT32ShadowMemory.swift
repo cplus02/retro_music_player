@@ -162,6 +162,14 @@ public struct MT32MemoryImage: Sendable {
             index += 1
         }
     }
+    /// Forgets a byte range (the device's value there is no longer known to
+    /// equal what was last sent). A later diff then treats it as missing and
+    /// re-sends the target value.
+    public mutating func invalidate(linearAddress: UInt32, length: Int) {
+        guard length > 0, !overflowed else { return }
+        evictOverlaps(address: linearAddress, length: length)
+    }
+
     /// Sorted segment ranges (for subset walks).
     public func ranges() -> [(start: UInt32, length: Int)] {
         segments.map { ($0.start, $0.length) }
@@ -227,9 +235,102 @@ public struct MT32ShadowMemory: Sendable {
     /// chantable-dependent, so the next diff must reset + replay raw).
     public private(set) var channelSpecificSticky = false
 
+    // MIDI shorts change MT-32 memory behind the sysex image's back: Program
+    // Change copies a patch into the part's patch-temp bytes (and its timbre
+    // into the timbre-temp area), CC7 writes the part's output level, CC10
+    // its panpot, RPN-0 data entry its bender range (Munt Part.cpp). The
+    // image alone would keep claiming the sysex-written setup values, so a
+    // seek/fold diff would skip them and leave the part sounding wrong
+    // (level/pan/timbre of whatever played last). Delivered shorts therefore
+    // evict the touched bytes from the image and remember them in
+    // `dirtyPatch` (one bit per patch-temp byte, per part).
+    public static let patchTempBase: UInt32 = 0xC000  // 03 00 00
+    public static let patchTempStride: UInt32 = 16
+    public static let timbreTempBase: UInt32 = 0x10000  // 04 00 00
+    public static let timbreTempStride: UInt32 = 246
+    public static let chanAssignBase: UInt32 = 0x4000D  // 10 00 0D
+    private static let partCount = 9
+    private var dirtyPatch = [UInt16](repeating: 0, count: 9)
+    public private(set) var hasDirtyPatch = false
+
     public init() {}
 
     public var isEmpty: Bool { image.isEmpty && !channelSpecificSticky }
+
+    /// Part → MIDI channel (0-based; 16 = off), from the image when the
+    /// song wrote the channel assignment, else the device default (part i on
+    /// channel i + 1).
+    private func assignedChannel(part: Int) -> UInt8 {
+        image.value(atLinear: Self.chanAssignBase + UInt32(part)) ?? UInt8(part + 1)
+    }
+
+    /// Records the memory side effects of a delivered short (call once the
+    /// short actually reached the emulator).
+    public mutating func noteShort(status: UInt8, data1: UInt8) {
+        let kind = status & 0xF0
+        var mask: UInt16
+        switch kind {
+        case 0xC0:
+            mask = 0x00FF  // patch copy: bytes 0-7
+        case 0xB0:
+            switch data1 {
+            case 6: mask = 1 << 4  // RPN-0 data entry → bender range
+            case 7: mask = 1 << 8  // volume → output level
+            case 10: mask = 1 << 9  // pan → panpot
+            default: return
+            }
+        default:
+            return
+        }
+        let channel = status & 0x0F
+        for part in 0..<Self.partCount where assignedChannel(part: part) == channel {
+            if kind == 0xC0 && part == 8 { continue }  // rhythm ignores PC
+            dirtyPatch[part] |= mask
+            hasDirtyPatch = true
+            let base = Self.patchTempBase + UInt32(part) * Self.patchTempStride
+            for bit in 0..<10 where mask & (1 << UInt16(bit)) != 0 {
+                image.invalidate(linearAddress: base + UInt32(bit), length: 1)
+            }
+            if kind == 0xC0 {
+                // The part's timbre-temp is reloaded from timbre memory.
+                image.invalidate(
+                    linearAddress: Self.timbreTempBase + UInt32(part) * Self.timbreTempStride,
+                    length: Int(Self.timbreTempStride)
+                )
+            }
+        }
+    }
+
+    /// True when a MIDI-modified patch-temp byte has no target value: only
+    /// an All-Parameters-Reset can bring it back to the device default.
+    public func dirtyPatchUncovered(by target: MT32MemoryImage) -> Bool {
+        guard hasDirtyPatch else { return false }
+        for part in 0..<Self.partCount where dirtyPatch[part] != 0 {
+            let base = Self.patchTempBase + UInt32(part) * Self.patchTempStride
+            for bit in 0..<10 where dirtyPatch[part] & (1 << UInt16(bit)) != 0 {
+                if target.value(atLinear: base + UInt32(bit)) == nil { return true }
+            }
+        }
+        return false
+    }
+
+    /// A delivered DT1 rewrote these bytes: they are no longer MIDI-dirty.
+    private mutating func clearDirty(linearAddress: UInt32, length: Int) {
+        guard hasDirtyPatch else { return }
+        let end = linearAddress + UInt32(length)
+        var any: UInt16 = 0
+        for part in 0..<Self.partCount where dirtyPatch[part] != 0 {
+            let base = Self.patchTempBase + UInt32(part) * Self.patchTempStride
+            for bit in 0..<10 {
+                let at = base + UInt32(bit)
+                if at >= linearAddress, at < end {
+                    dirtyPatch[part] &= ~(1 << UInt16(bit))
+                }
+            }
+            any |= dirtyPatch[part]
+        }
+        hasDirtyPatch = any != 0
+    }
 
     /// 7-bit-padded → linear (MT32EMU_MEMADDR).
     public static func linearAddress(_ padded: UInt32) -> UInt32 {
@@ -267,12 +368,16 @@ public struct MT32ShadowMemory: Sendable {
             channelSpecificSticky = true
             return
         }
-        _ = image.record(linearAddress: Self.linearAddress(padded), bytes: bytes)
+        let linear = Self.linearAddress(padded)
+        _ = image.record(linearAddress: linear, bytes: bytes)
+        clearDirty(linearAddress: linear, length: bytes.count)
     }
 
     public mutating func resetToDefaults() {
         image.clear()
         channelSpecificSticky = false
+        for part in 0..<Self.partCount { dirtyPatch[part] = 0 }
+        hasDirtyPatch = false
     }
 }
 
@@ -415,6 +520,13 @@ public struct MT32ShadowDiffer: Sendable {
     // MARK: - Decision (single block; trivial merge walk)
 
     /// True when every live-tracked byte sits inside the target image.
+    /// A live segment may be covered by SEVERAL abutting target segments:
+    /// the live shadow coalesces forward writes into one run, while the
+    /// target keeps backward-adjacent writes split (e.g. the usual
+    /// `08xx0a` parameters then `08xx00` name pair of a custom timbre).
+    /// Treating "one live segment inside one target segment" as the rule
+    /// misreported identical memory as foreign and forced a needless
+    /// All-Parameters-Reset + full re-send on every seek.
     private func liveSubsetOfTarget(live: MT32ShadowMemory) -> Bool {
         var targetIndex = 0
         let liveCount = live.image.segmentCount
@@ -424,21 +536,23 @@ public struct MT32ShadowDiffer: Sendable {
                 return false
             }
             let liveEnd = liveRange.start + UInt32(liveRange.length)
-            while targetIndex < targetCount {
-                guard let targetRange = target.segmentRange(at: targetIndex) else {
-                    return false
+            var cursor = liveRange.start
+            while cursor < liveEnd {
+                // Skip target segments that end at or before the cursor
+                // (cursor only moves forward across the whole walk).
+                while targetIndex < targetCount,
+                    let range = target.segmentRange(at: targetIndex),
+                    range.start + UInt32(range.length) <= cursor
+                {
+                    targetIndex += 1
                 }
-                let targetEnd = targetRange.start + UInt32(targetRange.length)
-                if liveRange.start < targetRange.start {
-                    return false
+                guard targetIndex < targetCount,
+                    let range = target.segmentRange(at: targetIndex),
+                    range.start <= cursor
+                else {
+                    return false  // gap: this live byte is not in the target
                 }
-                if liveEnd <= targetEnd {
-                    break
-                }
-                targetIndex += 1
-            }
-            if targetIndex >= targetCount {
-                return false
+                cursor = range.start + UInt32(range.length)
             }
         }
         return true
@@ -609,6 +723,7 @@ public struct MT32ShadowDiffer: Sendable {
         let needReset =
             resetFound || channelFound || live.channelSpecificSticky
             || live.image.overflowed || target.overflowed
+            || live.dirtyPatchUncovered(by: target)
             || !liveSubsetOfTarget(live: live)
         rawMode = channelFound || target.overflowed
         emitAll = needReset && !rawMode

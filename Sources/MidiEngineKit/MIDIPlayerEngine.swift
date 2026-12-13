@@ -862,7 +862,10 @@ public actor MIDIPlayerEngine {
                 target: target,
                 caps: [BackendCapabilities](
                     repeating: backend.capabilities, count: target.ports.count
-                )
+                ),
+                defaultSelection: { port, isDrum in
+                    base.defaultCatalogSelection(port: UInt8(port), isDrum: isDrum)
+                }
             )
             // MT-32 seeks always gate: even an "empty" prefix can demand a
             // device reset (dirty live + nothing wanted), and only the RT
@@ -881,7 +884,12 @@ public actor MIDIPlayerEngine {
                     }
                 // Chase shorts ride paced (after the diff — never under a
                 // reset, which would wipe them); drums stay immediate (no-op).
-                let split = Self.splitMT32Chase(apply.events)
+                let split = Self.splitMT32Chase(
+                    apply.events,
+                    explicitLevels: Self.explicitMT32LevelControllers(
+                        events: song.prepared.segments[position].events, beforeTick: tick
+                    )
+                )
                 immediate.events = split.immediate
                 chase = split.chase
             }
@@ -906,6 +914,13 @@ public actor MIDIPlayerEngine {
             throw EngineError.audioDeviceUnavailable
         }
         if needsPacing {
+            // The gate reads backend drain state, which only exists once the
+            // render thread has actually applied the .seek (begun the diff).
+            // With a live callback, wait for that first — otherwise the gate
+            // sees the pre-seek "idle" state, reports drained at once, and
+            // resume lands in the same block: sound starts before the MT-32
+            // timbres/programs were restored.
+            try await awaitSeekApplied(sequence: seekSequence)
             // §6.3 + §7.4: E17 holds the cursor muted until the gate drains.
             // Pump-mode budget overrun (ready/no-callback, pathological):
             // unfreeze ungated rather than hang — the diff restarts empty
@@ -942,6 +957,18 @@ public actor MIDIPlayerEngine {
         }
         guard awaitCompletion(sequence: seekSequence, timeout: 10) else {
             throw EngineError.audioDeviceUnavailable
+        }
+    }
+
+    /// Waits (render callback running only) until the render thread reports
+    /// the given seek as applied. With no callback the pacing gate pumps the
+    /// render itself, which applies the seek, so there is nothing to wait for.
+    private func awaitSeekApplied(sequence: UInt64) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while audio.isRunning, audio.core.appliedSeekSequence < sequence {
+            if Task.isCancelled { throw EngineError.cancelled }
+            if Date() > deadline { throw EngineError.audioDeviceUnavailable }
+            try? await Task.sleep(nanoseconds: 1_000_000)
         }
     }
 
@@ -1061,8 +1088,8 @@ public actor MIDIPlayerEngine {
         live.baseEngines = rebuilt.baseEngines
         live.keyframes = rebuilt.keyframes
         let loopData = Self.buildLoopData(
-            prepared: song.prepared, keyframes: live.keyframes, backends: song.backends,
-            isMT32: song.backendIDs.first == .mt32
+            prepared: song.prepared, keyframes: live.keyframes, baseEngines: live.baseEngines,
+            backends: song.backends, isMT32: song.backendIDs.first == .mt32
         )
         live.loopApplies = loopData.applies
         live.loopNeedsPacing = loopData.needsPacing
@@ -1218,8 +1245,8 @@ public actor MIDIPlayerEngine {
         live.baseEngines = rebuilt.baseEngines
         live.keyframes = rebuilt.keyframes
         let loopData = Self.buildLoopData(
-            prepared: song.prepared, keyframes: live.keyframes, backends: live.backends,
-            isMT32: target == .mt32
+            prepared: song.prepared, keyframes: live.keyframes, baseEngines: live.baseEngines,
+            backends: live.backends, isMT32: target == .mt32
         )
         live.loopApplies = loopData.applies
         live.loopNeedsPacing = loopData.needsPacing
@@ -1517,7 +1544,7 @@ public actor MIDIPlayerEngine {
             keyframes.append(perEngine)
         }
         let loopData = Self.buildLoopData(
-            prepared: song.prepared, keyframes: keyframes,
+            prepared: song.prepared, keyframes: keyframes, baseEngines: bases,
             backends: [built.backend], isMT32: false
         )
         let report = Self.soundFontReport(
@@ -1679,7 +1706,7 @@ public actor MIDIPlayerEngine {
             keyframes.append(perEngine)
         }
         let loopData = Self.buildLoopData(
-            prepared: stillLive.prepared, keyframes: keyframes,
+            prepared: stillLive.prepared, keyframes: keyframes, baseEngines: bases,
             backends: [built.backend], isMT32: true
         )
         var live = stillLive
@@ -2653,8 +2680,8 @@ extension MIDIPlayerEngine {
         try Task.checkCancellation()
         let isMT32 = target == .mt32
         let loopData = Self.buildLoopData(
-            prepared: prepared, keyframes: keyframes, backends: backends,
-            isMT32: isMT32
+            prepared: prepared, keyframes: keyframes, baseEngines: baseEngines,
+            backends: backends, isMT32: isMT32
         )
         let loopApplies = loopData.applies
         let loopNeedsPacing = loopData.needsPacing
@@ -2775,14 +2802,42 @@ extension MIDIPlayerEngine {
     /// backend releases them strictly after its diff); everything else
     /// (drum flags + defensive others) stays immediate. Ports collapse:
     /// MT32Backend is single-port and E19 only ever emits port 0 for it.
+    /// Channels (as `channel << 8 | controller`) for which the song itself
+    /// sent CC7 or CC10 before `tick`. On MT-32 those two controllers write
+    /// the part's patch-temp output level / panpot, so the chase must not
+    /// invent them: the seek chaser describes untouched channels with the
+    /// GM defaults (100 / 64), and replaying those would overwrite the
+    /// levels and pans the song's own setup SysEx established — a cold
+    /// start never sends them.
+    fileprivate static func explicitMT32LevelControllers(
+        events: [MergedEvent], beforeTick tick: UInt32
+    ) -> Set<UInt16> {
+        var found = Set<UInt16>()
+        for merged in events {
+            let event = merged.event
+            if event.tick >= tick { break }
+            guard event.kind == .controlChange,
+                event.data1 == 7 || event.data1 == 10
+            else { continue }
+            found.insert(UInt16(event.channel) << 8 | UInt16(event.data1))
+        }
+        return found
+    }
+
     fileprivate static func splitMT32Chase(
-        _ events: [CompatEvent]
+        _ events: [CompatEvent], explicitLevels: Set<UInt16>
     ) -> (immediate: [CompatEvent], chase: [MT32ChaseShort]) {
         var immediate: [CompatEvent] = []
         var chase: [MT32ChaseShort] = []
         for event in events {
             switch event.event {
             case .controlChange(let controller, let value):
+                if controller == 7 || controller == 10 {
+                    let key = UInt16(event.channel) << 8 | UInt16(controller)
+                    let isDefault = controller == 7 ? value == 100 : value == 64
+                    // Untouched default: leave the setup-written level/pan.
+                    if isDefault, !explicitLevels.contains(key) { continue }
+                }
                 chase.append(
                     MT32ChaseShort(status: 0xB0 | event.channel, data1: controller, data2: value)
                 )
@@ -2816,7 +2871,7 @@ extension MIDIPlayerEngine {
     /// setBackend, and setStandardOverride so folds always chase with
     /// current state).
     fileprivate static func buildLoopData(
-        prepared: PreparedSong, keyframes: [[KeyframeIndex]],
+        prepared: PreparedSong, keyframes: [[KeyframeIndex]], baseEngines: [[CompatEngine]],
         backends: [any AudioSynthBackend], isMT32: Bool
     ) -> (applies: [[LoopApply]], needsPacing: [Bool]) {
         var loopApplies: [[LoopApply]] = []
@@ -2833,7 +2888,11 @@ extension MIDIPlayerEngine {
                         caps: [BackendCapabilities](
                             repeating: backend.capabilities,
                             count: startState.ports.count
-                        )
+                        ),
+                        defaultSelection: { port, isDrum in
+                            baseEngines[position][backendIndex].defaultCatalogSelection(
+                                port: UInt8(port), isDrum: isDrum)
+                        }
                     )
                     var foldWrites: [MT32TargetWrite] = []
                     var foldChase: [MT32ChaseShort] = []
@@ -2852,7 +2911,12 @@ extension MIDIPlayerEngine {
                                 MT32TargetWrite(
                                     device: $0.device, address: $0.address, data: $0.data)
                             }
-                        let split = Self.splitMT32Chase(applied.events)
+                        let split = Self.splitMT32Chase(
+                            applied.events,
+                            explicitLevels: Self.explicitMT32LevelControllers(
+                                events: segment.events, beforeTick: segment.loop.startTick
+                            )
+                        )
                         foldEvents = split.immediate
                         foldChase = split.chase
                     }
@@ -3083,7 +3147,8 @@ extension MIDIPlayerEngine {
                     seconds: segment.startSeconds + segment.tempoMap.durationSeconds
                 ))
             return ScoreTimelineSnapshot.Segment(
-                index: segment.index, timeline: segment.score, measures: measures
+                index: segment.index, timeline: segment.score, measures: measures,
+                tempoSegments: segment.tempoMap.tempoSegments
             )
         }
         return ScoreTimelineSnapshot(segments: segments)
@@ -3102,6 +3167,11 @@ extension MIDIPlayerEngine {
         }
         guard let tick = firstTick else { return }
         let seconds = first.startSeconds + first.tempoMap.tickToSongSeconds(tick)
-        try await seek(to: max(0, seconds - 0.1))
+        let target = max(0, seconds - 0.1)
+        // Already at the start (first note within 100 ms of 0): a seek to 0
+        // is a no-op for the cursor but still re-gates the device through a
+        // full MT-32 diff, so skip it (the load already left us at 0).
+        guard target > 0 else { return }
+        try await seek(to: target)
     }
 }

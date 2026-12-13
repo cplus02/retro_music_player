@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Per-song preferences (today: playback tempo), remembered across launches.
+//
+// Storage is the system SQLite (no third-party code) under
+// `~/Library/Application Support/MIDIPlayer/song_prefs.sqlite`. A song is
+// identified by the SHA-256 of its file content, so renaming or moving the
+// file keeps its settings; a path + size + mtime table caches the hash so an
+// unchanged file is never re-read. The schema already carries nullable
+// `transpose` / `preferred_backend` columns for later features; only the tempo
+// is read and written today.
+
+import CryptoKit
+import Foundation
+import SQLite3
+
+public final class SongPreferencesStore: @unchecked Sendable {
+    /// Schema version stored in `PRAGMA user_version`.
+    public static let schemaVersion: Int32 = 1
+    /// Tempo within this distance of 1.0 counts as "default" (nothing stored).
+    public static let defaultTempoTolerance = 0.001
+
+    private var db: OpaquePointer?
+    private let lock = NSLock()
+
+    /// Opens (creating if needed) the database at `url`. Pass `nil` for an
+    /// in-memory database (tests, or when the file cannot be opened: memory
+    /// is never remembered across launches but the app keeps working).
+    public init(url: URL?) throws {
+        let path: String
+        if let url {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            path = url.path
+        } else {
+            path = ":memory:"
+        }
+        guard sqlite3_open_v2(
+            path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil
+        ) == SQLITE_OK else {
+            let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
+            sqlite3_close(db)
+            db = nil
+            throw StoreError.sqlite(message)
+        }
+        do {
+            try exec("PRAGMA busy_timeout=3000;")
+            if url != nil { try exec("PRAGMA journal_mode=WAL;") }
+            try migrate()
+        } catch {
+            sqlite3_close(db)
+            db = nil
+            throw error
+        }
+    }
+
+    deinit { sqlite3_close(db) }
+
+    public enum StoreError: Error, Equatable {
+        case sqlite(String)
+        case unreadable(String)
+    }
+
+    /// The app's database in Application Support (nil when it cannot be opened).
+    public static func standard() -> SongPreferencesStore {
+        let base = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let url = base.appendingPathComponent("MIDIPlayer/song_prefs.sqlite")
+        if let store = try? SongPreferencesStore(url: url) { return store }
+        return (try? SongPreferencesStore(url: nil))!  // in-memory cannot fail to open
+    }
+
+    // MARK: - Public API
+
+    /// Content fingerprint of `url` (cached by path + size + mtime).
+    public func fingerprint(of url: URL) throws -> String {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? -1
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached = try cachedHash(path: url.path, size: size, mtime: mtime) {
+            return cached
+        }
+        let hash = try Self.sha256(of: url)
+        try run(
+            """
+            INSERT INTO file_fingerprints(path, size, mtime, content_hash)
+            VALUES(?1, ?2, ?3, ?4)
+            ON CONFLICT(path) DO UPDATE SET size=?2, mtime=?3, content_hash=?4;
+            """
+        ) { stmt in
+            Self.bind(stmt, 1, url.path)
+            sqlite3_bind_int64(stmt, 2, size)
+            sqlite3_bind_double(stmt, 3, mtime)
+            Self.bind(stmt, 4, hash)
+        }
+        return hash
+    }
+
+    /// The remembered tempo for `url`, or nil when none is stored.
+    public func tempoScale(for url: URL) -> Double? {
+        guard let hash = try? fingerprint(of: url) else { return nil }
+        return tempoScale(forHash: hash)
+    }
+
+    public func tempoScale(forHash hash: String) -> Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try? queryDouble(
+            "SELECT tempo_scale FROM song_prefs WHERE content_hash=?1;"
+        ) { Self.bind($0, 1, hash) }
+    }
+
+    /// Remembers `value` for `url`. A value equal to 1.0 clears the memory
+    /// (and removes the row when nothing else is stored in it).
+    public func setTempoScale(_ value: Double, for url: URL) throws {
+        let hash = try fingerprint(of: url)
+        try setTempoScale(value, forHash: hash, path: url.path)
+    }
+
+    public func setTempoScale(_ value: Double, forHash hash: String, path: String? = nil) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if abs(value - 1.0) < Self.defaultTempoTolerance {
+            try clearTempoLocked(hash: hash)
+            return
+        }
+        try run(
+            """
+            INSERT INTO song_prefs(content_hash, tempo_scale, last_path, updated_at)
+            VALUES(?1, ?2, ?3, ?4)
+            ON CONFLICT(content_hash) DO UPDATE SET
+                tempo_scale=?2, last_path=COALESCE(?3, last_path), updated_at=?4;
+            """
+        ) { stmt in
+            Self.bind(stmt, 1, hash)
+            sqlite3_bind_double(stmt, 2, value)
+            if let path { Self.bind(stmt, 3, path) } else { sqlite3_bind_null(stmt, 3) }
+            sqlite3_bind_double(stmt, 4, Date().timeIntervalSince1970)
+        }
+    }
+
+    /// Forgets the tempo of `url` (back to the default 1.0×).
+    public func clearTempo(for url: URL) throws {
+        let hash = try fingerprint(of: url)
+        lock.lock()
+        defer { lock.unlock() }
+        try clearTempoLocked(hash: hash)
+    }
+
+    /// Number of songs that currently have a stored row (tests / diagnostics).
+    public func rowCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return Int((try? queryDouble("SELECT COUNT(*) FROM song_prefs;") { _ in }) ?? 0)
+    }
+
+    public func userVersion() -> Int32 {
+        lock.lock()
+        defer { lock.unlock() }
+        return Int32((try? queryDouble("PRAGMA user_version;") { _ in }) ?? 0)
+    }
+
+    // MARK: - Hashing
+
+    /// Streaming SHA-256 (hex), 1 MiB at a time.
+    public static func sha256(of url: URL) throws -> String {
+        let handle: FileHandle
+        do { handle = try FileHandle(forReadingFrom: url) } catch {
+            throw StoreError.unreadable(url.path)
+        }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: - Schema
+
+    private func migrate() throws {
+        let current = Int32((try queryDouble("PRAGMA user_version;") { _ in }) ?? 0)
+        if current < 1 {
+            try exec(
+                """
+                CREATE TABLE IF NOT EXISTS song_prefs(
+                    content_hash TEXT PRIMARY KEY NOT NULL,
+                    tempo_scale REAL,
+                    transpose INTEGER,
+                    preferred_backend TEXT,
+                    last_path TEXT,
+                    updated_at REAL NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS file_fingerprints(
+                    path TEXT PRIMARY KEY NOT NULL,
+                    size INTEGER NOT NULL,
+                    mtime REAL NOT NULL,
+                    content_hash TEXT NOT NULL
+                );
+                """)
+            try exec("PRAGMA user_version=\(Self.schemaVersion);")
+        }
+    }
+
+    // MARK: - Helpers (call with `lock` held unless noted)
+
+    private func clearTempoLocked(hash: String) throws {
+        try run("UPDATE song_prefs SET tempo_scale=NULL, updated_at=?2 WHERE content_hash=?1;") {
+            Self.bind($0, 1, hash)
+            sqlite3_bind_double($0, 2, Date().timeIntervalSince1970)
+        }
+        try run(
+            """
+            DELETE FROM song_prefs WHERE content_hash=?1 AND tempo_scale IS NULL
+                AND transpose IS NULL AND preferred_backend IS NULL;
+            """
+        ) { Self.bind($0, 1, hash) }
+    }
+
+    private func cachedHash(path: String, size: Int64, mtime: Double) throws -> String? {
+        var result: String?
+        try query(
+            "SELECT content_hash FROM file_fingerprints WHERE path=?1 AND size=?2 AND mtime=?3;",
+            bind: {
+                Self.bind($0, 1, path)
+                sqlite3_bind_int64($0, 2, size)
+                sqlite3_bind_double($0, 3, mtime)
+            }
+        ) { stmt in
+            if let c = sqlite3_column_text(stmt, 0) { result = String(cString: c) }
+        }
+        return result
+    }
+
+    private func queryDouble(
+        _ sql: String, bind: (OpaquePointer) -> Void
+    ) throws -> Double? {
+        var result: Double?
+        try query(sql, bind: bind) { stmt in
+            if sqlite3_column_type(stmt, 0) != SQLITE_NULL {
+                result = sqlite3_column_double(stmt, 0)
+            }
+        }
+        return result
+    }
+
+    private func query(
+        _ sql: String, bind: (OpaquePointer) -> Void, row: (OpaquePointer) -> Void
+    ) throws {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw StoreError.sqlite(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt)
+        while true {
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_ROW { row(stmt) } else if rc == SQLITE_DONE { break } else {
+                throw StoreError.sqlite(String(cString: sqlite3_errmsg(db)))
+            }
+        }
+    }
+
+    private func run(_ sql: String, bind: (OpaquePointer) -> Void) throws {
+        try query(sql, bind: bind) { _ in }
+    }
+
+    private func exec(_ sql: String) throws {
+        var error: UnsafeMutablePointer<CChar>?
+        guard sqlite3_exec(db, sql, nil, nil, &error) == SQLITE_OK else {
+            let message = error.map { String(cString: $0) } ?? "exec failed"
+            sqlite3_free(error)
+            throw StoreError.sqlite(message)
+        }
+    }
+
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    private static func bind(_ stmt: OpaquePointer, _ index: Int32, _ text: String) {
+        sqlite3_bind_text(stmt, index, text, -1, transient)
+    }
+}

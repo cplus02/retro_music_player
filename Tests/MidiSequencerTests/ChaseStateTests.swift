@@ -367,7 +367,9 @@ private func livePorts(
             if case .noteOff = $0 { return true }
             return false
         }))
-    #expect(applied.calls.count == 3 + 16)  // vol/tuning/effects + octave x16.
+    // vol/tuning/effects + drum-table clear + octave x16.
+    #expect(applied.calls.count == 3 + 1 + 16)
+    #expect(applied.calls.contains(.clearDrumKeyParameters(port: 0)))
 }
 
 @Test func applyNativeActiveThenPending() throws {
@@ -420,4 +422,297 @@ private func livePorts(
         baseEngine: makeBase(), loop: .disabled, budget: &budget
     )
     #expect(plain.loopStartState == nil)
+}
+
+// MARK: - Seek/loop chase holes (channel-mode CCs, pitch wheel, default voice)
+
+/// Chase application of an arbitrary event list at `tick` (single port).
+private func chaseApply(
+    _ raw: [RawMIDIEvent], atTick tick: UInt32, standard: MIDIStandard = .gm1,
+    caps: BackendCapabilities, catalogs: Bool,
+    useDefaults: Bool = false
+) throws -> (events: [CompatEvent], calls: [CompatBackendCall]) {
+    let arena = PayloadArena()
+    let merged = mergeFixture([ParsedMIDIFile.Track(events: raw, endTick: tick + 480)], arena: arena)
+    let tempoMap = TempoMap(events: merged, division: .ppq(480), endTick: tick + 480)
+    let base = CompatEngine(profiles: [
+        (
+            standard: standard, caps: caps,
+            catalogs: catalogs
+                ? [.gm1: gmCatalog(), .gs: gmCatalog(), .xg: gmCatalog(), .gm2: gmCatalog()]
+                : [:]
+        )
+    ])
+    var budget = MemoryBudget()
+    let index = try KeyframeIndex.build(
+        events: merged, tempoMap: tempoMap, routing: routing1to1(), arena: arena,
+        baseEngine: base, loop: .disabled, budget: &budget
+    )
+    let target = StateChaser.computeTargetState(
+        atTick: tick, events: merged, keyframes: index, routing: routing1to1(),
+        arena: arena, baseEngine: base
+    )
+    if useDefaults {
+        return StateChaser.applyEvents(
+            target: target, caps: [caps],
+            defaultSelection: { port, isDrum in
+                base.defaultCatalogSelection(port: UInt8(port), isDrum: isDrum)
+            }
+        )
+    }
+    return StateChaser.applyEvents(target: target, caps: [caps])
+}
+
+private func channelEvents(_ applied: (events: [CompatEvent], calls: [CompatBackendCall]), _ ch: UInt8)
+    -> [BackendEvent]
+{
+    applied.events.filter { $0.channel == ch }.map { $0.event }
+}
+
+@Test func chaseNeverEmitsChannelModeControllers() throws {
+    // Even if a file leaves values in CC120-127 (and CC121 resets mid-song),
+    // the chase must not replay them: CC121 would wash out CC1/CC11/CC64-69,
+    // RPN and (FluidSynth) generator overrides.
+    let raw: [RawMIDIEvent] = [
+        voice(.controlChange, tick: 0, channel: 0, data1: 11, data2: 50),
+        voice(.controlChange, tick: 0, channel: 0, data1: 1, data2: 30),
+        voice(.controlChange, tick: 0, channel: 0, data1: 64, data2: 127),
+        voice(.controlChange, tick: 0, channel: 0, data1: 74, data2: 100),
+        voice(.controlChange, tick: 10, channel: 0, data1: 120, data2: 0),
+        voice(.controlChange, tick: 20, channel: 0, data1: 123, data2: 0),
+        voice(.controlChange, tick: 30, channel: 0, data1: 124, data2: 0),
+        voice(.controlChange, tick: 40, channel: 0, data1: 127, data2: 0),
+        voice(.controlChange, tick: 50, channel: 0, data1: 122, data2: 127),
+    ]
+    for (caps, catalogs) in [
+        (fullCaps, true), ([BackendCapabilities.masterVolume], false),
+        ([BackendCapabilities.rawSysEx], false),
+    ] {
+        let applied = try chaseApply(raw, atTick: 480, caps: caps, catalogs: catalogs)
+        for entry in applied.events {
+            if case .controlChange(let controller, _) = entry.event {
+                #expect(!(120...127).contains(controller), "CC\(controller) replayed by chase")
+            }
+        }
+    }
+    // The state that matters survives (FluidSynth path: CC11/1/64 + shaping).
+    let catalog = try chaseApply(raw, atTick: 480, caps: fullCaps, catalogs: true)
+    let ch0 = channelEvents(catalog, 0)
+    #expect(ch0.contains(.controlChange(controller: 11, value: 50)))
+    #expect(ch0.contains(.controlChange(controller: 1, value: 30)))
+    #expect(ch0.contains(.controlChange(controller: 64, value: 127)))
+    #expect(ch0.contains(.voiceShaping(.filterCutoff, value: 36 / 64)))
+}
+
+@Test func chaseDefaultsCenterBalanceAndSkipsOneShotControllers() throws {
+    // Untouched channels must replay CC8=64 (hard-left 0 silences the right
+    // channel on FluidSynth), CC43=127 and CC70/79=64, and must NOT replay
+    // CC84 (one-shot portamento source note) or an untouched CC37=0
+    // (flips FluidSynth portamento time to 14-bit mode).
+    let raw: [RawMIDIEvent] = [
+        voice(.controlChange, tick: 0, channel: 0, data1: 7, data2: 90)
+    ]
+    for (caps, catalogs) in [
+        (fullCaps, true), ([BackendCapabilities.masterVolume], false),
+        ([BackendCapabilities.rawSysEx], false),
+    ] {
+        let applied = try chaseApply(raw, atTick: 480, caps: caps, catalogs: catalogs)
+        for ch in [UInt8(0), 3, 15] {
+            let events = channelEvents(applied, ch)
+            #expect(events.contains(.controlChange(controller: 8, value: 64)), "ch\(ch) CC8")
+            #expect(events.contains(.controlChange(controller: 43, value: 127)))
+            #expect(events.contains(.controlChange(controller: 70, value: 64)))
+            #expect(events.contains(.controlChange(controller: 79, value: 64)))
+        }
+        for entry in applied.events {
+            if case .controlChange(let controller, let value) = entry.event {
+                #expect(controller != 84, "CC84 replayed")
+                #expect(!(controller == 37 && value == 0), "CC37=0 replayed")
+                #expect(!(controller == 8 && value == 0), "CC8=0 replayed")
+            }
+        }
+    }
+}
+
+@Test func chaseStillReplaysSongWrittenBalanceAndPortamentoTime() throws {
+    let raw: [RawMIDIEvent] = [
+        voice(.controlChange, tick: 0, channel: 0, data1: 8, data2: 100),
+        voice(.controlChange, tick: 0, channel: 0, data1: 37, data2: 12),
+        voice(.controlChange, tick: 0, channel: 0, data1: 84, data2: 60),
+    ]
+    let applied = try chaseApply(raw, atTick: 480, caps: fullCaps, catalogs: true)
+    let ch0 = channelEvents(applied, 0)
+    #expect(ch0.contains(.controlChange(controller: 8, value: 100)))
+    #expect(ch0.contains(.controlChange(controller: 37, value: 12)))
+    #expect(!ch0.contains(.controlChange(controller: 84, value: 60)))  // never
+}
+
+@Test func chaseSendsPitchWheelPosition() throws {
+    // 12000 = msb 93 / lsb 96; ch1 bends then re-centres (the centre must be
+    // re-sent: a backward seek may undo a later bend).
+    let raw: [RawMIDIEvent] = [
+        voice(.pitchBend, tick: 0, channel: 0, data1: 96, data2: 93),
+        voice(.pitchBend, tick: 0, channel: 1, data1: 0, data2: 100),
+        voice(.pitchBend, tick: 10, channel: 1, data1: 0, data2: 64),
+    ]
+    for (caps, catalogs) in [
+        (fullCaps, true), ([BackendCapabilities.masterVolume], false),
+        ([BackendCapabilities.rawSysEx], false),
+    ] {
+        let applied = try chaseApply(raw, atTick: 480, caps: caps, catalogs: catalogs)
+        #expect(channelEvents(applied, 0).contains(.pitchBend(value: 12000)))
+        #expect(channelEvents(applied, 1).contains(.pitchBend(value: 8192)))
+        #expect(channelEvents(applied, 2).contains(.pitchBend(value: 8192)))
+        let wheel = applied.events.filter {
+            if case .pitchBend = $0.event { return true }
+            return false
+        }
+        #expect(wheel.count == 16)  // exactly one per channel
+    }
+}
+
+@Test func chaseBackwardToNeverSelectedRestoresCatalogDefaultPreset() throws {
+    // Target tick 480 precedes the song's first Program Change (tick 1000):
+    // ch0 (melodic) -> bank 0 prog 0; ch9 (drum) -> drum kit bank 128 prog 0.
+    let raw: [RawMIDIEvent] = [
+        voice(.programChange, tick: 1000, channel: 0, data1: 40),
+        voice(.programChange, tick: 1000, channel: 9, data1: 25),
+    ]
+    let applied = try chaseApply(
+        raw, atTick: 480, caps: fullCaps, catalogs: true, useDefaults: true
+    )
+    let gu = PresetSourceID(rawValue: 1)
+    #expect(channelEvents(applied, 0).contains(.selectPreset(source: gu, bank: 0, program: 0)))
+    #expect(channelEvents(applied, 9).contains(.selectPreset(source: gu, bank: 128, program: 0)))
+    // Without a lookup (legacy callers) nothing is invented.
+    let plain = try chaseApply(raw, atTick: 480, caps: fullCaps, catalogs: true)
+    #expect(
+        !plain.events.contains(where: {
+            if case .selectPreset = $0.event { return true }
+            return false
+        }))
+    // A channel that did select keeps its own preset.
+    let later = try chaseApply(
+        raw, atTick: 1500, caps: fullCaps, catalogs: true, useDefaults: true
+    )
+    #expect(channelEvents(later, 0).contains(.selectPreset(source: gu, bank: 0, program: 40)))
+    #expect(!channelEvents(later, 0).contains(.selectPreset(source: gu, bank: 0, program: 0)))
+}
+
+@Test func chaseKeepsUnresolvedChannelMuted() throws {
+    // PC 40 against a catalog without it: channel is muted on purpose
+    // (never falls back to piano), so the chase must not "default" it.
+    let arena = PayloadArena()
+    let raw: [RawMIDIEvent] = [voice(.programChange, tick: 0, channel: 0, data1: 40)]
+    let merged = mergeFixture([ParsedMIDIFile.Track(events: raw, endTick: 960)], arena: arena)
+    let tempoMap = TempoMap(events: merged, division: .ppq(480), endTick: 960)
+    let sparse = PresetCatalog(entries: [
+        PresetEntry(source: PresetSourceID(rawValue: 1), bank: 0, program: 0, name: "")
+    ])
+    let base = CompatEngine(profiles: [
+        (standard: .gm1, caps: fullCaps, catalogs: [.gm1: sparse])
+    ])
+    var budget = MemoryBudget()
+    let index = try KeyframeIndex.build(
+        events: merged, tempoMap: tempoMap, routing: routing1to1(), arena: arena,
+        baseEngine: base, loop: .disabled, budget: &budget
+    )
+    let target = StateChaser.computeTargetState(
+        atTick: 480, events: merged, keyframes: index, routing: routing1to1(),
+        arena: arena, baseEngine: base
+    )
+    #expect(target.ports[0].channels[0].unresolved)
+    let applied = StateChaser.applyEvents(
+        target: target, caps: [fullCaps],
+        defaultSelection: { port, isDrum in
+            base.defaultCatalogSelection(port: UInt8(port), isDrum: isDrum)
+        }
+    )
+    #expect(
+        !applied.events.contains(where: {
+            $0.channel == 0 && { if case .selectPreset = $0.event { return true } else { return false } }($0)
+        }))
+}
+
+@Test func chaseBackwardToNeverSelectedResetsNativeVoiceKeepingPendingBank() throws {
+    // ADLMIDI / Audio Unit style (no catalog, no raw SysEx): bank 0/0 + PC 0
+    // first (drum part: kit 0), then any pending bank bytes still win.
+    let raw: [RawMIDIEvent] = [
+        voice(.controlChange, tick: 0, channel: 0, data1: 0, data2: 9),
+        voice(.controlChange, tick: 0, channel: 0, data1: 32, data2: 4),
+        voice(.programChange, tick: 5000, channel: 0, data1: 30),
+        voice(.programChange, tick: 5000, channel: 9, data1: 30),
+    ]
+    for caps: BackendCapabilities in [[.masterVolume], [.masterVolume, .octaveTuning]] {
+        let applied = try chaseApply(raw, atTick: 480, caps: caps, catalogs: false)
+        let ch0 = channelEvents(applied, 0)
+        let bank0 = try #require(ch0.firstIndex(of: .controlChange(controller: 0, value: 0)))
+        let lsb0 = try #require(ch0.firstIndex(of: .controlChange(controller: 32, value: 0)))
+        let program0 = try #require(ch0.firstIndex(of: .programChange(0)))
+        let pendingMSB = try #require(ch0.firstIndex(of: .controlChange(controller: 0, value: 9)))
+        let pendingLSB = try #require(ch0.firstIndex(of: .controlChange(controller: 32, value: 4)))
+        #expect(bank0 < program0 && lsb0 < program0)
+        #expect(program0 < pendingMSB && program0 < pendingLSB)
+        #expect(!ch0.contains(.programChange(30)))
+        // Drum channel goes back to kit 0 as well.
+        let ch9 = channelEvents(applied, 9)
+        #expect(ch9.contains(.programChange(0)))
+        #expect(ch9.contains(.setDrumChannel(true)))
+    }
+}
+
+@Test func chaseNeverSelectedOnMT32LeavesPatchTimbresAlone() throws {
+    // MT-32 (raw SysEx): Setup-SysEx patch-temp timbres must not be
+    // overwritten by a Program Change 0 on never-selected channels; channels
+    // that did select keep their own PC; pitch wheel still goes out.
+    let raw: [RawMIDIEvent] = [
+        voice(.programChange, tick: 0, channel: 1, data1: 5)
+    ]
+    let applied = try chaseApply(
+        raw, atTick: 480, standard: .gs, caps: [.rawSysEx, .masterVolume], catalogs: false
+    )
+    #expect(channelEvents(applied, 0).isEmpty == false)
+    for channel in [0, 2, 3, 9] as [UInt8] {
+        let events = channelEvents(applied, channel)
+        #expect(
+            !events.contains(where: {
+                if case .programChange = $0 { return true }
+                return false
+            }), "ch\(channel) got a Program Change")
+        #expect(!events.contains(.controlChange(controller: 0, value: 0)))
+    }
+    #expect(channelEvents(applied, 1).contains(.programChange(5)))
+    #expect(channelEvents(applied, 0).contains(.pitchBend(value: 8192)))
+}
+
+@Test func chaseClearsDrumTableOnlyWhenBackendHasOne() throws {
+    let raw: [RawMIDIEvent] = [
+        voice(.controlChange, tick: 0, channel: 9, data1: 99, data2: 0x18),
+        voice(.controlChange, tick: 0, channel: 9, data1: 98, data2: 60),
+        voice(.controlChange, tick: 0, channel: 9, data1: 6, data2: 70),
+    ]
+    let withTable = try chaseApply(raw, atTick: 480, caps: fullCaps, catalogs: true)
+    #expect(withTable.calls.contains(.clearDrumKeyParameters(port: 0)))
+    // The clear comes BEFORE events in the apply order (calls run first), and
+    // the target's own entry is re-sent as an event.
+    #expect(
+        channelEvents(withTable, 9).contains(
+            .drumKeyParameter(key: 60, parameter: .pitchCoarse, value: 70)))
+    // ... and a seek to before the override re-sends nothing for the key.
+    let before = try chaseApply(
+        [voice(.controlChange, tick: 600, channel: 9, data1: 99, data2: 0x18)]
+            + raw.dropFirst().map { voice($0.kind, tick: 600, channel: $0.channel, data1: $0.data1, data2: $0.data2) },
+        atTick: 480, caps: fullCaps, catalogs: true
+    )
+    #expect(before.calls.contains(.clearDrumKeyParameters(port: 0)))
+    #expect(
+        !before.events.contains(where: {
+            if case .drumKeyParameter = $0.event { return true }
+            return false
+        }))
+    // No drumKeyParameters capability = no call.
+    let native = try chaseApply(
+        raw, atTick: 480, caps: [.masterVolume], catalogs: false
+    )
+    #expect(!native.calls.contains(.clearDrumKeyParameters(port: 0)))
 }

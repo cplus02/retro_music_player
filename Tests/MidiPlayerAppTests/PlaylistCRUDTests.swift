@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Playlist CRUD: create / rename / duplicate / delete + restore, item edits
+// (append with dedupe, remove, reorder) and queue → playlist.
+
+import Foundation
+import MidiEngineCore
+import MidiEngineKit
+@testable import MidiPlayerAppKit
+import Testing
+
+private func minimalMIDI() -> Data {
+    let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
+    return Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                 0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+}
+
+/// Isolated VM: temp playlist/ROM dirs, private defaults, no audio.
+@MainActor
+private final class Harness {
+    let player: PlayerViewModel
+    let root: URL
+    private let suite: String
+    private let pump: Task<Void, Never>
+
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        suite = "midi-playlist-crud-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let settings = SettingsStore(defaults: defaults)
+        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        pump = Task.detached {
+            while !Task.isCancelled {
+                engine.pumpForTesting(frames: 4096)
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        player = PlayerViewModel(engine: engine, settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
+            romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
+    }
+
+    var store: PlaylistStore { player.playlistStore }
+
+    func song(_ name: String) throws -> URL {
+        let url = root.appendingPathComponent(name)
+        try minimalMIDI().write(to: url)
+        return url
+    }
+
+    func item(_ name: String) throws -> PlaylistItem {
+        store.makeItem(for: try song(name))
+    }
+
+    func tearDown() {
+        pump.cancel()
+        try? FileManager.default.removeItem(at: root)
+        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+    }
+}
+
+@Suite struct PlaylistCRUDTests {
+    @Test @MainActor func createTrimsNameAndGuardsBlank() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let a = h.player.createPlaylist(named: "  Boss Fights \n")
+        #expect(a.name == "Boss Fights")
+        let b = h.player.createPlaylist(named: "   ")
+        #expect(b.name == "未命名播放清單")
+        #expect(h.store.summaries.count == 2)
+        #expect(h.store.loadDocument(id: a.id)?.name == "Boss Fights")
+    }
+
+    @Test @MainActor func renameTrimsAndRejectsBlank() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let doc = h.player.createPlaylist(named: "Old")
+        #expect(h.player.renamePlaylist(id: doc.id, to: "  New Name  "))
+        #expect(h.store.loadDocument(id: doc.id)?.name == "New Name")
+        #expect(h.player.renamePlaylist(id: doc.id, to: "   ") == false)
+        #expect(h.player.renamePlaylist(id: UUID(), to: "x") == false)
+        #expect(h.store.loadDocument(id: doc.id)?.name == "New Name")
+        h.store.rename(id: doc.id, to: "\n ")  // store ignores blank too
+        #expect(h.store.loadDocument(id: doc.id)?.name == "New Name")
+    }
+
+    @Test @MainActor func renameSyncsQueueSourceAndSynthCatalog() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let item = try h.item("a.mid")
+        let doc = h.player.createPlaylist(named: "Before", items: [item])
+        h.player.openList(try #require(h.store.loadDocument(id: doc.id)), force: true)
+        #expect(h.player.queue.sourceListName == "Before")
+        let dirtyBefore = h.player.queue.isDirty
+        #expect(h.player.synthEntries.contains { $0.sourceNames.contains("Before") })
+
+        #expect(h.player.renamePlaylist(id: doc.id, to: "After"))
+        #expect(h.player.queue.sourceListID == doc.id)
+        #expect(h.player.queue.sourceListName == "After")
+        #expect(h.player.queue.isDirty == dirtyBefore)
+        // Immediate (not debounced): no stale name in the catalog.
+        #expect(h.player.synthEntries.contains { $0.sourceNames.contains("After") })
+        #expect(!h.player.synthEntries.contains { $0.sourceNames.contains("Before") })
+    }
+
+    @Test @MainActor func playPlaylistWithNonEmptyQueueAsksThenReplacesAndPlays() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("old.mid")])  // queue 有內容（也會是 dirty）
+        let doc = p.createPlaylist(named: "New", items: [try h.item("a.mid"), try h.item("b.mid")])
+
+        p.playPlaylist(id: doc.id)
+        #expect(p.pendingPlayDoc?.id == doc.id)  // 先詢問，尚未動佇列
+        #expect(p.queue.queue.map(\.title) == ["old"])
+
+        await p.confirmPlayPendingPlaylist()
+        #expect(p.pendingPlayDoc == nil)
+        #expect(p.queue.queue.map(\.title) == ["a", "b"])
+        #expect(p.queue.currentIndex == 0)
+        #expect(p.queue.sourceListID == doc.id)
+    }
+
+    @Test @MainActor func playPlaylistDeclinedDoesNothing() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("old.mid")])
+        let doc = p.createPlaylist(named: "New", items: [try h.item("a.mid")])
+
+        p.playPlaylist(id: doc.id)
+        p.pendingPlayDoc = nil  // 使用者按取消
+        await p.confirmPlayPendingPlaylist()
+        #expect(p.queue.queue.map(\.title) == ["old"])
+    }
+
+    @Test @MainActor func playPlaylistWithEmptyQueueLoadsAndPlaysDirectly() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        let doc = p.createPlaylist(named: "New", items: [try h.item("a.mid"), try h.item("b.mid")])
+
+        p.playPlaylist(id: doc.id)
+        #expect(p.pendingPlayDoc == nil)
+        for _ in 0..<100 where p.queue.queue.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(p.queue.queue.map(\.title) == ["a", "b"])
+        #expect(p.queue.currentIndex == 0)
+    }
+
+    @Test @MainActor func duplicateMakesIndependentCopy() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let doc = h.player.createPlaylist(named: "Mix", items: [try h.item("a.mid")])
+        let copy = try #require(h.player.duplicatePlaylist(id: doc.id))
+        #expect(copy.id != doc.id)
+        #expect(copy.name == "Mix 複本")
+        #expect(copy.items.count == 1)
+        h.store.removeItems(ids: Set(copy.items.map(\.id)), from: copy.id)
+        #expect(h.store.loadDocument(id: doc.id)?.items.count == 1)
+        #expect(h.player.duplicatePlaylist(id: UUID()) == nil)
+    }
+
+    @Test @MainActor func deleteAndRestoreKeepsFiles() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let url = try h.song("keep.mid")
+        let doc = h.player.createPlaylist(named: "Gone", items: [h.store.makeItem(for: url)])
+        h.player.deletePlaylist(id: doc.id)
+        #expect(h.store.loadDocument(id: doc.id) == nil)
+        #expect(h.store.summaries.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        h.player.restoreDeletedList()
+        #expect(h.store.loadDocument(id: doc.id)?.name == "Gone")
+        #expect(h.store.summaries.count == 1)
+    }
+
+    @Test @MainActor func deletingSourceListUnbindsQueueButKeepsSongs() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let doc = h.player.createPlaylist(named: "Src", items: [try h.item("a.mid"), try h.item("b.mid")])
+        h.player.openList(try #require(h.store.loadDocument(id: doc.id)), force: true)
+        h.player.deletePlaylist(id: doc.id)
+        #expect(h.player.queue.sourceListID == nil)
+        #expect(h.player.queue.sourceListName == nil)
+        #expect(h.player.queue.queue.count == 2)
+    }
+
+    @Test @MainActor func appendItemsDedupesByPathAndFreshIDs() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let a = try h.item("a.mid")
+        let b = try h.item("b.mid")
+        let doc = h.store.createPlaylist(named: "L", items: [a])
+        let result = h.store.appendItems([a, b, b], to: doc.id)
+        #expect(result.added == 1)
+        #expect(result.skippedDuplicates == 2)
+        let saved = try #require(h.store.loadDocument(id: doc.id))
+        #expect(saved.items.map(\.title) == ["a", "b"])
+        #expect(saved.items[1].id != b.id)  // fresh id
+        let none = h.store.appendItems([a, b], to: doc.id)
+        #expect(none.added == 0 && none.skippedDuplicates == 2)
+        #expect(h.store.appendItems([a], to: UUID()) == (0, 0))
+    }
+
+    @Test @MainActor func addFilesToPlaylistExpandsFoldersAndSkipsDuplicates() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let folder = h.root.appendingPathComponent("pack")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try minimalMIDI().write(to: folder.appendingPathComponent("x.mid"))
+        try minimalMIDI().write(to: folder.appendingPathComponent("y.mid"))
+        try Data("hi".utf8).write(to: folder.appendingPathComponent("notes.txt"))
+        let doc = h.player.createPlaylist(named: "Pack")
+        h.player.addFilesToPlaylist([folder], listID: doc.id)
+        #expect(h.store.loadDocument(id: doc.id)?.items.count == 2)
+        h.player.addFilesToPlaylist([folder.appendingPathComponent("x.mid")], listID: doc.id)
+        #expect(h.store.loadDocument(id: doc.id)?.items.count == 2)
+    }
+
+    @Test @MainActor func removeAndMoveItems() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let items = [try h.item("a.mid"), try h.item("b.mid"), try h.item("c.mid")]
+        let doc = h.store.createPlaylist(named: "L", items: items)
+        h.player.movePlaylistItems(from: IndexSet(integer: 0), to: 3, in: doc.id)
+        #expect(h.store.loadDocument(id: doc.id)?.items.map(\.title) == ["b", "c", "a"])
+        let bID = try #require(h.store.loadDocument(id: doc.id)?.items.first?.id)
+        h.player.removeItemsFromPlaylist(ids: [bID], listID: doc.id)
+        #expect(h.store.loadDocument(id: doc.id)?.items.map(\.title) == ["c", "a"])
+        // Files stay on disk.
+        #expect(FileManager.default.fileExists(atPath: h.root.appendingPathComponent("b.mid").path))
+    }
+
+    @Test @MainActor func saveQueueAsPlaylistCreatesNewList() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        h.player.appendToQueue(urls: [try h.song("a.mid"), try h.song("b.mid")])
+        let doc = h.player.saveQueueAsPlaylist(named: " Tonight ")
+        #expect(doc.name == "Tonight")
+        #expect(doc.items.count == 2)
+        #expect(h.store.loadDocument(id: doc.id)?.items.count == 2)
+        #expect(h.player.queue.queue.count == 2)  // queue untouched
+        #expect(h.player.synthEntries.contains { $0.sourceNames.contains("Tonight") })
+    }
+
+    @Test @MainActor func addingToSourceListKeepsQueueInStep() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let doc = h.player.createPlaylist(named: "Src", items: [try h.item("a.mid")])
+        h.player.openList(try #require(h.store.loadDocument(id: doc.id)), force: true)
+        h.player.addFilesToPlaylist([try h.song("b.mid")], listID: doc.id)
+        #expect(h.store.loadDocument(id: doc.id)?.items.count == 2)
+        #expect(h.player.queue.queue.count == 2)
+    }
+}

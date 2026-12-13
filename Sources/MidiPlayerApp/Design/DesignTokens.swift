@@ -162,7 +162,7 @@ public enum DesignTokens {
     public static let lcdStatusOpacity = 0.75
     /// Marquee traverse + end-hold seconds (overflowing LCD lines only).
     public static let marqueeTraverseSeconds = 12.0
-    public static let marqueeHoldSeconds = 1.5
+    public static let marqueeHoldSeconds = 2.0
 
     public static let windowDefaultWidth: CGFloat = 1180
     public static let windowDefaultHeight: CGFloat = 760
@@ -241,6 +241,8 @@ public enum DesignTokens {
     public static let transposeMin = -12
     public static let transposeMax = 12
     public static let tempoStep = 0.05
+    /// 速度快速選單：0.5× 起每 0.25× 到 2×。
+    public static let tempoPresets: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
     public static let seekStepShort = 5.0
     public static let seekStepLong = 30.0
     /// 16x16 hardware dot grid (D12 fixed spec).
@@ -404,6 +406,18 @@ public enum DesignTokens {
         public static func tempoText(_ value: Double) -> String {
             String(format: "%.2f×", value)
         }
+
+        /// Quick-menu label: "0.5×", "0.75×", "1×" (no trailing zeros).
+        public static func tempoPresetText(_ value: Double) -> String {
+            var text = String(format: "%.2f", value)
+            while text.hasSuffix("0") { text.removeLast() }
+            if text.hasSuffix(".") { text.removeLast() }
+            return text + "×"
+        }
+
+        /// Reset item of the speed menu (clears the song's remembered speed).
+        public static let tempoResetItem = "恢復 1× 並清除記憶"
+        public static let tempoRememberedTip = "此曲速度已記憶，下次播放會自動套用"
 
         public static func tempoValue(_ text: String) -> Double? {
             Double(text.replacingOccurrences(of: "×", with: ""))

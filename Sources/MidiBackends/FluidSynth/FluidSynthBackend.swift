@@ -117,6 +117,22 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
 
     public var sampleRate: Double { currentSampleRate }
 
+    private static let synthCreationLock = NSLock()
+
+    /// `new_fluid_synth` lazily runs FluidSynth's global one-time init (default
+    /// modulators incl. the CC8 → balance modulator, conversion tables), and
+    /// its "initialized" flag is set BEFORE that init finishes: a second
+    /// thread creating a synth at the same moment skips it and runs with
+    /// half-built globals (observed: CC8 balance having no effect). Serialise
+    /// creation so every synth starts after the globals are complete.
+    private static func newSynthSerialized(
+        _ settings: OpaquePointer
+    ) -> OpaquePointer? {
+        synthCreationLock.lock()
+        defer { synthCreationLock.unlock() }
+        return new_fluid_synth(settings)
+    }
+
     /// 建立（或重建）synth + 效果器並自動重載音色棧（sfont_id 會變，
     /// PresetSourceID 按載入順序保持穩定，E09 catalog 不受影響）。
     /// E19 只在持有所有權時呼叫（§7.4；實務上 48 kHz 建一次不再動）。
@@ -135,7 +151,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         fluid_settings_setint(settings, "synth.chorus.active", 0)
         fluid_settings_setint(settings, "synth.threadsafe-api", 0)
         fluid_settings_setint(settings, "synth.polyphony", Int32(Self.polyphony))
-        guard let synth = new_fluid_synth(settings) else {
+        guard let synth = Self.newSynthSerialized(settings) else {
             throw EngineError.backendInitFailed("fluid_synth")
         }
         self.synth = synth
@@ -261,6 +277,18 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             cc(fchan, 7, 100)
             cc(fchan, 11, 127)
             cc(fchan, 10, 64)
+            // Balance + the LSB / sound-controller / legato controllers a
+            // song (or StateChaser) may have left behind: this synth
+            // instance is reused across songs, so none of them may leak.
+            cc(fchan, 8, 64)
+            cc(fchan, 40, 0)
+            cc(fchan, 39, 0)
+            cc(fchan, 42, 0)
+            cc(fchan, 43, 127)
+            cc(fchan, 2, 0)
+            cc(fchan, 4, 0)
+            cc(fchan, 68, 0)
+            for sc: Int32 in 70...79 { cc(fchan, sc, 64) }
             cc(fchan, 1, 0)
             cc(fchan, 64, 0)
             cc(fchan, 66, 0)
@@ -292,6 +320,16 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         masterVols[Int(port)].snapTo(1.0)
         units[Int(port)].reset()
         units[Int(port)].snapParameters(.powerOnDefault)
+    }
+
+    /// Seek/fold Chase：只清該埠的逐鍵鼓覆蓋表（不動發聲、效果器殘響、
+    /// 通道 gen 覆蓋；Chase 之後會重送目標狀態自己的鼓鍵項目）。
+    public func clearDrumKeyParameters(port: UInt8) {
+        guard port < Self.portCount, !drumTable.isEmpty else { return }
+        let base = Int(port) * 16 * 128
+        for k in 0..<16 * 128 {
+            drumTable[base + k].valid = false
+        }
     }
 
     public func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) {
@@ -627,7 +665,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                 if entry.pan != 0 {  // 0 保留預設（§5.5）
                     fluid_voice_gen_set(
                         voice, Int32(bitPattern: GEN_PAN.rawValue),
-                        500 + Float(Int(entry.pan) - 64) * 500 / 63
+                        Float(Int(entry.pan) - 64) * 500 / 63  // GEN_PAN −500…+500, 64 → centre
                     )
                     fluid_voice_update_param(voice, Int32(bitPattern: GEN_PAN.rawValue))
                 }

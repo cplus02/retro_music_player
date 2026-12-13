@@ -44,10 +44,9 @@ public struct MiniPlayerView: View {
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(shell.songTitle ?? "未載入歌曲")
-                    .font(DesignTokens.bodyFont)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
+                MarqueeLabel(
+                    text: shell.songTitle ?? "未載入歌曲",
+                    font: DesignTokens.bodyFont.weight(.semibold))
                 Text(DesignTokens.Copy.timeLine(
                     position: shell.displaySeconds, duration: shell.durationSeconds))
                     .font(DesignTokens.auxFont)

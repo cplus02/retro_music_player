@@ -1574,6 +1574,8 @@ public final class SequencerEngine: @unchecked Sendable {
             backends[b].setEffectParameters(port: port, params)
         case .setOctaveTuning(let port, let channel, let tuning):
             backends[b].setOctaveTuning(port: port, channel: channel, tuning)
+        case .clearDrumKeyParameters(let port):
+            backends[b].clearDrumKeyParameters(port: port)
         }
     }
 

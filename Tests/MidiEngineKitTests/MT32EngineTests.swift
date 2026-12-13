@@ -472,6 +472,70 @@ private func wavRMS16(_ url: URL) throws -> Float {
         print("E23 ready-seek end=\(position.songSeconds)s sysex=\(fake.sysex.count)")
     }
 
+    @Test func trimLeadingSilenceSkipsSeekWhenFirstNoteAtTickZero() async throws {
+        // Regression: trim always seeked, even with the first note at tick 0,
+        // which sent an All-Parameters-Reset + full setup replay before the
+        // first note. Fixture's first note is at tick 0 → load must not touch
+        // the device beyond the three setup DT1s.
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        let url = try mt32SongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        options.trimLeadingSilence = true
+        try await engine.load(url: url, options: options)
+        #expect(await engine.currentState() == .ready)
+        #expect(fake.sysex.count == 3)
+        #expect(
+            !fake.sysex.contains {
+                $0.bytes.count >= 8 && $0.bytes[5] == 0x7F && $0.bytes[6] == 0x00
+            })
+    }
+
+    @Test func seekChaseKeepsSetupLevelsButKeepsExplicitSongLevels() async throws {
+        // Regression: the seek chaser describes untouched channels with GM
+        // defaults (CC7 = 100, CC10 = 64). On MT-32 those overwrite the
+        // patch-temp output level / panpot written by the song's setup SysEx
+        // (a cold start never sends them). Only controllers the song itself
+        // sent may be chased.
+        let events: [(tick: UInt32, bytes: [UInt8])] = [
+            (0, E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x030000, data: [UInt8](repeating: 7, count: 16)))),
+            (0, [0xB1, 7, 90]),  // song sets channel 2 volume explicitly
+            (0, E23SMF.note(60, 90)),
+            (480, E23SMF.off(60)),
+            (960, E23SMF.note(64, 90)),
+            (1440, E23SMF.off(64)),
+        ]
+        let url = try writeTemp(E23SMF.file(tracks: [E23SMF.track(events)]), name: "mt32lvl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        try await engine.load(url: url, options: options)
+        await pump.stop()  // true no-callback from here, like readySeekStaysReady
+        try await engine.seek(segment: 0, tick: 960)
+        let shorts = fake.messages
+        func isCC(_ packed: UInt32, _ cc: UInt32) -> Bool {
+            packed & 0xF0 == 0xB0 && (packed >> 8) & 0xFF == cc
+        }
+        // Explicit CC7=90 on channel 2 is chased…
+        #expect(shorts.contains { $0.packed == 0x5A_07_B1 })
+        // …but no invented GM-default volume (100) or pan (64) anywhere.
+        #expect(!shorts.contains { isCC($0.packed, 7) && ($0.packed >> 16) & 0xFF == 100 })
+        #expect(!shorts.contains { isCC($0.packed, 10) && ($0.packed >> 16) & 0xFF == 64 })
+    }
+
     @Test func seekToZeroUnionsSetupSilently() async throws {
         // Review fix (c-i): MT32 seeks always gate, and the target unions
         // setup — seek-to-restart neither hangs nor pointlessly resets a

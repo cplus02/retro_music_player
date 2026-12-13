@@ -5,6 +5,11 @@
 
 import Foundation
 
+/// Sort key for the queue (alphabetical first; more keys can be added).
+public enum QueueSortKey: Sendable, Equatable {
+    case title
+}
+
 /// Load gate outcome (dirty queue must confirm before being replaced).
 public enum QueueLoadGate: Sendable, Equatable {
     case loaded
@@ -185,6 +190,37 @@ public final class PlaybackQueueCoordinator {
         bag = []
     }
 
+    /// Reorders the whole queue by title. Natural, case/width/diacritic-
+    /// insensitive compare ("track 2" < "track 10"); stable, so equal titles
+    /// keep their current relative order. The playing item stays current.
+    /// No-op (and not dirty) when the order would not change.
+    /// `selectFirst`: the queue was empty before files were added, so "current"
+    /// is only the auto-picked first slot; point it at the new first song.
+    public func sort(by key: QueueSortKey = .title, ascending: Bool = true, selectFirst: Bool = false) {
+        let indexed = queue.enumerated().map { (offset: $0.offset, item: $0.element) }
+        let sorted = indexed.sorted { a, b in
+            let order = Self.compare(a.item, b.item, key: key)
+            if order == .orderedSame { return a.offset < b.offset }
+            return ascending ? order == .orderedAscending : order == .orderedDescending
+        }.map(\.item)
+        guard sorted.map(\.id) != queue.map(\.id) else { return }
+        let currentID = currentItem?.id
+        queue = sorted
+        if selectFirst { currentIndex = queue.isEmpty ? nil : 0 }
+        else if let currentID { currentIndex = queue.firstIndex(where: { $0.id == currentID }) }
+        isDirty = true
+        bag = []
+    }
+
+    private static func compare(_ a: PlaylistItem, _ b: PlaylistItem, key: QueueSortKey) -> ComparisonResult {
+        switch key {
+        case .title:
+            return a.title.compare(
+                b.title, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive, .numeric],
+                range: nil, locale: .current)
+        }
+    }
+
     /// "下一首播放": moves one item right after the current one, keeping the
     /// source list identity and the current item (marks dirty).
     public func moveToPlayNext(from index: Int) {
@@ -215,6 +251,18 @@ public final class PlaybackQueueCoordinator {
     public func play(at index: Int) {
         guard queue.indices.contains(index) else { return }
         currentIndex = index
+    }
+
+    /// The source list was renamed: follow it without touching the dirty flag.
+    public func updateSourceName(_ name: String) {
+        guard sourceListID != nil else { return }
+        sourceListName = name
+    }
+
+    /// The source list was deleted: keep the songs (and what is playing), drop the link.
+    public func detachSource() {
+        sourceListID = nil
+        sourceListName = nil
     }
 
     public func markSaved(sourceID: UUID?, name: String?) {

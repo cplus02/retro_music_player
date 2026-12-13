@@ -272,6 +272,78 @@ private func mt32RunDiff(
         #expect(mt32Parse(messagesB[0])?.data == [3, 4])
     }
 
+    @Test func coalescedLiveCoveredBySplitTargetEmitsNothing() {
+        // Regression (seek replayed all 135 SysEx every time): live holds one
+        // coalesced run, the target describes the same bytes as two abutting
+        // writes (higher address first). Identical memory must not reset.
+        var live = MT32ShadowMemory()
+        live.noteSent(address: 0x100000, device: 0x10, bytes: [1, 2, 3, 4])
+        let writes = [
+            mt32MakeWrite(address: 0x100002, data: [3, 4]),
+            mt32MakeWrite(address: 0x100000, data: [1, 2]),
+        ]
+        let (messages, _) = mt32RunDiff(live: live, writes: writes)
+        #expect(messages.isEmpty)
+        // A real difference inside the split target is still patched, no reset.
+        let changed = [
+            mt32MakeWrite(address: 0x100002, data: [3, 9]),
+            mt32MakeWrite(address: 0x100000, data: [1, 2]),
+        ]
+        let (patched, _) = mt32RunDiff(live: live, writes: changed)
+        #expect(patched.count == 1)
+        #expect(mt32Parse(patched[0])?.address == 0x100003)
+        #expect(mt32Parse(patched[0])?.data == [9])
+    }
+
+    @Test func liveSegmentNotFullyCoveredStillResets() {
+        var live = MT32ShadowMemory()
+        live.noteSent(address: 0x100000, device: 0x10, bytes: [1, 2, 3, 4])
+        // Target covers only the first two bytes → live byte 2..3 has no
+        // target value, only a reset can restore them.
+        let (messages, _) = mt32RunDiff(
+            live: live, writes: [mt32MakeWrite(address: 0x100000, data: [1, 2])])
+        #expect(mt32Parse(messages.first ?? [])?.address == 0x7F0000)
+    }
+
+    @Test func midiShortsInvalidateSetupImageAndForceResend() {
+        // Program Change / CC7 / CC10 change patch-temp behind the SysEx image.
+        // The diff must re-send the setup values instead of trusting the image.
+        let setup = [UInt8](repeating: 0x11, count: 16)
+        var live = MT32ShadowMemory()
+        live.noteSent(address: 0x030000, device: 0x10, bytes: setup)  // part 1 patch temp
+        let target = [mt32MakeWrite(address: 0x030000, data: setup)]
+        #expect(mt32RunDiff(live: live, writes: target).messages.isEmpty)
+
+        live.noteShort(status: 0xC1, data1: 5)  // PC on channel 2 → part 1
+        let (afterPC, _) = mt32RunDiff(live: live, writes: target)
+        #expect(afterPC.first.flatMap(mt32Parse)?.address != 0x7F0000)
+        #expect(afterPC.contains { mt32Parse($0)?.address == 0x030000 })
+        // Once re-sent the byte is clean again.
+        var resent = live
+        for m in afterPC { if let p = mt32Parse(m) { resent.noteSent(address: p.address, device: p.device, bytes: p.data) } }
+        #expect(mt32RunDiff(live: resent, writes: target).messages.isEmpty)
+
+        var vol = MT32ShadowMemory()
+        vol.noteSent(address: 0x030000, device: 0x10, bytes: setup)
+        vol.noteShort(status: 0xB1, data1: 7)  // CC7 → outputLevel (patch byte 8)
+        let (afterVol, _) = mt32RunDiff(live: vol, writes: target)
+        #expect(afterVol.contains { mt32Parse($0)?.address == 0x030008 })
+    }
+
+    @Test func midiDirtyByteWithoutTargetValueForcesReset() {
+        // The target never wrote the patch byte the song's CC10 changed:
+        // only All-Parameters-Reset restores the default.
+        var live = MT32ShadowMemory()
+        live.noteShort(status: 0xB2, data1: 10)  // channel 3 → part 2 panpot
+        let (messages, _) = mt32RunDiff(
+            live: live, writes: [mt32MakeWrite(address: 0x100000, data: [1])])
+        #expect(mt32Parse(messages.first ?? [])?.address == 0x7F0000)
+        // A reset clears the dirty state.
+        var clean = live
+        clean.resetToDefaults()
+        #expect(mt32RunDiff(live: clean, writes: []).messages.isEmpty)
+    }
+
     @Test func liveBeyondTargetForcesReset() {
         // Live touched an address the target never mentions: only a reset
         // can restore defaults there (no "unsend" exists).
@@ -882,11 +954,21 @@ private func mt32DriveIdle(
         #expect(fake.messages.allSatisfy { $0.frame > resetFrame })
         #expect(fake.messages.contains { $0.packed == 0x64_07_B0 })  // CC7=100
         #expect(fake.messages.contains { $0.packed == 0x40_00_E0 })  // PB center
-        // Shadow cleared: the same write sends again in full.
+        // Shadow cleared: the same write sends again in full. The reset's
+        // own CC7/CC10 shorts changed patch-temp behind the image (dirty,
+        // no target value), so the diff first restores true defaults with
+        // one more All-Parameters-Reset, then re-sends the write.
         backend.beginMT32Diff(
             writes: [mt32MakeWrite(address: 0x030000, data: [7])], chaseShorts: [])
         _ = mt32DriveIdle(backend)
-        #expect(fake.sysex.count == 3)
+        #expect(fake.sysex.count == 4)
+        #expect(mt32Parse(fake.sysex[2].bytes)?.address == 0x7F0000)
+        #expect(mt32Parse(fake.sysex[3].bytes)?.address == 0x030000)
+        // …and that settles it: the next identical diff is silent.
+        backend.beginMT32Diff(
+            writes: [mt32MakeWrite(address: 0x030000, data: [7])], chaseShorts: [])
+        _ = mt32DriveIdle(backend)
+        #expect(fake.sysex.count == 4)
     }
 
     @Test func diffDeterministicAcrossRuns() {

@@ -59,10 +59,10 @@ public enum ResetMarker: Sendable, Equatable {
         {
             return .xg
         }
-        // MT-32 data: F0 41 dev 16 12 ... (DT1; positionally a reset marker).
-        if n >= 6, byte(message, 1) == 0x41,
-            byte(message, 3) == 0x16, byte(message, 4) == 0x12
-        {
+        // MT-32 data: F0 41 dev 16 12 <valid address> ... (DT1; positionally a
+        // reset marker). Unmapped addresses (e.g. a GS file's mistyped Model
+        // ID) are not MT-32 evidence.
+        if isMT32Data(message) {
             return .mt32
         }
         return nil
@@ -80,10 +80,29 @@ public enum ResetMarker: Sendable, Equatable {
             && byte(message, 2) & 0xF0 == 0x10 && byte(message, 3) == 0x4C
     }
 
-    /// Any Roland MT-32 DT1 (41 dev 16 12).
+    /// A Roland MT-32 DT1 (`F0 41 dev 16 12 aa bb cc data...`) whose address
+    /// is one the hardware (and Munt) actually maps.
+    ///
+    /// `00/01/02 xx xx` (patch/timbre-temp style regions) exist only for the
+    /// single-part form `dev < 0x10`; for global devices (`dev >= 0x10`,
+    /// including 0x10 and 0x7F) the map starts at `03 00 00`, so
+    /// `F0 41 10 16 12 00 ...` is an empty address that a real unit discards.
+    /// Old game files sometimes carry such a mistyped GS message (Model ID
+    /// `42` written as `16`); it must not count as MT-32 evidence.
     public static func isMT32Data(_ message: ArraySlice<UInt8>) -> Bool {
-        message.count >= 6 && byte(message, 0) == 0xF0 && byte(message, 1) == 0x41
-            && byte(message, 3) == 0x16 && byte(message, 4) == 0x12
+        guard message.count >= 9, byte(message, 0) == 0xF0, byte(message, 1) == 0x41,
+            byte(message, 3) == 0x16, byte(message, 4) == 0x12
+        else { return false }
+        let device = byte(message, 2)
+        let high = byte(message, 5)
+        switch high {
+        case 0x03, 0x04, 0x05, 0x08, 0x10, 0x20, 0x7F:
+            return true
+        case 0x00, 0x01, 0x02:
+            return device < 0x10
+        default:
+            return false
+        }
     }
 
     private static func byte(_ message: ArraySlice<UInt8>, _ index: Int) -> UInt8 {

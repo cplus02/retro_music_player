@@ -46,6 +46,12 @@ public struct LCDPanel: View {
 struct LCDMainText: View {
     let text: String
     let tint: Color
+    var size: CGFloat = DesignTokens.lcdSize
+    var minScaleSize: CGFloat = DesignTokens.lcdMinScaleSize
+    var tracking: CGFloat = DesignTokens.lcdTracking
+    /// When false the text keeps its size and scrolls as soon as it overflows
+    /// (retro LCD title); when true it first shrinks down to `minScaleSize`.
+    var scaleToFit: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var textWidth: CGFloat = 0
     @State private var boxWidth: CGFloat = 0
@@ -53,13 +59,13 @@ struct LCDMainText: View {
     var body: some View {
         let overflow = textWidth > boxWidth && boxWidth > 0
         let fitsScaled =
-            overflow
-            && boxWidth / textWidth * DesignTokens.lcdSize >= DesignTokens.lcdMinScaleSize
+            overflow && scaleToFit
+            && boxWidth / textWidth * size >= minScaleSize
         Group {
             if !overflow || fitsScaled {
                 Text(text)
                     .font(lcdFont(scale: fitsScaled ? boxWidth / textWidth : 1))
-                    .tracking(DesignTokens.lcdTracking)
+                    .tracking(tracking)
                     .foregroundStyle(tint)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -70,7 +76,8 @@ struct LCDMainText: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                MarqueeText(text: text, tint: tint)
+                MarqueeLabel(text: text, font: lcdFont(scale: 1), tracking: tracking)
+                    .foregroundStyle(tint)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -80,8 +87,8 @@ struct LCDMainText: View {
 
     private var lcdLabel: some View {
         Text(text)
-            .font(DesignTokens.lcdFont)
-            .tracking(DesignTokens.lcdTracking)
+            .font(lcdFont(scale: 1))
+            .tracking(tracking)
             .foregroundStyle(tint)
             .lineLimit(1)
             .fixedSize()
@@ -89,7 +96,7 @@ struct LCDMainText: View {
 
     private func lcdFont(scale: CGFloat) -> Font {
         .system(
-            size: DesignTokens.lcdSize * scale, weight: .medium,
+            size: size * scale, weight: .medium,
             design: .monospaced
         )
     }
@@ -127,70 +134,5 @@ private struct LCDWidthKey: PreferenceKey {
     static var defaultValue: [Bool: CGFloat] { [:] }
     static func reduce(value: inout [Bool: CGFloat], nextValue: () -> [Bool: CGFloat]) {
         value.merge(nextValue()) { _, next in next }
-    }
-}
-
-/// Ping-pong marquee for genuinely overflowing lines (motion-safe only).
-private struct MarqueeText: View {
-    let text: String
-    let tint: Color
-    @State private var textWidth: CGFloat = 0
-    @State private var boxWidth: CGFloat = 0
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
-            let span = max(0, textWidth - boxWidth)
-            let cycle =
-                DesignTokens.marqueeTraverseSeconds * 2 + DesignTokens.marqueeHoldSeconds * 2
-            let t = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(
-                dividingBy: cycle
-            )
-            let x = offset(at: t, span: span)
-            Text(text)
-                .font(DesignTokens.lcdFont)
-                .tracking(DesignTokens.lcdTracking)
-                .foregroundStyle(tint)
-                .lineLimit(1)
-                .fixedSize()
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(
-                            key: LCDWidthKey.self,
-                            value: [true: geo.size.width]
-                        )
-                    }
-                )
-                .offset(x: -x)
-                .frame(width: boxWidth, alignment: .leading)
-                .clipped()
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(
-                            key: LCDWidthKey.self,
-                            value: [false: geo.size.width]
-                        )
-                    }
-                )
-                .onPreferenceChange(LCDWidthKey.self) { values in
-                    textWidth = values[true] ?? 0
-                    boxWidth = values[false] ?? 0
-                }
-        }
-    }
-
-    private func offset(at t: Double, span: CGFloat) -> CGFloat {
-        let traverse = DesignTokens.marqueeTraverseSeconds
-        let hold = DesignTokens.marqueeHoldSeconds
-        if t < hold {
-            return 0
-        } else if t < hold + traverse {
-            let p = (t - hold) / traverse
-            return span * CGFloat(p * p * (3 - 2 * p))  // smoothstep
-        } else if t < hold * 2 + traverse {
-            return span
-        } else {
-            let p = (t - hold * 2 - traverse) / traverse
-            return span * CGFloat(1 - p * p * (3 - 2 * p))
-        }
     }
 }

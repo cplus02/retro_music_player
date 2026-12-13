@@ -115,6 +115,8 @@ private func p1Run(
                 backend.setEffectParameters(port: port, params)
             case .setOctaveTuning(let port, let channel, let tuning):
                 backend.setOctaveTuning(port: port, channel: channel, tuning)
+            case .clearDrumKeyParameters(let port):
+                backend.clearDrumKeyParameters(port: port)
             }
         }
     }

@@ -102,6 +102,10 @@ public struct ScorePart: Sendable, Equatable {
     public var bankLSB: UInt8?
     /// Standard-table preset name (SF2-name override is E19/UI business).
     public var presetName: String
+    /// MT-32 only: song-aware name per program this part selected (the
+    /// song's own patch/timbre-memory SysEx applied); empty for other
+    /// standards. The live label uses it instead of the ROM-default name.
+    public var programNames: [UInt8: String]
     public var family: GMFamily
     public var clef: ScoreClef
     public var lowPitch: UInt8
@@ -111,8 +115,10 @@ public struct ScorePart: Sendable, Equatable {
     public init(
         backend: UInt8, destPort: UInt8, destChannel: UInt8, isDrum: Bool,
         program: UInt8, bankMSB: UInt8?, bankLSB: UInt8?, presetName: String,
-        family: GMFamily, clef: ScoreClef, lowPitch: UInt8, highPitch: UInt8, noteCount: Int
+        family: GMFamily, clef: ScoreClef, lowPitch: UInt8, highPitch: UInt8, noteCount: Int,
+        programNames: [UInt8: String] = [:]
     ) {
+        self.programNames = programNames
         self.backend = backend
         self.destPort = destPort
         self.destChannel = destChannel
@@ -204,6 +210,10 @@ public enum ScoreTimelineBuilder {
         var bankLSB: [PartKey: UInt8] = [:]
         var votes: [PartKey: [VoteKey: Int]] = [:]
         var firstVote: [PartKey: VoteKey] = [:]
+        // Song-aware MT-32 naming: replay the song's DT1 writes per source port.
+        var mt32Naming: [UInt8: MT32PatchNaming] = [:]
+        var voteNames: [PartKey: [VoteKey: String]] = [:]
+        var programNames: [PartKey: [UInt8: String]] = [:]
         var spans: [ScoreNoteSpan] = []
         let lastEventTick = events.last?.event.tick ?? 0
         for merged in events {
@@ -249,8 +259,27 @@ public enum ScoreTimelineBuilder {
                 let vote = VoteKey(msb: bankMSB[key], lsb: bankLSB[key], program: event.data1)
                 votes[key, default: [:]][vote, default: 0] += 1
                 if firstVote[key] == nil { firstVote[key] = vote }
+                if Int(event.port) < standards.count, standards[Int(event.port)] == .mt32 {
+                    let name = (mt32Naming[event.port] ?? MT32PatchNaming()).name(program: event.data1)
+                    if voteNames[key]?[vote] == nil { voteNames[key, default: [:]][vote] = name }
+                    if programNames[key]?[event.data1] == nil {
+                        programNames[key, default: [:]][event.data1] = name
+                    }
+                }
             case .sysEx:
                 guard let slice = event.payloadSlice else { continue }
+                if Int(event.port) < standards.count, standards[Int(event.port)] == .mt32 {
+                    let bytes = arena[slice]
+                    if bytes.count >= 11, bytes[bytes.startIndex] == 0xF0,
+                        bytes[bytes.startIndex + 1] == 0x41, bytes[bytes.startIndex + 3] == 0x16,
+                        bytes[bytes.startIndex + 4] == 0x12
+                    {
+                        let b = Array(bytes)
+                        let address = UInt32(b[5]) << 16 | UInt32(b[6]) << 8 | UInt32(b[7])
+                        mt32Naming[event.port, default: MT32PatchNaming()].apply(
+                            address: address, data: Array(b[8..<(b.count - 2)]))
+                    }
+                }
                 let decoded = decoder.decode(arena[slice]).events
                 for item in decoded {
                     switch item {
@@ -329,12 +358,16 @@ public enum ScoreTimelineBuilder {
                 ScorePart(
                     backend: key.backend, destPort: key.port, destChannel: key.channel,
                     isDrum: drum, program: vote.program, bankMSB: vote.msb, bankLSB: vote.lsb,
-                    presetName: presetName(
-                        standard: standard, isDrum: drum, bankMSB: vote.msb, program: vote.program
-                    ),
+                    presetName: (!drum
+                        ? voteNames[key]?[VoteKey(msb: vote.msb, lsb: vote.lsb, program: vote.program)]
+                        : nil)
+                        ?? presetName(
+                            standard: standard, isDrum: drum, bankMSB: vote.msb, program: vote.program
+                        ),
                     family: family, clef: clef,
                     lowPitch: UInt8(pitches.min() ?? 0), highPitch: UInt8(pitches.max() ?? 0),
-                    noteCount: partSpans.count
+                    noteCount: partSpans.count,
+                    programNames: programNames[key] ?? [:]
                 ))
         }
         parts.sort {

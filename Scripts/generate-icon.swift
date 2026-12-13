@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U12: canonical icon rasterizer (zero Homebrew deps).
-// Renders the approved Option-A composition with CoreGraphics only:
-// dark matte squircle panel (transparent bg) + large ink-green dot-matrix LCD
-// (upper ~62% of interior) with coarse bright double-eighth notes +
-// single warm amber jewel LED (lower-right); no Play key, no knob.
-// Usage: swift Scripts/generate-icon.swift [outDir]
+// U12 v2: canonical icon rasterizer (zero Homebrew deps, CoreGraphics only).
+// Composition follows the macOS music-app icon convention (full-bleed
+// squircle, one big beamed double-eighth note, nothing else) in this app's
+// own palette: brushed metallic-black face + green LED dot matrix. The note
+// is a vector shape sampled onto the LED grid, so every size gets whole
+// dots (coarser grid at 16/32 px keeps it legible).
+// Usage: swift Scripts/generate-icon.swift [--document-only] [outDir]
 // Outputs: AppIcon.iconset/*.png, MidiDocument.iconset/*.png,
 //          AppIcon-1024.png, MidiDocument-1024.png (all sRGB, transparent).
 
@@ -13,133 +14,267 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-// MARK: - Palette (matches DesignTokens + approved reference)
-
-let panelTop = rgb(0x3B, 0x40, 0x47)
-let panelMid = rgb(0x2C, 0x31, 0x38)
-let panelBot = rgb(0x1E, 0x22, 0x27)
-let lcdBG = rgb(0x14, 0x1A, 0x0E)
-let lcdDim = rgb(0x2A, 0x38, 0x1C)
-let lcdLit = rgb(0xC8, 0xE6, 0x4A)
-let goldHi = rgb(0xF7, 0xCE, 0x6B)
-let goldMid = rgb(0xE8, 0xA8, 0x3A)
-let goldEdge = rgb(0xB0, 0x7D, 0x1E)
-let darkInk = rgb(0x23, 0x26, 0x2B)
+// MARK: - Palette (DesignTokens: lcdGreen #C8E64A, lcdBg #141A0E)
 
 func rgb(_ r: Int, _ g: Int, _ b: Int, _ a: CGFloat = 1) -> CGColor {
     CGColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: a)
 }
 
+let metalTop = rgb(0x3A, 0x3E, 0x44)
+let metalMid = rgb(0x1C, 0x1F, 0x23)
+let metalBot = rgb(0x0A, 0x0B, 0x0D)
+let ledOff = rgb(0x1E, 0x25, 0x15)
+let ledOffRim = rgb(0x2C, 0x36, 0x1E)
+let ledHot = rgb(0xF2, 0xFF, 0xA8)
+let ledLit = rgb(0xC8, 0xE6, 0x4A)
+let ledEdge = rgb(0x7E, 0x9E, 0x22)
+let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+
 // MARK: - Helpers
 
 func makeContext(size: Int) -> CGContext? {
-    let cs = CGColorSpace(name: CGColorSpace.sRGB)!
-    return CGContext(
-        data: nil, width: size, height: size,
-        bitsPerComponent: 8, bytesPerRow: 0,
-        space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    CGContext(
+        data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+        space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
 }
 
-func roundRect(_ ctx: CGContext, _ r: CGRect, _ radius: CGFloat) {
-    ctx.beginPath()
-    ctx.addPath(CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil))
-}
-
-func fillVertical(_ ctx: CGContext, rect: CGRect, radius: CGFloat, top: CGColor, mid: CGColor, bottom: CGColor) {
-    ctx.saveGState()
-    roundRect(ctx, rect, radius)
-    ctx.clip()
-    guard let grad = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
-        colors: [top, mid, bottom] as CFArray, locations: [0, 0.5, 1]) else { ctx.restoreGState(); return }
-    ctx.drawLinearGradient(grad, start: CGPoint(x: rect.midX, y: rect.maxY), end: CGPoint(x: rect.midX, y: rect.minY), options: [])
-    ctx.restoreGState()
-}
-
-func fillRadialGold(_ ctx: CGContext, center: CGPoint, radius: CGFloat) {
-    ctx.saveGState()
-    ctx.addArc(center: center, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    ctx.clip()
-    guard let grad = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
-        colors: [goldHi, goldMid, goldEdge] as CFArray, locations: [0, 0.55, 1]) else { ctx.restoreGState(); return }
-    // Highlight slightly above center for a domed look.
-    let hi = CGPoint(x: center.x - radius * 0.18, y: center.y + radius * 0.22)
-    ctx.drawRadialGradient(grad, startCenter: hi, startRadius: radius * 0.05,
-        endCenter: center, endRadius: radius, options: [.drawsBeforeStartLocation])
-    ctx.restoreGState()
-    // Brushed arcs: many faint concentric strokes.
-    ctx.saveGState()
-    ctx.setLineWidth(max(1, radius * 0.012))
-    for i in 0..<44 {
-        let f = CGFloat(i) / 44
-        let rr = radius * (0.12 + 0.86 * f)
-        ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.028 + 0.02 * sin(f * 20)))
-        ctx.beginPath()
-        ctx.addArc(center: center, radius: rr, startAngle: 0.3, endAngle: 2 * .pi - 0.3, clockwise: false)
-        ctx.strokePath()
+/// Continuous-corner squircle (superellipse n≈5), matching macOS app tiles.
+func squirclePath(_ r: CGRect) -> CGPath {
+    let p = CGMutablePath()
+    let n = 5.0
+    let steps = 256
+    let a = Double(r.width) / 2, b = Double(r.height) / 2
+    let cx = Double(r.midX), cy = Double(r.midY)
+    for i in 0...steps {
+        let t = Double(i) / Double(steps) * 2 * .pi
+        let c = cos(t), s = sin(t)
+        let x = cx + a * (c < 0 ? -1 : 1) * pow(abs(c), 2 / n)
+        let y = cy + b * (s < 0 ? -1 : 1) * pow(abs(s), 2 / n)
+        if i == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
     }
-    ctx.restoreGState()
+    p.closeSubpath()
+    return p
+}
+
+func linear(_ ctx: CGContext, _ colors: [CGColor], _ locs: [CGFloat], from: CGPoint, to: CGPoint) {
+    guard let g = CGGradient(colorsSpace: sRGB, colors: colors as CFArray, locations: locs) else { return }
+    ctx.drawLinearGradient(g, start: from, end: to, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+}
+
+func radial(_ ctx: CGContext, _ colors: [CGColor], _ locs: [CGFloat], center: CGPoint, radius: CGFloat) {
+    guard let g = CGGradient(colorsSpace: sRGB, colors: colors as CFArray, locations: locs) else { return }
+    ctx.drawRadialGradient(g, startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
 }
 
 func writePNG(_ ctx: CGContext, to url: URL) throws {
-    guard let img = ctx.makeImage() else { throw NSError(domain: "icon", code: 1) }
-    guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-        throw NSError(domain: "icon", code: 2)
-    }
-    CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality as String: 1.0] as CFDictionary)
+    guard let img = ctx.makeImage(),
+        let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+    else { throw NSError(domain: "icon", code: 1) }
+    CGImageDestinationAddImage(dest, img, nil)
     guard CGImageDestinationFinalize(dest) else { throw NSError(domain: "icon", code: 3) }
 }
 
-// MARK: - Note bitmap (dot-matrix double eighth, modeled on approved ref)
+// MARK: - Hand-crafted pixel-perfect LED note bitmaps (top row first)
 
-/// Pixel map: 1 = lit. 14 cols x 12 rows, top = beam.
-let noteBits: [[Int]] = [
-    [0,0,0,0,1,1,1,1,1,1,1,1,0,0],
-    [0,0,0,0,1,1,1,1,1,1,1,1,1,0],
-    [0,0,0,0,1,1,0,0,0,0,1,1,0,0],
-    [0,0,0,0,1,1,0,0,0,0,1,1,0,0],
-    [0,0,0,0,1,1,0,0,0,0,1,1,0,0],
-    [0,0,0,0,1,1,0,0,0,0,1,1,0,0],
-    [0,0,0,0,1,1,0,0,0,0,1,1,0,0],
-    [0,0,0,0,1,1,0,0,1,1,1,1,1,0],
-    [0,1,1,1,1,1,1,0,1,1,1,1,1,0],
-    [0,1,1,1,1,1,1,0,1,1,1,1,1,0],
-    [0,1,1,1,1,1,1,0,0,0,1,1,1,0],
-    [0,0,1,1,1,1,0,0,0,0,0,1,0,0],
+/// 21x21 beamed double-eighth note (128..1024 px):
+/// - Centered horizontally (cols 4..16, 4 unlit cols left & right) and vertically (rows 3..17).
+/// - Both stems strictly 2 dots wide (cols 7..8 and 15..16) with equal clear height.
+/// - Smooth 3-dot-thick ascending beam with mirrored steps (zero stray spurs or 1-dot notches).
+/// - Identical 5x4 tilted-oval noteheads (left rows 14..17, right rows 12..15, 3-dot gap between).
+let noteBitmap21: [String] = [
+    ".....................",  // 00
+    ".....................",  // 01
+    ".....................",  // 02
+    ".............####....",  // 03
+    "...........######....",  // 04
+    ".......##########....",  // 05
+    ".......######..##....",  // 06
+    ".......####....##....",  // 07
+    ".......##......##....",  // 08
+    ".......##......##....",  // 09
+    ".......##......##....",  // 10
+    ".......##......##....",  // 11
+    ".......##....####....",  // 12
+    ".......##...#####....",  // 13
+    ".....####...#####....",  // 14
+    "....#####...####.....",  // 15
+    "....#####............",  // 16
+    "....####.............",  // 17
+    ".....................",  // 18
+    ".....................",  // 19
+    ".....................",  // 20
 ]
 
-func drawDotMatrixNotes(in ctx: CGContext, lcd: CGRect) {
-    let cols = 14, rows = 12
-    // Notes occupy the center ~60% of the large Option-A LCD.
-    let w = lcd.width * 0.52, h = lcd.height * 0.68
-    let ox = lcd.midX - w / 2, oy = lcd.midY - h / 2
-    let cw = w / CGFloat(cols), ch = h / CGFloat(rows)
-    // Dim background dots across the whole LCD (subtle grid).
+/// 15x15 beamed double-eighth note (64 px): symmetric 2-dot margins, 2-dot stems, 4x3 noteheads.
+let noteBitmap15: [String] = [
+    "...............",  // 00
+    "...............",  // 01
+    "........#####..",  // 02
+    "....#########..",  // 03
+    "....#####..##..",  // 04
+    "....##.....##..",  // 05
+    "....##.....##..",  // 06
+    "....##.....##..",  // 07
+    "....##....###..",  // 08
+    "....##...####..",  // 09
+    "...###...###...",  // 10
+    "..####.........",  // 11
+    "..###..........",  // 12
+    "...............",  // 13
+    "...............",  // 14
+]
+
+/// 11x11 beamed double-eighth note (32 px): 1-dot margins, crisp 1-dot stems, identical 3x3 heads.
+let noteBitmap11: [String] = [
+    "...........",  // 00
+    "......####.",  // 01
+    "...#######.",  // 02
+    "...####..#.",  // 03
+    "...#.....#.",  // 04
+    "...#.....#.",  // 05
+    "...#....##.",  // 06
+    "..##...###.",  // 07
+    ".###...##..",  // 08
+    ".##........",  // 09
+    "...........",  // 10
+]
+
+/// 9x9 beamed double-eighth note (16 px): 1-dot margins, bold 2x2 heads for maximum tiny legibility.
+let noteBitmap9: [String] = [
+    ".........",  // 00
+    ".....###.",  // 01
+    "..######.",  // 02
+    "..#....#.",  // 03
+    "..#....#.",  // 04
+    "..#...##.",  // 05
+    ".##...##.",  // 06
+    ".##......",  // 07
+    ".........",  // 08
+]
+
+/// Hand-tuned dot matrix per pixel size: whole dots stay crisp at every scale.
+func noteBitmap(for size: Int) -> [String] {
+    switch size {
+    case ..<24: return noteBitmap9
+    case ..<48: return noteBitmap11
+    case ..<100: return noteBitmap15
+    default: return noteBitmap21
+    }
+}
+
+/// Returns true only when the full LED circle (with small margin) sits completely inside `clip`,
+/// so corner dots are cleanly omitted instead of being sliced in half by the squircle/rounded frame.
+func dotFitsInside(_ center: CGPoint, radius: CGFloat, in clip: CGPath) -> Bool {
+    let diag = radius * 0.70710678
+    let probes = [
+        CGPoint(x: center.x + radius, y: center.y),
+        CGPoint(x: center.x - radius, y: center.y),
+        CGPoint(x: center.x, y: center.y + radius),
+        CGPoint(x: center.x, y: center.y - radius),
+        CGPoint(x: center.x + diag, y: center.y + diag),
+        CGPoint(x: center.x - diag, y: center.y + diag),
+        CGPoint(x: center.x + diag, y: center.y - diag),
+        CGPoint(x: center.x - diag, y: center.y - diag),
+    ]
+    return probes.allSatisfy { clip.contains($0) }
+}
+
+func drawLEDField(_ ctx: CGContext, face: CGRect, clip: CGPath, size: Int, bloom: Bool = true) {
+    let bitmap = noteBitmap(for: size)
+    let n = bitmap.count
+    let pitch = face.width / CGFloat(n)
+    // Tiny sizes: fatter lit dots and no unlit grid (it reads as noise).
+    let tiny = size < 48
+    let d = pitch * (tiny ? 0.90 : 0.74)
+    let fitRadius = d * 0.5 + max(0.5, pitch * 0.08)
+    var lit: [CGPoint] = []
     ctx.saveGState()
-    let bgCols = 30, bgRows = 13
-    let gx = lcd.insetBy(dx: lcd.width * 0.07, dy: lcd.height * 0.12)
-    for r in 0..<bgRows {
-        for c in 0..<bgCols {
-            let x = gx.minX + (CGFloat(c) + 0.5) * gx.width / CGFloat(bgCols)
-            let y = gx.minY + (CGFloat(r) + 0.5) * gx.height / CGFloat(bgRows)
-            let d = min(gx.width / CGFloat(bgCols), gx.height / CGFloat(bgRows)) * 0.42
-            ctx.setFillColor(lcdDim.copy(alpha: 0.55)!)
-            ctx.fill(CGRect(x: x - d / 2, y: y - d / 2, width: d, height: d))
+    ctx.addPath(clip)
+    ctx.clip()
+    // Green light spill behind the note (LEDs bleeding into the glass).
+    if bloom {
+        radial(ctx, [rgb(0xC8, 0xE6, 0x4A, 0.20), rgb(0xC8, 0xE6, 0x4A, 0.06), rgb(0xC8, 0xE6, 0x4A, 0)],
+            [0, 0.55, 1], center: CGPoint(x: face.midX, y: face.midY), radius: face.width * 0.62)
+    }
+    for r in 0..<n {
+        // CoreGraphics y runs bottom-up; bitmap[0] is the top row.
+        let rowChars = Array(bitmap[n - 1 - r])
+        for c in 0..<n {
+            let ux = (Double(c) + 0.5) / Double(n)
+            let uy = (Double(r) + 0.5) / Double(n)
+            let center = CGPoint(x: face.minX + CGFloat(ux) * face.width, y: face.minY + CGFloat(uy) * face.height)
+            let isLit = c < rowChars.count && rowChars[c] == "#"
+            if isLit {
+                lit.append(center)
+            } else if !tiny && dotFitsInside(center, radius: fitRadius, in: clip) {
+                let dot = CGRect(x: center.x - d / 2, y: center.y - d / 2, width: d, height: d)
+                ctx.setFillColor(ledOff)
+                ctx.fillEllipse(in: dot)
+                if size >= 128 {
+                    ctx.setStrokeColor(ledOffRim)
+                    ctx.setLineWidth(max(0.5, d * 0.06))
+                    ctx.strokeEllipse(in: dot.insetBy(dx: d * 0.03, dy: d * 0.03))
+                }
+            }
         }
+    }
+    // Lit LEDs: glow pass, then domed body + hot core.
+    ctx.saveGState()
+    ctx.setShadow(offset: .zero, blur: d * 0.9, color: rgb(0xC8, 0xE6, 0x4A, 0.85))
+    ctx.setFillColor(ledLit)
+    for p in lit { ctx.fillEllipse(in: CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)) }
+    ctx.restoreGState()
+    for p in lit {
+        let dot = CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)
+        ctx.saveGState()
+        ctx.addEllipse(in: dot)
+        ctx.clip()
+        radial(ctx, [ledHot, ledLit, ledEdge], [0, 0.55, 1],
+            center: CGPoint(x: p.x - d * 0.12, y: p.y + d * 0.14), radius: d * 0.62)
+        ctx.restoreGState()
     }
     ctx.restoreGState()
-    // Lit note cells with a soft glow.
+}
+
+/// Brushed metallic black: vertical falloff, fine horizontal grain,
+/// soft top-left sheen, bevel highlight on the upper rim.
+func drawMetal(_ ctx: CGContext, rect: CGRect, path: CGPath, size: Int) {
+    let S = rect.width
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: 0), blur: max(2, lcd.width * 0.008), color: lcdLit.copy(alpha: 0.8))
-    for r in 0..<rows {
-        for c in 0..<cols where noteBits[r][c] == 1 {
-            // Flip rows: bitmap row 0 is the top.
-            let y = oy + h - (CGFloat(r) + 1) * ch
-            let x = ox + CGFloat(c) * cw
-            let inset = min(cw, ch) * 0.12
-            ctx.setFillColor(lcdLit)
-            ctx.fill(CGRect(x: x + inset, y: y + inset, width: cw - inset * 2, height: ch - inset * 2))
+    ctx.addPath(path)
+    ctx.clip()
+    linear(ctx, [metalTop, metalMid, metalBot], [0, 0.48, 1],
+        from: CGPoint(x: rect.midX, y: rect.maxY), to: CGPoint(x: rect.midX, y: rect.minY))
+    if size >= 64 {
+        // Deterministic brushed grain (no RNG: reproducible output).
+        let lines = Int(S / 2)
+        for i in 0..<lines {
+            let y = rect.minY + CGFloat(i) * S / CGFloat(lines)
+            let k = sin(Double(i) * 12.9898) * 43758.5453
+            let f = k - floor(k)
+            let a = 0.018 + 0.03 * f
+            ctx.setFillColor(i % 2 == 0 ? CGColor(gray: 1, alpha: a) : CGColor(gray: 0, alpha: a * 1.4))
+            ctx.fill(CGRect(x: rect.minX, y: y, width: rect.width, height: max(0.5, S / CGFloat(lines) * 0.5)))
         }
     }
+    // Sheen: diagonal light from the top-left.
+    radial(ctx, [CGColor(gray: 1, alpha: 0.13), CGColor(gray: 1, alpha: 0)], [0, 1],
+        center: CGPoint(x: rect.minX + S * 0.25, y: rect.maxY - S * 0.12), radius: S * 0.75)
+    ctx.restoreGState()
+    // Bevel: bright upper rim fading out, dark lower rim.
+    ctx.saveGState()
+    ctx.addPath(path)
+    ctx.setLineWidth(max(1, S * 0.012))
+    ctx.replacePathWithStrokedPath()
+    ctx.clip()
+    linear(ctx, [CGColor(gray: 1, alpha: 0.38), CGColor(gray: 1, alpha: 0.04), CGColor(gray: 0, alpha: 0.6)],
+        [0, 0.45, 1], from: CGPoint(x: rect.midX, y: rect.maxY), to: CGPoint(x: rect.midX, y: rect.minY))
+    ctx.restoreGState()
+    ctx.saveGState()
+    ctx.addPath(path)
+    ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.85))
+    ctx.setLineWidth(max(0.5, S * 0.002))
+    ctx.strokePath()
     ctx.restoreGState()
 }
 
@@ -149,170 +284,92 @@ func drawAppIcon(size: Int) -> CGContext? {
     guard let ctx = makeContext(size: size) else { return nil }
     let S = CGFloat(size)
     ctx.clear(CGRect(x: 0, y: 0, width: S, height: S))
-    // Panel: 10% safe margin is ~51px; reference uses ~64px — keep >=10%.
-    let m = S * 0.0625
-    let panel = CGRect(x: m, y: m, width: S - 2 * m, height: S - 2 * m)
-    let pr = S * 0.195
-    // Drop shadow (baked, subtle — transparent bg keeps squircle crisp).
+    // macOS icon grid: 824/1024 tile, centered, room for the drop shadow.
+    let m = S * 100 / 1024
+    let tile = CGRect(x: m, y: m + S * 0.006, width: S - 2 * m, height: S - 2 * m)
+    let path = squirclePath(tile)
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -S * 0.012), blur: S * 0.03, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.35))
-    fillVertical(ctx, rect: panel, radius: pr, top: panelTop, mid: panelMid, bottom: panelBot)
-    ctx.restoreGState()
-    fillVertical(ctx, rect: panel, radius: pr, top: panelTop, mid: panelMid, bottom: panelBot)
-    // Outer hairline + top glass highlight.
-    ctx.saveGState()
-    roundRect(ctx, panel, pr)
-    ctx.setStrokeColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.8))
-    ctx.setLineWidth(max(1, S * 0.003))
-    ctx.strokePath()
-    let hiH = S * 0.10
-    let hiRect = CGRect(x: panel.minX + S * 0.06, y: panel.maxY - hiH - S * 0.03, width: panel.width - S * 0.12, height: hiH)
-    ctx.saveGState()
-    roundRect(ctx, hiRect, hiH / 2)
-    ctx.clip()
-    guard let sheen = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
-        colors: [CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.16), CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0)] as CFArray,
-        locations: [0, 1]) else { ctx.restoreGState(); ctx.restoreGState(); return ctx }
-    ctx.drawLinearGradient(sheen, start: CGPoint(x: hiRect.midX, y: hiRect.maxY), end: CGPoint(x: hiRect.midX, y: hiRect.minY), options: [])
-    ctx.restoreGState()
-    ctx.restoreGState()
-    // LCD (Option A: large recessed dot-matrix glass, upper ~62% of interior).
-    let lcd = CGRect(x: S * 0.175, y: S * 0.325, width: S * 0.65, height: S * 0.465)
-    let lr = S * 0.047
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: S * 0.004), blur: S * 0.012, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.6))
-    roundRect(ctx, lcd, lr)
-    ctx.setFillColor(lcdBG)
+    ctx.setShadow(offset: CGSize(width: 0, height: -S * 0.012), blur: S * 0.03, color: CGColor(gray: 0, alpha: 0.45))
+    ctx.addPath(path)
+    ctx.setFillColor(metalMid)
     ctx.fillPath()
     ctx.restoreGState()
-    roundRect(ctx, lcd, lr)
-    ctx.setFillColor(lcdBG)
-    ctx.fillPath()
-    // LCD bezel: dark outer line + faint inner top light.
-    roundRect(ctx, lcd, lr)
-    ctx.setStrokeColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.85))
-    ctx.setLineWidth(max(1, S * 0.004))
-    ctx.strokePath()
-    roundRect(ctx, lcd.insetBy(dx: S * 0.008, dy: S * 0.008), max(1, lr - S * 0.008))
-    ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.10))
-    ctx.setLineWidth(max(1, S * 0.002))
-    ctx.strokePath()
-    drawDotMatrixNotes(in: ctx, lcd: lcd.insetBy(dx: S * 0.02, dy: S * 0.02))
-    // Option A lower deck: clean minimal left, single warm amber jewel LED lower-right.
-    // No Play key, no knob.
-    let ledC = CGPoint(x: S * 0.795, y: S * 0.195)
-    let ledR = S * 0.040
-    // Socket shadow.
-    ctx.saveGState()
-    ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.55))
-    ctx.beginPath()
-    ctx.addArc(center: CGPoint(x: ledC.x, y: ledC.y - S * 0.004), radius: ledR * 1.28, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    ctx.fillPath()
-    ctx.restoreGState()
-    // Warm glow halo (amber, soft).
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: 0), blur: ledR * 1.1, color: rgb(0xF0, 0xB6, 0x4A, 0.85))
-    ctx.beginPath()
-    ctx.addArc(center: ledC, radius: ledR * 1.18, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    ctx.setFillColor(goldEdge)
-    ctx.fillPath()
-    ctx.restoreGState()
-    // Metal outer ring.
-    ctx.saveGState()
-    ctx.beginPath()
-    ctx.addArc(center: ledC, radius: ledR * 1.18, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    ctx.setFillColor(goldEdge)
-    ctx.fillPath()
-    ctx.restoreGState()
-    // Jewel body (brushed gold radial).
-    fillRadialGold(ctx, center: ledC, radius: ledR)
-    // Bright amber heart.
-    ctx.saveGState()
-    ctx.beginPath()
-    ctx.addArc(center: ledC, radius: ledR * 0.58, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    ctx.setFillColor(rgb(0xF0, 0xB6, 0x4A))
-    ctx.fillPath()
-    ctx.restoreGState()
-    // Hot core + specular dot (gem highlight, upper-left).
-    ctx.saveGState()
-    ctx.beginPath()
-    ctx.addArc(center: CGPoint(x: ledC.x - ledR * 0.12, y: ledC.y + ledR * 0.16), radius: ledR * 0.30, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    ctx.setFillColor(CGColor(srgbRed: 1, green: 0.92, blue: 0.70, alpha: 0.95))
-    ctx.fillPath()
-    ctx.restoreGState()
-    ctx.saveGState()
-    ctx.beginPath()
-    ctx.addArc(center: CGPoint(x: ledC.x - ledR * 0.18, y: ledC.y + ledR * 0.28), radius: ledR * 0.10, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.9))
-    ctx.fillPath()
-    ctx.restoreGState()
-    // Rim: dark inner line + faint outer metal light.
-    ctx.saveGState()
-    ctx.beginPath()
-    ctx.addArc(center: ledC, radius: ledR, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    ctx.setStrokeColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.65))
-    ctx.setLineWidth(max(1, S * 0.004))
-    ctx.strokePath()
-    ctx.restoreGState()
+    drawMetal(ctx, rect: tile, path: path, size: size)
+    let face = tile.insetBy(dx: tile.width * 0.075, dy: tile.height * 0.075)
+    let faceClip = squirclePath(tile.insetBy(dx: tile.width * 0.055, dy: tile.height * 0.055))
+    drawLEDField(ctx, face: face, clip: faceClip, size: size)
+    // Faint glass reflection across the upper half.
+    if size >= 64 {
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.clip()
+        let gloss = CGMutablePath()
+        gloss.move(to: CGPoint(x: tile.minX, y: tile.maxY))
+        gloss.addLine(to: CGPoint(x: tile.maxX, y: tile.maxY))
+        gloss.addLine(to: CGPoint(x: tile.maxX, y: tile.midY + tile.height * 0.18))
+        gloss.addQuadCurve(to: CGPoint(x: tile.minX, y: tile.midY + tile.height * 0.02),
+            control: CGPoint(x: tile.midX, y: tile.midY + tile.height * 0.02))
+        gloss.closeSubpath()
+        ctx.addPath(gloss)
+        ctx.clip()
+        linear(ctx, [CGColor(gray: 1, alpha: 0.07), CGColor(gray: 1, alpha: 0.0)], [0, 1],
+            from: CGPoint(x: tile.midX, y: tile.maxY), to: CGPoint(x: tile.midX, y: tile.midY))
+        ctx.restoreGState()
+    }
     return ctx
 }
 
-// MARK: - Document icon (same palette: dark sheet + dot-matrix badge)
+// MARK: - Document icon (dark sheet + LED note badge, same palette)
 
 func drawDocumentIcon(size: Int) -> CGContext? {
     guard let ctx = makeContext(size: size) else { return nil }
     let S = CGFloat(size)
     ctx.clear(CGRect(x: 0, y: 0, width: S, height: S))
-    let sheet = CGRect(x: S * 0.25, y: S * 0.125, width: S * 0.50, height: S * 0.75)
-    let sr = S * 0.094
+    let sheet = CGRect(x: S * 0.20, y: S * 0.08, width: S * 0.60, height: S * 0.84)
+    let fw = S * 0.15
+    let body = CGMutablePath()
+    let r = S * 0.04
+    body.move(to: CGPoint(x: sheet.minX + r, y: sheet.minY))
+    body.addLine(to: CGPoint(x: sheet.maxX - r, y: sheet.minY))
+    body.addQuadCurve(to: CGPoint(x: sheet.maxX, y: sheet.minY + r), control: CGPoint(x: sheet.maxX, y: sheet.minY))
+    body.addLine(to: CGPoint(x: sheet.maxX, y: sheet.maxY - fw))
+    body.addLine(to: CGPoint(x: sheet.maxX - fw, y: sheet.maxY))
+    body.addLine(to: CGPoint(x: sheet.minX + r, y: sheet.maxY))
+    body.addQuadCurve(to: CGPoint(x: sheet.minX, y: sheet.maxY - r), control: CGPoint(x: sheet.minX, y: sheet.maxY))
+    body.addLine(to: CGPoint(x: sheet.minX, y: sheet.minY + r))
+    body.addQuadCurve(to: CGPoint(x: sheet.minX + r, y: sheet.minY), control: CGPoint(x: sheet.minX, y: sheet.minY))
+    body.closeSubpath()
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -S * 0.01), blur: S * 0.025, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.35))
-    fillVertical(ctx, rect: sheet, radius: sr, top: panelTop, mid: panelMid, bottom: panelBot)
+    ctx.setShadow(offset: CGSize(width: 0, height: -S * 0.01), blur: S * 0.025, color: CGColor(gray: 0, alpha: 0.4))
+    ctx.addPath(body)
+    ctx.setFillColor(metalMid)
+    ctx.fillPath()
     ctx.restoreGState()
-    fillVertical(ctx, rect: sheet, radius: sr, top: panelTop, mid: panelMid, bottom: panelBot)
-    roundRect(ctx, sheet, sr)
-    ctx.setStrokeColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.8))
-    ctx.setLineWidth(max(1, S * 0.003))
-    ctx.strokePath()
-    // Folded corner hint (top-right).
-    ctx.saveGState()
-    let fw = S * 0.13
+    drawMetal(ctx, rect: sheet, path: body, size: size)
+    // Folded corner.
     let fold = CGMutablePath()
     fold.move(to: CGPoint(x: sheet.maxX - fw, y: sheet.maxY))
-    fold.addLine(to: CGPoint(x: sheet.maxX, y: sheet.maxY))
+    fold.addLine(to: CGPoint(x: sheet.maxX - fw, y: sheet.maxY - fw))
     fold.addLine(to: CGPoint(x: sheet.maxX, y: sheet.maxY - fw))
     fold.closeSubpath()
     ctx.addPath(fold)
-    ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.14))
+    ctx.setFillColor(metalTop)
     ctx.fillPath()
-    ctx.restoreGState()
-    // Dot-matrix badge.
-    let badge = CGRect(x: S * 0.328, y: S * 0.512, width: S * 0.344, height: S * 0.20)
-    roundRect(ctx, badge, S * 0.028)
-    ctx.setFillColor(lcdBG)
+    // LED note badge (square, centered in the upper part of the sheet).
+    let side = sheet.width * 0.78
+    let badge = CGRect(x: sheet.midX - side / 2, y: sheet.minY + sheet.height * 0.30, width: side, height: side)
+    let badgePath = CGPath(roundedRect: badge, cornerWidth: side * 0.14, cornerHeight: side * 0.14, transform: nil)
+    ctx.addPath(badgePath)
+    ctx.setFillColor(rgb(0x0C, 0x0F, 0x09))
     ctx.fillPath()
-    roundRect(ctx, badge, S * 0.028)
-    ctx.setStrokeColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.85))
-    ctx.setLineWidth(max(1, S * 0.004))
-    ctx.strokePath()
-    // Mini note: reuse the bitmap scaled into the badge.
-    drawDotMatrixNotes(in: ctx, lcd: badge.insetBy(dx: S * 0.012, dy: S * 0.012))
-    // Amber key dot (legible at 16px).
-    let dotC = CGPoint(x: S * 0.5, y: S * 0.36)
-    fillRadialGold(ctx, center: dotC, radius: S * 0.052)
-    ctx.saveGState()
-    ctx.beginPath()
-    ctx.addArc(center: dotC, radius: S * 0.052, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    ctx.setStrokeColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.65))
-    ctx.setLineWidth(max(1, S * 0.006))
-    ctx.strokePath()
-    ctx.restoreGState()
-    // Two staff lines hint (large shapes only for small sizes).
-    ctx.saveGState()
-    ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.20))
-    ctx.fill(CGRect(x: sheet.minX + S * 0.10, y: S * 0.24, width: S * 0.30, height: S * 0.014))
-    ctx.fill(CGRect(x: sheet.minX + S * 0.10, y: S * 0.19, width: S * 0.22, height: S * 0.014))
-    ctx.restoreGState()
+    drawLEDField(ctx, face: badge.insetBy(dx: side * 0.06, dy: side * 0.06), clip: badgePath,
+        size: max(16, Int(CGFloat(size) * 0.62)))
+    // "MIDI" hint lines under the badge (large sizes only).
+    if size >= 64 {
+        ctx.setFillColor(CGColor(gray: 1, alpha: 0.18))
+        ctx.fill(CGRect(x: sheet.minX + sheet.width * 0.16, y: sheet.minY + sheet.height * 0.18, width: sheet.width * 0.68, height: S * 0.014))
+        ctx.fill(CGRect(x: sheet.minX + sheet.width * 0.16, y: sheet.minY + sheet.height * 0.11, width: sheet.width * 0.46, height: S * 0.014))
+    }
     return ctx
 }
 
@@ -324,18 +381,14 @@ let documentOnly = rawArgs.contains("--document-only")
 let positional = rawArgs.filter { !$0.hasPrefix("--") }
 let outRoot: URL = {
     if let first = positional.first { return URL(fileURLWithPath: first, isDirectory: true) }
-    // Default: repo Design/AppIcon (script lives in Scripts/).
     let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     return here.appendingPathComponent("Design/AppIcon", isDirectory: true)
 }()
 try fm.createDirectory(at: outRoot, withIntermediateDirectories: true)
 
-// iconutil expects <name>.iconset with icon_<s>x<s>.png + @2x variants.
 let appSet = outRoot.appendingPathComponent("AppIcon.iconset", isDirectory: true)
 let docSet = outRoot.appendingPathComponent("MidiDocument.iconset", isDirectory: true)
-if !documentOnly {
-    try fm.createDirectory(at: appSet, withIntermediateDirectories: true)
-}
+if !documentOnly { try fm.createDirectory(at: appSet, withIntermediateDirectories: true) }
 try fm.createDirectory(at: docSet, withIntermediateDirectories: true)
 
 let spec: [(Int, String)] = [
@@ -347,17 +400,12 @@ let spec: [(Int, String)] = [
 ]
 for (px, name) in spec {
     if !documentOnly {
-        guard let a = drawAppIcon(size: px) else {
-            fputs("render AppIcon failed at \(px)\n", stderr); exit(1)
-        }
+        guard let a = drawAppIcon(size: px) else { fputs("render AppIcon failed at \(px)\n", stderr); exit(1) }
         try writePNG(a, to: appSet.appendingPathComponent(name))
     }
-    guard let d = drawDocumentIcon(size: px) else {
-        fputs("render MidiDocument failed at \(px)\n", stderr); exit(1)
-    }
+    guard let d = drawDocumentIcon(size: px) else { fputs("render MidiDocument failed at \(px)\n", stderr); exit(1) }
     try writePNG(d, to: docSet.appendingPathComponent(name))
 }
-// 1024 masters (no white bg; transparent preserved).
 if !documentOnly {
     guard let a1024 = drawAppIcon(size: 1024) else { exit(1) }
     try writePNG(a1024, to: outRoot.appendingPathComponent("AppIcon-1024.png"))

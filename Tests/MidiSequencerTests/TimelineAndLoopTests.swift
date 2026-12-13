@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // E11: tempo/loop/segments/score acceptance (§2.3, §3.1, §6.1, §6.4, A3).
 
+import MidiCompat
 import MidiEngineCore
 import MidiSequencer
 import Testing
@@ -417,4 +418,37 @@ private func scoreTestSong() throws -> PreparedSong {
     // MT-32 port: rhythm moves to channel 0.
     let mt = try preparedSong(file: file, mode: .single(0), standards: [.mt32])
     #expect(mt.segments[0].score.notesByMeasure[0].first!.isDrum == true)
+}
+
+@Test func scoreMT32PartNameFollowsSongTimbreMemory() throws {
+    var arena = PayloadArena()
+    // Timbre memory #8 "HiHat-----" and patch 111 -> group M #8 (DT1; sums not checked).
+    var name: [UInt8] = [0xF0, 0x41, 0x10, 0x16, 0x12, 0x08, 0x10, 0x00]
+    name += Array("HiHat-----".utf8) + [0x00, 0xF7]
+    let off = 111 * 8
+    let patch: [UInt8] =
+        [0xF0, 0x41, 0x10, 0x16, 0x12, 0x05, UInt8(off >> 7), UInt8(off & 0x7F), 2, 8, 24, 50, 12, 0, 0, 0, 0x00, 0xF7]
+    let file = ParsedMIDIFile(
+        format: .type0, timeDivision: .ppq(480),
+        tracks: [
+            track(
+                [
+                    sysExMeta(name, tick: 0, arena: &arena),
+                    sysExMeta(patch, tick: 0, arena: &arena),
+                    voice(.programChange, tick: 0, channel: 4, data1: 111),
+                    voice(.programChange, tick: 0, channel: 5, data1: 47),
+                    voice(.noteOn, tick: 0, channel: 4, data1: 60, data2: 100),
+                    voice(.noteOff, tick: 240, channel: 4, data1: 60),
+                    voice(.noteOn, tick: 0, channel: 5, data1: 60, data2: 100),
+                    voice(.noteOff, tick: 240, channel: 5, data1: 60),
+                ], endTick: 480)
+        ], arena: arena)
+    let song = try preparedSong(file: file, mode: .single(0), standards: [.mt32])
+    let parts = song.segments[0].score.parts
+    let remapped = parts.first { $0.destChannel == 4 }!
+    #expect(remapped.presetName == "HiHat-----")
+    #expect(remapped.programNames[111] == "HiHat-----")
+    // A program the song did not remap keeps its ROM-default name.
+    let plain = parts.first { $0.destChannel == 5 }!
+    #expect(plain.presetName == PresetTables.mt32Name(program: 47))
 }

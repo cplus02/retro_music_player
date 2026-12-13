@@ -97,6 +97,24 @@ public func barAndMeter(
     return (bar, meter)
 }
 
+/// Song-tempo BPM (1.0x) at a segment-local tick from the score snapshot
+/// (nil without a snapshot / segment / tempo map). O(log N) like
+/// `barAndMeter`, so the 30 Hz transport poll is independent of song length.
+public func bpmAt(tick: Int64, snapshot: ScoreTimelineSnapshot?, segment: Int) -> Double? {
+    guard let seg = snapshot?.segments.first(where: { $0.index == segment }) else { return nil }
+    let tempos = seg.tempoSegments
+    guard !tempos.isEmpty else { return nil }
+    var lo = 0
+    var hi = tempos.count
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if Int64(tempos[mid].startTick) <= tick { lo = mid + 1 } else { hi = mid }
+    }
+    let active = tempos[max(0, lo - 1)]
+    guard active.microsPerQuarter > 0 else { return nil }
+    return 60_000_000.0 / Double(active.microsPerQuarter)
+}
+
 // MARK: - Export targets (single / batch WAV)
 
 /// One exportable song (already resolved to a readable file URL).
@@ -204,6 +222,12 @@ public final class PlayerViewModel {
     public var backendName: String?
     public var lcdText: String?
     public var lcdStatus: String?
+    /// Song-tempo BPM at the playhead (1.0x; nil without a tempo map).
+    public var currentBPM: Double?
+    /// Hardware family of the last real SysEx display event (nil = none seen).
+    public var lcdDisplaySource: DisplaySource?
+    /// Backend that currently owns the live channels (nil until resolved).
+    public private(set) var activeBackendID: BackendID?
     public var channels: [DestinationKey: ChannelTelemetrySnapshot] = [:]
     public var channelOrder: [DestinationKey] = []
     public var currentLyric: LyricLine?
@@ -225,6 +249,8 @@ public final class PlayerViewModel {
     public private(set) var recentFiles: [URL] = []
     public private(set) var exportProgress: Double?
     public private(set) var exportBatchStatus: String?
+    /// Short name of the format being exported ("FLAC"…); nil when idle.
+    public private(set) var exportFormatLabel: String?
     private var exportTask: Task<Void, Never>?
     private var exportID: UUID?
     // MARK: - Playlist queue (U09–U10)
@@ -232,9 +258,23 @@ public final class PlayerViewModel {
     public let playlistStore: PlaylistStore
     /// E29 song index (paths + bookmarks only; files are never copied).
     public let library: LibraryStore
+    /// 合成器種類 catalog: every song of the saved playlists + the queue,
+    /// grouped by detected standard (rebuilt by `refreshSynthCatalog()`).
+    public internal(set) var synthEntries: [SynthTrackEntry] = []
+    public internal(set) var synthCounts: [SynthCategory: Int] = [:]
+    /// Normalised path → category (playlist pages show it per row).
+    public internal(set) var synthCategoryByPath: [String: SynthCategory] = [:]
+    /// Parsed saved lists, reused while their `modifiedAt` is unchanged.
+    var synthDocCache: [UUID: PlaylistDocument] = [:]
+    /// Paths a sync already tried and could not index (missing file).
+    var synthSyncSkipped: Set<String> = []
+    var synthRefreshTask: Task<Void, Never>?
+    var synthSyncTask: Task<Void, Never>?
     public let queue = PlaybackQueueCoordinator()
     /// Pending list awaiting save/discard/cancel confirmation.
     public var pendingListDoc: PlaylistDocument?
+    /// 播放此清單 awaiting 「清空待播清單」confirmation (queue was not empty).
+    public var pendingPlayDoc: PlaylistDocument?
     /// Pending Finder-open URLs awaiting dirty-queue confirmation (U12 D8).
     public var pendingSystemOpenURLs: [URL]?
     /// Last deleted saved list (restored by the toast's 復原 action).
@@ -257,7 +297,10 @@ public final class PlayerViewModel {
 
     public private(set) var songMetadata: SongMetadata?
     private(set) var scoreSnapshot: ScoreTimelineSnapshot? {
-        didSet { scoreRevision += 1 }
+        didSet {
+            scoreRevision += 1
+            refreshBPM()
+        }
     }
     private(set) var scoreRevision = 0
     private var silentChannels: [DestinationKey: ChannelTelemetrySnapshot] = [:]
@@ -278,6 +321,12 @@ public final class PlayerViewModel {
     /// while playing, so anything arriving later is stale and must not
     /// resurrect cleared voices. Released on the next `.playing`.
     private var telemetrySuppressed = false
+    /// Per-song remembered settings (tempo today).
+    let songPreferences: SongPreferencesStore
+    /// Debounced tempo write: the value and the song it belongs to are
+    /// captured when scheduled, so a quick song change cannot misfile it.
+    private var pendingTempoSave: (url: URL, value: Double, task: Task<Void, Never>)?
+    static let tempoSaveDebounce: Duration = .milliseconds(250)
     private var lcdTintOverride: DesignTokens.LCDTint?
 
     /// - Parameter engine: nil creates a live engine (startAudio: true).
@@ -285,10 +334,15 @@ public final class PlayerViewModel {
     public init(
         engine: MIDIPlayerEngine? = nil, settings: SettingsStore? = nil,
         playlistStore: PlaylistStore? = nil, romLibrary: MT32ROMLibrary? = nil,
-        demoDirectory: URL? = nil, library: LibraryStore? = nil
+        demoDirectory: URL? = nil, library: LibraryStore? = nil,
+        songPreferences: SongPreferencesStore? = nil
     ) {
         let settings = settings ?? SettingsStore()
         self.settings = settings
+        // Tests inject a headless engine: never let them touch the user's
+        // real preference database.
+        self.songPreferences = songPreferences
+            ?? (engine == nil ? SongPreferencesStore.standard() : (try? SongPreferencesStore(url: nil))!)
         self.romLibrary = romLibrary ?? MT32ROMLibrary()
         self.demoDirectory = demoDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MIDIPlayer/Demos", isDirectory: true)
@@ -321,8 +375,17 @@ public final class PlayerViewModel {
             self.queue.restore(session: session, sourceListName: sourceName)
             syncQueueState()
         }
+        // Songs of older saved lists / the restored queue that the index has
+        // never scanned get their synth category in the background.
+        syncPlaylistStandardsToInspector()
         startStreams()
         startInterpolation()
+        // The 250 ms debounce must not lose the last speed change on quit.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.flushPendingTempoSave() }
+        }
         Task { [weak self] in
             guard let self else { return }
             let tap = await self.engine.realtimePCMTap()
@@ -437,6 +500,13 @@ public final class PlayerViewModel {
 
     public func load(url: URL) async {
         await romSetupTask?.value
+        // A tempo change still waiting for its debounce belongs to the song
+        // we are leaving: write it now, before the tempo is replaced.
+        flushPendingTempoSave()
+        // Remembered tempo for this song, else 1.0× (a new song never
+        // inherits the previous song's speed).
+        tempoScale = songPreferences.tempoScale(for: url)
+            .map { min(max($0, DesignTokens.tempoMin), DesignTokens.tempoMax) } ?? 1.0
         var options = LoadOptions()
         options.backend = backendSelection
         options.standardOverride = standardOverride
@@ -525,20 +595,40 @@ public final class PlayerViewModel {
             fade: fade, limit: limit, applyCurrentPerformance: true)
     }
 
-    /// Exports one or more resolved targets. Single target writes straight
-    /// to `destination` (file); multiple targets treat it as a folder and
-    /// render each song in turn (never in parallel). File names are
-    /// sanitized and auto-numbered (` (2)`, ` (3)`) so nothing is silently
-    /// overwritten. Progress is `(completed + currentSong) / total` with a
-    /// per-song status line; `cancelExport()` stops between or inside songs.
+    /// WAV-only entry point kept for existing callers; same as
+    /// `exportMedia(... mediaFormat: .wav ...)`.
     public func exportWAV(
         targets: [ExportTarget], to destination: URL, format: WAVFormat,
         rounds: Int, fade: Double, limit: Double?, applyCurrentPerformance: Bool = false
     ) {
+        exportMedia(
+            targets: targets, to: destination, mediaFormat: .wav,
+            quality: ExportQuality(bitDepth: ExportBitDepth(wav: format)),
+            rounds: rounds, fade: fade, limit: limit,
+            applyCurrentPerformance: applyCurrentPerformance)
+    }
+
+    /// Exports one or more resolved targets in any `ExportMediaFormat`.
+    /// Single target writes straight to `destination` (file); multiple
+    /// targets treat it as a folder and render each song in turn (never in
+    /// parallel). File names are sanitized and auto-numbered (` (2)`,
+    /// ` (3)`) so nothing is silently overwritten. Progress is
+    /// `(completed + currentSong) / total` with a per-song status line;
+    /// `cancelExport()` stops between or inside songs. Non-WAV formats
+    /// render a temporary 24-bit WAV first (0–75 %) and transcode it
+    /// (75–100 %); the temporary files are always removed.
+    public func exportMedia(
+        targets: [ExportTarget], to destination: URL, mediaFormat: ExportMediaFormat,
+        quality: ExportQuality, rounds: Int, fade: Double, limit: Double?,
+        applyCurrentPerformance: Bool = false,
+        videoSettings: VideoExportSettings = VideoExportSettings()
+    ) {
         guard exportTask == nil, !targets.isEmpty else { return }
         let total = targets.count
         let isBatch = total > 1
+        let quality = quality.normalized(for: mediaFormat)
         exportProgress = 0
+        exportFormatLabel = mediaFormat.shortName
         exportBatchStatus = isBatch ? "1 / \(total) · \(targets[0].title)" : nil
         let id = UUID()
         exportID = id
@@ -550,37 +640,98 @@ public final class PlayerViewModel {
         let standard = standardOverride
         let trim = settings.trimLeadingSilence
         let encoding = forcedTextEncoding
-        exportTask = Task { [weak self] in
-            guard let self else { return }
-            if !isBatch, let target = targets.first {
-                var loadOptions = LoadOptions()
-                loadOptions.backend = backend
-                loadOptions.standardOverride = standard
-                loadOptions.trimLeadingSilence = trim
-                loadOptions.forcedEncoding = encoding
-                if applyCurrentPerformance {
-                    loadOptions.transpose = liveTranspose
-                    loadOptions.tempoScale = liveTempo
-                }
-                let exportOptions = ExportOptions(
-                    format: format, maxOutputSeconds: limit,
+        let renderFormat: WAVFormat =
+            mediaFormat.needsTranscode ? .pcm24 : quality.bitDepth.wavFormat
+        let renderShare = mediaFormat.isVideo ? 0.40 : (mediaFormat.needsTranscode ? 0.75 : 1.0)
+        // MP4 cards show each song's own standard / sound source, resolved
+        // here on the main actor (the export task itself runs off it).
+        let videoInfos: [UUID: VideoSongInfo] =
+            mediaFormat.isVideo
+            ? Dictionary(uniqueKeysWithValues: targets.map { ($0.id, videoSongInfo(for: $0)) })
+            : [:]
+
+        /// Renders one song into `dest` in the chosen format. `report` takes
+        /// that song's own 0...1 progress.
+        func renderOne(
+            _ target: ExportTarget, to dest: URL, overwrite: Bool,
+            report: @escaping @Sendable (Double) -> Void
+        ) async throws {
+            var loadOptions = LoadOptions()
+            loadOptions.backend = backend
+            loadOptions.standardOverride = standard
+            loadOptions.trimLeadingSilence = trim
+            loadOptions.forcedEncoding = encoding
+            if applyCurrentPerformance {
+                loadOptions.transpose = liveTranspose
+                loadOptions.tempoScale = liveTempo
+            }
+            func options(_ overwrite: Bool, _ share: Double) -> ExportOptions {
+                ExportOptions(
+                    format: renderFormat, maxOutputSeconds: limit,
                     loopMode: .count(max(1, rounds), fadeOutSeconds: max(0, fade)),
-                    overwrite: true,
+                    overwrite: overwrite,
                     tempoScale: applyCurrentPerformance ? liveTempo : 1.0,
                     transpose: applyCurrentPerformance ? liveTranspose : 0,
                     mutedSources: applyCurrentPerformance ? liveMuted : [],
                     soloedSources: applyCurrentPerformance ? liveSoloed : [],
-                    progress: { [weak self] progress in
+                    progress: { report($0 * share) })
+            }
+            guard mediaFormat.needsTranscode else {
+                try await engine.renderOffline(
+                    url: target.url, loadOptions: loadOptions,
+                    to: dest, exportOptions: options(overwrite, 1.0))
+                return
+            }
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("midiplayer-export-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let tempWAV = tempDir.appendingPathComponent("render.wav")
+            try await engine.renderOffline(
+                url: target.url, loadOptions: loadOptions,
+                to: tempWAV, exportOptions: options(true, renderShare))
+            try Task.checkCancellation()
+            report(renderShare)
+            if mediaFormat.isVideo {
+                let settings = videoSettings
+                let info = videoInfos[target.id] ?? VideoSongInfo(title: target.title)
+                let videoWork = Task.detached(priority: .userInitiated) {
+                    try MP4VideoExporter.export(
+                        wav: tempWAV, to: dest, settings: settings, info: info,
+                        overwrite: overwrite,
+                        progress: { report(renderShare + $0 * (1 - renderShare)) })
+                }
+                try await withTaskCancellationHandler {
+                    try await videoWork.value
+                } onCancel: {
+                    videoWork.cancel()
+                }
+                return
+            }
+            let work = Task.detached(priority: .userInitiated) {
+                try AudioFileTranscoder.transcode(
+                    source: tempWAV, to: dest, format: mediaFormat, quality: quality,
+                    overwrite: overwrite,
+                    progress: { report(renderShare + $0 * (1 - renderShare)) })
+            }
+            try await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                work.cancel()
+            }
+        }
+
+        exportTask = Task { [weak self] in
+            guard let self else { return }
+            if !isBatch, let target = targets.first {
+                do {
+                    try await renderOne(target, to: destination, overwrite: true) { [weak self] progress in
                         Task { @MainActor in
                             guard let self, self.exportID == id else { return }
                             self.exportProgress = progress
                         }
-                    })
-                do {
-                    try await engine.renderOffline(
-                        url: target.url, loadOptions: loadOptions,
-                        to: destination, exportOptions: exportOptions)
-                    toasts.enqueue("WAV 匯出完成")
+                    }
+                    toasts.enqueue("\(mediaFormat.shortName) 匯出完成")
                 } catch is CancellationError {
                     toasts.enqueue("已取消匯出")
                 } catch { report(error) }
@@ -593,37 +744,17 @@ public final class PlayerViewModel {
                     if Task.isCancelled { stopped = true; break }
                     exportBatchStatus = "\(index + 1) / \(total) · \(target.title)"
                     let base = sanitizedExportBaseName(target.title)
-                    let dest = uniqueBatchURL(
-                        in: destination, base: base, taken: &taken)
-                    var loadOptions = LoadOptions()
-                    loadOptions.backend = backend
-                    loadOptions.standardOverride = standard
-                    loadOptions.trimLeadingSilence = trim
-                    loadOptions.forcedEncoding = encoding
-                    if applyCurrentPerformance {
-                        loadOptions.transpose = liveTranspose
-                        loadOptions.tempoScale = liveTempo
-                    }
+                    let dest = Self.uniqueBatchURL(
+                        in: destination, base: base, fileExtension: mediaFormat.fileExtension,
+                        taken: &taken)
                     let fileIndex = index
-                    let exportOptions = ExportOptions(
-                        format: format, maxOutputSeconds: limit,
-                        loopMode: .count(max(1, rounds), fadeOutSeconds: max(0, fade)),
-                        overwrite: false,
-                        tempoScale: applyCurrentPerformance ? liveTempo : 1.0,
-                        transpose: applyCurrentPerformance ? liveTranspose : 0,
-                        mutedSources: applyCurrentPerformance ? liveMuted : [],
-                        soloedSources: applyCurrentPerformance ? liveSoloed : [],
-                        progress: { [weak self] progress in
+                    do {
+                        try await renderOne(target, to: dest, overwrite: false) { [weak self] progress in
                             Task { @MainActor in
                                 guard let self, self.exportID == id else { return }
-                                self.exportProgress =
-                                    (Double(fileIndex) + progress) / Double(total)
+                                self.exportProgress = (Double(fileIndex) + progress) / Double(total)
                             }
-                        })
-                    do {
-                        try await engine.renderOffline(
-                            url: target.url, loadOptions: loadOptions,
-                            to: dest, exportOptions: exportOptions)
+                        }
                         completed += 1
                         taken.insert(dest.lastPathComponent.lowercased())
                         exportProgress = Double(completed) / Double(total)
@@ -645,18 +776,20 @@ public final class PlayerViewModel {
             }
             exportProgress = nil
             exportBatchStatus = nil
+            exportFormatLabel = nil
             exportID = nil
             exportTask = nil
         }
     }
 
-    /// Picks a non-colliding `base.wav` inside `directory` (existing files
+    /// Picks a non-colliding `base.<ext>` inside `directory` (existing files
     /// and earlier batch siblings both reserve names; appends ` (2)`…).
-    private func uniqueBatchURL(
-        in directory: URL, base: String, taken: inout Set<String>
+    nonisolated static func uniqueBatchURL(
+        in directory: URL, base: String, fileExtension: String = "wav",
+        taken: inout Set<String>
     ) -> URL {
         func candidate(_ n: Int) -> URL {
-            let name = n == 1 ? "\(base).wav" : "\(base) (\(n)).wav"
+            let name = n == 1 ? "\(base).\(fileExtension)" : "\(base) (\(n)).\(fileExtension)"
             return directory.appendingPathComponent(name)
         }
         var n = 1
@@ -812,11 +945,46 @@ public final class PlayerViewModel {
 
     public func setTempo(_ value: Double) async {
         let clamped = min(max(value, DesignTokens.tempoMin), DesignTokens.tempoMax)
+        let songURL = songMetadata?.url
         do {
             try await engine.setTempoScale(clamped)
             tempoScale = clamped
+            // Only remember it if the song did not change while we awaited.
+            if let songURL, songMetadata?.url == songURL { scheduleTempoSave(clamped, for: songURL) }
         } catch {
             report(error)
+        }
+    }
+
+    /// Back to 1.0× and forget the remembered speed of the current song.
+    public func resetTempoToDefault() async {
+        await setTempo(1.0)
+    }
+
+    /// True while the current song plays at a non-default (remembered) speed.
+    public var tempoIsCustom: Bool {
+        abs(tempoScale - 1.0) >= SongPreferencesStore.defaultTempoTolerance
+    }
+
+    private func scheduleTempoSave(_ value: Double, for url: URL) {
+        pendingTempoSave?.task.cancel()
+        let task = Task { [weak self] in
+            try? await Task.sleep(for: Self.tempoSaveDebounce)
+            guard !Task.isCancelled else { return }
+            self?.flushPendingTempoSave()
+        }
+        pendingTempoSave = (url, value, task)
+    }
+
+    /// Writes the waiting tempo now (also on song change and app quit).
+    public func flushPendingTempoSave() {
+        guard let pending = pendingTempoSave else { return }
+        pending.task.cancel()
+        pendingTempoSave = nil
+        do {
+            try songPreferences.setTempoScale(pending.value, for: pending.url)
+        } catch {
+            toasts.enqueue("速度記憶儲存失敗：\(error.localizedDescription)")
         }
     }
 
@@ -938,7 +1106,9 @@ public final class PlayerViewModel {
     }
 
     public func openList(_ doc: PlaylistDocument, force: Bool = false) {
-        if !force, queue.loadListCopy(doc) == .needsConfirm {
+        if force {
+            queue.forceLoad(doc)
+        } else if queue.loadListCopy(doc) == .needsConfirm {
             pendingListDoc = doc
             return
         }
@@ -987,23 +1157,39 @@ public final class PlayerViewModel {
         syncQueueState()
     }
 
+    /// Re-sorts the queue after files were added, per the 自動排序 setting
+    /// (default A → Z). 播放中的歌曲位置指標由 coordinator 追蹤。
+    /// `wasEmpty`: the queue had no songs before this add (current = new first).
+    func applyAutoSort(wasEmpty: Bool = false) {
+        switch settings.queueAutoSort {
+        case .off: return
+        case .ascending: queue.sort(ascending: true, selectFirst: wasEmpty)
+        case .descending: queue.sort(ascending: false, selectFirst: wasEmpty)
+        }
+    }
+
     public func appendToQueue(urls: [URL], listID: UUID? = nil) {
         library.add(urls: urls)
         let items = urls.map { playlistStore.makeItem(for: $0) }
         if let listID, playlistStore.loadDocument(id: listID) != nil {
             playlistStore.addFiles(urls, to: listID)
             if queue.sourceListID == listID {
+                let wasEmpty = queue.queue.isEmpty
                 queue.appendItems(items)
+                applyAutoSort(wasEmpty: wasEmpty)
                 syncQueueState()
             }
         } else {
+            let wasEmpty = queue.queue.isEmpty
             queue.appendItems(items)
+            applyAutoSort(wasEmpty: wasEmpty)
             playlistStore.refreshMissing(for: queue.queue)
             syncQueueState()
         }
         if urls.count == 1, queue.queue.count == 1 {
             playlistVisible = false
         }
+        syncPlaylistStandardsToInspector()
         // 不在此自動載入：載入是 latest-wins，一個 fire-and-forget 的背景載入會
         // 與隨後的 playQueueItem/play() 互cancel（測試與快速連點都會遇到）。
         // 清空後加歌的情境由 play() 的 fallback（awaited）負責載入目前曲目。
@@ -1046,6 +1232,7 @@ public final class PlayerViewModel {
     }
 
     public func saveQueue() async {
+        defer { syncPlaylistStandardsToInspector() }
         if let sid = queue.sourceListID,
            var doc = playlistStore.loadDocument(id: sid)
         {
@@ -1061,6 +1248,7 @@ public final class PlayerViewModel {
     }
 
     public func saveQueueAs(name: String) async {
+        defer { syncPlaylistStandardsToInspector() }
         let doc = playlistStore.createPlaylist(named: name, items: queue.queue)
         queue.markSaved(sourceID: doc.id, name: doc.name)
         syncQueueState()
@@ -1073,6 +1261,21 @@ public final class PlayerViewModel {
 
     public func moveQueue(from source: IndexSet, to destination: Int) {
         queue.move(from: source, to: destination)
+        syncQueueState()
+    }
+
+    /// Sets the auto-sort applied whenever files are added (A→Z by default).
+    public func setQueueAutoSort(_ mode: QueueAutoSort) {
+        settings.queueAutoSort = mode
+        // 切換到 A→Z／Z→A 時立刻套用一次，讓畫面與選擇一致。
+        if mode != .off { applyAutoSort(); syncQueueState() }
+    }
+
+    /// Sorts the whole queue (alphabetical by title). The playing song keeps
+    /// playing; only its position in the list changes.
+    public func sortQueue(by key: QueueSortKey = .title, ascending: Bool = true) {
+        guard queue.queue.count > 1 else { return }
+        queue.sort(by: key, ascending: ascending)
         syncQueueState()
     }
 
@@ -1100,9 +1303,12 @@ public final class PlayerViewModel {
             toasts.enqueue(DesignTokens.Copy.listUnreadable)
             return
         }
+        let wasEmpty = queue.queue.isEmpty
         queue.appendItems(doc.items)
+        applyAutoSort(wasEmpty: wasEmpty)
         playlistStore.refreshMissing(for: doc.items)
         syncQueueState()
+        syncPlaylistStandardsToInspector()
         toasts.enqueue(DesignTokens.Copy.addedToQueue(doc.items.count))
     }
 
@@ -1307,10 +1513,20 @@ public final class PlayerViewModel {
         )
         self.bar = bar
         self.meter = meter
+        refreshBPM()
+    }
+
+    private func refreshBPM() {
+        let bpm = bpmAt(
+            tick: position.tick, snapshot: scoreSnapshot, segment: position.segment)
+        if bpm != currentBPM { currentBPM = bpm }
     }
 
     private func noteTelemetry(_ snapshots: [ChannelTelemetrySnapshot]) {
         guard !telemetrySuppressed else { return }  // stale in-flight: dropped
+        // Part-meter levels ride on every snapshot (peaks change even when the
+        // merged channel state doesn't); frames bypass the ViewModel.
+        analyzer.updatePartLevels(targetDb: ChannelPartMeter.targetDb(snapshots: snapshots))
         let merged = mergedTelemetry(current: channels, incoming: snapshots)
         guard merged.changed else { return }
         channels = merged.merged
@@ -1343,6 +1559,7 @@ public final class PlayerViewModel {
     }
 
     private func noteDisplay(_ event: HardwareDisplayEvent) {
+        lcdDisplaySource = event.source
         switch event {
         case .lcdText(_, let text):
             lcdText = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text  // whole-line replace (never marquee-merge)
@@ -1386,6 +1603,8 @@ public final class PlayerViewModel {
         // voices", not "no backend" (only a new load re-resolves the backend).
         if let resolved = backends.first {
             backendName = resolved
+            activeBackendID = channels.values.map(\.key.backend)
+                .min { displayName(for: $0) < displayName(for: $1) }
         }
         var parts = [prefix + standardText]
         if let backendName {
@@ -1426,6 +1645,9 @@ public final class PlayerViewModel {
         backendName = nil
         lcdText = nil
         lcdStatus = nil
+        lcdDisplaySource = nil
+        currentBPM = nil
+        activeBackendID = nil
         channels = [:]
         channelOrder = []
         telemetrySuppressed = true  // previous song's in-flight stays out

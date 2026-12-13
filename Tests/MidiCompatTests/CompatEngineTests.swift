@@ -83,6 +83,8 @@ private func run(
             backend.setEffectParameters(port: port, params)
         case .setOctaveTuning(let port, let channel, let tuning):
             backend.setOctaveTuning(port: port, channel: channel, tuning)
+        case .clearDrumKeyParameters(let port):
+            backend.clearDrumKeyParameters(port: port)
         case .none:
             break
         }
@@ -111,6 +113,41 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
 }
 
 // MARK: - Reset + CC121 tables
+
+/// Balance (CC8) centred + Expression LSB (CC43) full + Sound Controllers
+/// 70–79 neutral: a 0 here is "hard left" on FluidSynth (every dry voice
+/// loses its right channel), and StateChaser replays the whole table.
+@Test func standardDefaultsCenterBalanceAndSoundControllers() {
+    func check(_ state: ChannelState, _ what: String) {
+        #expect(state.controllers[8] == 64, "\(what): CC8")
+        #expect(state.controllers[43] == 127, "\(what): CC43")
+        for cc in 70...79 { #expect(state.controllers[cc] == 64, "\(what): CC\(cc)") }
+        #expect(state.controllers[40] == 0 && state.controllers[39] == 0, "\(what): LSBs")
+    }
+    check(ChannelState(), "init")
+    var dirty = ChannelState()
+    dirty.controllers[8] = 0
+    dirty.controllers[43] = 0
+    dirty.controllers[70] = 3
+    dirty.controllers[79] = 99
+    dirty.systemReset(pbRangeSemitones: 2, isDrum: false)
+    check(dirty, "systemReset")
+    check(makeEngine().channelState(port: 0, channel: 5)!, "engine")
+}
+
+@Test func resetControllersRP015KeepsBalanceAndResetsExpressionLSB() {
+    var state = ChannelState()
+    state.controllers[8] = 20
+    state.controllers[70] = 10
+    state.controllers[79] = 90
+    state.controllers[11] = 30
+    state.controllers[43] = 5
+    state.resetControllersRP015()
+    #expect(state.controllers[8] == 20)  // balance preserved
+    #expect(state.controllers[70] == 10 && state.controllers[79] == 90)
+    #expect(state.controllers[11] == 127 && state.controllers[43] == 127)
+}
+
 
 @Test func resetStateDefaults() {
     let engine = makeEngine()

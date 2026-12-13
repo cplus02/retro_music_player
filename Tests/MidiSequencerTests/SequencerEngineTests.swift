@@ -100,6 +100,7 @@ private final class LogBackend: MIDISinkBackend, @unchecked Sendable {
         inner.setOctaveTuning(port: port, channel: channel, tuning)
     }
 
+    func clearDrumKeyParameters(port: UInt8) { inner.clearDrumKeyParameters(port: port) }
     func allNotesOff(port: UInt8?) { inner.allNotesOff(port: port) }
     func allSoundOff(port: UInt8?) { inner.allSoundOff(port: port) }
 }
@@ -614,6 +615,38 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
             return nil
         }
         #expect(resets2 == [.gs, .xg])
+    }
+
+    /// Chase `clearDrumKeyParameters` call reaches the backend before the
+    /// chase events (calls run first), as a plain drum-table clear.
+    @Test func seekExecutesClearDrumKeyParametersBeforeEvents() throws {
+        let rig = Rig()
+        let song = makeSong([makeSegment(index: 0, endTick: 1000)])
+        try rig.load(song: song, streams: [[]])
+        rig.engine.applySeek(
+            SeekPackage(
+                engines: [makeEngine()],
+                applies: [
+                    (
+                        events: [
+                            CompatEvent(port: 0, channel: 9, event: .pitchBend(value: 8192))
+                        ],
+                        calls: [.clearDrumKeyParameters(port: 0)]
+                    )
+                ],
+                segment: 0, eventIndex: 0, songSeconds: 0, tick: 0
+            )
+        )
+        _ = rig.advance(10)
+        let calls = rig.backend.calls
+        let clear = try #require(
+            calls.firstIndex(of: .clearDrumKeyParameters(port: 0)))
+        let events = try #require(
+            calls.firstIndex(where: {
+                if case .events = $0 { return true }
+                return false
+            }))
+        #expect(clear < events)
     }
 
     /// Telemetry sweeps every 1024 output frames with un-transposed masks.

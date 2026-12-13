@@ -143,8 +143,14 @@ public struct ChannelState: Sendable, Equatable {
         controllers[7] = 100
         controllers[11] = 127
         controllers[10] = 64
+        // CC8 Balance MSB centred (0 = hard left: FluidSynth would drop the
+        // right channel of every dry voice) and Expression LSB at full scale
+        // (matches fluid_channel_init_ctrl). Sound Controllers 1–10 sit at
+        // their neutral 64.
+        controllers[8] = 64
+        controllers[43] = 127
         controllers[91] = 40
-        for cc in 71...78 { controllers[cc] = 64 }
+        for cc in 70...79 { controllers[cc] = 64 }
         lastFallback = nil
     }
 
@@ -159,6 +165,7 @@ public struct ChannelState: Sendable, Equatable {
     public mutating func resetControllersRP015() {
         controllers[1] = 0
         controllers[11] = 127
+        controllers[43] = 127
         controllers[64] = 0
         controllers[66] = 0
         controllers[67] = 0
@@ -166,7 +173,7 @@ public struct ChannelState: Sendable, Equatable {
         controllers[65] = 0
         pitchBend = 8192
         selectorMode = .none
-        // Preserved: program/bank, CC7/10/91/93/94, CC70-79 + shapingRaw,
+        // Preserved: program/bank, CC7/8/10/91/93/94, CC70-79 + shapingRaw,
         // RPN values, drum assignment + drum table, octave tuning.
     }
 

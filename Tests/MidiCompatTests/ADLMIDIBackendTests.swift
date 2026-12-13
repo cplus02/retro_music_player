@@ -187,6 +187,40 @@ private let adlWoplPath: String = {
         #expect(differed >= 1)
     }
 
+    /// Seek-back Chase on a never-selected channel (StateChaser `.none`):
+    /// CC0=0, CC32=0, Program 0 must return a channel that a later song part
+    /// switched to another timbre back to the default voice.
+    @Test func chaseNeverSelectedRestoresDefaultProgram() throws {
+        func note(_ prepare: (ADLMIDIBackend) -> Void) throws -> [Float] {
+            let backend = ADLMIDIBackend()
+            try backend.configure(sampleRate: 48_000)
+            backend.reset(port: 0, standard: .gm1)
+            prepare(backend)
+            adlSend(backend, [adlTimed(.noteOn(note: 60, velocity: 100))])
+            return adlRender(backend, seconds: 0.4).l
+        }
+        let fresh = try note { _ in }
+        let switched = try note { adlSelect($0, program: 40) }
+        let chased = try note { backend in
+            adlSelect(backend, program: 40)  // "later part of the song"
+            adlSend(  // seek back: Chase for a never-selected channel
+                backend,
+                [
+                    adlTimed(.controlChange(controller: 0, value: 0)),
+                    adlTimed(.controlChange(controller: 32, value: 0)),
+                    adlTimed(.programChange(0)),
+                ]
+            )
+        }
+        let cFresh = adlCentroid(fresh, start: 4000)
+        let cSwitched = adlCentroid(switched, start: 4000)
+        let cChased = adlCentroid(chased, start: 4000)
+        print("seekback adl fresh=\(cFresh) switched=\(cSwitched) chased=\(cChased)")
+        #expect(abs(cFresh - cSwitched) > 50)  // the premise: PC 40 is audibly different
+        #expect(abs(cChased - cFresh) < 5)
+        #expect(abs(adlRMS(chased) - adlRMS(fresh)) < adlRMS(fresh) * 0.02)
+    }
+
     @Test func customWoplBankLoadsAndSounds() throws {
         let backend = ADLMIDIBackend()
         try backend.configure(sampleRate: 48_000)

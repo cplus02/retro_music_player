@@ -121,4 +121,36 @@ private func p0DriveToEnd(_ core: EngineRenderCore, maxBlocks: Int = 60) -> Tran
         #expect(!snap.reachedEnd)
         print("P0 clears all ok")
     }
+
+    @Test func pacingSeekPublishesAppliedSequenceOnlyAfterRenderApplies() throws {
+        // Regression (gate race): E19's pacing gate must not trust "drained"
+        // until the render thread has actually consumed the .seek. The core
+        // publishes the sequence of the applied pacing seek for that check.
+        let core = EngineRenderCore()
+        let backend = RecordingBackend(supportedPortCount: 1, capabilities: fullCaps)
+        var (payload, routing) = try p0ShortPayload()
+        payload.midiBackends = [backend]
+        core.loadSongStopped(
+            payload.song, backends: [backend], engines: payload.engines,
+            tracker: payload.tracker, router: routing
+        )
+        let package = SeekPackage(
+            engines: [makeEngine()], applies: [(events: [], calls: [])],
+            segment: 0, eventIndex: 0, songSeconds: 0, tick: 0
+        )
+        #expect(run(core, .play) == .done)  // sequences start at 0: burn one
+        let before = core.appliedSeekSequence
+        let sequence = try #require(
+            core.commands.post(
+                .seek(package: package, expectPacing: true), generation: 0, timeout: 5))
+        // Posted, but no render block has run yet: not applied.
+        #expect(core.appliedSeekSequence == before)
+        #expect(sequence > 0 && core.appliedSeekSequence < sequence)
+        _ = p0Render(core)
+        #expect(core.appliedSeekSequence >= sequence)
+        // A non-pacing seek leaves it alone; resume completes the pending one.
+        _ = core.commands.post(.resumeFromPacing, generation: 0, timeout: 5)
+        _ = p0Render(core)
+        #expect(core.commands.receiveCompletion(timeout: 5)?.payload == .done)
+    }
 }

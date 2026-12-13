@@ -87,6 +87,12 @@ public enum SpectrumDSP {
 
     /// dBFS (-60...0) → 0...16 cells.
     public static func cells(db: Float) -> Int {
+        cells(db: db, floorDB: floorDB)
+    }
+
+    /// dBFS (`floorDB`...0) → 0...16 cells (the MIDI part meter uses a
+    /// tighter -48 dB floor than the audio spectrum).
+    public static func cells(db: Float, floorDB: Float) -> Int {
         if db <= floorDB { return 0 }
         if db >= 0 { return cellsPerBand }
         return Int(((db - floorDB) / -floorDB * Float(cellsPerBand)).rounded())
@@ -105,15 +111,18 @@ public struct SpectrumBallistics: Sendable {
     public var levels: [Float]
     public var holds: [Float]
     public var holdUntil: [Double]
+    /// dB that maps to 0 cells (spectrum -60; MIDI part meter -48).
+    public let floorDB: Float
 
-    public init() {
+    public init(floorDB: Float = SpectrumDSP.floorDB) {
+        self.floorDB = floorDB
         levels = [Float](repeating: -.infinity, count: SpectrumDSP.bandCount)
         holds = [Float](repeating: -.infinity, count: SpectrumDSP.bandCount)
         holdUntil = [Double](repeating: 0, count: SpectrumDSP.bandCount)
     }
 
     public mutating func reset() {
-        self = SpectrumBallistics()
+        self = SpectrumBallistics(floorDB: floorDB)
     }
 
     /// Advances one analysis frame toward per-band target dB at `now`.
@@ -138,11 +147,11 @@ public struct SpectrumBallistics: Sendable {
     }
 
     public func cells() -> [Int] {
-        levels.map(SpectrumDSP.cells(db:))
+        levels.map { SpectrumDSP.cells(db: $0, floorDB: floorDB) }
     }
 
     public func peakCells() -> [Int] {
-        holds.map(SpectrumDSP.cells(db:))
+        holds.map { SpectrumDSP.cells(db: $0, floorDB: floorDB) }
     }
 }
 
@@ -156,15 +165,24 @@ public struct SpectrumFrame: Sendable, Equatable {
     public var peaks: [Int]
     /// Hardware override frame (nil = spectrum).
     public var hardware: DotMatrix16?
+    /// 16 MIDI part (channel 1–16) level bars (0...16) for the SC-88 style
+    /// part-meter matrix.
+    public var partCells: [Int]
+    /// 16 MIDI part peak-hold dots (0...16).
+    public var partPeaks: [Int]
 
     public init(
         cells: [Int] = [Int](repeating: 0, count: 16),
         peaks: [Int] = [Int](repeating: 0, count: 16),
-        hardware: DotMatrix16? = nil
+        hardware: DotMatrix16? = nil,
+        partCells: [Int] = [Int](repeating: 0, count: 16),
+        partPeaks: [Int] = [Int](repeating: 0, count: 16)
     ) {
         self.cells = cells
         self.peaks = peaks
         self.hardware = hardware
+        self.partCells = partCells
+        self.partPeaks = partPeaks
     }
 
     public static let baseline = SpectrumFrame()
@@ -176,6 +194,11 @@ public let hardwareDotDwellSeconds = 1.2
 /// Cross-queue analyzer state (Mutex-serialized; Sendable throughout).
 private struct AnalyzerState: Sendable {
     var ballistics = SpectrumBallistics()
+    /// MIDI part (channel) meters: same ballistics, tighter -48 dB floor.
+    var partBallistics = SpectrumBallistics(floorDB: ChannelPartMeter.floorDB)
+    var partTargets = [Float](repeating: -.infinity, count: SpectrumDSP.bandCount)
+    /// Paused: the last frame (spectrum AND part meters) is held as is.
+    var frozen = false
     var hardware: DotMatrix16?
     var hardwareUntil: Double = 0
     var running = false
@@ -244,7 +267,10 @@ public final class SpectrumAnalyzer {
 
     /// Playing/resumed: (re)start the analysis loop.
     public func setRunning(_ running: Bool) {
-        shared.mutex.withLock { $0.running = running }
+        shared.mutex.withLock {
+            $0.running = running
+            if running { $0.frozen = false }
+        }
         if running {
             startTimer()
         } else {
@@ -257,12 +283,16 @@ public final class SpectrumAnalyzer {
     /// Pause: freeze the last published frame (no decay, no zeroing).
     public func freeze() {
         setRunning(false)
+        shared.mutex.withLock { $0.frozen = true }
     }
 
     /// Stop/switch/end: back to the baseline flatline.
     public func toBaseline() {
         shared.mutex.withLock {
             $0.ballistics.reset()
+            $0.partBallistics.reset()
+            $0.partTargets = [Float](repeating: -.infinity, count: SpectrumDSP.bandCount)
+            $0.frozen = false
             $0.hardware = nil
             $0.hardwareUntil = 0
         }
@@ -274,6 +304,8 @@ public final class SpectrumAnalyzer {
     public func clearTransient() {
         shared.mutex.withLock {
             $0.ballistics.reset()
+            $0.partBallistics.reset()
+            $0.partTargets = [Float](repeating: -.infinity, count: SpectrumDSP.bandCount)
             $0.hardware = nil
             $0.hardwareUntil = 0
         }
@@ -289,6 +321,27 @@ public final class SpectrumAnalyzer {
         }
         var current = frame
         current.hardware = matrix
+        publish(current)
+    }
+
+    /// MIDI part meter targets (16 dB values, channel 1–16; -inf = silent).
+    /// While the 60 fps timer runs it advances the ballistics itself; when
+    /// the timer is off (CoreMIDI-only, just stopped, zeroing telemetry) one
+    /// step is advanced and published here so the meter still moves/clears.
+    /// A paused (frozen) analyzer keeps the held frame untouched.
+    public func updatePartLevels(targetDb: [Float], now: Double? = nil) {
+        guard targetDb.count == SpectrumDSP.bandCount else { return }
+        let at = now ?? Date().timeIntervalSinceReferenceDate
+        let step: (cells: [Int], peaks: [Int])? = shared.mutex.withLock { engine in
+            engine.partTargets = targetDb
+            guard !engine.frozen, !engine.running else { return nil }
+            engine.partBallistics.advance(targetDb: targetDb, now: at)
+            return (engine.partBallistics.cells(), engine.partBallistics.peakCells())
+        }
+        guard let step else { return }
+        var current = frame
+        current.partCells = step.cells
+        current.partPeaks = step.peaks
         publish(current)
     }
 
@@ -330,7 +383,13 @@ public final class SpectrumAnalyzer {
             return nil
         }
         if let held {
-            return SpectrumFrame(hardware: held)
+            // Part meters keep moving underneath the hardware override so
+            // the fall-back is seamless.
+            let part = shared.mutex.withLock { engine in
+                engine.partBallistics.advance(targetDb: engine.partTargets, now: now)
+                return (engine.partBallistics.cells(), engine.partBallistics.peakCells())
+            }
+            return SpectrumFrame(hardware: held, partCells: part.0, partPeaks: part.1)
         }
         let mags = box.magnitudes(frames: frames)
         let targets = SpectrumDSP.bandPeaks(magnitudes: mags).map(
@@ -338,9 +397,12 @@ public final class SpectrumAnalyzer {
         )
         return shared.mutex.withLock { engine in
             engine.ballistics.advance(targetDb: targets, now: now)
+            engine.partBallistics.advance(targetDb: engine.partTargets, now: now)
             return SpectrumFrame(
                 cells: engine.ballistics.cells(),
-                peaks: engine.ballistics.peakCells(), hardware: nil
+                peaks: engine.ballistics.peakCells(), hardware: nil,
+                partCells: engine.partBallistics.cells(),
+                partPeaks: engine.partBallistics.peakCells()
             )
         }
     }

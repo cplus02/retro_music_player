@@ -35,24 +35,59 @@ enum BackendChoices {
         Text("AU（DLS 備援）").tag(BackendID.audiounit.rawValue)
     }
 
-    private static func mt32Title(_ player: PlayerViewModel) -> String {
+    static func mt32Title(_ player: PlayerViewModel) -> String {
         if case .active(let set) = player.activeROMReport { return "MT-32 · \(set.controlDescription)" }
         if let first = player.romLibrary.inspection.complete.first { return "MT-32 · \(first.controlDescription)" }
         return "MT-32 · 降級映射模式（無 ROM）"
     }
 }
 
-/// Toolbar sound-source switcher: one click opens the list, one click picks.
+/// Capsule label shared by the toolbar dropdowns (Safari-style): the icon
+/// plus a small explicit chevron. The system menu indicator is hidden so the
+/// chevron is the only one.
+struct ToolbarDropdownLabel: View {
+    let systemImage: String
+    let title: String
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: systemImage)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+    }
+}
+
+/// Toolbar sound-source dropdown: the options (✓ on the active choice), then
+/// what is playing now and a shortcut to the sound settings.
 struct BackendMenu: View {
     let player: PlayerViewModel
+    var openSettings: () -> Void = {}
+
+    /// "MT-32 · CM-32L" style line for the backend actually sounding, or nil
+    /// when nothing is loaded.
+    private var currentlyUsing: String? {
+        guard player.hasSong, let name = player.backendName else { return nil }
+        return player.activeBackendID == .mt32 ? BackendChoices.mt32Title(player) : name
+    }
+
     var body: some View {
         Menu {
             Picker("音源", selection: BackendChoices.binding(player)) { BackendChoices.options(player) }
                 .pickerStyle(.inline)
                 .labelsHidden()
+            Divider()
+            if let currentlyUsing {
+                Text("目前使用：\(currentlyUsing)")
+            }
+            Button("音源設定…") { openSettings() }
         } label: {
-            Label("音源", systemImage: "cable.connector")
+            ToolbarDropdownLabel(systemImage: "cable.connector", title: "音源")
         }
+        .menuIndicator(.hidden)
         .disabled(player.backendChanging)
         .help("切換音源後端")
     }

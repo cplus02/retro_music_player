@@ -397,11 +397,17 @@ public struct ScoreTimelineSnapshot: Sendable, Equatable {
         public var timeline: ScoreTimeline
         /// Measure start boundaries (+ song end as the fencepost).
         public var measures: [MeasureBoundary]
+        /// Tempo changes (segment-local ticks, ascending) for the live BPM readout.
+        public var tempoSegments: [TempoMap.TempoSegment] = []
 
-        public init(index: Int, timeline: ScoreTimeline, measures: [MeasureBoundary]) {
+        public init(
+            index: Int, timeline: ScoreTimeline, measures: [MeasureBoundary],
+            tempoSegments: [TempoMap.TempoSegment] = []
+        ) {
             self.index = index
             self.timeline = timeline
             self.measures = measures
+            self.tempoSegments = tempoSegments
         }
     }
 

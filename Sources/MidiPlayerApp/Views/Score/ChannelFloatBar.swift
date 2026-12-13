@@ -69,33 +69,38 @@ struct ChannelFloatBar: View {
       VStack(alignment: .leading, spacing: DesignTokens.space4) {
         if let c = state.live {
           Text(
-            "\(state.row.id.label)   \(c.presetName)   Bank \(c.bankMSB)/\(c.bankLSB)   Prog \(Int(c.program)+1)"
+            "\(state.row.id.label)   \(state.name)   Bank \(c.bankMSB)/\(c.bankLSB)   Prog \(Int(c.program)+1)"
           ).bold()
           HStack(spacing: DesignTokens.space12) {
             HStack(spacing: 4) {
               Text("Vol").font(DesignTokens.auxFont).foregroundStyle(.secondary)
               bar(value: c.volume, tint: .green)
               Text(String(c.volume)).monospacedDigit().font(DesignTokens.auxFont)
+                .frame(width: 24, alignment: .trailing)
             }
             HStack(spacing: 4) {
               Text("Rev").font(DesignTokens.auxFont).foregroundStyle(.secondary)
               bar(value: c.reverbSend, tint: DesignTokens.accentAmber)
               Text(String(c.reverbSend)).monospacedDigit().font(DesignTokens.auxFont)
+                .frame(width: 24, alignment: .trailing)
             }
             HStack(spacing: 4) {
               Text("Cho").font(DesignTokens.auxFont).foregroundStyle(.secondary)
               bar(value: c.chorusSend, tint: .blue)
               Text(String(c.chorusSend)).monospacedDigit().font(DesignTokens.auxFont)
+                .frame(width: 24, alignment: .trailing)
             }
             HStack(spacing: 4) {
               Text("Pan").font(DesignTokens.auxFont).foregroundStyle(.secondary)
               panScale(value: c.pan)
               Text(panText(c.pan)).monospacedDigit().font(DesignTokens.auxFont)
+                .frame(width: 28, alignment: .trailing)
             }
             HStack(spacing: 4) {
               Text("Bend").font(DesignTokens.auxFont).foregroundStyle(.secondary)
               bendPointer(value: Int(c.pitchBend) - 8192)
               Text(String(Int(c.pitchBend) - 8192)).monospacedDigit().font(DesignTokens.auxFont)
+                .frame(width: 42, alignment: .trailing)
             }
           }
           if let route = Self.routes(c.sourceChannels, to: state.row.id) {

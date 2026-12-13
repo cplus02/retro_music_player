@@ -32,55 +32,93 @@ struct NowPlayingStage: View {
         }
     }
 
+    /// Retro backlit hardware LCD (title, source/standard/BPM readout, 16x16
+    /// pixel window, segmented spectrum) — a single inset screen, no glass card.
     private var spectrumPanel: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.space8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(shell.songTitle ?? DesignTokens.Copy.unknownValue)
-                    .font(DesignTokens.songTitleFont)
-                    .lineLimit(1)
-                Spacer(minLength: DesignTokens.space8)
-                if let line = shell.engineLine {
-                    Text(line)
-                        .font(DesignTokens.auxFont)
-                        .foregroundStyle(Color.secondary)
-                        .lineLimit(1)
-                }
-            }
-            DotMatrixView(analyzer: shell.analyzer, tint: shell.lcdTint.color)
-                .frame(height: AppleMusicTokens.spectrumHeight)
-                .frame(maxWidth: .infinity)
-                .glassPanel(.hardwareInset, cornerRadius: DesignTokens.radiusWidget)
-        }
-        .padding(DesignTokens.panelInset)
-        .glassPanel(.l1)
+        RetroLCDDisplayView()
+    }
+
+    /// One uniform icon slot so loop / tempo / transpose glyphs share the same size.
+    private func stripIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 15))
+            .frame(width: 20, height: 20)
+    }
+
+    private var transposeText: String {
+        shell.transpose == 0 ? "移調 ±0" : "移調 \(shell.transpose > 0 ? "+" : "")\(shell.transpose)"
     }
 
     /// Compact in-song controls wired to the existing VM methods.
+    /// Three separate groups (whitespace only, no divider lines): loop, tempo (icon, value, stepper) | transpose (icon, value, stepper).
     private var transportStrip: some View {
-        HStack(spacing: DesignTokens.space16) {
+        HStack(spacing: 40) {
             Button {
                 Task { await shell.toggleLoop() }
             } label: {
-                Label(
-                    shell.loopMode != .off ? "循環：開" : "循環：關",
-                    systemImage: shell.loopMode != .off ? "repeat.circle.fill" : "repeat.circle"
-                )
+                HStack(spacing: DesignTokens.space8) {
+                    stripIcon(shell.loopMode != .off ? "repeat.circle.fill" : "repeat.circle")
+                    Text(shell.loopMode != .off ? "循環：開" : "循環：關")
+                        .frame(width: 52, alignment: .leading)
+                }
                 .font(DesignTokens.auxFont)
             }
             .buttonStyle(.plain)
             .foregroundStyle(shell.loopMode != .off ? DesignTokens.accentAmber : Color.secondary)
-            Stepper("速度 \(DesignTokens.Copy.tempoText(shell.tempoScale))") {
-                Task { await shell.setTempo(shell.tempoScale + DesignTokens.tempoStep) }
-            } onDecrement: {
-                Task { await shell.setTempo(shell.tempoScale - DesignTokens.tempoStep) }
+            HStack(spacing: DesignTokens.space8) {
+                Menu {
+                    ForEach(DesignTokens.tempoPresets, id: \.self) { preset in
+                        Button {
+                            Task { await shell.setTempo(preset) }
+                        } label: {
+                            if abs(shell.tempoScale - preset) < 0.001 {
+                                Label(DesignTokens.Copy.tempoPresetText(preset), systemImage: "checkmark")
+                            } else {
+                                Text(DesignTokens.Copy.tempoPresetText(preset))
+                            }
+                        }
+                    }
+                    Divider()
+                    Button(DesignTokens.Copy.tempoResetItem) {
+                        Task { await shell.resetTempoToDefault() }
+                    }
+                    .disabled(!shell.tempoIsCustom)
+                } label: {
+                    stripIcon("gauge.with.dots.needle.33percent")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("速度：點圖示快速選擇（0.5× 到 2×）")
+                Stepper {
+                    Text("速度 \(DesignTokens.Copy.tempoText(shell.tempoScale))")
+                        .monospacedDigit()
+                        .frame(width: 76, alignment: .leading)
+                        .foregroundStyle(shell.tempoIsCustom ? DesignTokens.accentAmber : Color.secondary)
+                        .help(shell.tempoIsCustom ? DesignTokens.Copy.tempoRememberedTip : "速度")
+                } onIncrement: {
+                    Task { await shell.setTempo(shell.tempoScale + DesignTokens.tempoStep) }
+                } onDecrement: {
+                    Task { await shell.setTempo(shell.tempoScale - DesignTokens.tempoStep) }
+                }
+                .font(DesignTokens.auxFont)
             }
-            .font(DesignTokens.auxFont)
-            Stepper(shell.transpose == 0 ? "移調 ±0" : "移調 \(shell.transpose > 0 ? "+" : "")\(shell.transpose)") {
-                Task { await shell.setTranspose(shell.transpose + 1) }
-            } onDecrement: {
-                Task { await shell.setTranspose(shell.transpose - 1) }
+            HStack(spacing: DesignTokens.space8) {
+                stripIcon("arrow.up.arrow.down.circle")
+                    .help(DesignTokens.Copy.transposeTip)
+                Stepper {
+                    Text(transposeText)
+                        .monospacedDigit()
+                        .frame(width: 64, alignment: .leading)
+                        .foregroundStyle(shell.transpose == 0 ? Color.secondary : DesignTokens.accentAmber)
+                        .help(DesignTokens.Copy.transposeTip)
+                } onIncrement: {
+                    Task { await shell.setTranspose(shell.transpose + 1) }
+                } onDecrement: {
+                    Task { await shell.setTranspose(shell.transpose - 1) }
+                }
+                .font(DesignTokens.auxFont)
             }
-            .font(DesignTokens.auxFont)
             Spacer(minLength: 0)
         }
         .foregroundStyle(Color.secondary)

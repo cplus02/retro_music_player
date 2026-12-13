@@ -51,18 +51,20 @@ struct ScoreView: View {
 
   var body: some View {
     let states = vm.mode == .simple ? [] : layout.rows.map { StaffState($0, vm: vm) }
+    // No song (or nothing to show): no staff lines, no ruler, just the hint.
+    let showsScore = vm.hasSong && !states.isEmpty
     // Only build native buttons for the viewport and one overscan row.
     let padding = layout.rowHeight
     let first = states.firstIndex { $0.row.y >= visibleY.minY - padding } ?? 0
     let end = states[first...].firstIndex { $0.row.y > visibleY.maxY + padding } ?? states.count
     VStack(spacing: 0) {
-      if vm.mode == .pro {
+      if vm.mode == .pro && showsScore {
         MeasureRuler(layout: layout, nav: nav)
       }
       GeometryReader { bounds in
         ScrollView {
           ZStack(alignment: .topLeading) {
-            if vm.mode == .pro {
+            if vm.mode == .pro && showsScore {
               Notation(layout: layout, states: states, nav: nav, clip: visibleY)
                 .allowsHitTesting(false)
             }
@@ -81,12 +83,23 @@ struct ScoreView: View {
               StaffRow(state: state) { toggle(state.row.id) }
                 .frame(height: layout.rowHeight).offset(y: state.row.y - layout.rowHeight / 2)
             }
-            if states.isEmpty {
-              Text(DesignTokens.Copy.emptyScore).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false)
+            if !showsScore {
+              VStack(spacing: DesignTokens.space8) {
+                Image(systemName: "music.note.list")
+                  .font(.system(size: 34, weight: .light))
+                  .foregroundStyle(.tertiary)
+                Text(DesignTokens.Copy.emptyScore).foregroundStyle(.secondary)
+              }
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+              // Keep the hint clear of the floating transport capsule.
+              .padding(.bottom, 76)
+              .allowsHitTesting(false)
             }
           }.frame(height: max(bounds.size.height, layout.height))
         }
+        // Bottom inset so the last rows scroll clear of (and behind) the
+        // floating translucent transport capsule.
+        .contentMargins(.bottom, 76, for: .scrollContent)
         .scrollPosition($scroll)
         .onAppear {
           nav.zoom = ScoreNavigation.snapped(CGFloat(vm.settings.scoreZoom))
@@ -461,11 +474,8 @@ private struct Notation: View {
         line(&c, S.start, h, end, h, ink)
       }
     }
-    guard let seg = layout.segment, !states.isEmpty else {
-      ctx.opacity = S.quiet
-      for i in -1...1 { staff(&ctx, size.height / 2 + CGFloat(i) * S.row) }
-      return
-    }
+    // Nothing loaded: draw nothing (ScoreView shows a plain hint instead).
+    guard let seg = layout.segment, !states.isEmpty else { return }
     let cursor = S.start + width * S.cursor
     let current = layout.measure(at: now)
     let center =

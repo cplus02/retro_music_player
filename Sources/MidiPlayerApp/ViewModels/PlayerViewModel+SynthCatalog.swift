@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 合成器種類: glue between the saved playlists / queue, the background
+// library scan (static inspectSong preflight, playback-safe) and the sidebar.
+
+import Foundation
+
+extension PlayerViewModel {
+    // MARK: - Sources
+
+    /// Every readable saved playlist (parsed from disk).
+    public func allSavedPlaylists() -> [PlaylistDocument] {
+        playlistStore.summaries
+            .filter { !$0.isUnreadable && !$0.needsUpdate }
+            .compactMap { playlistStore.loadDocument(id: $0.id) }
+    }
+
+    /// Same as `allSavedPlaylists()` but re-reads a file only when its
+    /// `modifiedAt` changed (catalog refreshes follow every scan result).
+    private func cachedSavedPlaylists() -> [PlaylistDocument] {
+        var live = Set<UUID>()
+        var docs: [PlaylistDocument] = []
+        for summary in playlistStore.summaries where !summary.isUnreadable && !summary.needsUpdate {
+            live.insert(summary.id)
+            if let cached = synthDocCache[summary.id], cached.modifiedAt == summary.modifiedAt {
+                docs.append(cached)
+            } else if let doc = playlistStore.loadDocument(id: summary.id) {
+                synthDocCache[summary.id] = doc
+                docs.append(doc)
+            }
+        }
+        for stale in synthDocCache.keys where !live.contains(stale) {
+            synthDocCache[stale] = nil
+        }
+        return docs
+    }
+
+    // MARK: - Catalog
+
+    /// Rebuilds the grouped catalog right now (pure + in-memory after the first read).
+    public func refreshSynthCatalog() {
+        let entries = SynthTrackCatalog.build(
+            playlists: cachedSavedPlaylists(), queue: queue.queue,
+            inspectedByPath: library.entriesByNormalizedPath())
+        var counts: [SynthCategory: Int] = [:]
+        var byPath: [String: SynthCategory] = [:]
+        for entry in entries {
+            counts[entry.category, default: 0] += 1
+            byPath[entry.normalizedPath] = entry.category
+        }
+        if entries != synthEntries { synthEntries = entries }
+        if counts != synthCounts { synthCounts = counts }
+        if byPath != synthCategoryByPath { synthCategoryByPath = byPath }
+    }
+
+    /// Coalesced refresh for UI triggers (scan results arrive in bursts).
+    public func requestSynthRefresh() {
+        guard synthRefreshTask == nil else { return }
+        synthRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard let self else { return }
+            self.synthRefreshTask = nil
+            self.refreshSynthCatalog()
+        }
+    }
+
+    public func synthEntries(for category: SynthCategory) -> [SynthTrackEntry] {
+        synthEntries.filter { $0.category == category }
+    }
+
+    public func synthCount(for category: SynthCategory) -> Int {
+        synthCounts[category] ?? 0
+    }
+
+    public func synthCategory(for item: PlaylistItem) -> SynthCategory {
+        synthCategoryByPath[SynthTrackCatalog.key(for: item)] ?? .unidentified
+    }
+
+    // MARK: - Background detection
+
+    /// Hands every playlist / queue song the index does not know yet to the
+    /// library's background scanner (static preflight: no synth, no audio, the
+    /// playing song is never touched). Cheap when nothing is new.
+    public func syncPlaylistStandardsToInspector() {
+        let urls = unindexedSynthURLs()
+        guard !urls.isEmpty else { return }
+        synthSyncTask?.cancel()
+        synthSyncTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            self.library.add(urls: urls)
+            let known = self.library.entriesByNormalizedPath()
+            for url in urls where known[SynthTrackCatalog.normalizedPath(url.path)] == nil {
+                self.synthSyncSkipped.insert(SynthTrackCatalog.normalizedPath(url.path))
+            }
+        }
+    }
+
+    /// Files of all saved playlists + the queue that are not in the index yet.
+    func unindexedSynthURLs() -> [URL] {
+        let known = library.entriesByNormalizedPath()
+        var seen = Set<String>()
+        var urls: [URL] = []
+        func consider(_ item: PlaylistItem) {
+            guard !item.fallbackPath.isEmpty else { return }
+            let key = SynthTrackCatalog.normalizedPath(item.fallbackPath)
+            guard known[key] == nil, !synthSyncSkipped.contains(key), seen.insert(key).inserted
+            else { return }
+            let resolved = BookmarkResolver.resolve(item)
+            if let url = resolved.url {
+                urls.append(url)
+            } else {
+                synthSyncSkipped.insert(key)  // missing file: nothing to scan
+            }
+        }
+        for doc in cachedSavedPlaylists() { doc.items.forEach(consider) }
+        queue.queue.forEach(consider)
+        return urls
+    }
+
+    /// 重新偵測: scans these songs again (updates the category when the
+    /// detector or the file changed). Missing files stay 待辨識.
+    public func reinspectSynthTracks(_ entries: [SynthTrackEntry]) {
+        let urls = entries.map { entry in
+            BookmarkResolver.resolve(entry.item).url ?? URL(fileURLWithPath: entry.item.fallbackPath)
+        }
+        guard !urls.isEmpty else { return }
+        synthSyncSkipped.subtract(entries.map(\.normalizedPath))
+        library.reinspect(urls: urls)
+        toasts.enqueue("重新偵測 \(urls.count) 首合成器種類…")
+        requestSynthRefresh()
+    }
+
+    // MARK: - Playback / queue actions
+
+    /// Double-click: plays the song. A song already in the queue just jumps
+    /// there (no duplicate); otherwise it plays like a library song.
+    public func playSynthEntry(_ entry: SynthTrackEntry) async {
+        if let idx = queue.queue.firstIndex(where: { SynthTrackCatalog.key(for: $0) == entry.normalizedPath }) {
+            await playQueueItem(at: idx)
+            return
+        }
+        guard let url = BookmarkResolver.resolve(entry.item).url else {
+            toasts.enqueue(DesignTokens.Copy.missingFile)
+            return
+        }
+        await playNow(url: url)
+    }
+
+    /// Adds songs to the end of the queue; songs already queued and missing
+    /// files are skipped (and said so).
+    public func appendSynthEntriesToQueue(_ entries: [SynthTrackEntry]) {
+        let queued = Set(queue.queue.map { SynthTrackCatalog.key(for: $0) })
+        var urls: [URL] = []
+        var alreadyQueued = 0
+        var missing = 0
+        for entry in entries {
+            if queued.contains(entry.normalizedPath) {
+                alreadyQueued += 1
+            } else if let url = BookmarkResolver.resolve(entry.item).url {
+                urls.append(url)
+            } else {
+                missing += 1
+            }
+        }
+        guard !urls.isEmpty else {
+            if missing > 0 {
+                toasts.enqueue("找不到檔案，已略過 \(missing) 首")
+            } else if alreadyQueued > 0 {
+                toasts.enqueue("這些歌曲已在待播清單")
+            }
+            return
+        }
+        appendToQueue(urls: urls)
+        var note = DesignTokens.Copy.addedToQueue(urls.count)
+        if alreadyQueued > 0 { note += "（\(alreadyQueued) 首已在待播清單）" }
+        if missing > 0 { note += "（\(missing) 首找不到，已略過）" }
+        toasts.enqueue(note)
+    }
+}

@@ -155,8 +155,14 @@ public enum StateChaser {
     /// octave, volume, tuning, effects. Never touches notes. Backends missing
     /// a capability are silently skipped (first occurrences were diagnosed
     /// live; song-scoped dedup bits in the target state agree).
+    ///
+    /// - Parameter defaultSelection: control-side lookup of a catalog port's
+    ///   default preset (Program 0 / drum kit 0), used when a channel's
+    ///   target has never selected a voice (a backward seek must undo a later
+    ///   Program Change). nil = leave such channels untouched.
     public static func applyEvents(
-        target: ChaseTargetState, caps: [BackendCapabilities]
+        target: ChaseTargetState, caps: [BackendCapabilities],
+        defaultSelection: ((_ port: Int, _ isDrum: Bool) -> CatalogDefault?)? = nil
     ) -> (events: [CompatEvent], calls: [CompatBackendCall]) {
         precondition(target.ports.count == caps.count, "port/caps count mismatch")
         var events: [CompatEvent] = []
@@ -173,6 +179,11 @@ public enum StateChaser {
                         fineCents: state.masterFineCents
                     ))
             }
+            if caps[port].contains(.drumKeyParameters) {
+                // Overrides left by a later (or just-folded) part of the song
+                // must not survive a seek; entries below re-establish the target.
+                calls.append(.clearDrumKeyParameters(port: UInt8(port)))
+            }
             let fxOK =
                 caps[port].contains(.reverb) || caps[port].contains(.chorus)
                 || caps[port].contains(.variationEffect)
@@ -183,15 +194,19 @@ public enum StateChaser {
                 let channelState = state.channels[channel]
                 applyChannel(
                     port: port, channel: channel, state: channelState, caps: caps[port],
-                    events: &events, calls: &calls
+                    defaultSelection: defaultSelection, events: &events, calls: &calls
                 )
             }
         }
         return (events, calls)
     }
 
+    /// A catalog default (source/bank/program) for never-selected channels.
+    public typealias CatalogDefault = (source: PresetSourceID, bank: UInt16, program: UInt8)
+
     private static func applyChannel(
         port: Int, channel: Int, state: ChannelState, caps: BackendCapabilities,
+        defaultSelection: ((_ port: Int, _ isDrum: Bool) -> CatalogDefault?)?,
         events: inout [CompatEvent], calls: inout [CompatBackendCall]
     ) {
         let port8 = UInt8(port)
@@ -204,8 +219,27 @@ public enum StateChaser {
         // Voice selection.
         switch state.selection {
         case .none:
-            if !catalog {
-                // Never selected, but pending bank bytes still restore.
+            if catalog {
+                // Never selected (a backward seek may be undoing a later PC):
+                // back to the port's default preset. `unresolved` channels are
+                // muted on purpose and stay as they are.
+                if !state.unresolved, let fallback = defaultSelection?(port, state.isDrum) {
+                    emit(
+                        .selectPreset(
+                            source: fallback.source, bank: fallback.bank,
+                            program: fallback.program
+                        ))
+                }
+            } else {
+                // MT-32 (raw SysEx) keeps Setup-SysEx patch timbres: a
+                // Program Change here would overwrite them. Others return to
+                // bank 0 / program 0 (drum part: kit 0) before the pending
+                // bank bytes are restored.
+                if !caps.contains(.rawSysEx) {
+                    emit(.controlChange(controller: 0, value: 0))
+                    emit(.controlChange(controller: 32, value: 0))
+                    emit(.programChange(0))
+                }
                 if let msb = state.bankMSB {
                     emit(.controlChange(controller: 0, value: msb))
                 }
@@ -307,12 +341,30 @@ public enum StateChaser {
             switch controller {
             case 0, 32, 6, 38, 96, 97, 98, 99, 100, 101:
                 break  // Bank/RPN/NRPN handled above on both paths.
+            case 120...127:
+                // Channel-mode messages are not state: CC121 would wash out
+                // CC1/CC11/CC64-69/RPN (and FluidSynth shaping overrides),
+                // 120/123-127 would cut notes. Reset-style effects are
+                // already in the tracked values above.
+                break
+            case 84:
+                // Portamento Control is a one-shot "source note" for the next
+                // Note-On, not persistent state: replaying 0 would make
+                // FluidSynth glide from C-1 instead of INVALID_NOTE.
+                break
+            case 37 where value == 0:
+                // Untouched Portamento Time LSB: sending 0 flips FluidSynth
+                // from AUTO to 14-bit time mode. A song-written non-zero
+                // value is still replayed.
+                break
             case 71...78 where catalog:
                 break  // Shaping handled above on the catalog path.
             default:
                 emit(.controlChange(controller: UInt8(controller), value: value))
             }
         }
+        // Pitch wheel position (never part of the controller table).
+        emit(.pitchBend(value: state.pitchBend))
         // Octave tuning.
         if caps.contains(.octaveTuning) {
             calls.append(

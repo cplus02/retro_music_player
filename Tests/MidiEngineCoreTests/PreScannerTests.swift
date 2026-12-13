@@ -26,7 +26,7 @@ private func gm2Reset() -> [UInt8] {
 }
 
 private func mt32Msg() -> [UInt8] {
-    [0x41, 0x10, 0x16, 0x12, 0x00, 0x00, 0x00, 0x01, 0x77, 0xF7]
+    [0x41, 0x10, 0x16, 0x12, 0x10, 0x00, 0x00, 0x01, 0x6F, 0xF7]
 }
 
 private func gsData() -> [UInt8] {
@@ -323,4 +323,114 @@ private func notesTrack(port: UInt8? = nil, channels: [UInt8] = [0]) -> SMFBuild
     #expect(v.standard == .gm1)
     #expect(v.inherited == false)
     #expect(v.scores.values.allSatisfy({ $0 == 0 }))
+}
+
+// MARK: - MT-32 DT1 address plausibility + GS drum-key NRPN evidence
+
+private func dt1(device: UInt8, address: [UInt8], data: [UInt8] = [0x02]) -> [UInt8] {
+    // Checksum value is irrelevant to detection (lenient at decode).
+    [0xF0, 0x41, device, 0x16, 0x12] + address + data + [0x00, 0xF7]
+}
+
+@Test func mt32DataRejectsUnmappedGlobalAddresses() {
+    // The Farland Saga BGM04 typo: GS Model ID 42 written as 16, high byte
+    // 40 written as 00. Not an MT-32 write on a global device.
+    let bad: [UInt8] = [0xF0, 0x41, 0x10, 0x16, 0x12, 0x00, 0x10, 0x14, 0x02, 0x5A, 0xF7]
+    #expect(!ResetMarker.isMT32Data(bad[...]))
+    #expect(ResetMarker.classify(bad[...]) == nil)
+    for high: UInt8 in [0x00, 0x01, 0x02, 0x06, 0x40] {
+        for device: UInt8 in [0x10, 0x1F, 0x7F] {
+            let message = dt1(device: device, address: [high, 0x00, 0x00])
+            #expect(!ResetMarker.isMT32Data(message[...]), "dev \(device) addr \(high)")
+            #expect(ResetMarker.classify(message[...]) == nil)
+        }
+    }
+}
+
+@Test func mt32DataKeepsSinglePartAddressesBelowDevice10() {
+    for device: UInt8 in [0x00, 0x05, 0x0F] {
+        for high: UInt8 in [0x00, 0x01, 0x02] {
+            let message = dt1(device: device, address: [high, 0x00, 0x00])
+            #expect(ResetMarker.isMT32Data(message[...]), "dev \(device) addr \(high)")
+            #expect(ResetMarker.classify(message[...]) == .mt32)
+        }
+    }
+}
+
+@Test func mt32DataKeepsMappedGlobalAddresses() {
+    for device: UInt8 in [0x10, 0x7F] {
+        for high: UInt8 in [0x03, 0x04, 0x05, 0x08, 0x10, 0x20, 0x7F] {
+            let message = dt1(device: device, address: [high, 0x00, 0x00])
+            #expect(ResetMarker.isMT32Data(message[...]), "dev \(device) addr \(high)")
+            #expect(ResetMarker.classify(message[...]) == .mt32)
+        }
+    }
+    // Too short to carry an address + data byte.
+    #expect(!ResetMarker.isMT32Data([0xF0, 0x41, 0x10, 0x16, 0x12, 0x03, 0xF7][...]))
+}
+
+@Test func mistypedMT32SysExDoesNotMakeFileMT32() throws {
+    // BGM04-like: lone invalid "MT-32" DT1 + GS drum pan NRPN on the drum
+    // channel (ch 10) → GS, never MT-32.
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: [0x41, 0x10, 0x16, 0x12, 0x00, 0x10, 0x14, 0x02, 0x5A, 0xF7])
+    t.cc(channel: 9, controller: 99, value: 0x1C)
+    t.cc(channel: 9, controller: 98, value: 38)
+    t.cc(channel: 9, controller: 6, value: 64)
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.endOfTrack()
+    let v = verdict(try prescan(tracks: [t.build()]), 0)
+    #expect(v.standard == .gs)
+    #expect(v.scores[.mt32] == 0)
+    #expect(v.scores[.gs] == 30)
+    // Without the NRPN the typo alone is just "unknown": plain GM.
+    var plain = SMFBuilder.Track()
+    plain.sysExStart(bytes: [0x41, 0x10, 0x16, 0x12, 0x00, 0x10, 0x14, 0x02, 0x5A, 0xF7])
+    plain.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    plain.endOfTrack()
+    let pv = verdict(try prescan(tracks: [plain.build()]), 0)
+    #expect(pv.standard == .gm1)
+    #expect(pv.scores[.mt32] == 0)
+}
+
+@Test func gsDrumNRPNCountsOnceOnDrumChannelOnly() throws {
+    // All four drum-key NRPN MSBs, repeated: +30 once.
+    var t = SMFBuilder.Track()
+    for msb in [0x18, 0x19, 0x1A, 0x1C, 0x1C] as [UInt8] {
+        t.cc(channel: 9, controller: 99, value: msb)
+    }
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.endOfTrack()
+    let v = verdict(try prescan(tracks: [t.build()]), 0)
+    #expect(v.scores[.gs] == 30)
+    #expect(v.standard == .gs)
+    // Other NRPN MSBs (vibrato 0x01) and non-drum channels give nothing.
+    var other = SMFBuilder.Track()
+    other.cc(channel: 9, controller: 99, value: 0x01)
+    other.cc(channel: 0, controller: 99, value: 0x1C)
+    other.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    other.endOfTrack()
+    let ov = verdict(try prescan(tracks: [other.build()]), 0)
+    #expect(ov.scores[.gs] == 0)
+    #expect(ov.standard == .gm1)
+}
+
+@Test func gsDrumNRPNDoesNotOutvoteXG() throws {
+    // XG files reuse the drum-key NRPN; XG Bank (+40) / XG Reset still win.
+    var bank = SMFBuilder.Track()
+    bank.cc(channel: 9, controller: 99, value: 0x1C)
+    bank.cc(channel: 0, controller: 0, value: 64)
+    bank.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    bank.endOfTrack()
+    let bv = verdict(try prescan(tracks: [bank.build()]), 0)
+    #expect(bv.scores[.gs] == 30)
+    #expect(bv.scores[.xg] == 40)
+    #expect(bv.standard == .xg)
+    var reset = SMFBuilder.Track()
+    reset.sysExStart(bytes: xgReset())
+    reset.cc(channel: 9, controller: 99, value: 0x1C)
+    reset.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    reset.endOfTrack()
+    let rv = verdict(try prescan(tracks: [reset.build()]), 0)
+    #expect(rv.standard == .xg)
 }

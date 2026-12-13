@@ -22,6 +22,13 @@ public protocol MIDISinkBackend: AnyObject, Sendable {
     func allNotesOff(port: UInt8?)
     /// nil = 所有目的埠
     func allSoundOff(port: UInt8?)
+    /// Seek/fold Chase: drop the port's per-key drum overrides (no sound or
+    /// effect-tail side effects). Default: nothing to clear.
+    func clearDrumKeyParameters(port: UInt8)
+}
+
+extension MIDISinkBackend {
+    public func clearDrumKeyParameters(port: UInt8) {}
 }
 
 /// 軟體 PCM 合成後端（輸出至 AudioEngine 與離線 WAV 渲染器）

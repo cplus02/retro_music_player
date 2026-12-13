@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import SwiftUI
 import MidiEngineKit
 import MidiSequencer
 
@@ -14,6 +15,11 @@ extension DesignTokens {
     static let past = 0.35, future = 0.7, quiet = 0.3, staffInk = 0.28
     static let compactLimit = 24, denseLimit = 40, radius = 2
     static let start = nameWidth + groupWidth + clefWidth
+    /// Voice lamp: fixed 14pt slot at the left edge of the label, 7pt dot centred in it,
+    /// so the lamp never moves with the instrument-name length.
+    static let voiceLampSize: CGFloat = 7, voiceLampSlotWidth: CGFloat = 14
+    /// Active-lamp blue: fixed (not the personalised system accent) so it reads the same everywhere.
+    static let voiceLampActive = Color(red: 0.12, green: 0.56, blue: 1.0)
   }
 }
 

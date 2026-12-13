@@ -49,7 +49,10 @@ struct MidiPlayerApp: App {
             _viewModel = State(initialValue: PlayerViewModel(settings: settings,
                 playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("Playlists")),
                 romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("MT32ROMs")),
-                demoDirectory: root.appendingPathComponent("Demos")))
+                demoDirectory: root.appendingPathComponent("Demos"),
+                library: LibraryStore(directory: root.appendingPathComponent("Library")),
+                songPreferences: try? SongPreferencesStore(
+                    url: root.appendingPathComponent("song_prefs.sqlite"))))
         } else {
             _viewModel = State(initialValue: PlayerViewModel())
         }

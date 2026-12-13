@@ -497,6 +497,194 @@ private func minimalDLS() -> Data {
         #expect(plain.peak > 20)
         #expect(tuned.centroid / plain.centroid > 1.8 && tuned.centroid / plain.centroid < 2.1)
     }
+    /// Right/left RMS ratio in dB of a centre-panned (CC10 = 64) piano note.
+    private func pianoRightMinusLeftDB(
+        _ backend: FluidSynthBackend, gu: PresetSourceID
+    ) -> (db: Double, left: Float, right: Float) {
+        select(backend, source: gu, bank: 0, program: 0)
+        // Dry signal only: the port reverb folds both channels into a stereo
+        // tail, which would mask the right-channel loss.
+        send(
+            backend,
+            [
+                timed(.controlChange(controller: 91, value: 0)),
+                timed(.controlChange(controller: 93, value: 0)),
+                timed(.controlChange(controller: 94, value: 0)),
+                timed(.controlChange(controller: 10, value: 64)),
+                timed(.noteOn(note: 60, velocity: 100)),
+            ])
+        let out = render(backend, seconds: 0.6)
+        send(backend, [timed(.noteOff(note: 60, velocity: 64))])
+        let l = rms(out.l)
+        let r = rms(out.r)
+        return (20 * log10(Double(max(r, 1e-9)) / Double(max(l, 1e-9))), l, r)
+    }
+
+    /// Balance regression: StateChaser used to replay CC8 = 0 (hard left) into
+    /// every channel, which removed the right channel of every dry voice
+    /// (−96 dB). The chase defaults (CC8 = 64, CC43 = 127, CC70/79 = 64) keep
+    /// a centre-panned note balanced; CC8 = 0 is the broken premise.
+    @Test func balanceDefaultsKeepCentrePannedNoteBalanced() throws {
+        let backend = try makeBackend()
+        let gu = try backend.loadSoundFontStack([guPath]).keys.first!
+        backend.reset(port: 0, standard: .gm1)
+        // Premise: hard-left balance silences the right channel.
+        send(backend, [timed(.controlChange(controller: 8, value: 0))])
+        let broken = pianoRightMinusLeftDB(backend, gu: gu)
+        #expect(broken.left > 0.003)
+        #expect(broken.db < -40, "premise: CC8=0 must kill the right channel")
+        // What the chase now sends for an untouched channel.
+        backend.reset(port: 0, standard: .gm1)
+        send(
+            backend,
+            [
+                timed(.controlChange(controller: 8, value: 64)),
+                timed(.controlChange(controller: 43, value: 127)),
+                timed(.controlChange(controller: 70, value: 64)),
+                timed(.controlChange(controller: 79, value: 64)),
+            ])
+        let ok = pianoRightMinusLeftDB(backend, gu: gu)
+        #expect(ok.left > 0.003 && ok.right > 0.003)
+        #expect(abs(ok.db) < 3, "centre note must be balanced, got \(ok.db) dB")
+    }
+
+    /// The synth instance is reused across songs: `reset` must recover from a
+    /// leftover CC8 = 0 (and the other LSB / sound-controller leftovers).
+    @Test func resetRestoresBalanceAfterHardLeft() throws {
+        let backend = try makeBackend()
+        let gu = try backend.loadSoundFontStack([guPath]).keys.first!
+        backend.reset(port: 0, standard: .gm1)
+        let dirty: [TimedBackendEvent] = [
+            timed(.controlChange(controller: 8, value: 0)),
+            timed(.controlChange(controller: 43, value: 0)),
+            timed(.controlChange(controller: 70, value: 0)),
+            timed(.controlChange(controller: 79, value: 0)),
+        ]
+        send(backend, dirty)
+        #expect(pianoRightMinusLeftDB(backend, gu: gu).db < -40)
+        backend.reset(port: 0, standard: .gm1)
+        let after = pianoRightMinusLeftDB(backend, gu: gu)
+        #expect(abs(after.db) < 3, "reset left CC8 hard-left: \(after.db) dB")
+        // Reset is per port and per channel: channel 7 was dirtied too.
+        backend.reset(port: 0, standard: .gm1)
+        send(backend, [timed(.controlChange(controller: 8, value: 0), channel: 7)])
+        backend.reset(port: 0, standard: .gm1)
+        select(backend, source: gu, bank: 0, program: 0, channel: 7)
+        send(
+            backend,
+            [
+                timed(.controlChange(controller: 91, value: 0), channel: 7),
+                timed(.controlChange(controller: 93, value: 0), channel: 7),
+                timed(.noteOn(note: 60, velocity: 100), channel: 7),
+            ])
+        let out = render(backend, seconds: 0.6)
+        send(backend, [timed(.noteOff(note: 60, velocity: 64), channel: 7)])
+        #expect(abs(20 * log10(Double(rms(out.r)) / Double(rms(out.l)))) < 3)
+    }
+
+    /// GS drum-key pan maps to GEN_PAN −500…+500 (64 = centre). The old
+    /// formula added +500, pushing a centred drum hard right.
+    @Test func drumKeyPanMapsToGenPanAroundCentre() throws {
+        func kickBalanceDB(pan: UInt8?) throws -> Double {
+            let backend = try makeBackend()
+            let gu = try backend.loadSoundFontStack([guPath]).keys.first!
+            backend.reset(port: 0, standard: .gm1)
+            send(backend, [timed(.setDrumChannel(true), channel: 9)])
+            select(backend, source: gu, bank: 128, program: 0, channel: 9)
+            send(
+                backend,
+                [
+                    timed(.controlChange(controller: 91, value: 0), channel: 9),
+                    timed(.controlChange(controller: 93, value: 0), channel: 9),
+                ])
+            if let pan {
+                send(
+                    backend,
+                    [
+                        timed(
+                            .drumKeyParameter(key: 36, parameter: .pan, value: pan),
+                            channel: 9)
+                    ])
+            }
+            send(backend, [timed(.noteOn(note: 36, velocity: 100), channel: 9)])
+            let out = render(backend, seconds: 0.6)
+            send(backend, [timed(.noteOff(note: 36, velocity: 64), channel: 9)])
+            let l = Double(max(rms(out.l), 1e-9))
+            let r = Double(max(rms(out.r), 1e-9))
+            return 20 * log10(r / l)
+        }
+        let centred = try kickBalanceDB(pan: 64)
+        let left = try kickBalanceDB(pan: 1)
+        let right = try kickBalanceDB(pan: 127)
+        let unset = try kickBalanceDB(pan: nil)
+        #expect(abs(centred) < 3, "pan 64 must be centred, got \(centred) dB")
+        #expect(left < -10, "pan 1 must be clearly left, got \(left) dB")
+        #expect(right > 10, "pan 127 must be clearly right, got \(right) dB")
+        // Not overridden = factory kick; a centred override must match it.
+        #expect(abs(centred - unset) < 3)
+    }
+
+    /// Seek/loop Chase: `clearDrumKeyParameters` forgets the port's per-key
+    /// overrides (a kick retuned +12 by a later song part must not keep its
+    /// pitch after seeking back) without touching sound, presets or other ports.
+    @Test func clearDrumKeyParametersDropsOverrides() throws {
+        func kickCentroid(override: Bool, clear: Bool, clearPort: UInt8 = 0) throws -> Double {
+            let backend = try makeBackend()
+            let catalogs = try backend.loadSoundFontStack([guPath])
+            let gu = catalogs.keys.first!
+            backend.reset(port: 0, standard: .gm1)
+            send(backend, [timed(.setDrumChannel(true), channel: 9)])
+            select(backend, source: gu, bank: 128, program: 0, channel: 9)
+            if override {
+                send(
+                    backend,
+                    [
+                        timed(
+                            .drumKeyParameter(key: 36, parameter: .pitchCoarse, value: 76),
+                            channel: 9)
+                    ])
+            }
+            if clear { backend.clearDrumKeyParameters(port: clearPort) }
+            send(backend, [timed(.noteOn(note: 36, velocity: 100), channel: 9)])
+            let out = render(backend, seconds: 1.0)
+            send(backend, [timed(.noteOff(note: 36, velocity: 64), channel: 9)])
+            return spectrum(zip(out.l, out.r).map(+)).centroid
+        }
+        let plain = try kickCentroid(override: false, clear: false)
+        let tuned = try kickCentroid(override: true, clear: false)
+        let cleared = try kickCentroid(override: true, clear: true)
+        let otherPort = try kickCentroid(override: true, clear: true, clearPort: 1)
+        #expect(tuned / plain > 1.8)  // premise: the override is audible
+        #expect(abs(cleared / plain - 1) < 0.02)  // cleared = factory kick again
+        #expect(otherPort / plain > 1.8)  // another port's table untouched
+    }
+
+    /// Why Chase must never replay CC121 on this backend: Reset All
+    /// Controllers wipes generator overrides (voice shaping). The chase sends
+    /// the target's own CC/shaping values instead, which survive.
+    @Test func chaseReplayKeepsShapingWithoutCC121() throws {
+        let backend = try makeBackend()
+        _ = try backend.loadSoundFontStack([guPath])
+        let genFC = Int32(bitPattern: GEN_FILTERFC.rawValue)
+        let d0 = backend.channelGenForTesting(channel: 0, param: genFC)
+        // Chase replay as StateChaser emits it now (no channel-mode CCs).
+        send(
+            backend,
+            [
+                timed(.controlChange(controller: 11, value: 50)),
+                timed(.controlChange(controller: 1, value: 30)),
+                timed(.controlChange(controller: 64, value: 127)),
+                timed(.voiceShaping(.filterCutoff, value: 0.5)),
+                timed(.pitchBend(value: 12000)),
+            ])
+        let kept = backend.channelGenForTesting(channel: 0, param: genFC)
+        #expect(abs(kept - d0 - 4800) < 0.01)
+        // The hazard the old chase had: one CC121 and the override is gone.
+        send(backend, [timed(.controlChange(controller: 121, value: 0))])
+        let washed = backend.channelGenForTesting(channel: 0, param: genFC)
+        #expect(abs(washed - d0) < 0.01)
+    }
+
     // MARK: - MTS tuning (E08/E16: stripped delivery + All-Call rewrite)
 
     /// Reviewer's exact single-note packet (+50 cents on key 60), device ID

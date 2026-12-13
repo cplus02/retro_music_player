@@ -62,6 +62,8 @@ public struct PreScanner: Sendable {
         var xgBanks = Set<UInt8>()
         var cc0Channels = Set<UInt8>()
         var gm2Bank = false
+        /// GS/XG drum-key NRPN (CC99 = 18/19/1A/1C) on the drum channel.
+        var gsDrumNRPN = false
         var noteChannels = Set<UInt8>()
         var hasNotes = false
     }
@@ -289,7 +291,9 @@ public struct PreScanner: Sendable {
         var scores = emptyScores()
         scores[.mt32] = evidence.mt32Count * 100
         scores[.xg] = evidence.xgCount * 80 + min(evidence.xgBanks.count, 2) * 40
-        scores[.gs] = evidence.gsCount * 80 + (evidence.cc0Channels.count >= 3 ? 30 : 0)
+        scores[.gs] =
+            evidence.gsCount * 80 + (evidence.cc0Channels.count >= 3 ? 30 : 0)
+            + (evidence.gsDrumNRPN ? 30 : 0)
         scores[.gm2] = evidence.gm2Bank ? 50 : 0
         let hasOther = scores.values.contains(where: { $0 > 0 }) || !evidence.resets.isEmpty
         if !hasOther, evidence.hasNotes, mt32Named,
@@ -367,6 +371,12 @@ public struct PreScanner: Sendable {
         case .noteOn where event.data2 > 0:
             evidence.hasNotes = true
             evidence.noteChannels.insert(event.channel)
+        case .controlChange where event.data1 == 99 && event.channel == 9:
+            // Drum-key tweaks (pitch coarse/fine, level, pan): a GS feature
+            // (XG reuses it, but real XG files carry stronger XG evidence).
+            if [0x18, 0x19, 0x1A, 0x1C].contains(event.data2) {
+                evidence.gsDrumNRPN = true
+            }
         case .controlChange where event.data1 == 0:
             if event.data2 != 0 {
                 evidence.cc0Channels.insert(event.channel)

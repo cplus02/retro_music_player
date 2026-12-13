@@ -196,6 +196,42 @@ private func auWindowRMS(_ s: [Float], from: Int, to: Int) -> Float {
         auAllOff(backend)
     }
 
+    /// Seek-back Chase on a never-selected channel (StateChaser `.none`):
+    /// CC0=0, CC32=0, Program 0 returns a channel that a later song part
+    /// switched to another timbre to the default voice.
+    @Test func chaseNeverSelectedRestoresDefaultProgram() throws {
+        func note(_ prepare: (AudioUnitBackend) -> Void) throws -> [Float] {
+            let backend = AudioUnitBackend()
+            try backend.configure(sampleRate: 48_000)
+            backend.reset(port: 0, standard: .gm1)
+            prepare(backend)
+            auSend(backend, [auTimed(.noteOn(note: 60, velocity: 100))])
+            let out = auRender(backend, seconds: 0.5).l
+            auAllOff(backend)
+            return out
+        }
+        let fresh = try note { auSelect($0, program: 0) }
+        let switched = try note { auSelect($0, program: 40) }
+        let chased = try note { backend in
+            auSelect(backend, program: 40)
+            auSend(
+                backend,
+                [
+                    auTimed(.controlChange(controller: 0, value: 0)),
+                    auTimed(.controlChange(controller: 32, value: 0)),
+                    auTimed(.programChange(0)),
+                ]
+            )
+        }
+        let rFresh = auRMS(fresh)
+        let rSwitched = auRMS(switched)
+        let rChased = auRMS(chased)
+        print("seekback au fresh=\(rFresh) switched=\(rSwitched) chased=\(rChased)")
+        #expect(rFresh > 0.005 && rChased > 0.005)
+        #expect(abs(rSwitched - rFresh) > rFresh * 0.15)  // premise: PC 40 differs
+        #expect(abs(rChased - rFresh) < rFresh * 0.1)
+    }
+
     @Test func midiResetRestoresWithoutCrash() throws {
         let backend = AudioUnitBackend()
         try backend.configure(sampleRate: 48_000)

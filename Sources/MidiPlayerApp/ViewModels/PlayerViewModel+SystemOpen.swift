@@ -57,20 +57,27 @@ extension PlayerViewModel {
             toasts.enqueue("無法開啟該檔案，已略過")
             return .ignored(skipped: skipped + 1)
         }
-        // Multi-file: sort already applied; append and start from the first
+        // Multi-file: append (then auto-sort) and start from the first
         // playable track so existing queue content is preserved.
-        let startIndex = queue.queue.count
         let items = supported.map { playlistStore.makeItem(for: $0) }
+        let wasEmpty = queue.queue.isEmpty
         queue.appendItems(items)
+        applyAutoSort(wasEmpty: wasEmpty)
         syncQueueState()
+        // 排序後新檔案的位置會變：依它們在佇列中的實際順序，從第一個可播的開始。
+        let ordered = zip(supported, items)
+            .compactMap { url, item in
+                queue.queue.firstIndex(where: { $0.id == item.id }).map { (index: $0, url: url) }
+            }
+            .sorted { $0.index < $1.index }
         var firstOK: URL?
         var failed = 0
-        for (offset, url) in supported.enumerated() {
-            queue.play(at: startIndex + offset)
+        for entry in ordered {
+            queue.play(at: entry.index)
             syncQueueState()
-            await load(url: url)
+            await load(url: entry.url)
             if hasSong {
-                firstOK = url
+                firstOK = entry.url
                 break
             }
             failed += 1

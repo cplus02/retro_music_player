@@ -213,6 +213,17 @@ public final class EngineRenderCore: @unchecked Sendable {
     /// Deferred seek completion (pacing gate) + output mute/freeze (RT).
     private var pendingSeek: (sequence: UInt64, generation: UInt64)?
     private var seekMuted = false
+    /// Sequence of the latest pacing seek the render thread has applied
+    /// (diff begun, output frozen). E19's pacing gate waits on it: without
+    /// it a gate poll can run before the callback consumed the command and
+    /// read the stale pre-seek "drained" state.
+    private let appliedSeekBox = AppliedSeekBox()
+    private final class AppliedSeekBox: @unchecked Sendable {
+        let value = Atomic<UInt64>(0)
+    }
+    public var appliedSeekSequence: UInt64 {
+        appliedSeekBox.value.load(ordering: .acquiring)
+    }
     private var router: PortRouting
     private var playing = false
     private var songLoaded = false
@@ -507,6 +518,7 @@ public final class EngineRenderCore: @unchecked Sendable {
                     // the completion lands on resume (full await semantics).
                     seekMuted = true
                     pendingSeek = (cmd.sequence, cmd.generation)
+                    appliedSeekBox.value.store(cmd.sequence, ordering: .releasing)
                 } else {
                     complete(.done, seq: cmd.sequence, gen: cmd.generation)
                 }

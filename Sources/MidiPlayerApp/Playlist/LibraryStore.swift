@@ -57,6 +57,8 @@ public typealias SongInspector = @Sendable (URL) async throws -> SongMetadata
 
 private struct LibraryFile: Codable {
     var schemaVersion: Int = 1
+    /// Detector generation that produced `entries` (absent in old files = 0).
+    var inspectorVersion: Int?
     var entries: [LibraryEntry] = []
 }
 
@@ -75,6 +77,13 @@ func atomicWriteLibrary(_ data: Data, to url: URL) throws {
 @Observable
 public final class LibraryStore {
     public private(set) var entries: [LibraryEntry] = []
+    /// Bumps on every change of the index (add / remove / scan result), so a
+    /// view can react without comparing whole entry arrays.
+    public private(set) var revision = 0
+
+    /// Bump when the detection logic (PreScanner / SysEx rules) changes: rows
+    /// scanned by an older generation are scanned again in the background.
+    public static let currentInspectorVersion = 2
 
     public let directory: URL
     private var fileURL: URL { directory.appendingPathComponent("library.json") }
@@ -94,6 +103,9 @@ public final class LibraryStore {
         self.inspector = inspector ?? { url in try await MIDIPlayerEngine.inspectSong(url: url) }
         try? FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
         load()
+        // Rows left unscanned by an earlier session (or invalidated by a newer
+        // detector generation) finish in the background right away.
+        if entries.contains(where: { !$0.inspected }) { scheduleInspect() }
     }
 
     // MARK: - Indexing (paths + bookmarks only; files are never copied)
@@ -120,10 +132,46 @@ public final class LibraryStore {
             added += 1
         }
         if added > 0 {
+            revision += 1
             save()
             scheduleInspect()
         }
         return added
+    }
+
+    /// Index rows keyed by normalised file path (the key `SynthTrackCatalog`
+    /// uses for playlist / queue items).
+    public func entriesByNormalizedPath() -> [String: LibraryEntry] {
+        var out: [String: LibraryEntry] = [:]
+        for entry in entries {
+            out[Self.normalizedKey(entry.item.fallbackPath)] = entry
+        }
+        return out
+    }
+
+    /// Forces a fresh background scan of these files: known rows are marked
+    /// unscanned, unknown files are added (and scanned). Files are never touched.
+    public func reinspect(urls: [URL]) {
+        let keys = Set(urls.map { Self.normalizedKey($0.path) })
+        guard !keys.isEmpty else { return }
+        var changed = false
+        var known = Set<String>()
+        for idx in entries.indices {
+            let key = Self.normalizedKey(entries[idx].item.fallbackPath)
+            guard keys.contains(key) else { continue }
+            known.insert(key)
+            if entries[idx].inspected {
+                entries[idx].inspected = false
+                changed = true
+            }
+        }
+        let unknown = urls.filter { !known.contains(Self.normalizedKey($0.path)) }
+        if !unknown.isEmpty { add(urls: unknown) }  // schedules its own scan
+        if changed {
+            revision += 1
+            save()
+            scheduleInspect()
+        }
     }
 
     /// Drops index rows only; the audio files on disk are never touched.
@@ -131,7 +179,10 @@ public final class LibraryStore {
         guard !ids.isEmpty else { return }
         let before = entries.count
         entries.removeAll { ids.contains($0.id) }
-        if entries.count != before { save() }
+        if entries.count != before {
+            revision += 1
+            save()
+        }
     }
 
     public func entry(forItemID id: UUID) -> LibraryEntry? {
@@ -175,6 +226,7 @@ public final class LibraryStore {
             entry.inspected = true
             if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
                 entries[idx] = entry
+                revision += 1
             }
         }
         save()
@@ -198,10 +250,14 @@ public final class LibraryStore {
               file.schemaVersion <= 1
         else { return }
         entries = file.entries
+        if (file.inspectorVersion ?? 0) < Self.currentInspectorVersion {
+            for idx in entries.indices { entries[idx].inspected = false }
+        }
     }
 
     private func save() {
-        let file = LibraryFile(entries: entries)
+        let file = LibraryFile(
+            inspectorVersion: Self.currentInspectorVersion, entries: entries)
         guard let data = try? JSONEncoder().encode(file) else { return }
         try? atomicWriteLibrary(data, to: fileURL)
     }
@@ -217,7 +273,7 @@ public final class LibraryStore {
         return out
     }
 
-    static func normalizedKey(_ path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path
+    nonisolated static func normalizedKey(_ path: String) -> String {
+        SynthTrackCatalog.normalizedPath(path)
     }
 }

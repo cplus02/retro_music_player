@@ -185,6 +185,7 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
             enqueue(offset: 0, channel: channel, data: (7, 100))
             enqueue(offset: 0, channel: channel, data: (11, 127))
             enqueue(offset: 0, channel: channel, data: (10, 64))
+            enqueue(offset: 0, channel: channel, data: (8, 64))
             enqueue(offset: 0, channel: channel, data: (1, 0))
             enqueue(offset: 0, channel: channel, data: (64, 0))
             enqueue(offset: 0, channel: channel, data: (66, 0))

@@ -49,6 +49,11 @@ public enum CompatBackendCall: Sendable, Equatable {
     case setMasterTuning(port: UInt8, coarseSemitones: Int8, fineCents: Float)
     case setEffectParameters(port: UInt8, params: EffectParameters)
     case setOctaveTuning(port: UInt8, channel: UInt8, tuning: OctaveTuning)
+    /// Seek/fold Chase: forget every per-key drum override the backend still
+    /// holds for the port (Chase then re-applies the target's own entries).
+    /// Touches no voice, reverb or sound; backends without drum-key state
+    /// ignore it.
+    case clearDrumKeyParameters(port: UInt8)
 }
 
 /// Fixed-size translation output (worst case: reset = 16 drum selections).
@@ -987,6 +992,26 @@ public struct CompatEngine: Sendable {
     }
 
     // MARK: - Control-side access
+
+    /// Catalog preset a channel falls back to when no Program Change has
+    /// happened (Program 0 of the locked standard, drum kit 0 on drum parts).
+    /// Control-side only (Chase seek/fold); nil when the port has no catalog
+    /// or the SoundFont lacks the preset (caller skips, never guesses).
+    public func defaultCatalogSelection(
+        port: UInt8, isDrum: Bool
+    ) -> (source: PresetSourceID, bank: UInt16, program: UInt8)? {
+        let index = Int(port)
+        guard index < ports.count, configs[index].caps.contains(.presetSelection) else {
+            return nil
+        }
+        let standard = ports[index].activeStandard
+        guard let catalog = configs[index].catalogs[standard] else { return nil }
+        let selection = resolver.select(
+            PresetQuery(standard: standard, program: 0, isDrumPart: isDrum), in: catalog
+        )
+        guard selection.unresolved == nil else { return nil }
+        return (selection.source, UInt16(selection.bank), selection.program)
+    }
 
     public func channelState(port: UInt8, channel: UInt8) -> ChannelState? {
         guard Int(port) < ports.count, channel < 16 else { return nil }

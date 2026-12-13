@@ -1144,7 +1144,9 @@ private final class PumpDriver: Sendable {
                 liveCatalogs: nil, liveDLS: nil
             )
             var out: [String] = []
-            for event in song.loopApplies[0][0].events {
+            // Channel 0 only: never-selected channels now chase their default
+            // preset too (a backward fold must undo a later Program Change).
+            for event in song.loopApplies[0][0].events where event.channel == 0 {
                 if case .selectPreset(_, let bank, let program) = event.event {
                     out.append("\(bank):\(program)")
                 }
@@ -1153,6 +1155,48 @@ private final class PumpDriver: Sendable {
         }
         #expect(try await chaseSelections(locked: nil) == "0:120")
         #expect(try await chaseSelections(locked: .gm1) == "0:0")
+    }
+    @Test func loopChaseRestoresDefaultPresetOnNeverSelectedChannels() async throws {
+        // Loop-start target has no Program Change on ch1/ch10: the fold must
+        // return them to the default preset (GM bank 0 prog 0; drums kit 128:0),
+        // while ch0 (which did select) keeps its own. CC121/CC123 never ride along.
+        var body: [UInt8] = []
+        body += SMF.vlq(0) + [0xC0, 40]
+        body += SMF.vlq(480) + [0xFF, 0x06] + SMF.vlq(9) + Array("LoopStart".utf8)
+        body += SMF.vlq(0) + [0xC1, 33]  // later part: ch1 -> program 33
+        body += SMF.vlq(0) + [0x99, 36, 90]
+        body += SMF.vlq(240) + [0x89, 36, 0]
+        body += SMF.vlq(240) + [0xFF, 0x06] + SMF.vlq(7) + Array("LoopEnd".utf8)
+        body += SMF.vlq(0) + [0xFF, 0x2F, 0x00]
+        let url = try writeTemp(SMF.file(tracks: [body]), name: "defaultchase")
+        let song = try await MIDIPlayerEngine.prepare(
+            url: url, options: LoadOptions(), selection: .automatic,
+            lockedStandard: nil, generation: 1,
+            profile: SoundFontProfile(defaultStack: [e19GUPath]),
+            liveBackends: nil, liveIDs: nil, liveStacks: nil,
+            liveCatalogs: nil, liveDLS: nil
+        )
+        let events = song.loopApplies[0][0].events
+        func selection(_ channel: UInt8) -> String? {
+            for event in events where event.channel == channel {
+                if case .selectPreset(_, let bank, let program) = event.event {
+                    return "\(bank):\(program)"
+                }
+            }
+            return nil
+        }
+        #expect(selection(0) == "0:40")
+        #expect(selection(1) == "0:0")
+        #expect(selection(9) == "128:0")
+        #expect(
+            !events.contains(where: {
+                if case .controlChange(let controller, _) = $0.event {
+                    return (120...127).contains(controller)
+                }
+                return false
+            }))
+        #expect(
+            song.loopApplies[0][0].calls.contains(.clearDrumKeyParameters(port: 0)))
     }
     @Test func dlsSongThenPlainDoesNotLeakDLS() async throws {
         // E19d E2E: song A (RMI + 440 Hz sine DLS on program 0) then song B

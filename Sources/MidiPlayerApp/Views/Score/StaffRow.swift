@@ -7,6 +7,9 @@ struct StaffState {
   let live: ChannelTelemetrySnapshot?
   let muted, solo, quiet, playing: Bool
   var name: String {
+    // MT-32: the song's own patch/timbre-memory SysEx decides what a program
+    // really is, so its name wins over the ROM-default label.
+    if let live, let songName = row.part?.programNames[live.program] { return songName }
     if let live,
       !live.presetName.hasPrefix("Program ")
         && (playing || row.part == nil || live.program == row.part?.program)
@@ -71,6 +74,11 @@ struct StaffRow: View {
     return Int((StaffState.meter(peak) * 10).rounded())
   }
 
+  private var lampFill: Color {
+    guard state.isSounding else { return Color.primary.opacity(S.quiet) }
+    return contrast == .increased ? Color.blue : S.voiceLampActive
+  }
+
   private func ledColor(_ index: Int) -> Color {
     if contrast == .increased { return .primary }
     if index < 6 { return .green }
@@ -81,19 +89,28 @@ struct StaffRow: View {
   var body: some View {
     HStack(spacing: 0) {
       Button(action: select) {
+        // Fixed two-column slot layout: [lamp slot 14pt][name + channel, leading-aligned].
+        // Lamp X and name X never depend on the text, so program changes cannot shift them.
         HStack(spacing: DesignTokens.space4) {
-          // Voice lamp (item 12): 6pt dot, amber while sounding.
           Circle()
-            .fill(state.isSounding ? DesignTokens.accentAmber : Color.primary.opacity(S.quiet))
-            .frame(width: 6, height: 6)
+            .fill(lampFill)
+            .frame(width: S.voiceLampSize, height: S.voiceLampSize)
+            .shadow(
+              color: state.isSounding && contrast != .increased
+                ? S.voiceLampActive.opacity(0.6) : .clear, radius: 3
+            )
+            .frame(width: S.voiceLampSlotWidth, alignment: .center)
             .accessibilityHidden(true)
-          VStack(alignment: .trailing, spacing: 0) {
+          VStack(alignment: .leading, spacing: 1) {
             // Item 15: 12pt medium name; Ch label in 10pt monospaced secondary.
-            Text(state.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            Text(state.name).font(.system(size: 12, weight: .medium))
+              .lineLimit(1).truncationMode(.tail)
             Text(state.row.id.label).font(.system(size: 10, design: .monospaced))
+              .lineLimit(1)
               .foregroundStyle(contrast == .increased ? Color.primary : .secondary)
-          }
-        }.frame(width: S.nameWidth, alignment: .trailing).contentShape(Rectangle())
+          }.frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.trailing, 6).frame(width: S.nameWidth, alignment: .leading)
+          .contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel(state.label).help(state.name)
       Spacer(minLength: 0)
       HStack(spacing: DesignTokens.space4) {

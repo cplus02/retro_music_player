@@ -124,19 +124,23 @@ public final class PlaylistStore {
         refreshLibrary()
     }
 
+    /// Renames a list. Whitespace is trimmed; an empty result is ignored.
     public func rename(id: UUID, to name: String) {
-        guard var doc = loadDocument(id: id) else { return }
-        doc.name = name
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var doc = loadDocument(id: id) else { return }
+        doc.name = trimmed
         save(doc)
     }
 
-    public func duplicate(id: UUID) {
-        guard let doc = loadDocument(id: id) else { return }
+    @discardableResult
+    public func duplicate(id: UUID) -> PlaylistDocument? {
+        guard let doc = loadDocument(id: id) else { return nil }
         var copy = doc
         copy.id = UUID()
         copy.name = doc.name + " 複本"
         copy.createdAt = Date()
         save(copy)
+        return loadDocument(id: copy.id) ?? copy
     }
 
     @discardableResult
@@ -160,6 +164,48 @@ public final class PlaylistStore {
             doc.items.append(item)
             warmMetadata(item: item, listID: doc.id)
         }
+        save(doc)
+    }
+
+    /// Appends ready-made items, skipping songs the list already holds
+    /// (same normalized path). New entries get a fresh id so the same item
+    /// can be added to several lists without id clashes.
+    @discardableResult
+    public func appendItems(
+        _ items: [PlaylistItem], to listID: UUID
+    ) -> (added: Int, skippedDuplicates: Int) {
+        guard var doc = loadDocument(id: listID) else { return (0, 0) }
+        var seen = Set(doc.items.map { SynthTrackCatalog.key(for: $0) })
+        var added = 0
+        var skipped = 0
+        for item in items {
+            let key = SynthTrackCatalog.key(for: item)
+            if seen.contains(key) {
+                skipped += 1
+                continue
+            }
+            seen.insert(key)
+            var copy = item
+            copy.id = UUID()
+            doc.items.append(copy)
+            added += 1
+        }
+        if added > 0 { save(doc) }
+        return (added, skipped)
+    }
+
+    /// Removes entries from the list only; files on disk are never touched.
+    public func removeItems(ids: Set<UUID>, from listID: UUID) {
+        guard !ids.isEmpty, var doc = loadDocument(id: listID) else { return }
+        let before = doc.items.count
+        doc.items.removeAll { ids.contains($0.id) }
+        guard doc.items.count != before else { return }
+        save(doc)
+    }
+
+    public func moveItems(from source: IndexSet, to destination: Int, in listID: UUID) {
+        guard var doc = loadDocument(id: listID) else { return }
+        doc.items.move(fromOffsets: source, toOffset: destination)
         save(doc)
     }
 
