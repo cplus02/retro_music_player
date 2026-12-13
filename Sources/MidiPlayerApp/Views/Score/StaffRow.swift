@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import MidiEngineKit
+import SwiftUI
+
+struct StaffState {
+  let row: ScoreLayoutModel.Row
+  let live: ChannelTelemetrySnapshot?
+  let muted, solo, quiet, playing: Bool
+  var name: String {
+    if let live,
+      !live.presetName.hasPrefix("Program ")
+        && (playing || row.part == nil || live.program == row.part?.program)
+    {
+      return live.presetName
+    }
+    return row.part?.presetName ?? live?.presetName ?? DesignTokens.Copy.unknownValue
+  }
+  /// True while the channel is actually sounding (item 12 voice lamp).
+  var isSounding: Bool {
+    playing && (live?.activeMaskLo != 0 || live?.activeMaskHi != 0) && live != nil
+  }
+  static func meter(_ peak: Float) -> CGFloat {
+    guard peak > 0, peak.isFinite else { return 0 }
+    return min(1, max(0, 1 + 20 * log10(Double(peak)) / DesignTokens.Score.meterRange))
+  }
+  static func voice(
+    _ channel: UInt8, _ name: String, muted: Bool, solo: Bool, quiet: Bool, sounding: Bool
+  ) -> String {
+    let state = muted ? "靜音" : quiet ? "未獨奏" : sounding ? "演奏中" : "休止"
+    return "頻道 \(Int(channel)+1)，\(name)，" + (solo ? "獨奏，" : "") + state
+  }
+  var label: String {
+    Self.voice(
+      row.id.channel, name, muted: muted, solo: solo, quiet: quiet,
+      sounding: isSounding)
+  }
+  @MainActor init(_ row: ScoreLayoutModel.Row, vm: PlayerViewModel) {
+    self.row = row
+    let snapshot = row.key.flatMap { vm.staffChannels[$0] }
+    live = snapshot
+    playing = vm.isPlaying
+    let sources = snapshot?.sourceChannels ?? []
+    let m = vm.mutedSources
+    let s = vm.soloedSources
+    muted =
+      sources.isEmpty
+      ? m.contains(row.id.packed)
+      : sources.allSatisfy { m.contains(UInt16($0.port) << 8 | UInt16($0.channel)) }
+    solo =
+      sources.isEmpty
+      ? s.contains(row.id.packed)
+      : sources.contains { s.contains(UInt16($0.port) << 8 | UInt16($0.channel)) }
+    quiet = muted || (!s.isEmpty && !solo)
+  }
+}
+
+struct StaffRow: View {
+  typealias S = DesignTokens.Score
+  @Environment(PlayerViewModel.self) private var vm
+  @Environment(\.colorSchemeContrast) private var contrast
+  let state: StaffState
+  let select: () -> Void
+  @State private var busy = false
+  /// Peak-hold level (0...10) + expiry for the 10-segment LED meter (item 13).
+  @State private var peakHold = 0
+  @State private var peakExpiry = Date.distantPast
+
+  private var level: Int {
+    let peak =
+      state.playing ? min(1, max(0, max(state.live?.peakL ?? 0, state.live?.peakR ?? 0))) : 0
+    return Int((StaffState.meter(peak) * 10).rounded())
+  }
+
+  private func ledColor(_ index: Int) -> Color {
+    if contrast == .increased { return .primary }
+    if index < 6 { return .green }
+    if index < 8 { return DesignTokens.accentAmber }
+    return .red
+  }
+
+  var body: some View {
+    HStack(spacing: 0) {
+      Button(action: select) {
+        HStack(spacing: DesignTokens.space4) {
+          // Voice lamp (item 12): 6pt dot, amber while sounding.
+          Circle()
+            .fill(state.isSounding ? DesignTokens.accentAmber : Color.primary.opacity(S.quiet))
+            .frame(width: 6, height: 6)
+            .accessibilityHidden(true)
+          VStack(alignment: .trailing, spacing: 0) {
+            // Item 15: 12pt medium name; Ch label in 10pt monospaced secondary.
+            Text(state.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            Text(state.row.id.label).font(.system(size: 10, design: .monospaced))
+              .foregroundStyle(contrast == .increased ? Color.primary : .secondary)
+          }
+        }.frame(width: S.nameWidth, alignment: .trailing).contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityLabel(state.label).help(state.name)
+      Spacer(minLength: 0)
+      HStack(spacing: DesignTokens.space4) {
+        // 10-segment LED meter (item 13): 0-6 green, 7-8 amber, 9-10 red.
+        HStack(spacing: 1.5) {
+          ForEach(0..<10, id: \.self) { i in
+            let held = max(level, (peakExpiry > Date() ? peakHold : 0))
+            RoundedRectangle(cornerRadius: 1)
+              .fill(i < held ? ledColor(i) : Color.primary.opacity(S.staffInk))
+              .frame(width: (S.meterWidth - 9 * 1.5) / 10, height: DesignTokens.space4)
+          }
+        }
+        .frame(width: S.meterWidth)
+        .accessibilityHidden(true)
+        .onChange(of: level) { _, v in
+          if v >= peakHold || peakExpiry <= Date() {
+            peakHold = v
+            peakExpiry = Date().addingTimeInterval(0.3)
+          }
+        }
+        toggle(true)
+        toggle(false)
+      }.frame(width: S.controls)
+    }.padding(.leading, S.groupWidth).opacity(state.quiet ? S.quiet : 1)
+  }
+
+  /// Mixer-style M/S keys (item 14): 20x16 rounded rects, amber/green fills.
+  private func toggle(_ mute: Bool) -> some View {
+    let on = mute ? state.muted : state.solo
+    let title = mute ? "靜音" : "獨奏"
+    return Button {
+      busy = true
+      Task {
+        defer { busy = false }
+        var sources = state.live?.sourceChannels ?? []
+        if sources.isEmpty { sources = [(state.row.id.port, state.row.id.channel)] }
+        let revision = vm.scoreRevision
+        for source in sources {
+          guard vm.scoreRevision == revision else { return }
+          if mute {
+            await vm.setMute(sourcePort: source.port, sourceChannel: source.channel, muted: !on)
+          } else {
+            await vm.setSolo(sourcePort: source.port, sourceChannel: source.channel, soloed: !on)
+          }
+        }
+      }
+    } label: {
+      Text(mute ? "M" : "S").font(DesignTokens.auxFont.bold())
+        .foregroundStyle(on ? Color.black : .primary)
+        .frame(width: 20, height: 16)
+        .background(on ? (mute ? DesignTokens.accentAmber : Color.green) : .clear,
+          in: RoundedRectangle(cornerRadius: 4))
+        .overlay {
+          RoundedRectangle(cornerRadius: 4)
+            .stroke(Color.primary.opacity(contrast == .increased ? 1 : 0.4), lineWidth: 1)
+        }
+        .frame(width: DesignTokens.minHeatSize, height: DesignTokens.minHeatSize).contentShape(
+          Rectangle())
+    }.buttonStyle(.plain).disabled(busy).help(title)
+      .accessibilityLabel("\(state.row.id.label) \(title)").accessibilityValue(on ? "開" : "關")
+  }
+}

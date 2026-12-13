@@ -1,0 +1,740 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E09: CompatEngine state machine acceptance (ENGINE_SPEC §5.4.3-5.6, §9.2).
+
+import MidiCompat
+import MidiEngineCore
+import Testing
+
+private let fullCaps: BackendCapabilities = [
+    .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
+    .octaveTuning, .mtsTuning, .voiceShaping, .masterTuning, .drumKeyParameters,
+]
+private let nativeCaps: BackendCapabilities = [.masterVolume, .rawSysEx]
+
+private func gmCatalog(source: Int = 1) -> PresetCatalog {
+    var entries: [PresetEntry] = []
+    for program in 0..<128 {
+        entries.append(
+            PresetEntry(
+                source: PresetSourceID(rawValue: source), bank: 0, program: UInt8(program), name: ""
+            ))
+    }
+    entries.append(
+        PresetEntry(
+            source: PresetSourceID(rawValue: source), bank: 128, program: 0, name: ""
+        ))
+    return PresetCatalog(entries: entries)
+}
+
+private func pianoCatalog() -> PresetCatalog {
+    PresetCatalog(entries: [
+        PresetEntry(source: PresetSourceID(rawValue: 1), bank: 0, program: 0, name: "Piano")
+    ])
+}
+
+private func makeEngine(
+    standard: MIDIStandard = .gm1,
+    caps: BackendCapabilities = fullCaps,
+    catalogs: [MIDIStandard: PresetCatalog]? = nil
+) -> CompatEngine {
+    let catalog =
+        catalogs ?? [.gm1: gmCatalog(), .gs: gmCatalog(), .xg: gmCatalog(), .gm2: gmCatalog()]
+    return CompatEngine(profiles: [(standard: standard, caps: caps, catalogs: catalog)])
+}
+
+private func voice(
+    _ kind: RawMIDIEvent.Kind, channel: UInt8, data1: UInt8, data2: UInt8 = 0, port: UInt8 = 0
+) -> CompatInput {
+    .voice(
+        RawMIDIEvent(
+            tick: 0, kind: kind, channel: channel, port: port, data1: data1, data2: data2,
+            payload: .inlineValue(value: 0, length: 0)
+        ))
+}
+
+private func cc(_ channel: UInt8, _ controller: UInt8, _ value: UInt8) -> CompatInput {
+    voice(.controlChange, channel: channel, data1: controller, data2: value)
+}
+
+private func sysEx(_ decoded: DecodedSysEx, arena: inout PayloadArena, port: UInt8 = 0)
+    -> CompatInput
+{
+    // E09 never dereferences handles (forwards only), so dummy bytes suffice.
+    let slice = arena.append([0xF0, 0xF7] as [UInt8])
+    return .sysEx(port: port, decoded: decoded, handle: SysExHandle(slice: slice))
+}
+
+/// Runs one input through the engine and executes the output on the backend
+/// (§9.2: assert what was sent, not sound).
+private func run(
+    _ engine: inout CompatEngine, _ input: CompatInput, backend: RecordingBackend,
+    output: inout CompatOutput
+) {
+    engine.process(input, into: &output)
+    for i in 0..<output.callCount {
+        switch output.calls[i] {
+        case .reset(let port, let standard):
+            backend.reset(port: port, standard: standard)
+        case .setMasterVolume(let port, let gain):
+            backend.setMasterVolume(port: port, gain)
+        case .setMasterTuning(let port, let coarse, let fine):
+            backend.setMasterTuning(port: port, coarseSemitones: coarse, fineCents: fine)
+        case .setEffectParameters(let port, let params):
+            backend.setEffectParameters(port: port, params)
+        case .setOctaveTuning(let port, let channel, let tuning):
+            backend.setOctaveTuning(port: port, channel: channel, tuning)
+        case .none:
+            break
+        }
+    }
+    var timed: [TimedBackendEvent] = []
+    for i in 0..<output.eventCount {
+        if let e = output.events[i] {
+            timed.append(
+                TimedBackendEvent(
+                    sampleOffset: 0, port: e.port, channel: e.channel, event: e.event
+                ))
+        }
+    }
+    if !timed.isEmpty {
+        timed.withUnsafeBufferPointer { backend.send($0) }
+    }
+}
+
+private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -> RecordingBackend {
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    var output = CompatOutput()
+    for input in inputs {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    return backend
+}
+
+// MARK: - Reset + CC121 tables
+
+@Test func resetStateDefaults() {
+    let engine = makeEngine()
+    let ch0 = engine.channelState(port: 0, channel: 0)!
+    #expect(ch0.controllers[7] == 100 && ch0.controllers[11] == 127)
+    #expect(ch0.controllers[10] == 64 && ch0.controllers[91] == 40)
+    #expect(ch0.controllers[93] == 0 && ch0.controllers[94] == 0)
+    #expect(ch0.pitchBend == 8192 && ch0.bendRangeSemitones == 2)
+    #expect(ch0.fineTuning14 == 8192 && ch0.shapingRaw[3] == 64)
+    #expect(ch0.isDrum == false && ch0.selection == .none)
+    #expect(engine.channelState(port: 0, channel: 9)!.isDrum == true)
+    #expect(engine.portState(port: 0)!.masterVolume == 1.0)
+}
+
+@Test func resetEmitsCallAndDrums() {
+    var engine = makeEngine()
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    var output = CompatOutput()
+    run(&engine, sysEx(.reset(.gs), arena: &arena), backend: backend, output: &output)
+    #expect(output.callCount == 1)
+    #expect(output.eventCount == 16)
+    #expect(backend.calls.contains(.reset(port: 0, standard: .gs)))
+    let drums = backend.events.filter {
+        if case .setDrumChannel = $0.event { return true }
+        return false
+    }
+    #expect(drums.count == 16)
+    // Only channel 9 flips to drum.
+    #expect(drums.contains(where: { $0.channel == 9 && $0.event == .setDrumChannel(true) }))
+    #expect(drums.allSatisfy { $0.channel == 9 || $0.event == .setDrumChannel(false) })
+    // No pitch-bend-range spam: backend.reset owns its defaults by contract.
+    #expect(
+        !backend.events.contains(where: {
+            if case .pitchBendRange = $0.event { return true }
+            return false
+        }))
+}
+
+@Test func resetLockedStandardKeepsProfile() {
+    var engine = makeEngine(standard: .gs)
+    engine.setLockedStandard(port: 0, standard: .gs)
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    var output = CompatOutput()
+    run(&engine, sysEx(.reset(.xg), arena: &arena), backend: backend, output: &output)
+    #expect(backend.calls.contains(.reset(port: 0, standard: .gs)))
+    #expect(engine.portState(port: 0)!.activeStandard == .gs)
+}
+
+@Test func resetUnlockedSwitchesCatalog() {
+    var engine = CompatEngine(profiles: [
+        (
+            standard: .gm1, caps: fullCaps,
+            catalogs: [.gm1: gmCatalog(source: 1), .xg: gmCatalog(source: 2)]
+        )
+    ])
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    var output = CompatOutput()
+    var arena = PayloadArena()
+    run(&engine, voice(.programChange, channel: 0, data1: 5), backend: backend, output: &output)
+    run(&engine, sysEx(.reset(.xg), arena: &arena), backend: backend, output: &output)
+    run(&engine, voice(.programChange, channel: 0, data1: 5), backend: backend, output: &output)
+    let selects = backend.events.compactMap { event -> PresetSourceID? in
+        if case .selectPreset(let source, _, _) = event.event { return source }
+        return nil
+    }
+    #expect(selects == [PresetSourceID(rawValue: 1), PresetSourceID(rawValue: 2)])
+}
+
+@Test func cc121ResetsNarrowPreservesBroad() {
+    var engine = makeEngine()
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    // Dirty state: mod, bend, shaping, bank, RPN selector, sends.
+    for input in [
+        cc(0, 1, 100), cc(0, 91, 80), cc(0, 74, 100), cc(0, 0, 9),
+        voice(.pitchBend, channel: 0, data1: 0, data2: 0),
+        cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12),
+    ] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    backend.resetRecording()
+    run(&engine, cc(0, 121, 0), backend: backend, output: &output)
+    let state = engine.channelState(port: 0, channel: 0)!
+    #expect(state.controllers[1] == 0 && state.controllers[11] == 127)
+    #expect(state.pitchBend == 8192 && state.selectorMode == .none)
+    // Preserved: bank, shaping, sends, volume, RPN values.
+    #expect(state.bankMSB == 9 && state.shapingRaw[shapingIndex(.filterCutoff)] == 100)
+    #expect(state.controllers[91] == 80 && state.controllers[7] == 100)
+    #expect(state.bendRangeSemitones == 12)
+    // Catalog: raw CC121 consumed; 9 compensation events delivered.
+    #expect(output.eventCount == 9)
+    #expect(
+        !backend.events.contains(where: {
+            if case .controlChange(121, _) = $0.event { return true }
+            return false
+        }))
+    #expect(backend.events.contains(where: { $0.event == .pitchBend(value: 8192) }))
+}
+
+@Test func cc121NativeForwardsAndCompensates() {
+    var engine = makeEngine(caps: nativeCaps)
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: nativeCaps)
+    run(&engine, cc(0, 121, 0), backend: backend, output: &output)
+    #expect(output.eventCount == 10)  // Forwarded 121 + 9 compensations.
+    #expect(
+        backend.events.contains(where: {
+            if case .controlChange(121, _) = $0.event { return true }
+            return false
+        }))
+}
+
+// MARK: - RPN/NRPN selector + translation
+
+@Test func singleSelector() {
+    var engine = makeEngine()
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    run(&engine, cc(0, 101, 0), backend: backend, output: &output)
+    run(&engine, cc(0, 100, 0), backend: backend, output: &output)
+    #expect(engine.channelState(port: 0, channel: 0)!.selectorMode == .rpn)
+    run(&engine, cc(0, 99, 1), backend: backend, output: &output)
+    #expect(engine.channelState(port: 0, channel: 0)!.selectorMode == .nrpn)
+    run(&engine, cc(0, 99, 0x7F), backend: backend, output: &output)
+    run(&engine, cc(0, 98, 0x7F), backend: backend, output: &output)
+    #expect(engine.channelState(port: 0, channel: 0)!.selectorMode == .none)
+    // Catalog: selector CCs never forwarded.
+    #expect(backend.events.isEmpty)
+}
+
+@Test func rpnPitchBendRange() {
+    var engine = makeEngine()
+    let backend = runBackend(
+        &engine,
+        [
+            cc(0, 101, 0), cc(0, 100, 0), cc(0, 6, 12), cc(0, 38, 50),
+        ])
+    let ranges = backend.events.compactMap { event -> (UInt8, UInt8)? in
+        if case .pitchBendRange(let s, let c) = event.event { return (s, c) }
+        return nil
+    }
+    #expect(ranges.last?.0 == 12 && ranges.last?.1 == 50)
+    #expect(engine.channelState(port: 0, channel: 0)!.bendRangeSemitones == 12)
+    // No raw CC6/38 leaked.
+    #expect(
+        !backend.events.contains(where: {
+            if case .controlChange(6, _) = $0.event { return true }
+            if case .controlChange(38, _) = $0.event { return true }
+            return false
+        }))
+}
+
+@Test func rpnFineCoarseAndAdjust() {
+    var engine = makeEngine()
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    for input in [cc(0, 101, 0), cc(0, 100, 1), cc(0, 6, 64), cc(0, 38, 0)] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    #expect(engine.channelState(port: 0, channel: 0)!.fineTuning14 == 8192)
+    run(&engine, cc(0, 96, 0), backend: backend, output: &output)
+    #expect(engine.channelState(port: 0, channel: 0)!.fineTuning14 == 8193)
+    if case .channelFineTuning(let cents) = output.events[output.eventCount - 1]!.event {
+        #expect(abs(cents - 100 / 8192) < 0.0001)
+    } else {
+        Issue.record("expected channelFineTuning")
+    }
+    for input in [cc(0, 100, 2), cc(0, 6, 70)] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    #expect(backend.events.contains(where: { $0.event == .channelCoarseTuning(semitones: 6) }))
+}
+
+@Test func rpnUnknownConsumedCatalogForwardedNative() {
+    var catalog = makeEngine()
+    let catBackend = runBackend(&catalog, [cc(0, 101, 0), cc(0, 100, 3), cc(0, 6, 9)])
+    #expect(catBackend.events.isEmpty)
+    var native = makeEngine(caps: nativeCaps)
+    let natBackend = runBackend(&native, [cc(0, 101, 0), cc(0, 100, 3), cc(0, 6, 9)])
+    #expect(natBackend.events.count == 3)  // All raw, in order.
+}
+
+@Test func shapingCCAndNRPNLastWriterWins() {
+    var engine = makeEngine()
+    let backend = runBackend(&engine, [cc(0, 74, 100)])
+    #expect(backend.events.count == 1)
+    if case .voiceShaping(let param, let value) = backend.events[0].event {
+        #expect(param == .filterCutoff && abs(value - 36 / 64) < 0.0001)
+    } else {
+        Issue.record("expected voiceShaping")
+    }
+    // NRPN overwrites the same parameter (no stacking).
+    let backend2 = runBackend(
+        &engine,
+        [
+            cc(0, 99, 1), cc(0, 98, 0x20), cc(0, 6, 80),
+        ])
+    if case .voiceShaping(let param, let value) = backend2.events.last!.event {
+        #expect(param == .filterCutoff && abs(value - 16 / 64) < 0.0001)
+    } else {
+        Issue.record("expected voiceShaping")
+    }
+    #expect(engine.channelState(port: 0, channel: 0)!.shapingRaw[shapingIndex(.filterCutoff)] == 80)
+}
+
+@Test func pcPreservesShaping() {
+    var engine = makeEngine()
+    let backend = runBackend(
+        &engine, [cc(0, 74, 100), voice(.programChange, channel: 0, data1: 5)])
+    #expect(
+        engine.channelState(port: 0, channel: 0)!.shapingRaw[shapingIndex(.filterCutoff)] == 100)
+    #expect(
+        backend.events.contains(where: {
+            if case .selectPreset = $0.event { return true }
+            return false
+        }))
+}
+
+// MARK: - Catalog vs native preset paths
+
+@Test func catalogNoDoubleSend() {
+    var engine = makeEngine()
+    let backend = runBackend(
+        &engine,
+        [
+            cc(0, 0, 9), cc(0, 32, 5), voice(.programChange, channel: 0, data1: 5),
+        ])
+    #expect(backend.events.count == 1)
+    if case .selectPreset(_, let bank, let program) = backend.events[0].event {
+        #expect(bank == 0 && program == 5)  // GM bank bytes ignored.
+    } else {
+        Issue.record("expected selectPreset")
+    }
+    let state = engine.channelState(port: 0, channel: 0)!
+    #expect(state.lastFallback?.kind == .bankIgnored)
+}
+
+@Test func nativeActivePendingSplit() {
+    var engine = makeEngine(standard: .gs, caps: nativeCaps)
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: nativeCaps)
+    for input in [
+        cc(0, 0, 9), voice(.programChange, channel: 0, data1: 5), cc(0, 0, 3),
+    ] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    let state = engine.channelState(port: 0, channel: 0)!
+    // Active (at last PC) vs pending (written after): Chase restores both.
+    #expect(state.selection == .native(bankMSB: 9, bankLSB: nil, program: 5))
+    #expect(state.bankMSB == 3)
+    // Native forwards everything raw, in order.
+    let kinds = backend.events.map { $0.event }
+    #expect(
+        kinds == [
+            .controlChange(controller: 0, value: 9), .programChange(5),
+            .controlChange(controller: 0, value: 3),
+        ])
+}
+
+// MARK: - Unresolved channels
+
+@Test func unresolvedSuppressesAndResumes() {
+    var engine = CompatEngine(profiles: [
+        (
+            standard: .gm1, caps: fullCaps, catalogs: [.gm1: pianoCatalog()]
+        )
+    ])
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    // PC=5 misses (piano-only catalog): muted + diagnosed.
+    run(&engine, voice(.programChange, channel: 0, data1: 5), backend: backend, output: &output)
+    #expect(output.eventCount == 0 && output.diagnostic == .missingMelodicPreset)
+    #expect(engine.channelState(port: 0, channel: 0)!.unresolved == true)
+    // Note On suppressed, Note Off still delivered.
+    run(
+        &engine, voice(.noteOn, channel: 0, data1: 60, data2: 100), backend: backend,
+        output: &output
+    )
+    #expect(output.eventCount == 0)
+    run(&engine, voice(.noteOff, channel: 0, data1: 60), backend: backend, output: &output)
+    #expect(output.eventCount == 1)
+    // Staying muted is silent (edge-triggered).
+    run(&engine, voice(.programChange, channel: 0, data1: 6), backend: backend, output: &output)
+    #expect(output.diagnostic == nil)
+    // Next success resumes (silently).
+    run(&engine, voice(.programChange, channel: 0, data1: 0), backend: backend, output: &output)
+    #expect(output.eventCount == 1 && output.diagnostic == nil)
+    run(
+        &engine, voice(.noteOn, channel: 0, data1: 60, data2: 100), backend: backend,
+        output: &output
+    )
+    #expect(output.eventCount == 1)
+}
+
+@Test func unresolvedDrumNeverPiano() {
+    var engine = CompatEngine(profiles: [
+        (
+            standard: .gm1, caps: fullCaps, catalogs: [.gm1: pianoCatalog()]
+        )
+    ])
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    run(&engine, voice(.programChange, channel: 9, data1: 8), backend: backend, output: &output)
+    #expect(output.eventCount == 0 && output.diagnostic == .missingDrumPreset)
+    // Nothing was selected (certainly not (0, 0) piano).
+    #expect(engine.channelState(port: 0, channel: 9)!.selection == .none)
+}
+
+// MARK: - Drum keys
+
+@Test func drumKeyParameterFlow() {
+    var engine = makeEngine()
+    let backend = runBackend(
+        &engine,
+        [
+            cc(9, 99, 0x18), cc(9, 98, 60), cc(9, 6, 70),
+        ])
+    #expect(backend.events.count == 1)
+    #expect(
+        backend.events[0].event == .drumKeyParameter(key: 60, parameter: .pitchCoarse, value: 70))
+    let state = engine.channelState(port: 0, channel: 9)!
+    #expect(state.drumValue(key: 60, parameter: .pitchCoarse) == 70)
+    #expect(state.drumEntries.count == 1)
+}
+
+@Test func drumUnsupportedBackendDiagnosesOnce() {
+    var caps = fullCaps
+    caps.remove(.drumKeyParameters)
+    var engine = makeEngine(caps: caps)
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: caps)
+    let seq: [CompatInput] = [cc(9, 99, 0x18), cc(9, 98, 60), cc(9, 6, 70)]
+    for input in seq { run(&engine, input, backend: backend, output: &output) }
+    #expect(output.eventCount == 0 && output.diagnostic == .unsupportedDrumKeyParameter)
+    // Stored anyway (Chase replays when the backend can).
+    #expect(
+        engine.channelState(port: 0, channel: 9)!.drumValue(key: 60, parameter: .pitchCoarse) == 70)
+    // Second episode: deduped (song-scoped per port).
+    for input in seq { run(&engine, input, backend: backend, output: &output) }
+    #expect(output.diagnostic == nil)
+}
+
+@Test func drumPanZeroKeepsDefault() {
+    var engine = makeEngine()
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    for input in [cc(9, 99, 0x1C), cc(9, 98, 60), cc(9, 6, 0)] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    #expect(output.eventCount == 0 && output.diagnostic == .unsupportedDrumKeyParameter)
+}
+
+@Test func drumNRPNMelodicIgnoredCatalogForwardedNative() {
+    var catalog = makeEngine()
+    let catBackend = runBackend(&catalog, [cc(0, 99, 0x18), cc(0, 98, 60), cc(0, 6, 70)])
+    #expect(catBackend.events.isEmpty)
+    #expect(catalog.channelState(port: 0, channel: 0)!.drumEntries.isEmpty)
+    var native = makeEngine(caps: nativeCaps)
+    let natBackend = runBackend(&native, [cc(0, 99, 0x18), cc(0, 98, 60), cc(0, 6, 70)])
+    #expect(natBackend.events.count == 3)
+}
+
+// MARK: - MT-32 degraded mode
+
+@Test func mt32ProgramMapping() {
+    var engine = CompatEngine(profiles: [
+        (
+            standard: .mt32, caps: fullCaps, catalogs: [.mt32: gmCatalog()]
+        )
+    ])
+    let backend = runBackend(&engine, [voice(.programChange, channel: 1, data1: 41)])
+    // Ice Rain (41) -> GM 96 (ScummVM table).
+    #expect(backend.events.count == 1)
+    if case .selectPreset(_, let bank, let program) = backend.events[0].event {
+        #expect(bank == 0 && program == 96)
+    } else {
+        Issue.record("expected selectPreset")
+    }
+}
+
+@Test func mt32RhythmChannelPCIgnored() {
+    var engine = CompatEngine(profiles: [
+        (
+            standard: .mt32, caps: fullCaps, catalogs: [.mt32: gmCatalog()]
+        )
+    ])
+    let backend = runBackend(&engine, [voice(.programChange, channel: 9, data1: 5)])
+    #expect(backend.events.isEmpty)
+    #expect(engine.channelState(port: 0, channel: 9)!.selection == .none)
+}
+
+@Test func mt32UnassignedSuppressed() {
+    var engine = CompatEngine(profiles: [
+        (
+            standard: .mt32, caps: fullCaps, catalogs: [.mt32: gmCatalog()]
+        )
+    ])
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    // Channel 1 (index 0): no factory part -> Note On suppressed, Off passes.
+    run(
+        &engine, voice(.noteOn, channel: 0, data1: 60, data2: 100), backend: backend,
+        output: &output
+    )
+    #expect(output.eventCount == 0)
+    run(&engine, voice(.noteOff, channel: 0, data1: 60), backend: backend, output: &output)
+    #expect(output.eventCount == 1)
+}
+
+@Test func mt32RhythmRemapRoundTrip() {
+    var engine = CompatEngine(profiles: [
+        (
+            standard: .mt32, caps: fullCaps, catalogs: [.mt32: gmCatalog()]
+        )
+    ])
+    let backend = runBackend(
+        &engine,
+        [
+            voice(.noteOn, channel: 9, data1: 60, data2: 100),
+            voice(.noteOff, channel: 9, data1: 60),
+        ])
+    #expect(backend.events.count == 2)
+    if case .noteOn(let note, _) = backend.events[0].event {
+        #expect(note == 60)  // Identity (no verified divergences).
+    }
+}
+
+@Test func mt32AssignmentFlips() {
+    var engine = CompatEngine(profiles: [
+        (
+            standard: .mt32, caps: fullCaps, catalogs: [.mt32: gmCatalog()]
+        )
+    ])
+    var output = CompatOutput()
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    // Move rhythm to channel 1 (index 0); channel 10 loses its part.
+    let assignment = MT32ChannelAssignment([1, 2, 3, 4, 5, 6, 7, 8, 0])
+    run(
+        &engine, sysEx(.mt32ChannelAssignment(assignment), arena: &arena), backend: backend,
+        output: &output)
+    #expect(output.eventCount == 2)
+    #expect(output.events[0]!.event == .setDrumChannel(true) && output.events[0]!.channel == 0)
+    #expect(output.events[1]!.event == .setDrumChannel(false) && output.events[1]!.channel == 9)
+    // Channel 10 now unassigned: suppressed.
+    run(
+        &engine, voice(.noteOn, channel: 9, data1: 60, data2: 100), backend: backend,
+        output: &output
+    )
+    #expect(output.eventCount == 0)
+}
+
+@Test func mt32DefaultBendRange12() {
+    let engine = CompatEngine(profiles: [
+        (
+            standard: .mt32, caps: fullCaps, catalogs: [.mt32: gmCatalog()]
+        )
+    ])
+    #expect(engine.channelState(port: 0, channel: 1)!.bendRangeSemitones == 12)
+    // Reset output carries no per-channel range (backend.reset contract owns it).
+    var mutable = engine
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    var output = CompatOutput()
+    run(&mutable, sysEx(.reset(.gm1), arena: &arena), backend: backend, output: &output)
+    #expect(output.eventCount == 16)  // Drums only.
+}
+
+// MARK: - Port controls, effects, tuning, display, raw
+
+@Test func masterVolumeAndTuning() {
+    var engine = makeEngine()
+    var output = CompatOutput()
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    run(&engine, sysEx(.masterVolume(level: 0.5), arena: &arena), backend: backend, output: &output)
+    #expect(output.calls[0]! == .setMasterVolume(port: 0, gain: 0.5))
+    run(
+        &engine, sysEx(.masterCoarseTuning(semitones: 2), arena: &arena), backend: backend,
+        output: &output)
+    run(
+        &engine, sysEx(.masterFineTuning(cents: 100), arena: &arena), backend: backend,
+        output: &output)
+    // Last-writer each, sent combined.
+    #expect(output.calls[0]! == .setMasterTuning(port: 0, coarseSemitones: 2, fineCents: 100))
+    // Missing caps: skip + diagnose once.
+    var bare = makeEngine(caps: [.presetSelection])
+    run(
+        &bare, sysEx(.masterFineTuning(cents: 10), arena: &arena), backend: backend, output: &output
+    )
+    #expect(output.callCount == 0 && output.diagnostic == .masterTuningUnsupported)
+    run(
+        &bare, sysEx(.masterFineTuning(cents: 20), arena: &arena), backend: backend, output: &output
+    )
+    #expect(output.diagnostic == nil)
+}
+
+@Test func octaveAndMTSGating() {
+    var engine = makeEngine()
+    var output = CompatOutput()
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    var tuning = OctaveTuning()
+    tuning[0] = 5
+    run(
+        &engine, sysEx(.scaleTuning(channel: 3, tuning: tuning), arena: &arena), backend: backend,
+        output: &output)
+    #expect(output.calls[0]! == .setOctaveTuning(port: 0, channel: 3, tuning: tuning))
+    #expect(engine.channelState(port: 0, channel: 3)!.octaveTuning[0] == 5)
+    run(
+        &engine, sysEx(.mtsPassthrough(data: [0xF0, 0x7F, 0x7F]), arena: &arena), backend: backend,
+        output: &output)
+    #expect(output.eventCount == 1)
+    // Missing caps: diagnosed, state still tracks scale (backend-agnostic truth).
+    var bare = makeEngine(caps: [.presetSelection])
+    run(
+        &bare, sysEx(.scaleTuning(channel: 3, tuning: tuning), arena: &arena), backend: backend,
+        output: &output)
+    #expect(output.callCount == 0 && output.diagnostic == .octaveTuningUnsupported)
+    #expect(bare.channelState(port: 0, channel: 3)!.octaveTuning[0] == 5)
+    run(
+        &bare, sysEx(.mtsPassthrough(data: [0xF0]), arena: &arena), backend: backend,
+        output: &output
+    )
+    #expect(output.eventCount == 0 && output.diagnostic == .mtsTuningUnsupported)
+}
+
+@Test func effectCapGatingAndInsertionDegrade() {
+    var engine = makeEngine()
+    var output = CompatOutput()
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    // Reverb macro with caps: applied + sent.
+    run(
+        &engine, sysEx(.effect(.gsReverbMacro(3)), arena: &arena), backend: backend, output: &output
+    )
+    #expect(output.callCount == 1 && output.diagnostic == nil)
+    // Variation defaults to insertion: degraded even with caps.
+    run(
+        &engine, sysEx(.effect(.xgVariationType(msb: 5, lsb: 0)), arena: &arena), backend: backend,
+        output: &output)
+    #expect(output.callCount == 0 && output.diagnostic == .unsupportedEffect)
+    // Switch to system: the same type now applies.
+    run(
+        &engine, sysEx(.xgVariationConnection(system: true), arena: &arena), backend: backend,
+        output: &output)
+    run(
+        &engine, sysEx(.effect(.xgVariationType(msb: 5, lsb: 0)), arena: &arena), backend: backend,
+        output: &output)
+    #expect(output.callCount == 1)
+    // Missing reverb block: skipped + diagnosed.
+    var caps = fullCaps
+    caps.remove(.reverb)
+    var bare = makeEngine(caps: caps)
+    run(&bare, sysEx(.effect(.gsReverbMacro(3)), arena: &arena), backend: backend, output: &output)
+    #expect(output.callCount == 0 && output.diagnostic == .unsupportedEffect)
+}
+
+@Test func displayPassthroughAndRaw() {
+    var engine = makeEngine(caps: [.presetSelection, .rawSysEx])
+    var output = CompatOutput()
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    let text = HardwareDisplayEvent.lcdText(source: .mt32, text: "HI")
+    run(&engine, sysEx(.hardwareDisplay(text), arena: &arena), backend: backend, output: &output)
+    #expect(output.display == text)
+    #expect(output.eventCount == 1)  // Raw MT-32 forwarded to rawSysEx backend.
+    var plain = makeEngine()
+    run(&plain, sysEx(.hardwareDisplay(text), arena: &arena), backend: backend, output: &output)
+    #expect(output.display == text && output.eventCount == 0)
+    // Undecoded raw: gated on rawSysEx too.
+    let slice = arena.append([0xF0, 0x41] as [UInt8])
+    var raw = CompatEngine(profiles: [(standard: .mt32, caps: [.rawSysEx], catalogs: [:])])
+    run(
+        &raw, .sysExRaw(port: 0, handle: SysExHandle(slice: slice)), backend: backend,
+        output: &output)
+    #expect(output.eventCount == 1)
+    run(
+        &plain, .sysExRaw(port: 0, handle: SysExHandle(slice: slice)), backend: backend,
+        output: &output)
+    #expect(output.eventCount == 0)
+}
+
+// MARK: - Engine management
+
+@Test func exchangeStorageAndRecap() {
+    var a = makeEngine(standard: .gm1)
+    var b = makeEngine(standard: .gs)
+    a.exchangeStorage(with: &b)
+    #expect(a.portState(port: 0)!.activeStandard == .gs)
+    #expect(b.portState(port: 0)!.activeStandard == .gm1)
+    // Backend swap re-arms capability diagnostics.
+    var engine = makeEngine(caps: [.presetSelection])
+    var output = CompatOutput()
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    run(
+        &engine, sysEx(.mtsPassthrough(data: [0xF0]), arena: &arena), backend: backend,
+        output: &output)
+    #expect(output.diagnostic == .mtsTuningUnsupported)
+    engine.setBackendCaps(port: 0, caps: [.presetSelection], catalogs: [:])
+    run(
+        &engine, sysEx(.mtsPassthrough(data: [0xF0]), arena: &arena), backend: backend,
+        output: &output)
+    #expect(output.diagnostic == .mtsTuningUnsupported)
+}
+
+@Test func velocityZeroIsNoteOffEverywhere() {
+    var engine = CompatEngine(profiles: [
+        (
+            standard: .gm1, caps: fullCaps, catalogs: [.gm1: pianoCatalog()]
+        )
+    ])
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    run(&engine, voice(.programChange, channel: 0, data1: 5), backend: backend, output: &output)
+    #expect(engine.channelState(port: 0, channel: 0)!.unresolved == true)
+    run(&engine, voice(.noteOn, channel: 0, data1: 60, data2: 0), backend: backend, output: &output)
+    #expect(output.eventCount == 1)
+    if case .noteOff(let note, _) = output.events[0]!.event {
+        #expect(note == 60)
+    } else {
+        Issue.record("expected noteOff")
+    }
+}

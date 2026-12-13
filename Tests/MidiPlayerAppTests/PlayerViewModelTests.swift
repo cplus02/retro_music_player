@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// U04: ViewModel pure-logic acceptance — vocab, interpolation, telemetry
+// diff-merge, bar/meter lookup. No engine instance (fast, deterministic).
+import Foundation
+import MidiEngineCore
+import MidiEngineKit
+@testable import MidiPlayerAppKit
+import MidiSequencer
+import Testing
+
+private func makeSnap(
+    backend: BackendID = .fluidsynth, port: UInt8 = 0, channel: UInt8 = 0,
+    program: UInt8 = 0, peak: Float = 0
+) -> ChannelTelemetrySnapshot {
+    ChannelTelemetrySnapshot(
+        key: DestinationKey(backend: backend, destPort: port, destChannel: channel),
+        program: program, bankMSB: 0, bankLSB: 0, isDrum: false,
+        activeMaskLo: 0, activeMaskHi: 0, volume: 100, pan: 64,
+        reverbSend: 40, chorusSend: 0, pitchBend: 8192, lastFallback: nil,
+        peakL: peak, peakR: peak, presetName: "Piano",
+        sourceChannels: [(port, channel)]
+    )
+}
+
+@Suite struct PlayerViewModelLogicTests {
+    @Test @MainActor func autoAdvanceStopsWhenRepeatQueueIsMissing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "midi-advance-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let player = PlayerViewModel(engine: engine, settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("playlists")),
+            romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
+        player.appendToQueue(urls: [root.appendingPathComponent("missing1.mid"), root.appendingPathComponent("missing2.mid")])
+        player.queue.play(at: 0)
+        player.cycleQueueRepeat() // all
+        await player.autoAdvance()
+        #expect(player.toasts.toasts.contains { $0.text.contains("找不到") })
+        player.cycleQueueRepeat() // one
+        await player.autoAdvance()
+        #expect(player.toasts.toasts.contains { $0.text.contains("找不到") })
+    }
+    @Test func standardVocab() {
+        #expect(displayName(for: MIDIStandard.gm1) == "GM")
+        #expect(displayName(for: MIDIStandard.gm2) == "GM2")
+        #expect(displayName(for: MIDIStandard.gs) == "GS")
+        #expect(displayName(for: MIDIStandard.xg) == "XG")
+        #expect(displayName(for: MIDIStandard.mt32) == "MT-32")
+    }
+
+    @Test func backendVocab() {
+        #expect(displayName(for: BackendID.fluidsynth) == "FluidSynth")
+        #expect(displayName(for: BackendID.adlmidi) == "OPL3")
+        #expect(displayName(for: BackendID.mt32) == "MT-32")
+        #expect(displayName(for: BackendID.audiounit) == "AU")
+    }
+
+    @Test @MainActor func loadedSongUsesCurrentROMPreference() async throws {
+        let suite = "midi-player-rom-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settings = SettingsStore(defaults: defaults)
+        settings.mt32ROMDirectory = directory
+        settings.mt32MachineID = "old-selection"
+        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let pump = Task.detached {
+            while !Task.isCancelled {
+                engine.pumpForTesting(frames: 4096)
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        defer { pump.cancel() }
+        let library = MT32ROMLibrary(directory: directory.appendingPathComponent("managed", isDirectory: true))
+        let player = PlayerViewModel(engine: engine, settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: directory.appendingPathComponent("lists")),
+            romLibrary: library)
+        let track: [UInt8] = [0, 0xf0, 25, 0x41, 0x10, 0x16, 0x12, 0x03, 0, 0]
+            + Array(repeating: 7, count: 16)
+            + [13, 0xf7, 0, 0x91, 60, 90, 0x83, 0x60, 0x81, 60, 0, 0, 0xff, 0x2f, 0]
+        let midi = Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                         0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+        let song = directory.appendingPathComponent("song.mid")
+        try midi.write(to: song)
+        await player.load(url: song)
+        try #require(player.hasSong, "載歌失敗：\(player.toasts.toasts.map(\.text))")
+        await engine.setMT32ROM(directory: directory, machineID: "new-selection")
+        #expect(await engine.activeMT32ROMReport() == .fallbackMapping(requestedMachineID: "new-selection"))
+    }
+
+    @Test func interpolationGlidesAndClamps() {
+        let base = Date(timeIntervalSinceReferenceDate: 1000)
+        #expect(
+            interpolatedSeconds(
+                base: 10, baseDate: base,
+                now: Date(timeIntervalSinceReferenceDate: 1001),
+                tempoScale: 1, duration: 100
+            ) == 11)
+        #expect(
+            interpolatedSeconds(
+                base: 10, baseDate: base,
+                now: Date(timeIntervalSinceReferenceDate: 1001),
+                tempoScale: 2, duration: 100
+            ) == 12)  // 1.0x song time runs 2x at double tempo
+        #expect(
+            interpolatedSeconds(
+                base: 99, baseDate: base,
+                now: Date(timeIntervalSinceReferenceDate: 1010),
+                tempoScale: 1, duration: 100
+            ) == 100)  // clamped to duration
+        #expect(
+            interpolatedSeconds(
+                base: 10, baseDate: base,
+                now: Date(timeIntervalSinceReferenceDate: 999),
+                tempoScale: 1, duration: 100
+            ) == 9)  // wall-clock wobble self-corrects on the next poll
+    }
+
+    @Test func telemetryDiffMerge() {
+        let a0 = makeSnap(channel: 0, program: 0)
+        let b0 = makeSnap(channel: 1, program: 5)
+        var merged = mergedTelemetry(current: [:], incoming: [a0, b0])
+        #expect(merged.changed && merged.merged.count == 2)
+        // Identical re-delivery: no change, no redraw.
+        merged = mergedTelemetry(current: merged.merged, incoming: [a0, b0])
+        #expect(!merged.changed)
+        // One entry changes: merge keeps the other intact.
+        let b1 = makeSnap(channel: 1, program: 6)
+        merged = mergedTelemetry(current: merged.merged, incoming: [a0, b1])
+        #expect(merged.changed)
+        #expect(merged.merged[b1.key]?.program == 6)
+        #expect(merged.merged[a0.key]?.program == 0)
+        // Vanished entries drop.
+        merged = mergedTelemetry(current: merged.merged, incoming: [b1])
+        #expect(merged.changed && merged.merged.count == 1)
+    }
+
+    @Test func barAndMeterLookup() {
+        let timeline = ScoreTimeline(
+            parts: [], notesByMeasure: [], totalMeasures: 4,
+            timeSigChanges: [
+                ScoreTimeline.SigChange(measure: 1, numerator: 4, denominator: 4),
+                ScoreTimeline.SigChange(measure: 3, numerator: 3, denominator: 4),
+            ]
+        )
+        let snapshot = ScoreTimelineSnapshot(segments: [
+            ScoreTimelineSnapshot.Segment(
+                index: 0, timeline: timeline,
+                measures: [
+                    MeasureBoundary(tick: 0, seconds: 0),
+                    MeasureBoundary(tick: 480, seconds: 0.5),
+                    MeasureBoundary(tick: 960, seconds: 1.0),
+                    MeasureBoundary(tick: 1440, seconds: 1.5),
+                ]
+            )
+        ])
+        #expect(barAndMeter(tick: 0, snapshot: snapshot, segment: 0) == (1, "4/4"))
+        #expect(
+            barAndMeter(tick: 1000, snapshot: snapshot, segment: 0) == (3, "3/4"))
+        #expect(barAndMeter(tick: 0, snapshot: nil, segment: 0) == (nil, nil))
+        #expect(barAndMeter(tick: 0, snapshot: snapshot, segment: 9) == (nil, nil))
+    }
+}

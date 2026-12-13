@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E07: PresetCatalog + PresetResolver acceptance (ENGINE_SPEC §5.4).
+
+import MidiCompat
+import Testing
+
+private let topSource = PresetSourceID(rawValue: 1)
+private let bottomSource = PresetSourceID(rawValue: 2)
+
+private func entry(
+    _ source: PresetSourceID, _ bank: UInt8, _ program: UInt8, _ name: String
+) -> PresetEntry {
+    PresetEntry(source: source, bank: bank, program: program, name: name)
+}
+
+private func resolved(_ answer: PresetAnswer) -> ResolvedPreset {
+    guard case .resolved(let r) = answer.resolution else {
+        Issue.record("expected resolved, got \(answer.resolution)")
+        return ResolvedPreset(source: topSource, bank: 0, program: 0, resolvedName: "")
+    }
+    return r
+}
+
+@Test func stackTopLayerWins() {
+    let catalog = PresetCatalog(entries: [
+        entry(topSource, 0, 40, "Top Violin"),
+        entry(bottomSource, 0, 40, "Bottom Violin"),
+        entry(bottomSource, 0, 41, "Bottom Viola"),
+    ])
+    #expect(
+        catalog.lookup(bank: 0, program: 40) == PresetHit(source: topSource, name: "Top Violin"))
+    #expect(
+        catalog.lookup(bank: 0, program: 41)
+            == PresetHit(source: bottomSource, name: "Bottom Viola"))
+    #expect(catalog.lookup(bank: 0, program: 42) == nil)
+}
+
+@Test func xgArrangementDetection() {
+    #expect(PresetCatalog(entries: [entry(topSource, 127, 0, "Std1")]).isXGArranged)
+    #expect(!PresetCatalog(entries: [entry(topSource, 128, 0, "Std1")]).isXGArranged)
+    #expect(!PresetCatalog().isXGArranged)
+    #expect(PresetCatalog().isEmpty)
+}
+
+@Test func pianoOnlySoundFontDrumIsUnresolved() {
+    let catalog = PresetCatalog(entries: [entry(topSource, 0, 0, "Piano")])
+    let answer = PresetResolver().resolve(
+        PresetQuery(standard: .gm1, program: 0, isDrumPart: true), in: catalog
+    )
+    #expect(answer.resolution == .unresolved(reason: .missingDrumPreset))
+    // Must never fall back to (0, 0) piano for drums.
+    if case .resolved(let r) = answer.resolution {
+        Issue.record("drum resolved to melodic: bank \(r.bank) program \(r.program)")
+    }
+    #expect(MissingPresetReason.missingDrumPreset.code == .missingDrumPreset)
+    #expect(MissingPresetReason.missingMelodicPreset.code == .missingMelodicPreset)
+}
+
+@Test func emptyCatalogMelodicIsUnresolved() {
+    let answer = PresetResolver().resolve(
+        PresetQuery(standard: .gs, cc0: 8, program: 40), in: PresetCatalog()
+    )
+    #expect(answer.resolution == .unresolved(reason: .missingMelodicPreset))
+}
+
+@Test func gm1IgnoresGarbageBanks() {
+    let catalog = PresetCatalog(entries: [entry(topSource, 0, 3, "Honky-tonk")])
+    let answer = PresetResolver().resolve(
+        PresetQuery(standard: .gm1, cc0: 9, cc32: 5, program: 3), in: catalog
+    )
+    let r = resolved(answer)
+    #expect(r.bank == 0 && r.program == 3)
+    #expect(r.fallbackDetail?.kind == .bankIgnored)
+    #expect(r.fallbackDetail?.requestedCC0 == 9)
+    #expect(r.fallbackDetail?.requestedCC32 == 5)
+    #expect(answer.diagnostic == nil)
+}
+
+@Test func gm1UnbankedHasNoFallback() {
+    let catalog = PresetCatalog(entries: [entry(topSource, 0, 3, "Honky-tonk")])
+    let answer = PresetResolver().resolve(PresetQuery(standard: .gm1, program: 3), in: catalog)
+    #expect(resolved(answer).fallbackDetail == nil)
+}
+
+@Test func gsSubCapitalChain() {
+    let resolver = PresetResolver()
+    // Direct variation hit: no fallback.
+    var catalog = PresetCatalog(entries: [
+        entry(topSource, 9, 40, "Var9"), entry(topSource, 8, 40, "Var8"),
+        entry(topSource, 0, 40, "Violin"),
+    ])
+    var r = resolved(resolver.resolve(PresetQuery(standard: .gs, cc0: 9, program: 40), in: catalog))
+    #expect(r.bank == 9 && r.fallbackDetail == nil)
+    // Sub-capital (9 & 0x78 = 8) hit.
+    catalog = PresetCatalog(entries: [
+        entry(topSource, 8, 40, "Var8"), entry(topSource, 0, 40, "Violin"),
+    ])
+    r = resolved(resolver.resolve(PresetQuery(standard: .gs, cc0: 9, program: 40), in: catalog))
+    #expect(r.bank == 8 && r.fallbackDetail?.kind == .variationToCapital)
+    // Capital fallback.
+    catalog = PresetCatalog(entries: [entry(topSource, 0, 40, "Violin")])
+    r = resolved(resolver.resolve(PresetQuery(standard: .gs, cc0: 9, program: 40), in: catalog))
+    #expect(r.bank == 0 && r.fallbackDetail?.kind == .variationToCapital)
+    // CC0 already capital-aligned (8 & 0x78 = 8): single step to capital.
+    r = resolved(resolver.resolve(PresetQuery(standard: .gs, cc0: 8, program: 40), in: catalog))
+    #expect(r.bank == 0 && r.fallbackDetail?.kind == .variationToCapital)
+}
+
+@Test func gsMapSelectRecorded() {
+    let catalog = PresetCatalog(entries: [entry(topSource, 0, 0, "Piano")])
+    let resolver = PresetResolver()
+    let noted = resolver.resolve(
+        PresetQuery(standard: .gs, cc0: 0, cc32: 2, program: 0), in: catalog)
+    #expect(noted.diagnostic?.code == .gsMapSelectNoted)
+    #expect(noted.diagnostic?.severity == .info)
+    #expect(resolved(noted).bank == 0)  // Map select never steers selection.
+    #expect(
+        resolver.resolve(PresetQuery(standard: .gs, cc0: 0, program: 0), in: catalog).diagnostic
+            == nil)
+    #expect(
+        resolver.resolve(PresetQuery(standard: .gs, cc0: 0, cc32: 0, program: 0), in: catalog)
+            .diagnostic == nil)
+    #expect(
+        resolver.resolve(PresetQuery(standard: .gs, cc0: 0, cc32: 5, program: 0), in: catalog)
+            .diagnostic == nil)
+    #expect(
+        resolver.resolve(PresetQuery(standard: .gm1, cc32: 2, program: 0), in: catalog)
+            .diagnostic == nil)
+}
+
+@Test func gsBank127SelectsDrumChain() {
+    let catalog = PresetCatalog(entries: [
+        entry(topSource, 128, 9, "Roomish"), entry(topSource, 128, 0, "Standard"),
+    ])
+    let r = resolved(
+        PresetResolver().resolve(
+            PresetQuery(standard: .gs, cc0: 127, program: 9), in: catalog
+        ))
+    #expect(r.bank == 128 && r.program == 9)
+}
+
+@Test func xgSFXApproxMapping() {
+    // GM-only stack: (64, 32) and (127, 32) miss, static table maps 32 → 122.
+    let catalog = PresetCatalog(entries: [entry(topSource, 0, 122, "Seashore GM")])
+    let r = resolved(
+        PresetResolver().resolve(
+            PresetQuery(standard: .xg, cc0: 64, program: 32), in: catalog
+        ))
+    #expect(r.bank == 0 && r.program == 122)
+    #expect(r.resolvedName == "Seashore GM")
+    #expect(r.fallbackDetail?.kind == .approxMapping)
+    #expect(r.fallbackDetail?.requestedProgram == 32)
+    #expect(r.fallbackDetail?.appliedProgram == 122)
+}
+
+@Test func xgSFXDirectAndAlternateHits() {
+    let resolver = PresetResolver()
+    var catalog = PresetCatalog(entries: [entry(topSource, 64, 33, "Thunder SFX")])
+    var r = resolved(
+        resolver.resolve(PresetQuery(standard: .xg, cc0: 64, program: 33), in: catalog))
+    #expect(r.bank == 64 && r.fallbackDetail == nil && r.resolvedName == "Thunder SFX")
+    catalog = PresetCatalog(entries: [entry(topSource, 127, 33, "Thunder Alt")])
+    r = resolved(resolver.resolve(PresetQuery(standard: .xg, cc0: 64, program: 33), in: catalog))
+    #expect(r.bank == 127 && r.fallbackDetail?.kind == .variationToCapital)
+    // Undefined SFX program with no approx entry: exhausted, not piano.
+    #expect(
+        resolver.resolve(PresetQuery(standard: .xg, cc0: 64, program: 2), in: catalog)
+            .resolution == .unresolved(reason: .missingMelodicPreset))
+}
+
+@Test func xgDrumChain() {
+    let resolver = PresetResolver()
+    let catalog = PresetCatalog(entries: [
+        entry(topSource, 127, 8, "Room Kit"), entry(topSource, 128, 0, "Standard"),
+    ])
+    #expect(catalog.isXGArranged)
+    var r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 127, program: 8), in: catalog
+        ))
+    #expect(r.bank == 127 && r.program == 8 && r.fallbackDetail == nil)
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 127, program: 9), in: catalog
+        ))
+    #expect(r.bank == 128 && r.program == 0 && r.fallbackDetail?.kind == .kitToStandard)
+    // Drum part mode triggers the drum chain without bank bytes.
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, program: 8, isDrumPart: true), in: catalog
+        ))
+    #expect(r.bank == 127 && r.program == 8)
+}
+
+@Test func xgMelodicArrangedVsCompatible() {
+    let resolver = PresetResolver()
+    // XG-arranged stack: (CC32, prog) → (0, prog).
+    var catalog = PresetCatalog(entries: [
+        entry(topSource, 127, 0, "Std1"), entry(topSource, 41, 0, "Dream"),
+        entry(topSource, 0, 0, "Piano"),
+    ])
+    var r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 41, program: 0), in: catalog
+        ))
+    #expect(r.bank == 41 && r.fallbackDetail == nil)
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 42, program: 0), in: catalog
+        ))
+    #expect(r.bank == 0 && r.fallbackDetail?.kind == .variationToCapital)
+    // GS-compatible stack: static table first (LSB 0 → bank 0), then the chain.
+    catalog = PresetCatalog(entries: [entry(topSource, 0, 0, "Piano")])
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 0, program: 0), in: catalog
+        ))
+    #expect(r.bank == 0 && r.fallbackDetail?.kind == .staticTableRemap)
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 41, program: 0), in: catalog
+        ))
+    #expect(r.bank == 0 && r.fallbackDetail?.kind == .variationToCapital)
+}
+
+@Test func gm2BankChains() {
+    let resolver = PresetResolver()
+    let catalog = PresetCatalog(entries: [
+        entry(topSource, 2, 0, "Var2"), entry(topSource, 0, 0, "Piano"),
+        entry(topSource, 128, 0, "Standard"),
+    ])
+    var r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .gm2, cc0: 121, cc32: 2, program: 0), in: catalog
+        ))
+    #expect(r.bank == 2 && r.fallbackDetail == nil)
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .gm2, cc0: 121, cc32: 3, program: 0), in: catalog
+        ))
+    #expect(r.bank == 0 && r.fallbackDetail?.kind == .variationToCapital)
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .gm2, cc0: 120, program: 5), in: catalog
+        ))
+    #expect(r.bank == 128 && r.program == 0 && r.fallbackDetail?.kind == .kitToStandard)
+    // CC0 outside 120/121: GM1-equivalent, bank ignored.
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .gm2, cc0: 7, program: 0), in: catalog
+        ))
+    #expect(r.bank == 0 && r.fallbackDetail?.kind == .bankIgnored)
+}
+
+@Test func resolvedNameFallbackChain() {
+    let resolver = PresetResolver()
+    // SoundFont name wins.
+    var catalog = PresetCatalog(entries: [entry(topSource, 0, 40, "My Violin")])
+    #expect(
+        resolved(resolver.resolve(PresetQuery(standard: .gm1, program: 40), in: catalog))
+            .resolvedName == "My Violin")
+    // Empty SoundFont name → standard table name.
+    catalog = PresetCatalog(entries: [entry(topSource, 0, 40, "")])
+    #expect(
+        resolved(resolver.resolve(PresetQuery(standard: .gm1, program: 40), in: catalog))
+            .resolvedName == "Violin")
+    // XG SFX bank → SFX table name.
+    catalog = PresetCatalog(entries: [entry(topSource, 64, 33, "")])
+    #expect(
+        resolved(resolver.resolve(PresetQuery(standard: .xg, cc0: 64, program: 33), in: catalog))
+            .resolvedName == "Thunder")
+    // Undefined SFX voice → Program XXX.
+    catalog = PresetCatalog(entries: [entry(topSource, 64, 2, "")])
+    #expect(
+        resolved(resolver.resolve(PresetQuery(standard: .xg, cc0: 64, program: 2), in: catalog))
+            .resolvedName == "Program 2")
+    // GS drum kit → kit table name.
+    catalog = PresetCatalog(entries: [entry(topSource, 128, 0, "")])
+    #expect(
+        resolved(
+            resolver.resolve(PresetQuery(standard: .gs, program: 0, isDrumPart: true), in: catalog)
+        )
+        .resolvedName == "Standard 1")
+    // GM drums have no kit table → Program XXX.
+    #expect(
+        resolved(
+            resolver.resolve(PresetQuery(standard: .gm1, program: 0, isDrumPart: true), in: catalog)
+        )
+        .resolvedName == "Program 0")
+    // MT-32 timbre name.
+    catalog = PresetCatalog(entries: [entry(topSource, 0, 41, "")])
+    #expect(
+        resolved(resolver.resolve(PresetQuery(standard: .mt32, program: 41), in: catalog))
+            .resolvedName == "Ice Rain")
+}
+
+@Test func staticTablesSanity() {
+    #expect(PresetTables.gmNames.count == 128)
+    #expect(PresetTables.mt32Names.count == 128)
+    #expect(PresetTables.gmName(program: 0) == "Acoustic Grand Piano")
+    #expect(PresetTables.gmName(program: 56) == "Trumpet")
+    #expect(PresetTables.gmName(program: 127) == "Gunshot")
+    #expect(PresetTables.mt32Name(program: 0) == "Acou Piano 1")
+    #expect(PresetTables.mt32Name(program: 127) == "Jungle Tune")
+    #expect(PresetTables.xgSFXName(program: 33) == "Thunder")
+    #expect(PresetTables.xgSFXName(program: 66) == "Door Slam")
+    #expect(PresetTables.xgSFXName(program: 2) == nil)
+    #expect(PresetTables.xgKitName(msb: 127, lsb: 0, program: 8) == "Room Kit")
+    #expect(PresetTables.xgKitName(msb: 126, lsb: 0, program: 0) == "SFX Kit 1")
+    #expect(PresetTables.xgKitName(msb: 127, lsb: 0, program: 2) == nil)
+    #expect(PresetTables.gsKitName(program: 16) == "Power")
+    #expect(PresetTables.gsKitName(program: 48) == "Orchestra")
+    #expect(PresetTables.gsKitName(program: 56) == "SFX")
+    #expect(PresetTables.gsKitName(program: 2) == nil)
+    #expect(PresetTables.xgToGSBank(xgLSB: 0, program: 5) == 0)
+    #expect(PresetTables.xgToGSBank(xgLSB: 41, program: 5) == nil)
+    #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 32) == 122)
+    #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 33) == 116)
+    #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 2) == nil)
+}

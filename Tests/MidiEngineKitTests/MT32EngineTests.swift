@@ -1,0 +1,952 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E23: MT-32 engine integration — selection, ROM-less behavior, ready seeks,
+// loop folds, and offline export, all through public E19 API with the ROM-free
+// fake emulator (zero copyrighted bytes). Headless pumps stand in for the
+// render callback (same E17 contract as FacadeStateMachineTests).
+
+import Foundation
+import MidiAudio
+import MidiBackends
+import MidiCompat
+import MidiEngineCore
+import MidiEngineKit
+import MidiSequencer
+import Testing
+
+private let e23GUPath: String = {
+    let here = URL(fileURLWithPath: #filePath)
+    return
+        here.deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Vendor/SoundFonts/GeneralUser-GS.sf2").path
+}()
+
+// MARK: - Minimal SMF builder (E23 subset: notes + SysEx + markers)
+
+// NOTE: private to this file (MidiEngineCoreTests owns the full builder,
+// which test targets cannot import).
+private enum E23SMF {
+    static func vlq(_ value: UInt32) -> [UInt8] {
+        var v = value
+        var out = [UInt8(v & 0x7F)]
+        v >>= 7
+        while v > 0 {
+            out.append(UInt8((v & 0x7F) | 0x80))
+            v >>= 7
+        }
+        return out.reversed()
+    }
+
+    static func dt1(device: UInt8, address: UInt32, data: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = [
+            0xF0, 0x41, device, 0x16, 0x12, UInt8((address >> 16) & 0xFF),
+            UInt8((address >> 8) & 0xFF), UInt8(address & 0xFF),
+        ]
+        out.append(contentsOf: data)
+        out.append(SysExDecoder.rolandChecksum(of: out[5...]))
+        out.append(0xF7)
+        return out
+    }
+
+    static func note(_ key: UInt8, _ vel: UInt8, channel: UInt8 = 0) -> [UInt8] {
+        [0x90 | channel, key, vel]
+    }
+
+    static func off(_ key: UInt8, channel: UInt8 = 0) -> [UInt8] {
+        [0x80 | channel, key, 0]
+    }
+
+    static func sysEx(_ bytes: [UInt8]) -> [UInt8] {
+        [0xF0] + vlq(UInt32(bytes.count - 1)) + Array(bytes.dropFirst())
+    }
+
+    static func marker(_ text: String) -> [UInt8] {
+        let bytes = Array(text.utf8)
+        return [0xFF, 0x06] + vlq(UInt32(bytes.count)) + bytes
+    }
+
+    /// One track from (tick, bytes) events; deltas + EOT handled here.
+    static func track(_ events: [(tick: UInt32, bytes: [UInt8])]) -> [UInt8] {
+        var body: [UInt8] = []
+        var last: UInt32 = 0
+        for event in events.sorted(by: { $0.tick < $1.tick }) {
+            body += vlq(event.tick - last)
+            last = event.tick
+            body += event.bytes
+        }
+        body += vlq(0) + [0xFF, 0x2F, 0x00]
+        return body
+    }
+
+    static func file(tracks: [[UInt8]]) -> Data {
+        var out: [UInt8] = [0x4D, 0x54, 0x68, 0x64]
+        out += [0, 0, 0, 6, 0, tracks.count > 1 ? 1 : 0]
+        out += [0, UInt8(tracks.count), 0x01, 0xE0]  // PPQ 480
+        for body in tracks {
+            out += [0x4D, 0x54, 0x72, 0x6B]
+            let n = UInt32(body.count)
+            out += [
+                UInt8(n >> 24), UInt8((n >> 16) & 0xFF), UInt8((n >> 8) & 0xFF),
+                UInt8(n & 0xFF),
+            ]
+            out += body
+        }
+        return Data(out)
+    }
+}
+
+private func writeTemp(_ data: Data, name: String) throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("e23-\(name)-\(UInt64.random(in: 0...UInt64.max)).mid")
+    try data.write(to: url)
+    return url
+}
+
+private func makeEmptyDir(name: String) throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("e23-\(name)-\(UInt64.random(in: 0...UInt64.max))")
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+/// MT-32 fixture: tick-0 setup (timbre + patch + channel map) + two notes.
+private func mt32SongURL() throws -> URL {
+    let setup: [(tick: UInt32, bytes: [UInt8])] = [
+        (
+            0,
+            E23SMF.sysEx(
+                E23SMF.dt1(device: 0x10, address: 0x030000, data: [UInt8](repeating: 7, count: 16)))
+        ),
+        (
+            0,
+            E23SMF.sysEx(
+                E23SMF.dt1(device: 0x10, address: 0x050000, data: [1, 2, 3, 4, 5, 6, 7, 8]))
+        ),
+        (
+            0,
+            E23SMF.sysEx(
+                E23SMF.dt1(
+                    device: 0x10, address: 0x10000D,
+                    data: [0, 1, 2, 3, 4, 5, 6, 7, 9]
+                ))
+        ),
+        (0, E23SMF.note(60, 90)),
+        (0, [0xC0, 0x05]),
+        (480, E23SMF.off(60)),
+        (480, E23SMF.note(64, 90)),
+        (480, E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x040000, data: [5, 6]))),
+        (960, E23SMF.off(64)),
+    ]
+    return try writeTemp(E23SMF.file(tracks: [E23SMF.track(setup)]), name: "mt32")
+}
+
+/// Looping MT-32 fixture: setup + loop markers (0..960) + a body DT1 at 480
+/// (forces a non-empty fold diff: the loop-start prefix excludes it).
+private func mt32LoopSongURL() throws -> URL {
+    let events: [(tick: UInt32, bytes: [UInt8])] = [
+        (
+            0,
+            E23SMF.sysEx(
+                E23SMF.dt1(device: 0x10, address: 0x030000, data: [UInt8](repeating: 3, count: 16)))
+        ),
+        (0, E23SMF.marker("LoopStart")),
+        (0, E23SMF.note(60, 90)),
+        (480, E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x040000, data: [9, 9]))),
+        (480, E23SMF.off(60)),
+        (480, E23SMF.note(64, 90)),
+        (960, E23SMF.marker("LoopEnd")),
+        (960, E23SMF.off(64)),
+        (960, E23SMF.note(67, 90)),
+        (1920, E23SMF.off(67)),
+    ]
+    return try writeTemp(E23SMF.file(tracks: [E23SMF.track(events)]), name: "mt32loop")
+}
+
+/// Clean looping MT-32 fixture: setup only, no body DT1 (every fold diffs
+/// empty — must fold with no freeze and no reset traffic).
+private func mt32CleanLoopSongURL() throws -> URL {
+    let events: [(tick: UInt32, bytes: [UInt8])] = [
+        (
+            0,
+            E23SMF.sysEx(
+                E23SMF.dt1(device: 0x10, address: 0x030000, data: [UInt8](repeating: 3, count: 16)))
+        ),
+        (0, E23SMF.marker("LoopStart")),
+        (0, E23SMF.note(60, 90)),
+        (480, E23SMF.off(60)),
+        (480, E23SMF.note(64, 90)),
+        (960, E23SMF.marker("LoopEnd")),
+        (960, E23SMF.off(64)),
+        (960, E23SMF.note(67, 90)),
+        (1920, E23SMF.off(67)),
+    ]
+    return try writeTemp(E23SMF.file(tracks: [E23SMF.track(events)]), name: "mt32cleanloop")
+}
+
+/// Plain GM fixture (notes only, 20 s): must never select MT-32. Long on
+/// purpose — the release pump outruns short songs, and post-P0 ended
+/// detection is reliable, so liveness asserts need a genuinely live song.
+private func gmSongURL() throws -> URL {
+    let events: [(tick: UInt32, bytes: [UInt8])] = [
+        (0, E23SMF.note(60, 90)),
+        (9600, E23SMF.off(60)),
+        (9600, E23SMF.note(64, 90)),
+        (19200, E23SMF.off(64)),
+    ]
+    return try writeTemp(E23SMF.file(tracks: [E23SMF.track(events)]), name: "gm")
+}
+
+// MARK: - Pump driver + position reads (explicit, timeout-guarded)
+
+private final class E23Lock<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+
+    init(_ value: T) { self.value = value }
+
+    func get() -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ newValue: T) {
+        lock.lock()
+        defer { lock.unlock() }
+        value = newValue
+    }
+}
+
+private final class E23Pump: Sendable {
+    private let running = E23Lock(true)
+    private let task: Task<Void, Never>
+
+    init(_ engine: MIDIPlayerEngine) {
+        let running = running
+        task = Task {
+            while running.get() {
+                engine.pumpForTesting(frames: 4096)
+                try? await Task.sleep(nanoseconds: 1_000_000)
+            }
+        }
+    }
+
+    func stop() async {
+        running.set(false)
+        await task.value
+    }
+}
+
+private enum E23PositionError: Error {
+    case timeout
+}
+
+private func readPosition(
+    _ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 3_000_000_000
+) async throws -> SongPosition {
+    let stream = await engine.playbackPositionStream()
+    return try await withThrowingTaskGroup(of: SongPosition?.self) { group in
+        group.addTask {
+            var iterator = stream.makeAsyncIterator()
+            return await iterator.next()?.payload
+        }
+        group.addTask {
+            try? await Task.sleep(nanoseconds: timeoutNS)
+            return nil
+        }
+        let first = try await group.next()!
+        group.cancelAll()
+        guard let position = first else { throw E23PositionError.timeout }
+        return position
+    }
+}
+// MARK: - WAV PCM16 RMS (minimal data-chunk scan)
+
+private func wavRMS16(_ url: URL) throws -> Float {
+    let data = try Data(contentsOf: url)
+    let bytes = [UInt8](data)
+    var at = 12
+    var samples: [Int16] = []
+    while at + 8 <= bytes.count {
+        let id = String(bytes: bytes[at..<(at + 4)], encoding: .ascii) ?? ""
+        let size =
+            Int(bytes[at + 4]) | Int(bytes[at + 5]) << 8 | Int(bytes[at + 6]) << 16
+            | Int(bytes[at + 7]) << 24
+        if id == "data" {
+            var i = at + 8
+            while i + 1 < min(at + 8 + size, bytes.count) {
+                samples.append(Int16(bitPattern: UInt16(bytes[i]) | UInt16(bytes[i + 1]) << 8))
+                i += 2
+            }
+            break
+        }
+        at += 8 + size
+    }
+    #expect(!samples.isEmpty)
+    var sum: Double = 0
+    for sample in samples {
+        let v = Double(sample) / 32768
+        sum += v * v
+    }
+    return Float((sum / Double(samples.count)).squareRoot())
+}
+
+@Test func fixtureParsesAsAuthored() throws {
+    // Pins the E23 fixture shapes (a delta-encoding bug once shifted every
+    // event; this fails loudly rather than testing the wrong song).
+    let url = try mt32SongURL()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let data = try Data(contentsOf: url)
+    var budget = MemoryBudget()
+    let (file, diags) = try SMFParser().parse(data, budget: &budget)
+    #expect(diags.isEmpty)
+    #expect(file.tracks.count == 1)
+    let track = file.tracks[0]
+    #expect(track.endTick == 960)
+    #expect(track.events.count == 9)  // 4 sysex + 2 on + 2 off + 1 PC
+    let sysexTicks = track.events.filter { $0.kind == .sysEx }.map(\.tick)
+    #expect(sysexTicks == [0, 0, 0, 480])
+    let noteTicks = track.events.filter { $0.kind == .noteOn }.map(\.tick)
+    #expect(noteTicks == [0, 480])
+    let loopURL = try mt32LoopSongURL()
+    defer { try? FileManager.default.removeItem(at: loopURL) }
+    let loopData = try Data(contentsOf: loopURL)
+    let (loopFile, loopDiags) = try SMFParser().parse(loopData, budget: &budget)
+    #expect(loopDiags.isEmpty)
+    #expect(loopFile.tracks[0].endTick == 1920)
+    #expect(loopFile.tracks[0].events.count == 10)
+}
+
+@Suite(.serialized) struct MT32EngineTests {
+    @Test func fixedMT32WithoutROMThrows() async throws {
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []), startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        let url = try mt32SongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let romDir = try makeEmptyDir(name: "norom")
+        defer { try? FileManager.default.removeItem(at: romDir) }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        options.mt32ROMDirectory = romDir  // explicit: env-proof
+        do {
+            try await engine.load(url: url, options: options)
+            Issue.record("expected romUnavailable")
+        } catch let error as EngineError {
+            #expect(error == .romUnavailable)
+        }
+        print("E23 fixed-mt32-no-rom throws romUnavailable")
+    }
+
+    @Test func automaticFallsBackToFluid() async throws {
+        // R2: empty stacks no longer load — the fallback target needs GU.
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: [e23GUPath]), startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        let url = try mt32SongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let romDir = try makeEmptyDir(name: "norom")
+        defer { try? FileManager.default.removeItem(at: romDir) }
+        var options = LoadOptions()
+        options.backend = .automatic
+        options.mt32ROMDirectory = romDir
+        try await engine.load(url: url, options: options)
+        #expect(await engine.currentState() == .ready)
+        // The file really is MT-32 (else the fallback proves nothing)…
+        #expect(await engine.currentSongMetadata()?.standards == [.mt32])
+        // …and load succeeding means FluidSynth took it (MT-32 would throw).
+        print("E23 automatic-no-rom falls back to fluid")
+    }
+
+    @Test func liveSysExFlowsEndToEnd() async throws {
+        // Tick-0 setup is preloaded once at load and NEVER re-sent live
+        // (K2TEST10_10: re-sending 030000 clobbered just-applied programs);
+        // the mid-song DT1 still lands — nothing silently vanishes.
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        let url = try mt32SongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        try await engine.load(url: url, options: options)
+        let atLoad = fake.sysex.count
+        try await engine.play()
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        let addrs = fake.sysex.map {
+            $0.bytes.count >= 8 ? ($0.bytes[5], $0.bytes[6], $0.bytes[7]) : (0, 0, 0)
+        }
+        print("E23 live-flow atLoad=\(atLoad) total=\(fake.sysex.count) addrs=\(addrs)")
+        print("E23 live-flow messages=\(fake.messages.count) state=\(await engine.currentState())")
+        print(
+            "E23 live-flow msgs=\(fake.messages.prefix(12).map { String(format: "%06X@%d", $0.packed, $0.frame) })"
+        )
+        let pos = try await readPosition(engine)
+        print("E23 live-flow pos tick=\(pos.tick) sec=\(pos.songSeconds)")
+        // No synthetic reset for MT32 dests (fresh + load-setup); the
+        // preloaded tick-0 setup is never repeated live, and the mid-song
+        // DT1 lands promptly.
+        #expect(!addrs.contains { $0 == (0x7F, 0x00, 0x00) })
+        #expect(addrs.filter { $0 == (0x03, 0x00, 0x00) }.count == 1)  // preload only
+        #expect(addrs.filter { $0 == (0x05, 0x00, 0x00) }.count == 1)  // preload only
+        #expect(addrs.contains { $0 == (0x04, 0x00, 0x00) })  // mid-song DT1 landed
+        #expect(addrs.contains { $0 == (0x10, 0x00, 0x0D) })  // channel map landed
+        #expect(fake.messages.count <= 10)  // notes only, no 65-msg restore
+    }
+
+    @Test func automaticSelectsMT32WithFake() async throws {
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        let url = try mt32SongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .automatic
+        try await engine.load(url: url, options: options)
+        #expect(await engine.currentState() == .ready)
+        #expect(!fake.sysex.isEmpty)  // setup drove at load
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("e23-mt32-\(UInt64.random(in: 0...UInt64.max)).wav")
+        defer { try? FileManager.default.removeItem(at: out) }
+        try await engine.renderOffline(
+            url: url, loadOptions: options, to: out,
+            exportOptions: ExportOptions(format: .pcm16, overwrite: true)
+        )
+        let rms = try wavRMS16(out)
+        #expect(rms > 0.05)  // fake sine through the full offline path
+        // 3 (load silent setup) + 3 (export prepare silent setup) + 1
+        // (export live: the mid-song DT1 only — preloaded tick-0 setups are
+        // never re-sent, K2TEST10_10).
+        #expect(fake.sysex.count == 7)
+        #expect(fake.sysex.contains { $0.bytes.count >= 8 && $0.bytes[5] == 0x04 })
+        print("E23 automatic-fake export rms=\(rms) sysex=\(fake.sysex.count)")
+    }
+
+    @Test func readySeekStaysReady() async throws {
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        let url = try mt32SongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        try await engine.load(url: url, options: options)
+        #expect(await engine.currentState() == .ready)
+        await pump.stop()  // true no-callback from here (device never boots)
+        let before = fake.sysex.count
+        #expect(before == 3)  // load setup: the three tick-0 DT1s
+        // Seek past the mid-song DT1 WITHOUT any test pump: the gate drives
+        // renders itself (bounded), the cursor jumps, state stays ready.
+        try await engine.seek(segment: 0, tick: 500)
+        #expect(await engine.currentState() == .ready)  // never playing
+        #expect(fake.sysex.count > before)  // seek diff delivered the DT1
+        // Chase shorts landed paced (after the diff — never under a reset).
+        let lastSysex = fake.sysex.map(\.frame).max()!
+        let chased = fake.messages.filter { $0.frame > lastSysex }
+        #expect(chased.contains { $0.packed == 0x00_05_C0 })  // PC 5 chased
+        #expect(chased.count > 50)  // full native chase, pruned not gutted
+        // Cursor proof: play to the end from the seek target (restarts the
+        // driver for completions; the seek itself used none).
+        let pump2 = E23Pump(engine)
+        defer { await pump2.stop() }
+        try await engine.play()
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        #expect(await engine.currentState() == .ended)
+        let position = try await readPosition(engine)
+        #expect(position.songSeconds >= 0.9)  // ran 500 -> end, no drift home
+        print("E23 ready-seek end=\(position.songSeconds)s sysex=\(fake.sysex.count)")
+    }
+
+    @Test func seekToZeroUnionsSetupSilently() async throws {
+        // Review fix (c-i): MT32 seeks always gate, and the target unions
+        // setup — seek-to-restart neither hangs nor pointlessly resets a
+        // device that already holds setup.
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        let url = try mt32SongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        try await engine.load(url: url, options: options)
+        let before = fake.sysex.count
+        #expect(before == 3)
+        try await engine.seek(segment: 0, tick: 0)
+        #expect(await engine.currentState() == .ready)
+        #expect(fake.sysex.count == before)  // setup-union diff: silent
+        print("E23 seek-to-zero silent sysex=\(fake.sysex.count)")
+    }
+
+    @Test func playingSeekEmptyPrefixDirtyShadowResets() async throws {
+        // Review gap ③(a): empty DT1 prefix (seek-to-0) with a shadow
+        // dirtied past setup must trigger a paced reset and drain it fully.
+        // NOTE: ready+dirty-beyond-setup is unreachable via public API —
+        // only live play dirties past setup (leaving playing/paused/ended),
+        // and stop() always re-chases (self-cleaning to setup). The playing
+        // variant below exercises identical gate/pump-mode machinery; the
+        // ready-state pump path itself is covered by readySeekStaysReady.
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        let url = try mt32SongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        try await engine.load(url: url, options: options)
+        try await engine.play()
+        // Event-driven (P0): proceed the moment the body DT1 lands. A blind
+        // sleep idles past the 1 s end under the release pump (which then
+        // parks post-seek paused instead of playing).
+        func bodyDirty() -> Bool {
+            fake.sysex.contains {
+                $0.bytes.count >= 8 && $0.bytes[5] == 0x04
+            }
+        }
+        var spins = 0
+        while !bodyDirty(), spins < 15_000 {
+            try? await Task.sleep(nanoseconds: 1_000_000)
+            spins += 1
+        }
+        #expect(bodyDirty())
+        await pump.stop()  // freeze mid-play: true no-callback from here
+        func resets() -> Int {
+            fake.sysex.filter {
+                $0.bytes.count >= 8 && $0.bytes[5] == 0x7F && $0.bytes[6] == 0x00
+                    && $0.bytes[7] == 0x00
+            }.count
+        }
+        func setupCount() -> Int {
+            fake.sysex.filter {
+                $0.bytes.count >= 8 && $0.bytes[5] == 0x03 && $0.bytes[6] == 0x00
+                    && $0.bytes[7] == 0x00
+            }.count
+        }
+        #expect(resets() == 0)  // no synthetic reset for MT32 dests
+        #expect(
+            fake.sysex.contains {  // body dirtied live (precondition!)
+                $0.bytes.count >= 8 && $0.bytes[5] == 0x04
+            })
+        let setupBefore = setupCount()
+        // Seek home WITHOUT any test pump: the gate drives the reset +
+        // setup re-send to completion, bounded; playback state unchanged.
+        try await engine.seek(segment: 0, tick: 0)
+        #expect(await engine.currentState() == .playing)
+        #expect(resets() == 1)  // empty prefix + dirty shadow → reset, drained
+        #expect(setupCount() > setupBefore)  // setup restored after reset
+        // Cursor proof: the full song plays home→end with no drift.
+        let pump2 = E23Pump(engine)
+        defer { await pump2.stop() }
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        #expect(await engine.currentState() == .ended)
+        let position = try await readPosition(engine)
+        #expect(position.songSeconds >= 0.9)
+        print("E23 playing-seek-reset resets=\(resets()) end=\(position.songSeconds)s")
+    }
+
+    @Test func loopFoldResumesAndWraps() async throws {
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        let url = try mt32LoopSongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        options.loopMode = .infinite
+        try await engine.load(url: url, options: options)
+        try await engine.play()
+        // Reach the fold (1 s of song ≈ a dozen background pumps)…
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        let resetsBefore = fake.sysex.filter {
+            $0.bytes.count >= 8 && $0.bytes[5] == 0x7F && $0.bytes[6] == 0x00
+                && $0.bytes[7] == 0x00
+        }.count
+        // …then let the monitor + gate cycle folds (each needs a ≤33 ms
+        // poll round-trip plus the paced drain).
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        // Poll for a mid-play snapshot: a fixed sleep lands on fold freezes
+        // under phase shift (R2: the E14 guard moved folds by one cycle and
+        // a fixed snapshot froze at exactly tick 960 three runs straight —
+        // same folds, different phase).
+        var position = try await readPosition(engine)
+        var spins = 0
+        while position.tick >= 900 && spins < 150 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            position = try await readPosition(engine)
+            spins += 1
+        }
+        #expect(await engine.currentState() == .playing)
+        #expect(position.tick < 960)  // wrapped (infinite-loop invariant)
+        let resetsAfter = fake.sysex.filter {
+            $0.bytes.count >= 8 && $0.bytes[5] == 0x7F && $0.bytes[6] == 0x00
+                && $0.bytes[7] == 0x00
+        }.count
+        #expect(resetsAfter > resetsBefore)  // fold diffs ran (empty target)
+        print(
+            "E23 fold tick=\(position.tick) resets=\(resetsBefore)->\(resetsAfter)"
+        )
+    }
+
+    @Test func cleanFoldSkipsFreezeSilently() async throws {
+        // Review fix (d-i): setup-only loops diff empty at every fold —
+        // no freeze (no pause), no reset traffic, cursor still wraps.
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        let url = try mt32CleanLoopSongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        options.loopMode = .infinite
+        try await engine.load(url: url, options: options)
+        try await engine.play()
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        let position = try await readPosition(engine)
+        #expect(await engine.currentState() == .playing)
+        #expect(position.tick < 960)  // wrapped at least once
+        let resets = fake.sysex.filter {
+            $0.bytes.count >= 8 && $0.bytes[5] == 0x7F && $0.bytes[6] == 0x00
+                && $0.bytes[7] == 0x00
+        }.count
+        #expect(resets == 0)  // no synthetic, no fold resets
+        print("E23 clean-fold tick=\(position.tick) resets=\(resets)")
+    }
+
+    @Test func exportWithLoopCompletes() async throws {
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let url = try mt32LoopSongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("e23-mt32loop-\(UInt64.random(in: 0...UInt64.max)).wav")
+        defer { try? FileManager.default.removeItem(at: out) }
+        try await engine.renderOffline(
+            url: url, loadOptions: options, to: out,
+            exportOptions: ExportOptions(
+                format: .pcm16, loopMode: .count(2, fadeOutSeconds: 0),
+                overwrite: true
+            )
+        )
+        let rms = try wavRMS16(out)
+        #expect(rms > 0.05)
+        print("E23 loop-export rms=\(rms) sysex=\(fake.sysex.count)")
+    }
+
+    @Test func romSettingsNeverAutoSwitch() async throws {
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: [e23GUPath]),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        let url = try gmSongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .automatic  // GM file → fluid, even with a fake ready
+        try await engine.load(url: url, options: options)
+        try await engine.play()
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        let first = try await readPosition(engine)
+        #expect(first.songSeconds > 0.05)
+        // Import ROM settings mid-play: the song must not flinch.
+        let romDir = try makeEmptyDir(name: "imported")
+        defer { try? FileManager.default.removeItem(at: romDir) }
+        await engine.setMT32ROMDirectory(romDir)
+        await engine.setMT32MachineID("mt32_2_07")
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        let second = try await readPosition(engine)
+        #expect(await engine.currentState() == .playing)
+        #expect(second.songSeconds > first.songSeconds)  // no reload reset
+        print("E23 no-autoswitch \(first.songSeconds)s -> \(second.songSeconds)s")
+    }
+
+    @Test func setBackendNoROMKeepsPlaying() async throws {
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: [e23GUPath]), startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        let url = try gmSongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .automatic
+        try await engine.load(url: url, options: options)
+        try await engine.play()
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        let first = try await readPosition(engine)
+        #expect(first.songSeconds > 0.05)
+        let romDir = try makeEmptyDir(name: "norom")
+        defer { try? FileManager.default.removeItem(at: romDir) }
+        await engine.setMT32ROMDirectory(romDir)
+        do {
+            try await engine.setBackend(.fixed(.mt32))
+            Issue.record("expected romUnavailable")
+        } catch let error as EngineError {
+            #expect(error == .romUnavailable)
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        let second = try await readPosition(engine)
+        #expect(await engine.currentState() == .playing)
+        #expect(second.songSeconds > first.songSeconds)
+        print("E23 setbackend-norom still playing \(second.songSeconds)s")
+    }
+}
+
+// MARK: - Wave A: K2TEST10_10 tick-0 setup resend regression
+
+/// K2TEST10_10-shaped fixture: a bulk of tick-0 MT-32 setup DT1s
+/// (64 custom timbres, the real file's shape) with a tick-0 PC + NoteOn,
+/// then a mid-song DT1 sharing its tick with a PC, plus an LCD write.
+/// The tick-0 setups must reach the device exactly once (load preload) and
+/// never ride the live stream again.
+private func k2LikeSongURL(includeReset: Bool = false) throws -> URL {
+    var setup: [(tick: UInt32, bytes: [UInt8])] = []
+    if includeReset {
+        setup.append(
+            (0, E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x7F0000, data: [1]))))
+    }
+    setup += [
+        (
+            0,
+            E23SMF.sysEx(
+                E23SMF.dt1(
+                    device: 0x10, address: 0x030000, data: [UInt8](repeating: 7, count: 16)))
+        ),
+        (
+            0,
+            E23SMF.sysEx(
+                E23SMF.dt1(device: 0x10, address: 0x030110, data: [1, 2, 3, 4]))
+        ),
+        (
+            0,
+            E23SMF.sysEx(
+                E23SMF.dt1(device: 0x10, address: 0x050000, data: [1, 2, 3, 4, 5, 6, 7, 8]))
+        ),
+        (
+            0,
+            E23SMF.sysEx(
+                E23SMF.dt1(
+                    device: 0x10, address: 0x100000,
+                    data: [0, 1, 2, 3, 4, 5, 6, 7, 9]
+                ))
+        ),
+    ]
+    for i in 0..<64 {
+        let addr = UInt32(0x08000A + i * 0x100)
+        setup.append(
+            (0, E23SMF.sysEx(
+                E23SMF.dt1(
+                    device: 0x10, address: addr,
+                    data: [UInt8](repeating: UInt8(i & 0xFF), count: 16)))))
+    }
+    let events: [(tick: UInt32, bytes: [UInt8])] =
+        setup + [
+            (0, [0xC0, 51]),
+            (0, E23SMF.note(60, 90)),
+            (
+                240,
+                E23SMF.sysEx(
+                    E23SMF.dt1(device: 0x10, address: 0x200000, data: Array("HELLO".utf8)))
+            ),
+            (
+                480,
+                E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x040000, data: [5, 6]))),
+            (480, [0xC1, 20]),
+            (480, E23SMF.note(64, 90, channel: 1)),
+            (960, E23SMF.off(60)),
+            (960, E23SMF.off(64, channel: 1)),
+        ]
+    return try writeTemp(E23SMF.file(tracks: [E23SMF.track(events)]), name: "k2like")
+}
+
+private func sysexCount(
+    _ fake: MT32FakeEmulator, _ b0: UInt8, _ b1: UInt8, _ b2: UInt8
+) -> Int {
+    fake.sysex.filter {
+        $0.bytes.count >= 8 && $0.bytes[5] == b0 && $0.bytes[6] == b1
+            && $0.bytes[7] == b2
+    }.count
+}
+
+private func pcFrames(_ fake: MT32FakeEmulator, channel: UInt8) -> [Int64] {
+    fake.messages.filter { ($0.packed & 0xFF) == (0xC0 | channel) }.map(\.frame)
+}
+
+private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_000_000) async
+    -> Bool
+{
+    let deadline = Date().addingTimeInterval(Double(timeoutNS) / 1_000_000_000)
+    while await engine.currentState() != .ended {
+        if Date() > deadline { return false }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    return true
+}
+
+@Suite(.serialized) struct MT32TickZeroResendTests {
+    @Test func setupPreloadedOnceNeverRepeated() async throws {
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        let url = try k2LikeSongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        try await engine.load(url: url, options: options)
+        #expect(sysexCount(fake, 0x03, 0x00, 0x00) == 1)  // load preload only
+        #expect(sysexCount(fake, 0x05, 0x00, 0x00) == 1)
+        #expect(sysexCount(fake, 0x08, 0x00, 0x0A) == 1)  // first custom timbre
+        try await engine.play()
+        #expect(await pollEnded(engine))
+        // No live re-send of anything the preload already put on the device.
+        #expect(sysexCount(fake, 0x03, 0x00, 0x00) == 1)
+        #expect(sysexCount(fake, 0x05, 0x00, 0x00) == 1)
+        #expect(sysexCount(fake, 0x08, 0x00, 0x0A) == 1)
+        #expect(!fake.sysex.contains {
+            $0.bytes.count >= 8 && $0.bytes[5] == 0x7F
+        })
+        // Preload strictly precedes every live program change (the K2 bug
+        // put a second 030000 after the PCs and wiped them).
+        let setupFrames = fake.sysex.filter {
+            $0.bytes.count >= 8 && $0.bytes[5] == 0x03
+        }.map(\.frame)
+        let firstPC = pcFrames(fake, channel: 0).min()
+        #expect(firstPC != nil)
+        #expect(setupFrames.allSatisfy { $0 < firstPC! })
+        // Mid-song traffic still flows: the 040000 DT1 and the LCD write.
+        #expect(sysexCount(fake, 0x04, 0x00, 0x00) == 1)
+        #expect(fake.sysex.contains {
+            $0.bytes.count >= 8 && $0.bytes[5] == 0x20
+        })
+        // Same-tick order: the mid-song DT1 lands no later than its PC.
+        let dt1Frame = fake.sysex.first {
+            $0.bytes.count >= 8 && $0.bytes[5] == 0x04
+        }!.frame
+        let ch1PC = pcFrames(fake, channel: 1).min()
+        #expect(ch1PC != nil)
+        #expect(dt1Frame <= ch1PC!)
+        print("E23 tick0-once sysex=\(fake.sysex.count) msgs=\(fake.messages.count)")
+    }
+
+    @Test func resetVariantNeverClearedLive() async throws {
+        // The file itself carries a tick-0 7F0000 reset: the live stream
+        // must still never repeat setup traffic (a repeat would wipe the
+        // preloaded timbres mid-song).
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        let url = try k2LikeSongURL(includeReset: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        try await engine.load(url: url, options: options)
+        let resetsAtLoad = sysexCount(fake, 0x7F, 0x00, 0x00)
+        let setupsAtLoad = sysexCount(fake, 0x03, 0x00, 0x00)
+        try await engine.play()
+        #expect(await pollEnded(engine))
+        #expect(sysexCount(fake, 0x7F, 0x00, 0x00) == resetsAtLoad)
+        #expect(sysexCount(fake, 0x03, 0x00, 0x00) == setupsAtLoad)
+        print(
+            "E23 reset-variant resets=\(resetsAtLoad) setups=\(setupsAtLoad)"
+        )
+    }
+
+    @Test func exportMatchesLiveNoResend() async throws {
+        // Offline export of the same shape: one preload, no live repeats —
+        // realtime and offline agree frame for frame on program order.
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let url = try k2LikeSongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("e23-k2like-\(UInt64.random(in: 0...UInt64.max)).wav")
+        defer { try? FileManager.default.removeItem(at: out) }
+        try await engine.renderOffline(
+            url: url, loadOptions: options, to: out,
+            exportOptions: ExportOptions(format: .pcm16, overwrite: true)
+        )
+        #expect(sysexCount(fake, 0x03, 0x00, 0x00) == 1)  // export preload only
+        #expect(sysexCount(fake, 0x04, 0x00, 0x00) == 1)  // mid-song DT1
+        let firstPC = pcFrames(fake, channel: 0).min()
+        #expect(firstPC != nil)
+        #expect(
+            fake.sysex.filter {
+                $0.bytes.count >= 8 && $0.bytes[5] == 0x03
+            }.allSatisfy { $0.frame < firstPC! })
+        print("E23 k2like-export sysex=\(fake.sysex.count)")
+    }
+
+    @Test func realFileDoesNotResendSetup() async throws {
+        // The actual K2TEST10_10.mid when present on this machine (read-only;
+        // never copied into the repo).
+        let path =
+            "/Users/example/vgmusic-collection/DOS & Windows/The Legend of Kyrandia - Book Two - Hand of Fate/MT-32/K2TEST10_10.mid"
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        let fake = MT32FakeEmulator()
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: fake, startAudio: false
+        )
+        let pump = E23Pump(engine)
+        defer { await pump.stop() }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        try await engine.load(url: URL(fileURLWithPath: path), options: options)
+        #expect(sysexCount(fake, 0x03, 0x00, 0x00) == 1)
+        try await engine.play()
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        // All 135 setup DT1s went out in the preload; the live stream adds
+        // none (pre-fix this count kept climbing past 2x).
+        #expect(sysexCount(fake, 0x03, 0x00, 0x00) == 1)
+        #expect(fake.messages.contains { ($0.packed & 0xF0) == 0xC0 })
+        print("E23 k2-real sysex=\(fake.sysex.count) msgs=\(fake.messages.count)")
+    }
+}

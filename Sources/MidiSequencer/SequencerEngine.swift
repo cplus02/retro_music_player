@@ -1,0 +1,1786 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E13: sample-accurate scheduling core (§6.1-§6.5, §7.2 clock contract).
+//
+// Threading: exclusively owned by its driver (normally the render callback
+// via E15/E19). `loadSong` runs stopped; every other method is real-time
+// callable: fixed buffers, no heap allocation after load, codes not messages.
+// E19 routes control operations through its §7.4 channels and calls the
+// `apply*` methods at block starts; tests call directly.
+//
+// Time model: the clock owns output frames (monotonic). Song position is
+// (segment, event cursor, songNow): songNow advances N*scale/rate per window,
+// rewinds on loop foldback, and snaps on seek/segment entry (the +1-frame
+// Type 2 rule is encoded in the snap, so it survives window edges).
+// Event output offsets derive from songNow each pass, keeping them monotonic
+// while song content repeats under loops.
+//
+// Structural guarantees (no special cases in the walk):
+// - Every distinct output offset is a sub-block cut: high-level calls execute
+//   immediately per output (file order preserved) and take effect before the
+//   sub-block's audio renders — the §6.2 cut requirement, satisfied by shape.
+// - E09's CC state is the pedal logical truth: mutes park the backend while
+//   E09 keeps tracking, so unmute restores without extra bookkeeping.
+// - E13's hold model triggers on E09 OUTPUTS (never inputs): what E09 drops
+//   (MT-32 degrade) is never held.
+// - All sends in one sub-block share sampleOffset 0 (§7.2: offsets restart
+//   after every sub-block cut); backends reconstruct via send/render order.
+
+import MidiCompat
+import MidiEngineCore
+
+/// Loop mode (§6.4 scheme A).
+public enum LoopMode: Sendable, Equatable {
+    case off
+    case infinite
+    /// Play n full rounds (`n >= 1`), then fade `fadeOutSeconds` (actual
+    /// output seconds; 0 = no fade, straight through).
+    case count(Int, fadeOutSeconds: Double)
+}
+
+/// One advance's report (by value; E19 publishes onward).
+public struct TransportUpdate: Sendable, Equatable {
+    public var position: SongPosition
+    /// Ended and staying ended (STICKY level, not an edge: true from the
+    /// ending block until an explicit seek/load/reset clears it, so a 30 Hz
+    /// poller can never miss the end to a next-block overwrite).
+    public var reachedEnd: Bool
+    /// Folded back during this block (edge; resume-folds are known to E19,
+    /// which called `resumeFromPacing` itself).
+    public var didLoop: Bool
+    /// Frozen awaiting MT-32 pacing (level; E19 resumes when synced).
+    public var awaitingPacing: Bool
+    /// Freeze start frame within this block, when frozen: frames before it
+    /// hold valid pre-freeze audio (kept); at/after it are muted digest
+    /// output. Nil when unfrozen. Seeks freeze whole blocks (offset 0 —
+    /// they apply at block starts); folds can freeze mid-block.
+    public var muteFromFrame: Int?
+
+    public init(
+        position: SongPosition, reachedEnd: Bool, didLoop: Bool, awaitingPacing: Bool,
+        muteFromFrame: Int? = nil
+    ) {
+        self.position = position
+        self.reachedEnd = reachedEnd
+        self.didLoop = didLoop
+        self.awaitingPacing = awaitingPacing
+        self.muteFromFrame = muteFromFrame
+    }
+}
+
+/// Per-channel telemetry (original pitches: E13 un-transposes so ScoreView
+/// lights spans directly; E19/E15 enrich with peaks).
+public struct ChannelTelemetry: Sendable, Equatable {
+    public var backend: UInt8
+    public var port: UInt8
+    public var channel: UInt8
+    public var program: UInt8
+    public var bankMSB: UInt8
+    public var bankLSB: UInt8
+    public var isDrum: Bool
+    /// Sounding original pitches 0-63 / 64-127.
+    public var activeMaskLo: UInt64
+    public var activeMaskHi: UInt64
+    /// A4 float-bar fields (E09 truth, read live per sweep).
+    public var volume: UInt8
+    public var pan: UInt8
+    public var reverbSend: UInt8
+    public var chorusSend: UInt8
+    public var pitchBend: UInt16
+    public var lastFallback: PresetFallbackInfo?
+
+    public init(
+        backend: UInt8, port: UInt8, channel: UInt8, program: UInt8,
+        bankMSB: UInt8, bankLSB: UInt8, isDrum: Bool,
+        activeMaskLo: UInt64, activeMaskHi: UInt64, volume: UInt8 = 100,
+        pan: UInt8 = 64, reverbSend: UInt8 = 40, chorusSend: UInt8 = 0,
+        pitchBend: UInt16 = 8192, lastFallback: PresetFallbackInfo? = nil
+    ) {
+        self.backend = backend
+        self.port = port
+        self.channel = channel
+        self.program = program
+        self.bankMSB = bankMSB
+        self.bankLSB = bankLSB
+        self.isDrum = isDrum
+        self.activeMaskLo = activeMaskLo
+        self.activeMaskHi = activeMaskHi
+        self.volume = volume
+        self.pan = pan
+        self.reverbSend = reverbSend
+        self.chorusSend = chorusSend
+        self.pitchBend = pitchBend
+        self.lastFallback = lastFallback
+    }
+}
+
+/// One scheduled item: tick + compat input in SOURCE ports (E13 routes live
+/// through the per-call router, so policy switches need no re-handoff).
+public struct ScheduledEvent: Sendable, Equatable {
+    public var tick: UInt32
+    public var input: CompatInput
+    /// MT-32 setup DT1 preloaded by the silent drive (segment 0, at or before
+    /// the first note, non-display MT-32 DT1). When the song's
+    /// `mt32SetupPreloaded` is true, dispatch still runs the compat process
+    /// (channel assignment + LCD state) but withholds the `.sysEx` send to
+    /// MT-32 pacing backends — the bytes are already on the device and a
+    /// live re-send would clobber just-applied programs (K2TEST10_10).
+    public var isMT32SetupDT1: Bool = false
+
+    public init(tick: UInt32, input: CompatInput, isMT32SetupDT1: Bool = false) {
+        self.tick = tick
+        self.input = input
+        self.isMT32SetupDT1 = isMT32SetupDT1
+    }
+}
+
+/// Prebuilt loop-start application for one engine (E19 builds per segment per
+/// engine via StateChaser).
+public struct LoopApply: Sendable, Equatable {
+    public var events: [CompatEvent]
+    public var calls: [CompatBackendCall]
+    /// Per-fold MT-32 diff target (E12 prefix order); empty for non-MT32.
+    public var mt32Writes: [MT32TargetWrite]
+    /// Per-fold MT-32 chase shorts (packed); the backend paces them after
+    /// its diff (never under a reset).
+    public var mt32ChaseShorts: [MT32ChaseShort]
+
+    public init(
+        events: [CompatEvent], calls: [CompatBackendCall],
+        mt32Writes: [MT32TargetWrite] = [], mt32ChaseShorts: [MT32ChaseShort] = []
+    ) {
+        self.events = events
+        self.calls = calls
+        self.mt32Writes = mt32Writes
+        self.mt32ChaseShorts = mt32ChaseShorts
+    }
+}
+
+/// E13's load payload (E19 assembles; backends/engines/tracker ride alongside).
+public struct SequencerSong: Sendable {
+    public var prepared: PreparedSong
+    /// Per segment position: tick-ordered scheduled stream.
+    public var streams: [[ScheduledEvent]]
+    /// Per segment position, per backend index: loop-start application.
+    public var loopApplies: [[LoopApply]]
+    /// Per segment position: the loop body carries MT-32 DT1 writes, so every
+    /// fold must freeze for pacing (E19 computes this statically; the freeze
+    /// itself is usually absorbed instantly by E19+E14 with no audible pause).
+    public var loopNeedsPacing: [Bool]
+    /// Per segment position: (tick, text) lyric timelines, tick-ascending.
+    public var lyrics: [[(tick: UInt32, text: String)]]
+    /// Per segment position: destination initial standards (Type 2: each
+    /// segment takes effect at its switch; empty = pre-E11b payloads, the
+    /// engines keep their load profile across the switch).
+    public var perSegmentStandards: [[DestPortStandard]]
+    /// The live MT-32 device already holds the segment-0 setup DT1s (load or
+    /// handoff silent-drive/chase drained): dispatch withholds their live
+    /// re-send (see `ScheduledEvent.isMT32SetupDT1`). False for non-MT32
+    /// songs and whenever the device state is unproven.
+    public var mt32SetupPreloaded: Bool = false
+
+    public init(
+        prepared: PreparedSong,
+        streams: [[ScheduledEvent]],
+        loopApplies: [[LoopApply]],
+        loopNeedsPacing: [Bool],
+        lyrics: [[(tick: UInt32, text: String)]],
+        perSegmentStandards: [[DestPortStandard]] = [],
+        mt32SetupPreloaded: Bool = false
+    ) {
+        self.prepared = prepared
+        self.streams = streams
+        self.loopApplies = loopApplies
+        self.loopNeedsPacing = loopNeedsPacing
+        self.lyrics = lyrics
+        self.perSegmentStandards = perSegmentStandards
+        self.mt32SetupPreloaded = mt32SetupPreloaded
+    }
+}
+
+/// Seek package (E19 computes via StateChaser, control-side). Locks ride in
+/// the engines wholesale — there is intentionally no separate lock call, so
+/// E19 can never set a flag without re-chasing state.
+public struct SeekPackage: Sendable {
+    /// Replacement engines with target ports adopted (adopted live).
+    public var engines: [CompatEngine]
+    /// Per-engine application lists, backend-aligned with `engines`.
+    public var applies: [(events: [CompatEvent], calls: [CompatBackendCall])]
+    /// Per-engine MT-32 diff targets (E12 prefix order), backend-aligned
+    /// with `engines`; empty inner lists for non-MT32 backends.
+    public var mt32Writes: [[MT32TargetWrite]]
+    /// Per-engine MT-32 chase shorts (packed, backend-aligned); paced after
+    /// the diff, never under a reset. Empty for non-MT32 backends.
+    public var mt32ChaseShorts: [[MT32ChaseShort]]
+    public var segment: Int
+    public var eventIndex: Int
+    public var songSeconds: Double
+    public var tick: UInt32
+
+    public init(
+        engines: [CompatEngine],
+        applies: [(events: [CompatEvent], calls: [CompatBackendCall])],
+        mt32Writes: [[MT32TargetWrite]] = [],
+        mt32ChaseShorts: [[MT32ChaseShort]] = [],
+        segment: Int,
+        eventIndex: Int,
+        songSeconds: Double,
+        tick: UInt32
+    ) {
+        self.engines = engines
+        self.applies = applies
+        self.mt32Writes = mt32Writes
+        self.mt32ChaseShorts = mt32ChaseShorts
+        self.segment = segment
+        self.eventIndex = eventIndex
+        self.songSeconds = songSeconds
+        self.tick = tick
+    }
+}
+/// Fixed backend refs (see `SequencerEngine.backends`).
+private struct BackendSlots {
+    private var slots: [any MIDISinkBackend?] = [nil, nil, nil, nil]
+    private(set) var count = 0
+    var isEmpty: Bool { count == 0 }
+    subscript(_ index: Int) -> any MIDISinkBackend {
+        get {
+            precondition(index < count, "backend index OOB (E13 bug)")
+            return slots[index]!
+        }
+        set {
+            precondition(index < 4, "backend index OOB (E13 bug)")
+            slots[index] = newValue
+        }
+    }
+
+    mutating func setAll(_ list: [any MIDISinkBackend]) {
+        precondition(list.count <= 4, "E13 supports ≤ 4 backends")
+        for i in 0..<list.count {
+            slots[i] = list[i]
+        }
+        // Release stale refs (E19-retained — no RT dealloc by protocol).
+        for i in list.count..<4 {
+            slots[i] = nil
+        }
+        count = list.count
+    }
+}
+
+public final class SequencerEngine: @unchecked Sendable {
+    /// Telemetry cadence: full sweep every 1024 output frames (~47 Hz @48k).
+    private static let telemetryInterval: Int64 = 1024
+    /// Phase 1 backend ceiling (FluidSynth/ADL/MT-32/AU); buffers presized.
+    private static let maxBackends = 4
+    /// Telemetry bucket stride (Phase 1 backends carry ≤ 4 ports; ≥ 16 ports
+    /// are skipped in telemetry only, never in audio).
+    private static let bucketPorts = 16
+    /// Sustain/sostenuto hold + snapshot capacity (= FluidSynth default
+    /// polyphony; overflow sends through, backends steal anyway).
+    private static let heldCapacity = 256
+    /// Segment ceiling (fixed lyric cursors; E19 rejects beyond).
+    private static let maxSegments = 64
+
+    private let onLyric: @Sendable (Double, String) -> Void
+    private let onDisplay: @Sendable (HardwareDisplayEvent) -> Void
+    private let onDiagnostic: @Sendable (DiagnosticCode, DiagnosticLocation?) -> Void
+    private let onTelemetry: @Sendable (ChannelTelemetry) -> Void
+
+    private var song: SequencerSong?
+    private var engines: [CompatEngine] = []
+    /// Fixed 4-slot backend refs (never reallocates; adopts assign slots, so
+    /// block-boundary swaps stay allocation-free — no array COW on RT).
+    /// Subscript force-unwraps by the audited invariant (indexed < count only).
+    private var backends = BackendSlots()
+    /// Union-scanned tracker, adopted with the song or a routing change.
+    private var tracker: ActiveNoteTracker?
+
+    // MARK: - Transport (E19-owned; preserved across songs, applied at blocks)
+
+    private var transpose: Int8 = 0
+    private var muteBits = InlineArray<32, UInt64>(repeating: 0)
+    private var soloBits = InlineArray<32, UInt64>(repeating: 0)
+    private var soloCount = 0
+    private var loopMode: LoopMode = .off
+    private var tempoScale: Double = 1.0
+
+    // MARK: - Cursor
+
+    private var segPos = 0
+    private var eventIndex = 0
+    private var songNow = 0.0
+    /// Fixed lyric cursors (segments ≤ 64; Type 2 beyond that is rejected by
+    /// E19 — absurd files only). Fixed so block-boundary commits stay
+    /// allocation-free (E17's commitSong path).
+    private var lyricCursors = InlineArray<64, Int>(repeating: 0)
+    private var lyricCount = 0
+    // MARK: - Loop / fade / tail
+
+    private var loopRound = 0
+    private var fading = false
+    private var fadeStartAbs: Int64 = 0
+    private var fadeTotalFrames: Int64 = 0
+    private var tailActive = false
+    private var tailLowFrames: Int64 = 0
+    private var tailTotalFrames: Int64 = 0
+    private var songEnded = false
+    private var awaitingPacing = false
+    private var pendingFold = false
+
+    // MARK: - Cached per-segment derivations
+
+    private var cachedLoopUsable = false
+    private var cachedLoopStartIndex = 0
+    private var cachedLoopStartTick: UInt32 = 0
+    private var cachedLoopLenSec = 0.0
+    private var cachedLoopEndSec = 0.0
+    private var cachedEotSec = 0.0
+    private var cachedHasPostlude = false
+
+    private var outputAbs: Int64 = 0
+    private var framesSinceTelemetry: Int64 = 0
+
+    // MARK: - Reused buffers (sized at load; never grown on RT)
+
+    private var compatOutput = CompatOutput()
+    private var sendBuffers: [[TimedBackendEvent]] = []
+    private var telemetryBuckets: [UInt64] = []
+
+    private struct HeldNote {
+        var packed: UInt32
+        var pitch: UInt8
+        var bySustain: Bool
+        var bySost: Bool
+    }
+
+    private var heldBuf = InlineArray<256, HeldNote>(
+        repeating: HeldNote(packed: 0, pitch: 0, bySustain: false, bySost: false)
+    )
+    private var heldCount = 0
+    private var sostBuf = InlineArray<256, UInt32>(repeating: 0)
+    private var sostCount = 0
+
+    public init(
+        onLyric: @Sendable @escaping (Double, String) -> Void,
+        onDisplay: @Sendable @escaping (HardwareDisplayEvent) -> Void,
+        onDiagnostic: @Sendable @escaping (DiagnosticCode, DiagnosticLocation?) -> Void,
+        onTelemetry: @Sendable @escaping (ChannelTelemetry) -> Void
+    ) {
+        self.onLyric = onLyric
+        self.onDisplay = onDisplay
+        self.onDiagnostic = onDiagnostic
+        self.onTelemetry = onTelemetry
+        telemetryBuckets = [UInt64](
+            repeating: 0, count: Self.maxBackends * Self.bucketPorts * 16 * 2
+        )
+    }
+
+    // MARK: - Load / handoff (loadSong stopped; adopts at block starts)
+
+    /// Adopts a fully prepared song. Stopped-side only. Transport
+    /// (transpose/mute/solo/loop/tempo) is E19's and survives across songs.
+    public func loadSong(
+        _ payload: SequencerSong,
+        backends newBackends: [any MIDISinkBackend],
+        engines newEngines: [CompatEngine],
+        tracker newTracker: ActiveNoteTracker
+    ) {
+        precondition(newBackends.count <= Self.maxBackends, "E13 supports ≤ 4 backends")
+        precondition(newBackends.count == newEngines.count, "backends/engines misaligned (E19 bug)")
+        precondition(
+            payload.prepared.segments.count <= Self.maxSegments, "E13 supports ≤ 64 segments"
+        )
+        song = payload
+        backends.setAll(newBackends)
+        engines = newEngines
+        tracker = newTracker
+        lyricCount = payload.prepared.segments.count
+        for i in 0..<lyricCount {
+            lyricCursors[i] = 0
+        }
+        sendBuffers = (0..<Self.maxBackends).map { _ in [TimedBackendEvent]() }
+        for b in 0..<sendBuffers.count {
+            sendBuffers[b].reserveCapacity(512)
+        }
+        segPos = 0
+        eventIndex = 0
+        songNow = 0
+        loopRound = 0
+        fading = false
+        tailActive = false
+        tailLowFrames = 0
+        tailTotalFrames = 0
+        songEnded = false
+        awaitingPacing = false
+        pendingFold = false
+        heldCount = 0
+        sostCount = 0
+        framesSinceTelemetry = 0
+        cacheSegment()
+    }
+
+    /// Block-boundary song commit (E17-RT, §7.4 latest-wins): identical to
+    /// `loadSong` but allocation-free (fixed buffers reused). Requires a
+    /// prior `loadSong` (presized buffers) — E17 always loads stopped first.
+    /// E19 retains the previous payload until this call's completion, so no
+    /// array storage deallocates on RT (documented E19 contract).
+    public func adoptSongRT(
+        _ payload: SequencerSong,
+        backends newBackends: [any MIDISinkBackend],
+        engines newEngines: [CompatEngine],
+        tracker newTracker: ActiveNoteTracker
+    ) {
+        precondition(newBackends.count <= Self.maxBackends, "E13 supports ≤ 4 backends")
+        precondition(newBackends.count == newEngines.count, "backends/engines misaligned (E19 bug)")
+        precondition(
+            payload.prepared.segments.count <= Self.maxSegments, "E13 supports ≤ 64 segments"
+        )
+        precondition(
+            sendBuffers.count == Self.maxBackends, "adoptSongRT needs loadSong first (E17 bug)"
+        )
+        // Silence the old song first (per-note Offs — release tails may ring
+        // briefly under the new intro; never stuck notes, never All Sound Off).
+        releaseAllSounding()
+        flushApplySends()
+        song = payload
+        backends.setAll(newBackends)
+        engines = newEngines
+        tracker = newTracker
+        lyricCount = payload.prepared.segments.count
+        for i in 0..<lyricCount {
+            lyricCursors[i] = 0
+        }
+        for b in 0..<sendBuffers.count {
+            sendBuffers[b].removeAll(keepingCapacity: true)
+        }
+        segPos = 0
+        eventIndex = 0
+        songNow = 0
+        loopRound = 0
+        fading = false
+        tailActive = false
+        tailLowFrames = 0
+        tailTotalFrames = 0
+        songEnded = false
+        awaitingPacing = false
+        pendingFold = false
+        heldCount = 0
+        sostCount = 0
+        framesSinceTelemetry = 0
+        cacheSegment()
+    }
+    /// §7.4 synth swap (E19-RT, at a block start): drains to the old backends,
+    /// then swaps refs. E19 retains the old backends (no RT dealloc) and
+    /// silences them directly; the tracker is cleared (fresh synth, new Offs
+    /// would orphan — draining first avoids that).
+    public func adoptBackends(
+        _ newBackends: [any MIDISinkBackend], engines newEngines: [CompatEngine]? = nil
+    ) {
+        precondition(newBackends.count <= Self.maxBackends, "E13 supports ≤ 4 backends")
+        if let newEngines {
+            precondition(
+                newBackends.count == newEngines.count, "backends/engines misaligned (E19 bug)"
+            )
+        }
+        releaseAllSounding()
+        flushApplySends()
+        backends.setAll(newBackends)
+        // nil engines (E17's release/acquire null-swaps): refs change, state
+        // stays — the synth swap is transparent to compat accounting.
+        if let newEngines {
+            engines = newEngines
+        }
+    }
+
+    /// Route change (E19-RT, at a block start): drains under the old keys,
+    /// then adopts the rescanned tracker E19 computed control-side.
+    public func adoptTracker(_ newTracker: ActiveNoteTracker) {
+        releaseAllSounding()
+        flushApplySends()
+        tracker = newTracker
+    }
+
+    /// Loop-data change (E19-RT, at a block start): adopts rebuilt
+    /// loop-start applies + pacing flags (E19 recomputes after backend or
+    /// standard changes; the walk reads them at the next fold). Also syncs
+    /// the MT-32 setup-preloaded flag (post-handoff the device holds setup —
+    /// see the tick-0 skip contract on `ScheduledEvent.isMT32SetupDT1`).
+    public func adoptLoopData(
+        applies: [[LoopApply]], needsPacing: [Bool], mt32SetupPreloaded: Bool
+    ) {
+        song?.loopApplies = applies
+        song?.loopNeedsPacing = needsPacing
+        song?.mt32SetupPreloaded = mt32SetupPreloaded
+    }
+    // MARK: - Block-start applies (RT; E19 calls before advance)
+
+    /// Seek (engines adopted wholesale; drains + sends the chase application
+    /// immediately at offset 0). Clears loop/fade/tail/pacing: the target is
+    /// a fresh start, and a stale pacing resume after this is a safe no-op.
+    public func applySeek(_ package: SeekPackage) {
+        releaseAllSounding()
+        flushApplySends()
+        // Plain assignment is allocation-free here: E19 moved the only copies
+        // through its channel and drops them after this call (documented E19
+        // contract — it also clears the consumed channel slot for uniqueness).
+        engines = package.engines
+        for b in 0..<min(backends.count, package.applies.count) {
+            for call in package.applies[b].calls {
+                executeCall(backend: b, call: call)
+            }
+            for cev in package.applies[b].events {
+                sendBuffers[b].append(
+                    TimedBackendEvent(
+                        sampleOffset: 0, port: cev.port, channel: cev.channel, event: cev.event
+                    )
+                )
+            }
+            // MT-32 diffs begin on RT (ordered with the chase application,
+            // never raced from control-side): the target rides in the package.
+            if b < package.mt32Writes.count,
+                let mt32 = backends[b] as? MT32PacingBackend
+            {
+                mt32.beginMT32Diff(
+                    writes: package.mt32Writes[b],
+                    chaseShorts: b < package.mt32ChaseShorts.count
+                        ? package.mt32ChaseShorts[b] : []
+                )
+            }
+        }
+        flushApplySends()
+        segPos = package.segment
+        eventIndex = package.eventIndex
+        songNow = package.songSeconds
+        loopRound = 0
+        fading = false
+        tailActive = false
+        tailLowFrames = 0
+        tailTotalFrames = 0
+        songEnded = false
+        awaitingPacing = false
+        pendingFold = false
+        if package.segment < lyricCount {
+            lyricCursors[package.segment] = firstLyricIndex(
+                segPos: package.segment, tick: package.tick
+            )
+        }
+        cacheSegment()
+    }
+
+    /// Global transpose (±semitones, melodic only): sounding notes are cut
+    /// (their late Offs consume silently); records persist so future Offs
+    /// stay paired. Pedals untouched.
+    public func applyTranspose(_ semitones: Int8) {
+        drainTracker(prefix: 0, mask: 0)
+        flushHeldAll()
+        sostCount = 0
+        flushApplySends()
+        transpose = semitones
+    }
+
+    /// Per-source-channel mute. E19 resolves the destination (it owns the
+    /// router); muting parks pedals + cuts sounding, unmuting restores E09's
+    /// logical pedal values. Acts only on effective flips (solo-aware).
+    public func applyMute(
+        sourcePort: UInt8, sourceChannel: UInt8,
+        destBackend: Int, destPort: UInt8, destChannel: UInt8,
+        muted: Bool
+    ) {
+        let before = isMuted(sourcePort: sourcePort, sourceChannel: sourceChannel)
+        setBit(&muteBits, sourcePort: sourcePort, sourceChannel: sourceChannel, muted: muted)
+        let after = isMuted(sourcePort: sourcePort, sourceChannel: sourceChannel)
+        guard before != after else { return }
+        guard let tracker, destBackend < backends.count, destBackend < engines.count else { return }
+        _ = tracker
+        if after {
+            parkPedals(backend: destBackend, port: destPort, channel: destChannel)
+            let prefix =
+                UInt32(destBackend) << 24 | UInt32(destPort) << 16
+                | UInt32(destChannel) << 8
+            drainTracker(prefix: prefix, mask: 0xFFFF_FF00)
+            flushHeldWhere { $0 & 0xFFFF_FF00 == prefix }
+            clearSostWhere { $0 & 0xFFFF_FF00 == prefix }
+            flushApplySends()
+        } else {
+            restorePedals(backend: destBackend, port: destPort, channel: destChannel)
+            flushApplySends()
+        }
+    }
+
+    /// Solo (same mechanics as mute; effective mute = solo-aware).
+    public func applySolo(
+        sourcePort: UInt8, sourceChannel: UInt8,
+        destBackend: Int, destPort: UInt8, destChannel: UInt8,
+        soloed: Bool
+    ) {
+        let before = isMuted(sourcePort: sourcePort, sourceChannel: sourceChannel)
+        let was = testBit(soloBits, sourcePort: sourcePort, sourceChannel: sourceChannel)
+        setBit(&soloBits, sourcePort: sourcePort, sourceChannel: sourceChannel, muted: soloed)
+        if soloed && !was {
+            soloCount += 1
+        } else if !soloed && was {
+            soloCount -= 1
+        }
+        let after = isMuted(sourcePort: sourcePort, sourceChannel: sourceChannel)
+        guard before != after else { return }
+        guard tracker != nil, destBackend < backends.count, destBackend < engines.count else {
+            return
+        }
+        if after {
+            parkPedals(backend: destBackend, port: destPort, channel: destChannel)
+            let prefix =
+                UInt32(destBackend) << 24 | UInt32(destPort) << 16
+                | UInt32(destChannel) << 8
+            drainTracker(prefix: prefix, mask: 0xFFFF_FF00)
+            flushHeldWhere { $0 & 0xFFFF_FF00 == prefix }
+            clearSostWhere { $0 & 0xFFFF_FF00 == prefix }
+            flushApplySends()
+        } else {
+            restorePedals(backend: destBackend, port: destPort, channel: destChannel)
+            flushApplySends()
+        }
+    }
+
+    /// Tempo scale (continuous; takes effect next block, no cuts). Non-finite
+    /// or non-positive values are ignored (E19 validates; this is the floor).
+    public func applyTempoScale(_ scale: Double) {
+        guard scale.isFinite, scale > 0 else { return }
+        tempoScale = scale
+    }
+
+    /// Loop mode switch: fresh round count, any fade snaps off (user-initiated;
+    /// a mid-fade switch pops for one block — documented, acceptable).
+    public func applyLoopMode(_ mode: LoopMode) {
+        if case .count(let n, _) = mode, n < 1 {
+            loopMode = .off
+        } else {
+            loopMode = mode
+        }
+        loopRound = 0
+        fading = false
+    }
+
+    /// Pause entry (E17-RT, §7.4): parks pedals + Offs sounding + flushes held
+    /// (mute semantics without touching mute bits). Tracker records persist
+    /// (marked released) so post-resume Offs consume silently. Does NOT stop
+    /// advancing (E17 stops calling advance; tails ring via direct renders).
+    public func pausePlayback() {
+        for b in 0..<min(backends.count, engines.count) {
+            for p in 0..<engines[b].portCount {
+                for c in 0..<16 {
+                    parkPedals(backend: b, port: UInt8(p), channel: UInt8(c))
+                }
+            }
+        }
+        drainTracker(prefix: 0, mask: 0)
+        flushHeldAll()
+        sostCount = 0
+        flushApplySends()
+    }
+
+    /// Pause exit (E17-RT, §7.4): restores E09's logical pedal values
+    /// (unmute semantics). Paused notes stay dead (their records were marked;
+    /// Offs consume) — only future notes sound. Correct: pause cuts.
+    public func resumePlayback() {
+        for b in 0..<min(backends.count, engines.count) {
+            for p in 0..<engines[b].portCount {
+                for c in 0..<16 {
+                    restorePedals(backend: b, port: UInt8(p), channel: UInt8(c))
+                }
+            }
+        }
+        flushApplySends()
+    }
+    /// Performs the fold deferred by a pacing freeze (E19-RT, pre-advance).
+    /// Stale resumes (after a seek cleared the freeze) are safe no-ops.
+    public func resumeFromPacing() {
+        guard awaitingPacing, pendingFold else { return }
+        awaitingPacing = false
+        pendingFold = false
+        performFold()
+        flushApplySends()
+    }
+
+    // MARK: - Advance
+
+    /// Renders one window: consumes `[startFrame, endFrame)` from the clock,
+    /// schedules due events at sample offsets, and renders audio through
+    /// `renderBlock(frames, fadeStart, fadeEnd) -> rmsDbFS`.
+    ///
+    /// Right-edge rule: an event exactly at the window end belongs to the next
+    /// window (offset 0, exactly once) — comparisons are strict.
+    public func advance(
+        frameCount: Int,
+        clock: PlaybackClock,
+        router: PortRouting,
+        renderBlock: (_ frames: Int, _ fadeStart: Float, _ fadeEnd: Float) -> Float
+    ) -> TransportUpdate {
+        guard let song, !song.prepared.segments.isEmpty, segPos < song.prepared.segments.count,
+            !backends.isEmpty, tracker != nil
+        else {
+            // Idle (E19 never calls here, but be safe): consume + ring through.
+            if frameCount > 0 {
+                let window = clock.nextWindow(frameCount: frameCount)
+                outputAbs = window.upperBound
+                _ = renderBlock(frameCount, 1, 1)
+            }
+            return TransportUpdate(
+                position: SongPosition(segment: 0, tick: 0, songSeconds: 0),
+                reachedEnd: false, didLoop: false, awaitingPacing: false
+            )
+        }
+        guard frameCount > 0 else {
+            // No-op call reports current truth (sticky end included).
+            return makeUpdate(song: song, reachedEnd: songEnded, didLoop: false)
+        }
+        if songEnded {
+            // Sticky ended (P0): keep reporting reachedEnd until an explicit
+            // seek/load/reset clears songEnded — a 30 Hz poller must never
+            // miss the end to a next-block overwrite. Silence either way.
+            let window = clock.nextWindow(frameCount: frameCount)
+            outputAbs = window.upperBound
+            _ = renderBlock(frameCount, 0, 0)
+            return makeUpdate(song: song, reachedEnd: true, didLoop: false)
+        }
+        let window = clock.nextWindow(frameCount: frameCount)
+        let w0 = window.lowerBound
+        outputAbs = window.upperBound
+        // Hardware path (E25): resolved once per window (existential check,
+        // zero-alloc); nil for audio/offline clocks → plain send fallback.
+        let hostClock = clock as? HostTimeClock
+        let scale = tempoScale
+        let rate = clock.sampleRate
+        let fps = rate / scale
+        let spf = scale / rate
+        let totalSeconds = song.prepared.totalSeconds
+        let n = frameCount
+
+        // Output offset of song-time `sec`, clamped to never run behind the
+        // walk. The 1e-6 nudge (far below half a frame) rescues exact-integer
+        // instants (the +1 rule's o+1, window-edge events) from flooring across
+        // on float error; true fractional offsets keep flooring.
+        func offsetOf(_ sec: Double, o: Int) -> Int {
+            let walkBase = songNow - Double(o) * spf
+            return max(o, Int((sec - walkBase) * fps + 1e-6))
+        }
+
+        func secOf(_ tick: UInt32) -> Double {
+            let seg = song.prepared.segments[segPos]
+            return seg.startSeconds + seg.tempoMap.tickToSongSeconds(tick)
+        }
+
+        func gain(at absFrame: Int64) -> Float {
+            guard fading, fadeTotalFrames > 0 else { return 1 }
+            let t = 1 - Double(absFrame - fadeStartAbs) / Double(fadeTotalFrames)
+            return Float(max(0, min(1, t)))
+        }
+
+        // Renders [from, to): executes pending sends, renders audio, advances
+        // song time (frozen while pacing), delivers lyrics, checks the tail,
+        // and sweeps telemetry. May set songEnded (tail completion).
+        func flush(from: Int, to: Int) {
+            for b in 0..<backends.count {
+                if !sendBuffers[b].isEmpty {
+                    if let hw = backends[b] as? HardwareMIDIBackend,
+                        let htc = hostClock
+                    {
+                        // Scheduled: the sub-block cut frame carries the time
+                        // (all sends in it share offset 0 — §7.2 restarts).
+                        let hostTime = htc.hostTime(
+                            forOutputFrame: w0 + Int64(from)
+                        )
+                        sendBuffers[b].withUnsafeBufferPointer {
+                            hw.sendScheduled($0, hostTime: hostTime)
+                        }
+                    } else {
+                        sendBuffers[b].withUnsafeBufferPointer { backends[b].send($0) }
+                    }
+                    sendBuffers[b].removeAll(keepingCapacity: true)
+                }
+            }
+            let frames = to - from
+            guard frames > 0 else { return }
+            let rms = renderBlock(frames, gain(at: w0 + Int64(from)), gain(at: w0 + Int64(to)))
+            if !awaitingPacing {
+                songNow = min(songNow + Double(frames) * spf, totalSeconds)
+                deliverLyrics(
+                    song: song, upToTick: interpTick(song: song), segPos: segPos
+                )
+            }
+            if tailActive, !awaitingPacing {
+                if rms < -72 {
+                    tailLowFrames += Int64(frames)
+                } else {
+                    tailLowFrames = 0
+                }
+                tailTotalFrames += Int64(frames)
+                // Perceptual thresholds (unlike fade, exactness is inaudible,
+                // so completion may overshoot within one sub-block).
+                if Double(tailLowFrames) >= 0.15 * rate
+                    || Double(tailTotalFrames) >= 4 * rate
+                {
+                    songEnded = true
+                }
+            }
+            // At most one sweep per flush (big windows would duplicate content);
+            // the remainder carries so the long-run cadence stays exact.
+            framesSinceTelemetry += Int64(frames)
+            if framesSinceTelemetry >= Self.telemetryInterval {
+                sweepTelemetry()
+                framesSinceTelemetry -= Self.telemetryInterval
+            }
+        }
+
+        /// Whether the loop-end instant competes in the walk (fold OR fade-start;
+        /// through-modes and faded postludes never compete). Fold-modes preempt
+        /// by offset, so post-loopEnd positions are unreachable except via seek
+        /// (seeking into a postlude under infinite folds back at once — the
+        /// "infinite = body forever" invariant, preserved).
+        func loopCandidateActive() -> Bool {
+            // Tail never folds: once the last EOT is processed the ending is
+            // committed (even across loop-mode switches mid-tail).
+            guard cachedLoopUsable, !tailActive else { return false }
+            switch loopMode {
+            case .off:
+                return false
+            case .infinite:
+                return true
+            case .count(let nn, let fade):
+                if fading {
+                    // Refolds continue through a postlude-less fade; a faded
+                    // postlude plays out.
+                    return !cachedHasPostlude
+                }
+                if loopRound + 1 < nn {
+                    return true
+                }
+                // Last round's end: fades need handling (fade-start, never a
+                // fold); fade 0 passes through (EOT transition or postlude).
+                return fade > 0
+            }
+        }
+
+        if awaitingPacing {
+            // Frozen for MT-32 digest: ring through, consume nothing.
+            flush(from: 0, to: n)
+            return makeUpdate(
+                song: song, reachedEnd: false, didLoop: false, muteFromFrame: 0
+            )
+        }
+
+        var o = 0
+        var didLoop = false
+        var reachedEnd = false
+
+        walk: while o < n {
+            let stream = song.streams[segPos]
+            // Candidates; ties break fade > fold > event > EOT (truncate wins,
+            // fold preempts endpoint-tick events, EOT events dispatch first).
+            var target = n
+            var kind = 3  // 0 fade, 1 fold, 2 event, 3 windowEnd/EOT marker
+            var isEot = false
+            if eventIndex >= stream.count {
+                // Exhausted: EOT fires once (tailActive gates the refire — a
+                // tailed-out cursor offers no candidates at all).
+                if !tailActive {
+                    let eotOff = offsetOf(cachedEotSec, o: o)
+                    if eotOff < target {
+                        target = eotOff
+                        isEot = true
+                    }
+                }
+            } else {
+                let evOff = offsetOf(secOf(stream[eventIndex].tick), o: o)
+                if evOff < target {
+                    target = evOff
+                    kind = 2
+                }
+            }
+            if loopCandidateActive() {
+                let loopOff = offsetOf(cachedLoopEndSec, o: o)
+                if loopOff <= target {
+                    target = loopOff
+                    kind = 1
+                    isEot = false
+                }
+            }
+            if fading {
+                let fadeOff = max(o, Int(fadeStartAbs + fadeTotalFrames - w0))
+                if fadeOff <= target {
+                    target = fadeOff
+                    kind = 0
+                    isEot = false
+                }
+            }
+            if target > o {
+                flush(from: o, to: target)
+                o = target
+            }
+            if songEnded {
+                reachedEnd = true
+                break walk
+            }
+            if isEot {
+                doSegmentEnd(song: song, spf: spf)
+            } else if kind == 0 {
+                // Fade completion ends the song immediately (both postlude and
+                // postlude-less fades truncate; E19 silences backends on ended).
+                songEnded = true
+                reachedEnd = true
+                break walk
+            } else if kind == 1 {
+                if doLoopEnd(song: song, w0: w0, o: o, rate: rate) {
+                    didLoop = true
+                } else if awaitingPacing {
+                    // Froze for pacing: ring through the rest, consume nothing.
+                    flush(from: o, to: n)
+                    return makeUpdate(
+                        song: song, reachedEnd: false, didLoop: didLoop,
+                        muteFromFrame: o
+                    )
+                }
+            } else if kind == 2 {
+                dispatchHead(song: song, router: router)
+            } else {
+                break walk  // target == n == o: window consumed
+            }
+        }
+        if songEnded, o < n {
+            // Ended mid-window (fade or tail): the committed remainder renders
+            // as silence.
+            _ = renderBlock(n - o, 0, 0)
+        }
+        return makeUpdate(song: song, reachedEnd: reachedEnd, didLoop: didLoop)
+    }
+
+    // MARK: - Walk pieces (advance calls; all RT-safe)
+
+    /// Dispatches the head event (routes live, rewrites to destination ports,
+    /// processes through E09, filters notes). Dropped ports are silent (E19
+    /// diagnosed the policy at load).
+    private func dispatchHead(song: SequencerSong, router: PortRouting) {
+        let stream = song.streams[segPos]
+        guard eventIndex < stream.count else { return }
+        let sev = stream[eventIndex]
+        eventIndex += 1
+        switch sev.input {
+        case .voice(let raw):
+            guard let dest = router[raw.port, raw.channel] else { return }
+            let b = Int(dest.backend)
+            guard b < engines.count, b < backends.count else { return }
+            let pre66 =
+                engines[b].channelState(port: dest.port, channel: dest.channel)?
+                .controllers[66] ?? 0
+            let rewritten = RawMIDIEvent(
+                tick: raw.tick, kind: raw.kind, channel: dest.channel, port: dest.port,
+                data1: raw.data1, data2: raw.data2, payload: raw.payload
+            )
+            compatOutput.clear()
+            engines[b].process(.voice(rewritten), into: &compatOutput)
+            handleOutput(
+                backend: b, output: compatOutput,
+                srcPort: raw.port, srcChannel: raw.channel,
+                sourceKey: raw.data1, pre66: pre66
+            )
+        case .sysEx(let port, let decoded, let handle):
+            fanOutSysEx(srcPort: port, router: router, skipSetupSend: skipSetupSend(song: song, sev: sev)) {
+                .sysEx(port: $0, decoded: decoded, handle: handle)
+            }
+        case .sysExRaw(let port, let handle):
+            fanOutSysEx(srcPort: port, router: router, skipSetupSend: skipSetupSend(song: song, sev: sev)) {
+                .sysExRaw(port: $0, handle: handle)
+            }
+        }
+    }
+
+    /// Tick-0 setup skip gate (K2TEST10_10): the event was marked at load
+    /// and the live device already holds it — the compat process below still
+    /// runs (assignment/LCD state), only the pacer send is withheld.
+    private func skipSetupSend(song: SequencerSong, sev: ScheduledEvent) -> Bool {
+        sev.isMT32SetupDT1 && song.mt32SetupPreloaded
+    }
+
+    /// Port-level fan-out (§7.1.1): one SysEx per distinct destination.
+    private func fanOutSysEx(
+        srcPort: UInt8, router: PortRouting, skipSetupSend: Bool,
+        makeInput: (UInt8) -> CompatInput
+    ) {
+        var seen = InlineArray<16, UInt16>(repeating: 0xFFFF)
+        var seenCount = 0
+        for ch in 0..<16 {
+            guard let dest = router[srcPort, UInt8(ch)] else { continue }
+            let key = UInt16(dest.backend) << 8 | UInt16(dest.port)
+            var found = false
+            for i in 0..<seenCount where seen[i] == key {
+                found = true
+                break
+            }
+            if found { continue }
+            if seenCount < 16 {
+                seen[seenCount] = key
+                seenCount += 1
+            }
+            let b = Int(dest.backend)
+            guard b < engines.count, b < backends.count else { continue }
+            compatOutput.clear()
+            engines[b].process(makeInput(dest.port), into: &compatOutput)
+            handleOutput(
+                backend: b, output: compatOutput,
+                srcPort: srcPort, srcChannel: UInt8(ch), sourceKey: 0, pre66: 0,
+                dropSysExSend: skipSetupSend && backends[b] is MT32PacingBackend
+            )
+        }
+    }
+
+    /// Executes one E09 output: calls run immediately (file order preserved;
+    /// the flush before this offset was the §6.2 cut), events are filtered.
+    /// `dropSysExSend` withholds `.sysEx` writes (preloaded MT-32 setup —
+    /// the compat state above already updated; the bytes stay off the wire).
+    private func handleOutput(
+        backend b: Int, output: CompatOutput,
+        srcPort: UInt8, srcChannel: UInt8, sourceKey: UInt8, pre66: UInt8,
+        dropSysExSend: Bool = false
+    ) {
+        for i in 0..<output.callCount {
+            if let call = output.calls[i] {
+                executeCall(backend: b, call: call)
+            }
+        }
+        if let code = output.diagnostic {
+            onDiagnostic(code, nil)
+        }
+        if let display = output.display {
+            onDisplay(display)
+        }
+        let muted = isMuted(sourcePort: srcPort, sourceChannel: srcChannel)
+        for i in 0..<output.eventCount {
+            guard let cev = output.events[i] else { continue }
+            switch cev.event {
+            case .noteOn(let note, let velocity) where velocity > 0:
+                emitNoteOn(
+                    backend: b, destPort: cev.port, destChannel: cev.channel,
+                    outputPitch: note, velocity: velocity,
+                    sourceKey: sourceKey, muted: muted
+                )
+            case .noteOff(let note, let velocity), .noteOn(let note, let velocity):
+                emitNoteOff(
+                    backend: b, destPort: cev.port, destChannel: cev.channel,
+                    outputPitch: note, velocity: velocity,
+                    sourceKey: sourceKey, muted: muted
+                )
+            case .controlChange(let controller, let value)
+            where controller == 64 || controller == 66 || controller == 69:
+                handlePedalCC(
+                    backend: b, destPort: cev.port, destChannel: cev.channel,
+                    controller: controller, value: value, muted: muted, pre66: pre66
+                )
+            default:
+                if !muted {
+                    if dropSysExSend, case .sysEx = cev.event { continue }
+                    sendBuffers[b].append(
+                        TimedBackendEvent(
+                            sampleOffset: 0, port: cev.port, channel: cev.channel,
+                            event: cev.event
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /// Loop-end arrival: fold, fade-start, or through (count(n) = n rounds =
+    /// n-1 folds; the last round's end fades or passes through, never folds).
+    /// Returns true when a fold was performed now.
+    private func doLoopEnd(song: SequencerSong, w0: Int64, o: Int, rate: Double) -> Bool {
+        let needsPacing = segPos < song.loopNeedsPacing.count && song.loopNeedsPacing[segPos]
+        switch loopMode {
+        case .off:
+            return false  // unreachable (unarmed), defensive
+        case .infinite:
+            if needsPacing, beginFoldDiffs(song: song) {
+                awaitingPacing = true
+                pendingFold = true
+                return false
+            }
+            performFold()
+            return true
+        case .count(let nn, let fade):
+            // Already fading (candidacy guarantees postlude-less): refold.
+            if fading {
+                if needsPacing, beginFoldDiffs(song: song) {
+                    awaitingPacing = true
+                    pendingFold = true
+                    return false
+                }
+                performFold()
+                return true
+            }
+            if loopRound + 1 < nn {
+                if needsPacing, beginFoldDiffs(song: song) {
+                    awaitingPacing = true
+                    pendingFold = true
+                    return false
+                }
+                performFold()
+                return true
+            }
+            if fade > 0 {
+                fading = true
+                fadeStartAbs = w0 + Int64(o)
+                fadeTotalFrames = max(1, Int64((fade * rate).rounded()))
+            }
+            // fade == 0: straight through (cursor passes; position disarms).
+            return false
+        }
+    }
+
+    /// Begins the loop-start MT-32 diff on every MT-32 backend (RT, at the
+    /// freeze instant — queued before E19's drain wait, so resume ordering
+    /// is correct by construction). Returns whether any backend needs the
+    /// freeze (clean folds skip it: no pause, no mute, immediate foldback).
+    private func beginFoldDiffs(song: SequencerSong) -> Bool {
+        guard segPos < song.loopApplies.count else { return false }
+        let applies = song.loopApplies[segPos]
+        var freeze = false
+        for b in 0..<min(backends.count, applies.count) {
+            if let mt32 = backends[b] as? MT32PacingBackend {
+                freeze =
+                    mt32.beginMT32Fold(
+                        writes: applies[b].mt32Writes,
+                        chaseShorts: applies[b].mt32ChaseShorts
+                    ) || freeze
+            }
+        }
+        return freeze
+    }
+
+    /// Segment exhaustion at the EOT instant: drains leftover lyrics, releases
+    /// all sounding, then tails (last segment) or transitions (+1-frame rule).
+    private func doSegmentEnd(song: SequencerSong, spf: Double) {
+        deliverLyrics(song: song, upToTick: .max, segPos: segPos)
+        releaseAllSounding()
+        if segPos + 1 >= song.prepared.segments.count {
+            tailActive = true
+            tailLowFrames = 0
+            tailTotalFrames = 0
+        } else {
+            segPos += 1
+            eventIndex = 0
+            loopRound = 0
+            fading = false
+            // Type 2 per-segment standards (E11b): the new segment's initial
+            // standards take effect exactly here, through the same reset core
+            // as event-stream resets (calls now, setup events join the pending
+            // sends for the boundary flush — port setup is never muted).
+            // Locked (override) ports keep their lock.
+            if segPos < song.perSegmentStandards.count {
+                for entry in song.perSegmentStandards[segPos] {
+                    let b = Int(entry.backend)
+                    guard b < engines.count, b < backends.count else { continue }
+                    let standard =
+                        engines[b].portState(port: entry.port)?.lockedStandard
+                        ?? entry.standard
+                    compatOutput.clear()
+                    engines[b].reset(
+                        port: entry.port, standard: standard, into: &compatOutput
+                    )
+                    applySegmentReset(backend: b, output: compatOutput)
+                }
+            }
+            // +1-frame rule: tick 0 of the next segment renders one output
+            // frame after the EOT instant. Snapping songNow (rather than a
+            // local rebase) carries the rule across window edges.
+            songNow = song.prepared.segments[segPos].startSeconds - spf
+            if segPos < lyricCount {
+                lyricCursors[segPos] = 0
+            }
+            cacheSegment()
+        }
+    }
+
+    /// Executes one segment-switch reset output (E11b): calls run now, setup
+    /// events join the pending sends unmuted (never muted — port setup is
+    /// not music; mute state addresses source channels, not this).
+    private func applySegmentReset(backend b: Int, output: CompatOutput) {
+        for i in 0..<output.callCount {
+            if let call = output.calls[i] {
+                executeCall(backend: b, call: call)
+            }
+        }
+        guard b < sendBuffers.count else { return }
+        for i in 0..<output.eventCount {
+            guard let cev = output.events[i] else { continue }
+            sendBuffers[b].append(
+                TimedBackendEvent(
+                    sampleOffset: 0, port: cev.port, channel: cev.channel,
+                    event: cev.event
+                )
+            )
+        }
+    }
+
+    // MARK: - Notes / pedals
+
+    private func packedKey(backend: Int, port: UInt8, channel: UInt8, sourceKey: UInt8) -> UInt32 {
+        UInt32(backend) << 24 | UInt32(port) << 16 | UInt32(channel) << 8 | UInt32(sourceKey)
+    }
+
+    private func emitNoteOn(
+        backend b: Int, destPort: UInt8, destChannel: UInt8,
+        outputPitch: UInt8, velocity: UInt8, sourceKey: UInt8, muted: Bool
+    ) {
+        let packed = packedKey(
+            backend: b, port: destPort, channel: destChannel, sourceKey: sourceKey
+        )
+        guard !muted else {
+            tracker?.noteOn(packed: packed, sentPitch: -1)
+            return
+        }
+        let drum = engines[b].channelState(port: destPort, channel: destChannel)?.isDrum ?? false
+        let pitched: Int = drum ? Int(outputPitch) : Int(outputPitch) + Int(transpose)
+        guard pitched >= 0, pitched <= 127 else {
+            // Transposed out of range: consume the slot, send nothing (§6.5).
+            tracker?.noteOn(packed: packed, sentPitch: -1)
+            return
+        }
+        tracker?.noteOn(packed: packed, sentPitch: Int8(pitched))
+        sendBuffers[b].append(
+            TimedBackendEvent(
+                sampleOffset: 0, port: destPort, channel: destChannel,
+                event: .noteOn(note: UInt8(pitched), velocity: velocity)
+            )
+        )
+    }
+
+    private func emitNoteOff(
+        backend b: Int, destPort: UInt8, destChannel: UInt8,
+        outputPitch: UInt8, velocity: UInt8, sourceKey: UInt8, muted: Bool
+    ) {
+        let packed = packedKey(
+            backend: b, port: destPort, channel: destChannel, sourceKey: sourceKey
+        )
+        if muted {
+            // Muting edges always drain first, so a muted Off can only consume
+            // or orphan — never re-sound. Orphans still send (stuck-note
+            // safety silences; muting never protects a stuck note).
+            switch tracker?.noteOff(packed: packed) ?? .orphan {
+            case .send, .consume:
+                break
+            case .orphan:
+                onDiagnostic(.orphanNoteOff, nil)
+                sendBuffers[b].append(
+                    TimedBackendEvent(
+                        sampleOffset: 0, port: destPort, channel: destChannel,
+                        event: .noteOff(note: outputPitch, velocity: velocity)
+                    )
+                )
+            }
+            return
+        }
+        switch tracker?.noteOff(packed: packed) ?? .orphan {
+        case .send(let pitch):
+            // Offs fire at the recorded (transposed-at-On) pitch — never
+            // re-transposed (acceptance: drum-key stability across flips).
+            let state = engines[b].channelState(port: destPort, channel: destChannel)
+            let sustainDown = (state?.controllers[64] ?? 0) >= 64
+            let sostDown = (state?.controllers[66] ?? 0) >= 64
+            let member = sostDown && sostContains(packed)
+            if sustainDown || member {
+                heldAppend(packed: packed, pitch: pitch, bySustain: sustainDown, bySost: member)
+            } else {
+                sendBuffers[b].append(
+                    TimedBackendEvent(
+                        sampleOffset: 0, port: destPort, channel: destChannel,
+                        event: .noteOff(note: pitch, velocity: velocity)
+                    )
+                )
+            }
+        case .consume:
+            break
+        case .orphan:
+            onDiagnostic(.orphanNoteOff, nil)
+            sendBuffers[b].append(
+                TimedBackendEvent(
+                    sampleOffset: 0, port: destPort, channel: destChannel,
+                    event: .noteOff(note: outputPitch, velocity: velocity)
+                )
+            )
+        }
+    }
+
+    /// Pedal CCs: the hold model follows E09 outputs (uniform even when muted —
+    /// muted channels hold nothing, so model updates are harmless no-ops).
+    private func handlePedalCC(
+        backend b: Int, destPort: UInt8, destChannel: UInt8,
+        controller: UInt8, value: UInt8, muted: Bool, pre66: UInt8
+    ) {
+        // Cause before effect: the CC itself sends first, then the model acts
+        // (pedal-up releases read as "pedal lifted, notes released").
+        if !muted {
+            sendBuffers[b].append(
+                TimedBackendEvent(
+                    sampleOffset: 0, port: destPort, channel: destChannel,
+                    event: .controlChange(controller: controller, value: value)
+                )
+            )
+        }
+        if controller == 66 {
+            let isDown = value >= 64
+            if isDown, pre66 < 64 {
+                snapshotSost(backend: b, port: destPort, channel: destChannel)
+            } else if !isDown {
+                releaseHeld(backend: b, port: destPort, channel: destChannel, sustain: false)
+                clearSostWhere {
+                    $0 & 0xFFFF_FF00 == UInt32(b) << 24 | UInt32(destPort) << 16
+                        | UInt32(destChannel) << 8
+                }
+            }
+        } else if controller == 64, value < 64 {
+            releaseHeld(backend: b, port: destPort, channel: destChannel, sustain: true)
+        }
+    }
+
+    // MARK: - Fold / release primitives (shared by the walk and applies)
+
+    /// Full foldback (§6.4 A): park pedals, Off all sounding, clear last
+    /// round's accounting (no All Sound Off, effect tails ring), restore the
+    /// loop-start state, jump the cursor. Loop-start notes re-trigger from the
+    /// stream; the application itself is state only.
+    private func performFold() {
+        releaseAllSounding()
+        loopRound += 1
+        if let song, segPos < song.loopApplies.count {
+            let applies = song.loopApplies[segPos]
+            for b in 0..<min(backends.count, applies.count) {
+                for call in applies[b].calls {
+                    executeCall(backend: b, call: call)
+                }
+                for cev in applies[b].events {
+                    sendBuffers[b].append(
+                        TimedBackendEvent(
+                            sampleOffset: 0, port: cev.port, channel: cev.channel,
+                            event: cev.event
+                        )
+                    )
+                }
+            }
+        }
+        eventIndex = cachedLoopStartIndex
+        songNow -= cachedLoopLenSec
+        if segPos < lyricCount {
+            lyricCursors[segPos] = firstLyricIndex(segPos: segPos, tick: cachedLoopStartTick)
+        }
+    }
+
+    /// Parks pedals, Offs everything sounding + held, and wipes accounting.
+    /// Appends to the send buffers (callers flush).
+    private func releaseAllSounding() {
+        for b in 0..<min(backends.count, engines.count) {
+            for p in 0..<engines[b].portCount {
+                for c in 0..<16 {
+                    parkPedals(backend: b, port: UInt8(p), channel: UInt8(c))
+                }
+            }
+        }
+        drainTracker(prefix: 0, mask: 0)
+        flushHeldAll()
+        sostCount = 0
+        tracker?.clear()
+    }
+
+    private func drainTracker(prefix: UInt32, mask: UInt32) {
+        tracker?.drainSounding(prefix: prefix, mask: mask) { [self] packed, pitch in
+            let b = Int(packed >> 24)
+            guard b < sendBuffers.count, b < backends.count else { return }
+            sendBuffers[b].append(
+                TimedBackendEvent(
+                    sampleOffset: 0,
+                    port: UInt8((packed >> 16) & 0xFF),
+                    channel: UInt8((packed >> 8) & 0xFF),
+                    event: .noteOff(note: pitch, velocity: 64)
+                )
+            )
+        }
+    }
+
+    private func parkPedals(backend b: Int, port: UInt8, channel: UInt8) {
+        guard b < engines.count, b < sendBuffers.count else { return }
+        guard let state = engines[b].channelState(port: port, channel: channel) else { return }
+        for cc in [64, 66, 69] as [UInt8] {
+            if state.controllers[Int(cc)] >= 64 {
+                sendBuffers[b].append(
+                    TimedBackendEvent(
+                        sampleOffset: 0, port: port, channel: channel,
+                        event: .controlChange(controller: cc, value: 0)
+                    )
+                )
+            }
+        }
+    }
+
+    private func restorePedals(backend b: Int, port: UInt8, channel: UInt8) {
+        // E09's CC state is the logical truth (§6.5 mute design); nonzero
+        // values return to the backend, zeros are already parked.
+        guard b < engines.count, b < sendBuffers.count else { return }
+        guard let state = engines[b].channelState(port: port, channel: channel) else { return }
+        for cc in [64, 66, 69] as [UInt8] {
+            let value = state.controllers[Int(cc)]
+            if value >= 64 {
+                sendBuffers[b].append(
+                    TimedBackendEvent(
+                        sampleOffset: 0, port: port, channel: channel,
+                        event: .controlChange(controller: cc, value: value)
+                    )
+                )
+            }
+        }
+    }
+
+    private func heldAppend(packed: UInt32, pitch: UInt8, bySustain: Bool, bySost: Bool) {
+        guard heldCount < Self.heldCapacity else {
+            // Fail open (sends through; backends steal past polyphony anyway).
+            let b = Int(packed >> 24)
+            guard b < sendBuffers.count else { return }
+            sendBuffers[b].append(
+                TimedBackendEvent(
+                    sampleOffset: 0,
+                    port: UInt8((packed >> 16) & 0xFF),
+                    channel: UInt8((packed >> 8) & 0xFF),
+                    event: .noteOff(note: pitch, velocity: 64)
+                )
+            )
+            return
+        }
+        heldBuf[heldCount] = HeldNote(
+            packed: packed, pitch: pitch, bySustain: bySustain, bySost: bySost)
+        heldCount += 1
+    }
+
+    private func releaseHeld(backend b: Int, port: UInt8, channel: UInt8, sustain: Bool) {
+        let prefix = UInt32(b) << 24 | UInt32(port) << 16 | UInt32(channel) << 8
+        var i = 0
+        while i < heldCount {
+            if heldBuf[i].packed & 0xFFFF_FF00 == prefix {
+                if sustain {
+                    heldBuf[i].bySustain = false
+                } else {
+                    heldBuf[i].bySost = false
+                }
+                if !heldBuf[i].bySustain, !heldBuf[i].bySost {
+                    let entry = heldBuf[i]
+                    let eb = Int(entry.packed >> 24)
+                    if eb < sendBuffers.count {
+                        sendBuffers[eb].append(
+                            TimedBackendEvent(
+                                sampleOffset: 0,
+                                port: UInt8((entry.packed >> 16) & 0xFF),
+                                channel: UInt8((entry.packed >> 8) & 0xFF),
+                                event: .noteOff(note: entry.pitch, velocity: 64)
+                            )
+                        )
+                    }
+                    heldCount -= 1
+                    heldBuf[i] = heldBuf[heldCount]
+                    continue
+                }
+            }
+            i += 1
+        }
+    }
+
+    private func flushHeldAll() {
+        for i in 0..<heldCount {
+            let entry = heldBuf[i]
+            let b = Int(entry.packed >> 24)
+            guard b < sendBuffers.count else { continue }
+            sendBuffers[b].append(
+                TimedBackendEvent(
+                    sampleOffset: 0,
+                    port: UInt8((entry.packed >> 16) & 0xFF),
+                    channel: UInt8((entry.packed >> 8) & 0xFF),
+                    event: .noteOff(note: entry.pitch, velocity: 64)
+                )
+            )
+        }
+        heldCount = 0
+    }
+
+    private func flushHeldWhere(_ matches: (UInt32) -> Bool) {
+        var i = 0
+        while i < heldCount {
+            if matches(heldBuf[i].packed) {
+                let entry = heldBuf[i]
+                let b = Int(entry.packed >> 24)
+                if b < sendBuffers.count {
+                    sendBuffers[b].append(
+                        TimedBackendEvent(
+                            sampleOffset: 0,
+                            port: UInt8((entry.packed >> 16) & 0xFF),
+                            channel: UInt8((entry.packed >> 8) & 0xFF),
+                            event: .noteOff(note: entry.pitch, velocity: 64)
+                        )
+                    )
+                }
+                heldCount -= 1
+                heldBuf[i] = heldBuf[heldCount]
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    private func snapshotSost(backend b: Int, port: UInt8, channel: UInt8) {
+        // Packed-only membership is FIFO-correct: snapshotted records are the
+        // oldest under their keys, and Offs consume oldest-first — post-pedal
+        // Ons under the same key correctly stay unheld.
+        let prefix = UInt32(b) << 24 | UInt32(port) << 16 | UInt32(channel) << 8
+        tracker?.forEachSounding(prefix: prefix, mask: 0xFFFF_FF00) { [self] packed, _ in
+            if sostCount < Self.heldCapacity {
+                sostBuf[sostCount] = packed
+                sostCount += 1
+            }
+        }
+    }
+
+    private func sostContains(_ packed: UInt32) -> Bool {
+        for i in 0..<sostCount where sostBuf[i] == packed {
+            return true
+        }
+        return false
+    }
+
+    private func clearSostWhere(_ matches: (UInt32) -> Bool) {
+        var i = 0
+        while i < sostCount {
+            if matches(sostBuf[i]) {
+                sostCount -= 1
+                sostBuf[i] = sostBuf[sostCount]
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    // MARK: - Small pieces
+
+    private func executeCall(backend b: Int, call: CompatBackendCall) {
+        guard b < backends.count else { return }
+        switch call {
+        case .reset(let port, let standard):
+            backends[b].reset(port: port, standard: standard)
+        case .setMasterVolume(let port, let gain):
+            backends[b].setMasterVolume(port: port, gain)
+        case .setMasterTuning(let port, let coarse, let fine):
+            backends[b].setMasterTuning(port: port, coarseSemitones: coarse, fineCents: fine)
+        case .setEffectParameters(let port, let params):
+            backends[b].setEffectParameters(port: port, params)
+        case .setOctaveTuning(let port, let channel, let tuning):
+            backends[b].setOctaveTuning(port: port, channel: channel, tuning)
+        }
+    }
+
+    /// Direct-sends everything pending (apply* path: pre-advance, offset 0).
+    private func flushApplySends() {
+        for b in 0..<min(backends.count, sendBuffers.count) {
+            if !sendBuffers[b].isEmpty {
+                sendBuffers[b].withUnsafeBufferPointer { backends[b].send($0) }
+                sendBuffers[b].removeAll(keepingCapacity: true)
+            }
+        }
+    }
+
+    private func isMuted(sourcePort: UInt8, sourceChannel: UInt8) -> Bool {
+        guard sourcePort < 128 else { return false }
+        if soloCount > 0 {
+            return !testBit(soloBits, sourcePort: sourcePort, sourceChannel: sourceChannel)
+        }
+        return testBit(muteBits, sourcePort: sourcePort, sourceChannel: sourceChannel)
+    }
+
+    private func testBit(
+        _ bits: InlineArray<32, UInt64>, sourcePort: UInt8, sourceChannel: UInt8
+    ) -> Bool {
+        let idx = Int(sourcePort) * 16 + Int(sourceChannel & 0x0F)
+        return (bits[idx / 64] >> (idx % 64)) & 1 == 1
+    }
+
+    private func setBit(
+        _ bits: inout InlineArray<32, UInt64>,
+        sourcePort: UInt8, sourceChannel: UInt8, muted: Bool
+    ) {
+        guard sourcePort < 128 else { return }
+        let idx = Int(sourcePort) * 16 + Int(sourceChannel & 0x0F)
+        if muted {
+            bits[idx / 64] |= 1 << (idx % 64)
+        } else {
+            bits[idx / 64] &= ~(1 << (idx % 64))
+        }
+    }
+
+    /// Interpolated position tick (progress advances through gaps; lyrics fire
+    /// on time even with no nearby events).
+    private func interpTick(song: SequencerSong) -> UInt32 {
+        let seg = song.prepared.segments[segPos]
+        let local = max(0, songNow - seg.startSeconds)
+        return min(seg.tempoMap.songSecondsToTick(local), seg.endTick)
+    }
+
+    private func deliverLyrics(song: SequencerSong, upToTick: UInt32, segPos: Int) {
+        guard segPos < song.lyrics.count, segPos < lyricCount else { return }
+        let timeline = song.lyrics[segPos]
+        let seg = song.prepared.segments[segPos]
+        while lyricCursors[segPos] < timeline.count
+            && timeline[lyricCursors[segPos]].tick <= upToTick
+        {
+            let entry = timeline[lyricCursors[segPos]]
+            lyricCursors[segPos] += 1
+            onLyric(seg.startSeconds + seg.tempoMap.tickToSongSeconds(entry.tick), entry.text)
+        }
+    }
+
+    private func firstLyricIndex(segPos: Int, tick: UInt32) -> Int {
+        guard let song, segPos < song.lyrics.count else { return 0 }
+        let timeline = song.lyrics[segPos]
+        var lo = 0
+        var hi = timeline.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if timeline[mid].tick < tick {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    private func makeUpdate(
+        song: SequencerSong, reachedEnd: Bool, didLoop: Bool,
+        muteFromFrame: Int? = nil
+    ) -> TransportUpdate {
+        let seg = song.prepared.segments[segPos]
+        return TransportUpdate(
+            position: SongPosition(
+                segment: seg.index,
+                tick: Int64(interpTick(song: song)),
+                songSeconds: min(songNow, song.prepared.totalSeconds)
+            ),
+            reachedEnd: reachedEnd,
+            didLoop: didLoop,
+            awaitingPacing: awaitingPacing,
+            muteFromFrame: muteFromFrame
+        )
+    }
+
+    /// Refreshes per-segment caches (degenerate/empty loops disarm silently —
+    /// E19 already diagnosed them at load via LoopDetector).
+    private func cacheSegment() {
+        guard let song, segPos < song.prepared.segments.count, segPos < song.streams.count
+        else {
+            cachedLoopUsable = false
+            return
+        }
+        let seg = song.prepared.segments[segPos]
+        let stream = song.streams[segPos]
+        cachedEotSec = seg.startSeconds + seg.tempoMap.tickToSongSeconds(seg.endTick)
+        cachedHasPostlude = seg.loop.endTick < seg.endTick
+        guard seg.loop.enabled, seg.loop.startTick < seg.loop.endTick else {
+            cachedLoopUsable = false
+            return
+        }
+        var lo = 0
+        var hi = stream.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if stream[mid].tick < seg.loop.startTick {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        guard lo < stream.count else {
+            cachedLoopUsable = false  // empty region: never fold (no hang)
+            return
+        }
+        cachedLoopUsable = true
+        cachedLoopStartIndex = lo
+        cachedLoopStartTick = seg.loop.startTick
+        cachedLoopEndSec =
+            seg.startSeconds + seg.tempoMap.tickToSongSeconds(seg.loop.endTick)
+        cachedLoopLenSec =
+            cachedLoopEndSec
+            - (seg.startSeconds + seg.tempoMap.tickToSongSeconds(seg.loop.startTick))
+    }
+
+    /// Full channel sweep (every 1024 output frames): one tracker pass buckets
+    /// sent pitches, the held buffer joins in, then each channel emits with
+    /// E09 program/bank/drum state and un-transposed masks.
+    private func sweepTelemetry() {
+        let channelCount = Self.maxBackends * Self.bucketPorts * 16
+        for i in 0..<(channelCount * 2) {
+            telemetryBuckets[i] = 0
+        }
+        func bucketIndex(backend: Int, port: UInt8, channel: UInt8) -> Int? {
+            let p = Int(port)
+            guard backend >= 0, backend < Self.maxBackends, p < Self.bucketPorts else {
+                return nil
+            }
+            return ((backend * Self.bucketPorts) + p) * 16 + Int(channel & 0x0F)
+        }
+        func addPitch(backend: Int, port: UInt8, channel: UInt8, pitch: Int) {
+            guard pitch >= 0, pitch <= 127,
+                let idx = bucketIndex(
+                    backend: backend, port: port, channel: channel
+                )
+            else { return }
+            if pitch < 64 {
+                telemetryBuckets[idx * 2] |= 1 << pitch
+            } else {
+                telemetryBuckets[idx * 2 + 1] |= 1 << (pitch - 64)
+            }
+        }
+        tracker?.forEachSounding(prefix: 0, mask: 0) { [self] packed, sent in
+            let b = Int(packed >> 24)
+            let port = UInt8((packed >> 16) & 0xFF)
+            let channel = UInt8((packed >> 8) & 0xFF)
+            guard b < engines.count else { return }
+            let drum = engines[b].channelState(port: port, channel: channel)?.isDrum ?? false
+            addPitch(
+                backend: b, port: port, channel: channel,
+                pitch: drum ? Int(sent) : Int(sent) - Int(transpose)
+            )
+        }
+        for i in 0..<heldCount {
+            let packed = heldBuf[i].packed
+            addPitch(
+                backend: Int(packed >> 24),
+                port: UInt8((packed >> 16) & 0xFF),
+                channel: UInt8((packed >> 8) & 0xFF),
+                pitch: Int(packed & 0xFF)  // sourceKey = original pitch
+            )
+        }
+        for b in 0..<min(backends.count, engines.count) {
+            for p in 0..<min(engines[b].portCount, Self.bucketPorts) {
+                for c in 0..<16 {
+                    let state = engines[b].channelState(port: UInt8(p), channel: UInt8(c))
+                    let idx = ((b * Self.bucketPorts) + p) * 16 + c
+                    onTelemetry(
+                        ChannelTelemetry(
+                            backend: UInt8(b), port: UInt8(p), channel: UInt8(c),
+                            program: state?.program ?? 0,
+                            bankMSB: state?.bankMSB ?? 0,
+                            bankLSB: state?.bankLSB ?? 0,
+                            isDrum: state?.isDrum ?? false,
+                            activeMaskLo: telemetryBuckets[idx * 2],
+                            activeMaskHi: telemetryBuckets[idx * 2 + 1],
+                            volume: state?.controllers[7] ?? 100,
+                            pan: state?.controllers[10] ?? 64,
+                            reverbSend: state?.controllers[91] ?? 40,
+                            chorusSend: state?.controllers[93] ?? 0,
+                            pitchBend: state?.pitchBend ?? 8192,
+                            lastFallback: state?.lastFallback
+                        )
+                    )
+                }
+            }
+        }
+    }
+}

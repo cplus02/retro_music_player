@@ -1,0 +1,3033 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E19: MIDIPlayerEngine facade actor — state machine, latest-wins loads,
+// candidate isolation, transport/mixer, queries, streams (§2.3, §7.4).
+//
+// E19 is control-side only: it prepares everything (parse → prescan → route →
+// engines → keyframes → backends) and drives E17's RT core exclusively through
+// AudioCommands (results return via completions). Actor methods suspend (never
+// block), so background loads interleave with live transport (§2.3 latest-wins
+// requires exactly this: controls act on the current generation mid-load).
+//
+// Key contracts (see E13–E18 worklogs for rationale):
+// - Payload retention: E19 holds current + previous payloads; the previous
+//   drops only after its retirement completion (nothing deallocs on RT).
+// - Synthetic resets: every song's streams get per-port reset inputs prepended
+//   (unless the file sets up within 480 ticks) — establishes E16 drums and
+//   default selections, and cleans narrow-gate-reused backends. Without this,
+//   setup-less files would play drums as piano.
+// - Transport survives commits (E13 preserves); mutes/solos clear (E19
+//   explicitly unmutes the previous set post-commit).
+// - Pacing: seeks/folds needing MT-32 digest go through the E14 gate (E22
+//   implements; Phase 1 backends never pace — the default gate resumes
+//   immediately, which is correct, not a stub).
+
+import Foundation
+import MidiAudio
+import MidiBackends
+import MidiCompat
+import MidiEngineCore
+import MidiSequencer
+import Synchronization
+
+// MARK: - Private song + mute records (actor-confined)
+
+/// Internal (not fileprivate/private) for the @testable entry-budget test.
+struct ActiveSong: Sendable {
+    var generation: UInt64
+    var url: URL
+    var prepared: PreparedSong
+    var streams: [[ScheduledEvent]]
+    /// Per-segment base engines (E11b): chase computation replays from the
+    /// target segment's own standards. Position-aligned with prepared.
+    var baseEngines: [[CompatEngine]]
+    /// Per-segment destination initial standards (E11b): E13 re-profiles
+    /// at each Type 2 boundary.
+    var perSegmentStandards: [[DestPortStandard]]
+    /// Per-segment source standards (E11b backend/route rebuilds).
+    var perSegmentSource: [[MIDIStandard]]
+    var tracker: ActiveNoteTracker
+    var routing: PortRouting
+    var keyframes: [[KeyframeIndex]]
+    var backends: [any AudioSynthBackend]
+    var backendIDs: [BackendID]
+    var stackPaths: [String]
+    /// RMI embedded DLS (kept iff the load used it; backend rebuilds reuse it).
+    var embeddedDLS: Data?
+    /// AU selection (reused when setBackend rebuilds an audiounit backend).
+    var auUnit: AudioUnitSelection
+    /// MT-32 ROM sources this song loaded with (rebuild fidelity for
+    /// setBackend; nil when the target is not mt32).
+    var mt32ROMDirectory: URL?
+    var mt32MachineID: String?
+    var arena: PayloadArena
+    var metadata: SongMetadata
+    var lyrics: [[(tick: UInt32, text: String)]]
+    var lyricsTimeline: LyricsTimeline
+    var score: ScoreTimelineSnapshot
+    var diagnostics: [Diagnostic]
+    var loopApplies: [[LoopApply]]
+    var loopNeedsPacing: [Bool]
+    var catalogs: [PresetSourceID: PresetCatalog]
+    // E26 (v1.7): per-standard stacks actually in force, their file
+    // identities, and the honest per-destination-port report.
+    var soundFontProfileUsed: SoundFontProfile
+    var explicitSoundFontPaths: [String]?
+    var resolvedStacks: [MIDIStandard: [String]]
+    var missingStacks: [MIDIStandard: [String]]
+    var stackIdentities: [String: SoundFontFileIdentity]
+    var soundFontReport: ActiveSoundFontReport?
+    // E27 (v1.8): only the per-song explicit LoadOptions override is stored;
+    // nil means setBackend/apply read the latest saved settings.
+    var mt32ROMOverrideDirectory: URL?
+    var mt32ROMOverrideMachineID: String?
+    var mt32ExplicitROMOverride: Bool
+    var mt32ROMSet: MT32ROMSet?
+    /// The live MT-32 device already holds the segment-0 setup DT1s (the load
+    /// silent-drive drained): the RT stream withholds their live re-send
+    /// (K2TEST10_10). Set once in prepare(); re-synced post-handoff via
+    /// adoptLoopData after the seek chase restores the fresh device.
+    var mt32SetupPreloaded: Bool
+}
+
+/// File identity for SoundFont change detection (path + size + mtime).
+struct SoundFontFileIdentity: Sendable, Equatable {
+    var size: Int64
+    var modified: TimeInterval
+}
+
+/// Resolved effective stack per standard (valid paths top-down).
+struct ResolvedSoundFontStacks: Sendable {
+    var byStandard: [MIDIStandard: [String]]
+    var missingByStandard: [MIDIStandard: [String]]
+    var union: [String]
+    var identities: [String: SoundFontFileIdentity]
+}
+
+/// Fully prepared E26 swap candidate (never touches the live synth).
+struct FontSwapCandidate: Sendable {
+    var backend: any AudioSynthBackend
+    var catalogs: [PresetSourceID: PresetCatalog]
+    var catalogsByStandard: [MIDIStandard: PresetCatalog]
+    var baseEngines: [[CompatEngine]]
+    var keyframes: [[KeyframeIndex]]
+    var loopApplies: [[LoopApply]]
+    var loopNeedsPacing: [Bool]
+    var resolved: ResolvedSoundFontStacks
+    var report: ActiveSoundFontReport
+}
+
+/// Small async mutex for hot swaps (control-side only; actor reentrancy
+/// would otherwise let two handoffs interleave).
+private final class SoundFontSwapLock: @unchecked Sendable {
+    private struct State {
+        var busy = false
+        var waiters: [CheckedContinuation<Void, Never>] = []
+    }
+    private let state = Mutex(State())
+
+    func acquire() async {
+        await withCheckedContinuation { continuation in
+            let acquired = state.withLock { state -> Bool in
+                if !state.busy {
+                    state.busy = true
+                    return true
+                }
+                state.waiters.append(continuation)
+                return false
+            }
+            if acquired { continuation.resume() }
+        }
+    }
+
+    func release() {
+        let next = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            if state.waiters.isEmpty {
+                state.busy = false
+                return nil
+            }
+            return state.waiters.removeFirst()
+        }
+        next?.resume()
+    }
+}
+
+private struct MuteKey: Hashable, Sendable {
+    var sourcePort: UInt8
+    var sourceChannel: UInt8
+    var destBackend: Int
+    var destPort: UInt8
+    var destChannel: UInt8
+}
+
+public actor MIDIPlayerEngine {
+    private let audio: AudioEngine
+    private let publisher: TelemetryPublisher
+    private var soundFontProfile: SoundFontProfile
+    private var pacingGate: any PacingGate
+    private let startAudio: Bool
+    /// Serializes manual pumps (tests + the MT32PacingGate share it).
+    private nonisolated let pumpLock = NSLock()
+    /// Render core alias for the nonisolated test pump (E17's core is
+    /// Sendable; the pump must not serialize behind actor work — completions
+    /// flow from render, so an isolated pump deadlocks `load` headless).
+    private nonisolated let unsafeCore: EngineRenderCore
+
+    private var state: MIDIPlayerState = .idle
+    private var generation: UInt64 = 0
+    private var current: ActiveSong?
+    private var candidateTask: Task<ActiveSong, Error>?
+    private var candidateGeneration: UInt64 = 0
+    private var updateHandlerSet = false
+    /// Test seam: awaited at prepare start (revoke-timing tests hold it).
+    private var prepareGateForTesting: (@Sendable () async -> Void)?
+
+    // Retained settings (spec matrix: these survive across songs).
+    private var savedSelection: BackendSelection = .automatic
+    private var savedLoopMode: LoopMode = .off
+    private var savedTranspose: Int8 = 0
+    private var savedTempoScale: Double = 1.0
+    private var savedStandardOverride: MIDIStandard?
+    private var savedMT32ROMDirectory: URL?
+    private var savedMT32MachineID: String?
+    /// Last transport freeze flag (fold-resume rising edge, §6.4).
+    private var lastAwaitingPacing = false
+    /// Render callbacks unavailable (sleep/device loss; E17): commands fail
+    /// fast with audioDeviceUnavailable instead of stalling on timeouts.
+    /// Cleared by wake, unload, or a successful audio start.
+    private var deviceDown = false
+    private var mutedKeys: Set<MuteKey> = []
+    private var soloKeys: Set<MuteKey> = []
+    /// E26/E27 hot-swap coordination (latest-wins + serialized handoff).
+    private var soundFontEditGeneration: UInt64 = 0
+    private var mt32EditGeneration: UInt64 = 0
+    private let soundFontSwapLock = SoundFontSwapLock()
+    private let mt32SwapLock = SoundFontSwapLock()
+    private var soundFontSwapGateForTesting: (@Sendable () async -> Void)?
+    private var mt32SwapGateForTesting: (@Sendable () async -> Void)?
+    private var soundFontSwapBudgetLimitForTesting: Int?
+    private var mt32HandoffFailureForTesting = false
+    /// Test seam: MT32Backend builds on this emulator instead of the real
+    /// lib (ROM-free E23 integration tests; production always leaves nil).
+    private let mt32EmulatorForTesting: (any MT32Emulator)?
+    /// Optional per-candidate factory (rollback tests need independent
+    /// emulators; production builds a fresh real engine per backend).
+    private let mt32EmulatorFactoryForTesting: (@Sendable () -> any MT32Emulator)?
+
+    /// - Parameter startAudio: false keeps AVAudioEngine untouched (headless
+    ///   tests pump `core` manually; production always passes true).
+    public init(
+        soundFontProfile: SoundFontProfile = SoundFontProfile(defaultStack: []),
+        pacingGate: (any PacingGate)? = nil,
+        mt32EmulatorForTesting: (any MT32Emulator)? = nil,
+        mt32EmulatorFactoryForTesting: (@Sendable () -> any MT32Emulator)? = nil,
+        startAudio: Bool = true
+    ) {
+        self.audio = AudioEngine()
+        self.unsafeCore = audio.core
+        self.publisher = TelemetryPublisher(core: audio.core)
+        self.soundFontProfile = soundFontProfile
+        self.pacingGate = pacingGate ?? ImmediatePacingGate()
+        self.mt32EmulatorForTesting = mt32EmulatorForTesting
+        self.mt32EmulatorFactoryForTesting = mt32EmulatorFactoryForTesting
+        self.startAudio = startAudio
+        Task { await publisher.start() }
+        audio.onDeviceEvent = { [weak self] event in
+            Task { await self?.noteDeviceEvent(event) }
+        }
+    }
+
+    // MARK: - Load (latest-wins, candidate isolation, §7.4 commit)
+
+    /// Loads a song (latest-wins: supersedes any uncommitted candidate, which
+    /// fails with `.cancelled`; late completions never resurrect).
+    public func load(url: URL, options: LoadOptions = LoadOptions()) async throws {
+        try Task.checkCancellation()
+        // Load params update the retained settings (§2.3: params ride in;
+        // nil keeps the saved value — clearing a lock needs setStandardOverride).
+        if let transpose = options.transpose {
+            savedTranspose = min(12, max(-12, transpose))
+        }
+        if let scale = options.tempoScale {
+            savedTempoScale = min(4, max(0.25, scale))
+        }
+        if let loop = options.loopMode { savedLoopMode = loop }
+        if let backend = options.backend { savedSelection = backend }
+        if let locked = options.standardOverride { savedStandardOverride = locked }
+        let selection = options.backend ?? savedSelection
+        let locked = options.standardOverride ?? savedStandardOverride
+        if !updateHandlerSet {
+            updateHandlerSet = true
+            await publisher.setUpdateHandler { [weak self] update in
+                Task { await self?.noteTransportUpdate(update) }
+            }
+        }
+        generation += 1
+        let myGeneration = generation
+        candidateTask?.cancel()
+        candidateTask = nil
+        if current == nil {
+            transition(to: .loading)
+        }
+        let profile = soundFontProfile
+        let liveBackends = current?.backends
+        let liveIDs = current?.backendIDs
+        let liveStacks = current?.stackPaths
+        let liveCatalogs = current?.catalogs
+        let liveDLS = current?.embeddedDLS
+        // Bug 2 (v1.8): LoadOptions ROM values are per-song overrides only.
+        // Never fold them into the saved settings (setMT32ROM owns those).
+        let mt32ExplicitROMOverride =
+            options.mt32ROMDirectory != nil || options.mt32MachineID != nil
+        let mt32ROMDirectory = options.mt32ROMDirectory ?? savedMT32ROMDirectory
+        let mt32MachineID = options.mt32MachineID ?? savedMT32MachineID
+        let task = Task<ActiveSong, Error> {
+            var song = try await Self.prepare(
+                url: url, options: options, selection: selection, lockedStandard: locked,
+                generation: myGeneration, profile: profile, liveBackends: liveBackends,
+                liveIDs: liveIDs, liveStacks: liveStacks, liveCatalogs: liveCatalogs,
+                liveDLS: liveDLS, gate: prepareGateForTesting,
+                mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
+                mt32ExplicitROMOverride: mt32ExplicitROMOverride,
+                mt32EmulatorForTesting: mt32EmulatorForTesting,
+                mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting
+            )
+            song.generation = myGeneration
+            return song
+        }
+        candidateTask = task
+        candidateGeneration = myGeneration
+        var song: ActiveSong
+        do {
+            song = try await task.value
+        } catch {
+            // Abandoned load (§2.3: failures only surface from load() — first
+            // loads return to idle, live songs keep their state; never stuck
+            // in loading, never failed without an active song).
+            candidateTask = nil
+            if myGeneration == generation, current == nil {
+                transition(to: .idle)
+            }
+            if error is CancellationError {
+                throw EngineError.cancelled
+            }
+            throw error
+        }
+        candidateTask = nil
+        // v1.7 A3: a Profile edit that saved while this candidate was still
+        // preparing does not revoke the load; re-prepare once with the latest
+        // saved profile, then commit.
+        if options.soundFonts == nil, song.backendIDs.first == .fluidsynth {
+            var reattempts = 0
+            while song.soundFontProfileUsed != soundFontProfile, reattempts < 2 {
+                let latest = soundFontProfile
+                song = try await Self.prepare(
+                    url: url, options: options, selection: selection, lockedStandard: locked,
+                    generation: myGeneration, profile: latest, liveBackends: liveBackends,
+                    liveIDs: liveIDs, liveStacks: liveStacks, liveCatalogs: liveCatalogs,
+                    liveDLS: liveDLS, gate: nil,
+                    mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
+                    mt32ExplicitROMOverride: mt32ExplicitROMOverride,
+                    mt32EmulatorForTesting: mt32EmulatorForTesting,
+                    mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting
+                )
+                song.generation = myGeneration
+                reattempts += 1
+            }
+        }
+        guard myGeneration == generation else {
+            throw EngineError.cancelled  // revoked while preparing (never resurrect)
+        }
+        // Commit awaits completions, which flow from render — the engine must
+        // be running first (boots paused: silence until play(); headless tests
+        // no-op here and pump manually). Without this, first load stalls ~25 s
+        // on command timeouts (caught by midi-cli play).
+        do {
+            try ensureAudio()
+            try await commit(song)
+        } catch {
+            if myGeneration == generation, current == nil {
+                transition(to: .idle)
+            }
+            throw error
+        }
+        if options.trimLeadingSilence {
+            try await trimLeadingSilence()
+        }
+    }
+
+    /// Cancels everything and returns to idle (E17 clears + flatlines p.8).
+    public func unload() async {
+        generation += 1
+        candidateTask?.cancel()
+        candidateTask = nil
+        mutedKeys = []
+        soloKeys = []
+        if !deviceDown {
+            _ = audio.core.commands.post(.unload, generation: generation, timeout: 5)
+            _ = audio.core.commands.receiveCompletion(timeout: 5)
+        }
+        deviceDown = false  // fresh start; the next load re-probes
+        if let song = current {
+            for backend in song.backends {
+                (backend as? ArenaConsumingBackend)?.setActiveArena(nil)
+            }
+        }
+        current = nil
+        transition(to: .idle)
+    }
+
+    /// Offline WAV render (E20): builds a fresh candidate with an independent
+    /// backend stack (never the live synth — export must not disturb playback)
+    /// and renders it through E18's exporter. The blocking render loop runs
+    /// in a detached background task (E28); the actor only prepares.
+    /// Generation 0: export never commits.
+    public func renderOffline(
+        url: URL, loadOptions: LoadOptions, to outputURL: URL,
+        exportOptions: ExportOptions
+    ) async throws {
+        let selection = loadOptions.backend ?? savedSelection
+        let locked = loadOptions.standardOverride ?? savedStandardOverride
+        let song = try await Self.prepare(
+            url: url, options: loadOptions, selection: selection, lockedStandard: locked,
+            generation: 0, profile: soundFontProfile, liveBackends: nil,
+            liveIDs: nil, liveStacks: nil, liveCatalogs: nil, liveDLS: nil,
+            mt32ROMDirectory: loadOptions.mt32ROMDirectory ?? savedMT32ROMDirectory,
+            mt32MachineID: loadOptions.mt32MachineID ?? savedMT32MachineID,
+            mt32ExplicitROMOverride:
+                loadOptions.mt32ROMDirectory != nil || loadOptions.mt32MachineID != nil,
+            mt32EmulatorForTesting: mt32EmulatorForTesting,
+            mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting
+        )
+        let payload = CommitSongPayload(
+            song: SequencerSong(
+                prepared: song.prepared, streams: song.streams,
+                loopApplies: song.loopApplies, loopNeedsPacing: song.loopNeedsPacing,
+                lyrics: song.lyrics,
+                perSegmentStandards: song.perSegmentStandards,
+                mt32SetupPreloaded: song.mt32SetupPreloaded
+            ),
+            midiBackends: song.backends.map { $0 as any MIDISinkBackend },
+            engines: song.baseEngines.first ?? [], tracker: song.tracker,
+            router: song.routing
+        )
+        // Export backends need the song arena too (raw SysEx + MTS handles
+        // resolve against it; without this, exports silently drop SysEx).
+        for backend in song.backends {
+            (backend as? ArenaConsumingBackend)?.setActiveArena(song.arena)
+        }
+        // E28: run the blocking loop off-actor so the facade stays
+        // responsive (pause/seek/load act immediately mid-export). The
+        // detached job neither inherits the caller's cancellation nor wakes
+        // a waiter when cancelled, so cancellation is forwarded explicitly:
+        // onCancel fires the moment the caller cancels, and the exporter
+        // surfaces CancellationError at the next 4096-frame block.
+        let job = Task.detached(priority: .userInitiated) {
+            try OfflineAudioExporter.export(
+                payload: payload, to: outputURL, options: exportOptions
+            )
+        }
+        return try await withTaskCancellationHandler {
+            try await job.value
+        } onCancel: {
+            job.cancel()
+        }
+    }
+
+    private func commit(_ song: ActiveSong) async throws {
+        // Land stopped (§2.3: every load ends in ready, never auto-playing —
+        // pause BEFORE the swap so not one block of the new song sounds).
+        // (E17's RT commit itself swaps-and-continues by contract; the stop
+        // is E19's Facade-level decision, not the render core's.)
+        try runCommand(.pause, timeout: 5)
+        let payload = CommitSongPayload(
+            song: SequencerSong(
+                prepared: song.prepared, streams: song.streams,
+                loopApplies: song.loopApplies, loopNeedsPacing: song.loopNeedsPacing,
+                lyrics: song.lyrics,
+                perSegmentStandards: song.perSegmentStandards,
+                mt32SetupPreloaded: song.mt32SetupPreloaded
+            ),
+            midiBackends: song.backends.map { $0 as any MIDISinkBackend },
+            engines: song.baseEngines.first ?? [], tracker: song.tracker,
+            router: song.routing
+        )
+        if current == nil {
+            // First song: stopped-side prime (E13's buffers presize off-RT;
+            // the RT commit then skips its adopt — E17 contract).
+            audio.core.primeStoppedSong(payload)
+        }
+        try runCommand(.commitSong(payload), timeout: 10)
+        await publisher.adoptSong(
+            generation: song.generation, enrichment: enrichment(for: song)
+        )
+        // Retained transport re-applied (idempotent: E13 preserves across
+        // adopts, so this only matters for the first song — uniform anyway).
+        try runCommand(.transpose(savedTranspose))
+        try runCommand(.tempoScale(savedTempoScale))
+        try runCommand(.loopMode(savedLoopMode))
+        // Mutes/solos clear on song change (destinations may differ): unmute
+        // whatever the previous song muted, then drop the sets.
+        for key in mutedKeys {
+            try runCommand(
+                .mute(
+                    ChannelMute(
+                        sourcePort: key.sourcePort, sourceChannel: key.sourceChannel,
+                        destBackend: key.destBackend, destPort: key.destPort,
+                        destChannel: key.destChannel, enabled: false
+                    ))
+            )
+        }
+        for key in soloKeys {
+            try runCommand(
+                .solo(
+                    ChannelMute(
+                        sourcePort: key.sourcePort, sourceChannel: key.sourceChannel,
+                        destBackend: key.destBackend, destPort: key.destPort,
+                        destChannel: key.destChannel, enabled: false
+                    ))
+            )
+        }
+        mutedKeys = []
+        soloKeys = []
+        // Retire the previous generation (its payload drops control-side only
+        // after RT confirms — no array storage deallocs on RT, by protocol).
+        if current != nil {
+            try runCommand(.retireGeneration(song.generation))
+        }
+        current = song
+        adoptPacingGate(for: song.backends)
+        for backend in song.backends {
+            (backend as? ArenaConsumingBackend)?.setActiveArena(song.arena)
+        }
+        transition(to: .ready)
+    }
+
+    /// Swaps the pacing gate for the adopted backends (MT-32 songs wait on
+    /// the real drain; everything else resumes immediately). The pump lets
+    /// ready/no-callback seeks drive renders themselves (device untouched).
+    private func adoptPacingGate(for backends: [any AudioSynthBackend]) {
+        guard backends.contains(where: { $0 is MT32PacingBackend }) else {
+            pacingGate = ImmediatePacingGate()
+            return
+        }
+        pacingGate = MT32PacingGate(
+            backends: backends,
+            isCallbackRunning: { [audio] in audio.isRunning },
+            pump: { [weak self] in self?.pumpForTesting(frames: 4096) }
+        )
+    }
+
+    /// §7.4 handoff shared by E26/E27/setBackend: release → acquire → optional
+    /// routing/tracker submit → adoptLoopData → Chase. `candidate` is a
+    /// provisional ActiveSong carrying the new backend + rebuilt tables.
+    /// Any failure rolls the released old instance back in and re-chases it;
+    /// `current` and saved settings stay untouched until the caller commits.
+    private enum HandoffOutcome {
+        case committed
+        case supersededBySongChange
+        case supersededByUnload
+    }
+
+    private func handoffBackend(
+        from old: ActiveSong, to candidate: inout ActiveSong,
+        pacingIsMT32: Bool, newRouting: PortRouting?, newTracker: ActiveNoteTracker?
+    ) async throws -> HandoffOutcome {
+        let position = audio.core.currentTransportUpdate().position
+        var releasedOld = false
+        var acquiredCandidate = false
+        do {
+            for index in old.backends.indices {
+                try runCommand(.releaseBackend(index))
+            }
+            releasedOld = true
+            try runCommand(.acquireBackend(0, backend: candidate.backends[0]))
+            acquiredCandidate = true
+            if pacingIsMT32, mt32HandoffFailureForTesting {
+                throw EngineError.backendInitFailed(
+                    "injected MT-32 handoff failure")
+            }
+            if let newRouting { try runCommand(.setRouting(newRouting)) }
+            if let newTracker { try runCommand(.adoptTracker(newTracker)) }
+            // Pre-seek: conservative false — the candidate backend is fresh
+            // and must receive everything until its seek chase proves
+            // otherwise (a stale true would starve it of setup).
+            try runCommand(
+                .adoptLoopData(
+                    applies: candidate.loopApplies,
+                    needsPacing: candidate.loopNeedsPacing,
+                    mt32SetupPreloaded: false
+                ))
+            for backend in candidate.backends {
+                (backend as? ArenaConsumingBackend)?.setActiveArena(candidate.arena)
+            }
+            if pacingIsMT32 { adoptPacingGate(for: candidate.backends) }
+            try await seekToSegment(
+                position.segment, tick: UInt32(max(0, position.tick)), song: candidate
+            )
+            // Post-seek flag sync (K2TEST10_10): the seek chase restored full
+            // state on the fresh device (MT-32 seeks always gate + drain), so
+            // the live stream can now withhold tick-0 setup re-sends.
+            // Recomputed, never inherited. Written back to the candidate so
+            // the committed ActiveSong mirrors the device (later
+            // adoptLoopData sends and song rebuilds read it from there).
+            let preloaded =
+                pacingIsMT32 && MT32SilentDrive.drained(candidate.backends)
+            candidate.mt32SetupPreloaded = preloaded
+            try runCommand(
+                .adoptLoopData(
+                    applies: candidate.loopApplies,
+                    needsPacing: candidate.loopNeedsPacing,
+                    mt32SetupPreloaded: preloaded
+                ))
+        } catch {
+            // A concurrent load/unload committed while Chase was awaiting
+            // pacing: the newer owner already replaced the audio core. Never
+            // roll the old stack back in (that would resurrect it).
+            if let superseded = supersededHandoff(old: old) {
+                abandonCandidateIfUnloaded()
+                return superseded
+            }
+            // Best-effort rollback: never publish a half-swapped song.
+            if acquiredCandidate {
+                _ = try? runCommand(.releaseBackend(0), timeout: 5)
+            }
+            if releasedOld || acquiredCandidate {
+                _ = try? runCommand(
+                    .acquireBackend(0, backend: old.backends[0]), timeout: 5
+                )
+            }
+            if newRouting != nil {
+                _ = try? runCommand(.setRouting(old.routing), timeout: 5)
+            }
+            if newTracker != nil {
+                _ = try? runCommand(.adoptTracker(old.tracker), timeout: 5)
+            }
+            _ = try? runCommand(
+                .adoptLoopData(
+                    applies: old.loopApplies, needsPacing: old.loopNeedsPacing,
+                    mt32SetupPreloaded: old.mt32SetupPreloaded
+                ), timeout: 5
+            )
+            adoptPacingGate(for: old.backends)
+            _ = try? await seekToSegment(
+                position.segment, tick: UInt32(max(0, position.tick)), song: old
+            )
+            throw error
+        }
+        if let superseded = supersededHandoff(old: old) {
+            abandonCandidateIfUnloaded()
+            return superseded
+        }
+        return .committed
+    }
+
+    /// nil when `old` is still the live song; otherwise how it was replaced.
+    private func supersededHandoff(old: ActiveSong) -> HandoffOutcome? {
+        guard current?.generation == old.generation else {
+            return current == nil ? .supersededByUnload : .supersededBySongChange
+        }
+        return nil
+    }
+
+    /// The candidate may have been acquired after a concurrent `unload()`
+    /// cleared the core; detach it so nothing keeps rendering/retained.
+    private func abandonCandidateIfUnloaded() {
+        guard current == nil else { return }
+        _ = try? runCommand(.releaseBackend(0), timeout: 5)
+        adoptPacingGate(for: [])
+    }
+
+    private func ensureAudio() throws {
+        guard startAudio else { return }  // headless tests pump manually
+        do {
+            try audio.start()
+        } catch {
+            // No transition here: load-time failure unwinds to idle (§2.3 —
+            // no active song, nothing failed at runtime), play-time failure
+            // moves to failed (playCurrent transitions). Either way the
+            // device just proved itself down.
+            deviceDown = true
+            throw EngineError.audioDeviceUnavailable
+        }
+        deviceDown = false  // a live device clears any earlier outage
+    }
+
+    /// Posts one command and awaits its sequenced completion (E14 1:1).
+    /// Device-down and timed-out commands throw audioDeviceUnavailable —
+    /// never silently stall or desync the return protocol.
+    private func runCommand(_ command: AudioCommand, timeout: TimeInterval = 5) throws {
+        if deviceDown {
+            throw EngineError.audioDeviceUnavailable
+        }
+        guard audio.core.commands.post(command, generation: generation, timeout: timeout) != nil
+        else {
+            throw EngineError.audioDeviceUnavailable
+        }
+        guard audio.core.commands.receiveCompletion(timeout: timeout) != nil else {
+            throw EngineError.audioDeviceUnavailable
+        }
+    }
+
+    public func play() async throws {
+        switch state {
+        case .idle, .loading:
+            guard current != nil else {
+                throw EngineError.invalidStateTransition(from: "\(state)", action: "play")
+            }
+            // Background load in flight: act on the current generation.
+            try playCurrent()
+        case .ready, .paused:
+            try playCurrent()
+        case .playing:
+            return  // no-op success
+        case .ended:
+            try await seekToStart()
+            try playCurrent()
+        case .failed:
+            // Retry after the cause clears (song + position kept).
+            try ensureAudio()
+            try playCurrent()
+        }
+    }
+
+    private func playCurrent() throws {
+        do {
+            try ensureAudio()
+        } catch {
+            // Active song, dead device: runtime failure (§2.3 failed).
+            transition(to: .failed(.audioDeviceUnavailable))
+            throw error
+        }
+        try runCommand(.play)
+        transition(to: .playing)
+    }
+
+    public func pause() throws {
+        switch state {
+        case .playing:
+            try runCommand(.pause)
+            transition(to: .paused)
+        case .paused:
+            return  // no-op success
+        case .ready where current == nil:
+            throw EngineError.invalidStateTransition(from: "\(state)", action: "pause")
+        case .ready:
+            // Fresh ready (position zero, nothing sounding): pause errors too —
+            // the matrix says ready→error, paused→no-op. Only playing pauses.
+            throw EngineError.invalidStateTransition(from: "\(state)", action: "pause")
+        case .idle, .loading:
+            guard current != nil else {
+                throw EngineError.invalidStateTransition(from: "\(state)", action: "pause")
+            }
+            throw EngineError.invalidStateTransition(from: "\(state)", action: "pause")
+        case .ended, .failed:
+            throw EngineError.invalidStateTransition(from: "\(state)", action: "pause")
+        }
+    }
+
+    public func stop() async throws {
+        switch state {
+        case .idle, .loading:
+            guard current != nil else {
+                throw EngineError.invalidStateTransition(from: "\(state)", action: "stop")
+            }
+            try await stopCurrent()
+        case .ready, .paused, .playing, .ended:
+            try await stopCurrent()
+        case .failed:
+            throw EngineError.invalidStateTransition(from: "\(state)", action: "stop")
+        }
+    }
+
+    /// RT halt first (pause freezes dispatch + tap), then rewind to zero.
+    /// Pause-before-seek keeps the E14 1:1 completion order trivially safe
+    /// (the reverse would interleave a deferred pacing completion).
+    private func stopCurrent() async throws {
+        try runCommand(.pause)
+        try await seekToStart()
+        transition(to: .ready)
+    }
+
+    public func seek(to seconds: Double) async throws {
+        guard let song = current else {
+            throw EngineError.invalidStateTransition(from: "\(state)", action: "seek")
+        }
+        let position = song.prepared.positionForSongSeconds(seconds)
+        try await seekToSegment(
+            position.segment, tick: UInt32(max(0, position.tick)), song: song
+        )
+        if state == .ended {
+            transition(to: .paused)  // next play() resumes from the new spot
+        }
+    }
+
+    public func seek(segment: Int, tick: UInt32) async throws {
+        guard let song = current else {
+            throw EngineError.invalidStateTransition(from: "\(state)", action: "seek")
+        }
+        guard song.prepared.segments.contains(where: { $0.index == segment }) else {
+            throw EngineError.invalidSequenceIndex(segment)
+        }
+        try await seekToSegment(segment, tick: tick, song: song)
+        if state == .ended {
+            transition(to: .paused)
+        }
+    }
+
+    private func seekToStart() async throws {
+        guard let song = current else {
+            throw EngineError.invalidStateTransition(from: "\(state)", action: "seek")
+        }
+        let first = song.prepared.segments[0]
+        try await seekToSegment(first.index, tick: 0, song: song)
+    }
+
+    private func seekToSegment(_ segment: Int, tick: UInt32, song: ActiveSong) async throws {
+        guard
+            let position = song.prepared.segments.firstIndex(where: { $0.index == segment })
+        else {
+            throw EngineError.invalidSequenceIndex(segment)
+        }
+        let prepared = song.prepared.segments[position]
+        let stream = song.streams[position]
+        var eventIndex = stream.count
+        var low = 0
+        var high = stream.count
+        while low < high {
+            let middle = (low + high) / 2
+            if stream[middle].tick < tick {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        eventIndex = low
+        let songSeconds = prepared.startSeconds + prepared.tempoMap.tickToSongSeconds(tick)
+        var engines: [CompatEngine] = []
+        var applies: [(events: [CompatEvent], calls: [CompatBackendCall])] = []
+        var mt32Targets: [[MT32TargetWrite]] = []
+        var mt32Chase: [[MT32ChaseShort]] = []
+        var needsPacing = false
+        // Seek setup union (per-segment): the prefix alone can exclude the
+        // song setup (seek-to-0 targets nothing!); unioning setup keeps
+        // diffs correct — and silent when already shadowed (the common case).
+        let setupUnion = Self.mt32SetupWrites(
+            keyframes: song.keyframes[position], segments: song.prepared.segments,
+            segmentIndex: position, backendCount: song.backends.count
+        )
+        // Chase replays from the TARGET segment's own base engines (E11b).
+        let segBases = song.baseEngines[position]
+        for (backendIndex, base) in segBases.enumerated() {
+            let target = StateChaser.computeTargetState(
+                atTick: tick, events: song.prepared.segments[position].events,
+                keyframes: song.keyframes[position][backendIndex], routing: song.routing,
+                arena: song.arena, baseEngine: base
+            )
+            engines.append(StateChaser.prepareEngine(base: base, target: target))
+            let backend = song.backends[backendIndex]
+            let apply = StateChaser.applyEvents(
+                target: target,
+                caps: [BackendCapabilities](
+                    repeating: backend.capabilities, count: target.ports.count
+                )
+            )
+            // MT-32 seeks always gate: even an "empty" prefix can demand a
+            // device reset (dirty live + nothing wanted), and only the RT
+            // diff knows. Clean+empty diffs idle within a block or two.
+            var writes: [MT32TargetWrite] = []
+            var chase: [MT32ChaseShort] = []
+            var immediate = apply
+            if song.backendIDs[backendIndex] == .mt32 {
+                needsPacing = true
+                // MT-32 DT1 target rides in the package (E14 diffs on render —
+                // ordered, raceless, devices preserved).
+                writes =
+                    setupUnion[backendIndex]
+                    + target.mt32Writes.map {
+                        MT32TargetWrite(device: $0.device, address: $0.address, data: $0.data)
+                    }
+                // Chase shorts ride paced (after the diff — never under a
+                // reset, which would wipe them); drums stay immediate (no-op).
+                let split = Self.splitMT32Chase(apply.events)
+                immediate.events = split.immediate
+                chase = split.chase
+            }
+            applies.append(immediate)
+            mt32Targets.append(writes)
+            mt32Chase.append(chase)
+        }
+        if deviceDown {
+            throw EngineError.audioDeviceUnavailable
+        }
+        guard
+            audio.core.commands.post(
+                .seek(
+                    package: SeekPackage(
+                        engines: engines, applies: applies, mt32Writes: mt32Targets,
+                        mt32ChaseShorts: mt32Chase, segment: position,
+                        eventIndex: eventIndex, songSeconds: songSeconds, tick: tick
+                    ), expectPacing: needsPacing
+                ), generation: generation, timeout: 10
+            ) != nil
+        else {
+            throw EngineError.audioDeviceUnavailable
+        }
+        if needsPacing {
+            // §6.3 + §7.4: E17 holds the cursor muted until the gate drains.
+            // Pump-mode budget overrun (ready/no-callback, pathological):
+            // unfreeze ungated rather than hang — the diff restarts empty
+            // on resume and converges live.
+            do {
+                try await pacingGate.waitForDrain()
+            } catch is CancellationError {
+                throw EngineError.cancelled
+            } catch is MT32DriveError {
+                // Budget spent: fall through to resume (see above).
+            }
+            guard
+                audio.core.commands.post(
+                    .resumeFromPacing, generation: generation, timeout: 5
+                ) != nil
+            else {
+                throw EngineError.audioDeviceUnavailable
+            }
+            if !audio.isRunning {
+                // No callback: apply the resume now or the completion below
+                // stalls the full 10 s (and the freeze never lifts).
+                pumpForTesting()
+            }
+            // E14 1:1 protocol: the seek's completion lands first (full await
+            // semantics), the resume's own right after — consume both so the
+            // return reservation is released.
+            guard audio.core.commands.receiveCompletion(timeout: 10) != nil else {
+                throw EngineError.audioDeviceUnavailable
+            }
+        }
+        guard audio.core.commands.receiveCompletion(timeout: 10) != nil else {
+            throw EngineError.audioDeviceUnavailable
+        }
+    }
+
+    // MARK: - Mixer + settings (§2.3 matrix, literal)
+
+    public func setTempoScale(_ scale: Double) throws {
+        let clamped = min(4, max(0.25, scale))
+        savedTempoScale = clamped
+        guard current != nil else { return }  // idle/loading: saved for next load
+        try runCommand(.tempoScale(clamped))
+    }
+
+    public func setTranspose(_ semitones: Int8) throws {
+        let clamped = min(12, max(-12, semitones))
+        savedTranspose = clamped
+        guard current != nil else { return }
+        try runCommand(.transpose(clamped))
+    }
+
+    public func setLoopMode(_ mode: LoopMode) throws {
+        savedLoopMode = mode
+        guard current != nil else { return }
+        try runCommand(.loopMode(mode))
+    }
+
+    public func setMute(sourcePort: UInt8, sourceChannel: UInt8, muted: Bool) throws {
+        guard let song = current else {
+            throw EngineError.invalidStateTransition(from: "\(state)", action: "setMute")
+        }
+        guard let dest = song.routing[sourcePort, sourceChannel] else {
+            return  // dropped channel: no-op success (nothing to mute)
+        }
+        let key = MuteKey(
+            sourcePort: sourcePort, sourceChannel: sourceChannel,
+            destBackend: Int(dest.backend), destPort: dest.port, destChannel: dest.channel
+        )
+        if muted {
+            mutedKeys.insert(key)
+        } else {
+            mutedKeys.remove(key)
+        }
+        try runCommand(
+            .mute(
+                ChannelMute(
+                    sourcePort: sourcePort, sourceChannel: sourceChannel,
+                    destBackend: Int(dest.backend), destPort: dest.port,
+                    destChannel: dest.channel, enabled: muted
+                ))
+        )
+    }
+
+    public func setSolo(sourcePort: UInt8, sourceChannel: UInt8, soloed: Bool) throws {
+        guard let song = current else {
+            throw EngineError.invalidStateTransition(from: "\(state)", action: "setSolo")
+        }
+        guard let dest = song.routing[sourcePort, sourceChannel] else {
+            return
+        }
+        let key = MuteKey(
+            sourcePort: sourcePort, sourceChannel: sourceChannel,
+            destBackend: Int(dest.backend), destPort: dest.port, destChannel: dest.channel
+        )
+        if soloed {
+            soloKeys.insert(key)
+        } else {
+            soloKeys.remove(key)
+        }
+        try runCommand(
+            .solo(
+                ChannelMute(
+                    sourcePort: sourcePort, sourceChannel: sourceChannel,
+                    destBackend: Int(dest.backend), destPort: dest.port,
+                    destChannel: dest.channel, enabled: soloed
+                ))
+        )
+    }
+
+    public func setStandardOverride(_ standard: MIDIStandard?) async throws {
+        savedStandardOverride = standard
+        guard let song = current else { return }  // idle/loading: saved for next load
+        // Locks ride in engines wholesale: relock every segment's bases +
+        // rebuild keyframes detached (~100 ms compute must not stall the
+        // actor), rebuild the loop-start chase, submit it, then re-chase to
+        // now. Locks apply to every port (song-wide override).
+        struct Rebuilt: Sendable {
+            var baseEngines: [[CompatEngine]]
+            var keyframes: [[KeyframeIndex]]
+        }
+        let rebuilt = try await Task<Rebuilt, Error>.detached {
+            let lockedBases: [[CompatEngine]] = song.baseEngines.map { segBases in
+                segBases.map { base in
+                    var engine = base
+                    for port in 0..<engine.portCount {
+                        engine.setLockedStandard(port: UInt8(port), standard: standard)
+                    }
+                    return engine
+                }
+            }
+            var keyframes: [[KeyframeIndex]] = []
+            var budget = MemoryBudget()
+            for (position, segment) in song.prepared.segments.enumerated() {
+                var perEngine: [KeyframeIndex] = []
+                for backendIndex in lockedBases[position].indices {
+                    perEngine.append(
+                        try KeyframeIndex.build(
+                            events: segment.events, tempoMap: segment.tempoMap,
+                            routing: song.routing, arena: song.arena,
+                            baseEngine: lockedBases[position][backendIndex],
+                            loop: segment.loop, budget: &budget
+                        ))
+                }
+                keyframes.append(perEngine)
+            }
+            return Rebuilt(baseEngines: lockedBases, keyframes: keyframes)
+        }.value
+        var live = song
+        live.baseEngines = rebuilt.baseEngines
+        live.keyframes = rebuilt.keyframes
+        let loopData = Self.buildLoopData(
+            prepared: song.prepared, keyframes: live.keyframes, backends: song.backends,
+            isMT32: song.backendIDs.first == .mt32
+        )
+        live.loopApplies = loopData.applies
+        live.loopNeedsPacing = loopData.needsPacing
+        // Submit the rebuilt loop-start chase (E12c): folds must chase with
+        // the override, not the stale pre-override snapshot. Backends are
+        // untouched, so the device keeps whatever setup it holds.
+        try runCommand(
+            .adoptLoopData(
+                applies: live.loopApplies, needsPacing: live.loopNeedsPacing,
+                mt32SetupPreloaded: live.mt32SetupPreloaded
+            )
+        )
+        current = live
+        await publisher.adoptSong(
+            generation: song.generation, enrichment: enrichment(for: live)
+        )
+        let update = audio.core.currentTransportUpdate()
+        try await seekToSegment(
+            update.position.segment, tick: UInt32(max(0, update.position.tick)), song: live
+        )
+    }
+
+    public func setBackend(_ selection: BackendSelection) async throws {
+        savedSelection = selection
+        guard let song = current else { return }  // idle/loading: saved for next load
+        // Bug 2 (v1.8): explicit per-song LoadOptions override wins; otherwise
+        // always read the latest saved ROM directory + machine.
+        let romDirectory = song.mt32ROMOverrideDirectory ?? savedMT32ROMDirectory
+        let romMachine = song.mt32ROMOverrideMachineID ?? savedMT32MachineID
+        let target = resolveBackend(
+            selection, standards: song.perSegmentSource.flatMap { $0 },
+            mt32ROMDirectory: romDirectory, mt32MachineID: romMachine
+        )
+        if song.backendIDs.count == 1, song.backendIDs.first == target {
+            if target != .mt32 { return }  // same backend: no churn
+            // setBackend may switch machines on a live MT-32 (A6.6); skip
+            // only when the effective set is identical.
+            if let currentSet = song.mt32ROMSet {
+                if let wanted = try? Self.resolveMT32ROMSet(
+                    directory: romDirectory, machineID: romMachine)
+                {
+                    if wanted.machineID == currentSet.machineID,
+                        wanted.controlSHA1 == currentSet.controlSHA1,
+                        wanted.pcmSHA1 == currentSet.pcmSHA1
+                    {
+                        return
+                    }
+                } else if (mt32EmulatorForTesting != nil
+                    || mt32EmulatorFactoryForTesting != nil),
+                    currentSet.machineID == (romMachine ?? "test")
+                {
+                    return
+                }
+            }
+        }
+        let resolved: ResolvedSoundFontStacks
+        let wantedStack: [String]
+        var resolutionDiagnostics: [Diagnostic] = []
+        if target == .fluidsynth {
+            let resolution = try Self.resolveSoundFontStacks(
+                profile: soundFontProfile, usedStandards: Self.usedStandards(for: song),
+                explicit: song.explicitSoundFontPaths,
+                embeddedDLS: song.embeddedDLS != nil
+            )
+            resolved = resolution.stacks
+            wantedStack = resolved.union
+            resolutionDiagnostics = resolution.diagnostics
+        } else {
+            resolved = ResolvedSoundFontStacks(
+                byStandard: [:], missingByStandard: [:], union: [], identities: [:]
+            )
+            wantedStack = []
+        }
+        // Candidate first (control-side; any failure leaves the old backend
+        // playing — nothing live was touched yet).
+        let built = try Self.buildBackend(
+            target, stackPaths: wantedStack, dls: song.embeddedDLS,
+            auUnit: song.auUnit,
+            mt32ROMDirectory: romDirectory, mt32MachineID: romMachine,
+            mt32EmulatorForTesting: mt32EmulatorForTesting,
+            mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting
+        )
+        // Re-route for the new port capacity (E10a): fresh routing + tracker
+        // rescan + per-segment engines/keyframes/chase. Source standards come
+        // from the song's per-segment tables (seg0 shapes the shared mapping).
+        let newRouting = PortRouting.build(
+            sourcePortCount: song.metadata.standards.count,
+            sourceStandards: song.metadata.standards,
+            backends: [built.backend.supportedPortCount], policy: .fold
+        )
+        var scanBudget = MemoryBudget()
+        let concatenated = song.prepared.segments.flatMap { $0.events }
+        let newTracker = try ActiveNoteTracker.scan(
+            events: concatenated, routing: newRouting, budget: &scanBudget
+        )
+        let catalogsByStandard = Self.catalogsByStandard(
+            resolved: resolved, catalogs: built.catalogs,
+            dls: built.catalogs[FluidSynthBackend.memoryDLSSource],
+            dlsOnTop: song.embeddedDLS != nil
+        )
+        struct Rebuilt: Sendable {
+            var baseEngines: [[CompatEngine]]
+            var keyframes: [[KeyframeIndex]]
+        }
+        let locked = savedStandardOverride
+        let rebuilt = try await Task<Rebuilt, Error>.detached {
+            let bases: [[CompatEngine]] = song.perSegmentSource.map { segTable in
+                var segRouting = newRouting
+                segRouting.initialStandards = newRouting.initialStandards(for: segTable)
+                return Self.buildEngines(
+                    backends: [built.backend], catalogsByStandard: catalogsByStandard,
+                    routing: segRouting, lockedStandard: locked
+                )
+            }
+            var keyframes: [[KeyframeIndex]] = []
+            var budget = MemoryBudget()
+            for (position, segment) in song.prepared.segments.enumerated() {
+                var perEngine: [KeyframeIndex] = []
+                for backendIndex in bases[position].indices {
+                    perEngine.append(
+                        try KeyframeIndex.build(
+                            events: segment.events, tempoMap: segment.tempoMap,
+                            routing: newRouting, arena: song.arena,
+                            baseEngine: bases[position][backendIndex],
+                            loop: segment.loop, budget: &budget
+                        ))
+                }
+                keyframes.append(perEngine)
+            }
+            return Rebuilt(baseEngines: bases, keyframes: keyframes)
+        }.value
+        var live = song
+        live.backends = [built.backend]
+        live.backendIDs = [target]
+        live.catalogs = built.catalogs
+        live.stackPaths = wantedStack
+        live.soundFontProfileUsed = soundFontProfile
+        live.explicitSoundFontPaths = song.explicitSoundFontPaths
+        live.resolvedStacks = resolved.byStandard
+        live.missingStacks = resolved.missingByStandard
+        live.stackIdentities = resolved.identities
+        live.soundFontReport =
+            target == .fluidsynth
+            ? Self.soundFontReport(
+                routing: newRouting, resolved: resolved,
+                embeddedDLS: song.embeddedDLS != nil)
+            : nil
+        live.mt32ROMSet = built.mt32ROMSet
+        live.routing = newRouting
+        live.diagnostics += newRouting.diagnostics
+        live.diagnostics += resolutionDiagnostics
+        live.tracker = newTracker
+        live.baseEngines = rebuilt.baseEngines
+        live.keyframes = rebuilt.keyframes
+        let loopData = Self.buildLoopData(
+            prepared: song.prepared, keyframes: live.keyframes, backends: live.backends,
+            isMT32: target == .mt32
+        )
+        live.loopApplies = loopData.applies
+        live.loopNeedsPacing = loopData.needsPacing
+        // §7.4 handoff + E10a/E12c submits + Chase, with rollback.
+        let handoff = try await handoffBackend(
+            from: song, to: &live, pacingIsMT32: target == .mt32,
+            newRouting: newRouting, newTracker: newTracker
+        )
+        guard case .committed = handoff else { return }
+        current = live
+        await publisher.adoptSong(
+            generation: song.generation, enrichment: enrichment(for: live)
+        )
+    }
+
+    // MARK: - E26 SoundFont runtime API (v1.7)
+
+    /// Updates the SoundFont profile. Live FluidSynth songs hot-swap through
+    /// a background candidate; failures roll back sound + saved profile.
+    public func setSoundFontProfile(
+        _ profile: SoundFontProfile
+    ) async throws -> SoundFontApplyResult {
+        soundFontEditGeneration &+= 1
+        let myEdit = soundFontEditGeneration
+        guard let initial = current else {
+            soundFontProfile = profile
+            return .savedOnly
+        }
+        guard initial.backendIDs.count == 1, initial.backendIDs[0] == .fluidsynth,
+            initial.explicitSoundFontPaths == nil
+        else {
+            soundFontProfile = profile
+            return .savedOnly
+        }
+        let capturedEngineGeneration = generation
+        let capturedSongGeneration = initial.generation
+        let used = Self.usedStandards(for: initial)
+        let resolution = try Self.resolveSoundFontStacks(
+            profile: profile, usedStandards: used,
+            explicit: initial.explicitSoundFontPaths,
+            embeddedDLS: initial.embeddedDLS != nil
+        )
+        if !Self.effectiveStacksChanged(
+            oldStacks: initial.resolvedStacks,
+            oldIdentities: initial.stackIdentities,
+            new: resolution.stacks, usedStandards: used
+        ) {
+            soundFontProfile = profile
+            return .unchanged
+        }
+
+        await soundFontSwapLock.acquire()
+        defer { soundFontSwapLock.release() }
+        guard myEdit == soundFontEditGeneration else {
+            throw EngineError.cancelled
+        }
+        guard let song = current else { throw EngineError.cancelled }
+        guard song.generation == capturedSongGeneration,
+            generation == capturedEngineGeneration
+        else {
+            return .cancelledBySongChange
+        }
+        guard song.backendIDs.count == 1, song.backendIDs[0] == .fluidsynth,
+            song.explicitSoundFontPaths == nil
+        else {
+            soundFontProfile = profile
+            return .savedOnly
+        }
+        let liveUsed = Self.usedStandards(for: song)
+        let liveResolution = try Self.resolveSoundFontStacks(
+            profile: profile, usedStandards: liveUsed,
+            explicit: nil, embeddedDLS: song.embeddedDLS != nil
+        )
+        if !Self.effectiveStacksChanged(
+            oldStacks: song.resolvedStacks, oldIdentities: song.stackIdentities,
+            new: liveResolution.stacks, usedStandards: liveUsed
+        ) {
+            soundFontProfile = profile
+            return .unchanged
+        }
+        await soundFontSwapGateForTesting?()
+        guard myEdit == soundFontEditGeneration else {
+            throw EngineError.cancelled
+        }
+        guard current?.generation == capturedSongGeneration,
+            generation == capturedEngineGeneration
+        else {
+            if current == nil { throw EngineError.cancelled }
+            return .cancelledBySongChange
+        }
+        let candidate = try await Self.buildFontSwapCandidate(
+            song: song, profile: profile, resolved: liveResolution.stacks,
+            lockedStandard: savedStandardOverride,
+            budgetLimit: soundFontSwapBudgetLimitForTesting
+        )
+        guard myEdit == soundFontEditGeneration else {
+            throw EngineError.cancelled
+        }
+        guard let stillLive = current, stillLive.generation == capturedSongGeneration,
+            generation == capturedEngineGeneration
+        else {
+            return .cancelledBySongChange
+        }
+        var live = stillLive
+        live.backends = [candidate.backend]
+        live.catalogs = candidate.catalogs
+        live.stackPaths = candidate.resolved.union
+        live.soundFontProfileUsed = profile
+        live.resolvedStacks = candidate.resolved.byStandard
+        live.missingStacks = candidate.resolved.missingByStandard
+        live.stackIdentities = candidate.resolved.identities
+        live.soundFontReport = candidate.report
+        live.baseEngines = candidate.baseEngines
+        live.keyframes = candidate.keyframes
+        live.loopApplies = candidate.loopApplies
+        live.loopNeedsPacing = candidate.loopNeedsPacing
+        let handoff = try await handoffBackend(
+            from: stillLive, to: &live, pacingIsMT32: false,
+            newRouting: nil, newTracker: nil
+        )
+        switch handoff {
+        case .committed: break
+        case .supersededBySongChange: return .cancelledBySongChange
+        case .supersededByUnload: throw EngineError.cancelled
+        }
+        current = live
+        soundFontProfile = profile
+        await publisher.adoptSong(
+            generation: live.generation, enrichment: enrichment(for: live)
+        )
+        return .applied(candidate.report)
+    }
+
+    /// What the live song's destination ports actually use (nil when idle or
+    /// when the live backend is not FluidSynth).
+    public func activeSoundFontReport() -> ActiveSoundFontReport? {
+        guard let song = current, song.backendIDs == [.fluidsynth] else {
+            return nil
+        }
+        return song.soundFontReport
+    }
+
+    /// Header-only SoundFont preflight (RIFF INFO + preset directory).
+    public nonisolated static func inspectSoundFont(at url: URL) async throws
+        -> SoundFontInfo
+    {
+        try await Task.detached(priority: .userInitiated) {
+            try SoundFontInspector.inspect(url: url)
+        }.value
+    }
+
+    /// E29: lightweight song preflight for the library index. Parses,
+    /// prescans and builds timelines exactly like a load (same verdicts,
+    /// same duration math), but creates no synth, touches no audio, and
+    /// never changes engine state. Mirrors a default load
+    /// (sequenceMode `.single(0)`), so the numbers match what playback
+    /// would show for the same file.
+    public nonisolated static func inspectSong(
+        url: URL, forcedEncoding: String.Encoding? = nil
+    ) async throws -> SongMetadata {
+        try await Task.detached(priority: .userInitiated) {
+            try Self.inspectSongSync(url: url, forcedEncoding: forcedEncoding)
+        }.value
+    }
+
+    /// Synchronous core of `inspectSong` (runs inside the detached task).
+    static func inspectSongSync(
+        url: URL, forcedEncoding: String.Encoding?
+    ) throws -> SongMetadata {
+        var budget = MemoryBudget(limit: 1 << 30)
+        let statedSize =
+            (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
+        if let statedSize, statedSize >= 0 {
+            try budget.reserve(statedSize, context: "song input")
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw EngineError.fileReadFailed(url.lastPathComponent)
+        }
+        try budget.reserve(max(0, data.count - (statedSize ?? 0)), context: "song input growth")
+        let isRMI =
+            data.count >= 12 && data[0] == 0x52 && data[1] == 0x49
+            && data[2] == 0x46 && data[3] == 0x46 && data[8] == 0x52
+            && data[9] == 0x4D && data[10] == 0x49 && data[11] == 0x44
+        let file: ParsedMIDIFile
+        let riffInfo: [String: [UInt8]]
+        if isRMI {
+            let (rmi, _) = try RIFFMIDIParser().parse(data, budget: &budget)
+            file = rmi.midi
+            riffInfo = rmi.info
+        } else {
+            let (smf, _) = try SMFParser().parse(data, budget: &budget)
+            file = smf
+            riffInfo = [:]
+        }
+        let prescan = try PreScanner().scan(
+            file, fileName: url.lastPathComponent, budget: &budget)
+        // Default-load selection: Type 2 single(0), everything else whole.
+        let selectedVerdicts: [[UInt8: PreScanResult.PortVerdict]] =
+            (file.format == .type2 && !prescan.segments.isEmpty)
+            ? [prescan.segments[0]] : prescan.segments
+        var maxPort = 0
+        for verdicts in selectedVerdicts {
+            for port in verdicts.keys {
+                maxPort = max(maxPort, Int(port))
+            }
+        }
+        let sourcePortCount = max(1, maxPort + 1)
+        let perSegmentSource: [[MIDIStandard]] = selectedVerdicts.map { verdicts in
+            var table = [MIDIStandard](repeating: .gm1, count: sourcePortCount)
+            for (port, verdict) in verdicts where Int(port) < table.count {
+                table[Int(port)] = verdict.standard
+            }
+            return table
+        }
+        let standards =
+            perSegmentSource.first
+            ?? [MIDIStandard](repeating: .gm1, count: sourcePortCount)
+        // Neutral single-backend routing: only the score builder reads it,
+        // and the score is not part of the index (duration/segments match a
+        // real load exactly — they never consult routing).
+        let routing = PortRouting.build(
+            sourcePortCount: sourcePortCount, sourceStandards: standards,
+            backends: [16], policy: .fold
+        )
+        let prepared = try PreparedSong.build(
+            file: file, mode: .single(0), routing: routing, standards: standards,
+            budget: &budget
+        )
+        let detection = try EncodingDetector(forcedEncoding: forcedEncoding).detect(
+            file: file, riffInfo: riffInfo, budget: &budget)
+        let formatLabel =
+            (isRMI ? "RMI/" : "")
+            + (file.format == .type0 ? "Type 0" : file.format == .type1 ? "Type 1" : "Type 2")
+        return SongMetadata(
+            title: url.deletingPathExtension().lastPathComponent, url: url,
+            formatDescription: formatLabel, durationSeconds: prepared.totalSeconds,
+            segmentCount: prepared.segments.count, trackCount: file.tracks.count,
+            standards: standards,
+            encodingName: EncodingDetector.encodingName(detection.detection.encoding)
+        )
+    }
+
+    /// Internal (testable) candidate builder: fresh FluidSynth instance + per
+    /// standard catalogs + rebuilt engines/keyframes/loop data.
+    static func buildFontSwapCandidate(
+        song: ActiveSong, profile: SoundFontProfile,
+        resolved: ResolvedSoundFontStacks, lockedStandard: MIDIStandard?,
+        budgetLimit: Int?
+    ) async throws -> FontSwapCandidate {
+        var budget = MemoryBudget(limit: budgetLimit ?? (1 << 30))
+        for path in resolved.union {
+            if let identity = resolved.identities[path] {
+                try budget.reserve(Int(identity.size), context: "SoundFont stack")
+            }
+        }
+        if let dls = song.embeddedDLS {
+            try budget.reserve(dls.count, context: "embedded DLS")
+        }
+        let built = try Self.buildBackend(
+            .fluidsynth, stackPaths: resolved.union, dls: song.embeddedDLS,
+            auUnit: song.auUnit
+        )
+        let catalogsByStandard = Self.catalogsByStandard(
+            resolved: resolved, catalogs: built.catalogs,
+            dls: built.catalogs[FluidSynthBackend.memoryDLSSource],
+            dlsOnTop: song.embeddedDLS != nil
+        )
+        var bases: [[CompatEngine]] = []
+        for initials in song.perSegmentStandards {
+            var segRouting = song.routing
+            segRouting.initialStandards = initials
+            bases.append(
+                Self.buildEngines(
+                    backends: [built.backend],
+                    catalogsByStandard: catalogsByStandard,
+                    routing: segRouting, lockedStandard: lockedStandard
+                ))
+        }
+        var keyframes: [[KeyframeIndex]] = []
+        var keyBudget = MemoryBudget()
+        for (position, segment) in song.prepared.segments.enumerated() {
+            var perEngine: [KeyframeIndex] = []
+            for backendIndex in bases[position].indices {
+                perEngine.append(
+                    try KeyframeIndex.build(
+                        events: segment.events, tempoMap: segment.tempoMap,
+                        routing: song.routing, arena: song.arena,
+                        baseEngine: bases[position][backendIndex],
+                        loop: segment.loop, budget: &keyBudget
+                    ))
+            }
+            keyframes.append(perEngine)
+        }
+        let loopData = Self.buildLoopData(
+            prepared: song.prepared, keyframes: keyframes,
+            backends: [built.backend], isMT32: false
+        )
+        let report = Self.soundFontReport(
+            routing: song.routing, resolved: resolved,
+            embeddedDLS: song.embeddedDLS != nil
+        )
+        return FontSwapCandidate(
+            backend: built.backend, catalogs: built.catalogs,
+            catalogsByStandard: catalogsByStandard, baseEngines: bases,
+            keyframes: keyframes, loopApplies: loopData.applies,
+            loopNeedsPacing: loopData.needsPacing, resolved: resolved,
+            report: report
+        )
+    }
+
+    public func setMasterGainDB(_ db: Float) throws {
+        // dB → linear; E17 applies it as a 5 ms smoothed gain (no zipper).
+        try runCommand(.setMasterGain(pow(10, db / 20)))
+    }
+
+    /// MT-32 ROM directory for future loads (BYOR; saved only — the current
+    /// song never switches implicitly, only an explicit setBackend/apply).
+    public func setMT32ROMDirectory(_ directory: URL?) {
+        savedMT32ROMDirectory = directory
+    }
+
+    /// MT-32 machine override for future loads (nil = priority best).
+    public func setMT32MachineID(_ machineID: String?) {
+        savedMT32MachineID = machineID
+    }
+
+    /// Atomically saves the managed directory + machine. E27: pure settings —
+    /// never rebuilds or switches the live backend (v1.8 A3/A4).
+    public func setMT32ROM(directory: URL?, machineID: String?) {
+        savedMT32ROMDirectory = directory
+        savedMT32MachineID = machineID
+    }
+
+    /// The live backend's actual ROM state (separate from identified files).
+    public func activeMT32ROMReport() -> MT32ROMActiveReport {
+        guard let song = current else { return .notInUse }
+        if song.backendIDs == [.mt32] {
+            if let set = song.mt32ROMSet {
+                return .active(Self.mt32SetInfo(set))
+            }
+            return .notInUse
+        }
+        let hasMT32Port = song.perSegmentSource.contains { $0.contains(.mt32) }
+        guard hasMT32Port else { return .notInUse }
+        return .fallbackMapping(
+            requestedMachineID: song.mt32ROMOverrideMachineID ?? savedMT32MachineID
+        )
+    }
+
+    /// E27: the only explicit hot-swap entry for a live MT-32 backend.
+    public func applyMT32ROMSelection() async throws -> MT32ROMApplyResult {
+        mt32EditGeneration &+= 1
+        let myEdit = mt32EditGeneration
+        guard let initial = current else { return .notUsingMT32 }
+        guard initial.backendIDs == [.mt32], !initial.mt32ExplicitROMOverride else {
+            return .notUsingMT32
+        }
+        let capturedEngineGeneration = generation
+        let capturedSongGeneration = initial.generation
+        let wantedSet: MT32ROMSet
+        if let resolved = try? Self.resolveMT32ROMSet(
+            directory: savedMT32ROMDirectory, machineID: savedMT32MachineID)
+        {
+            wantedSet = resolved
+        } else if mt32EmulatorForTesting != nil
+            || mt32EmulatorFactoryForTesting != nil
+        {
+            wantedSet = Self.syntheticMT32Set(
+                directory: savedMT32ROMDirectory, machineID: savedMT32MachineID)
+        } else {
+            throw EngineError.romUnavailable
+        }
+        if let currentSet = initial.mt32ROMSet,
+            currentSet.machineID == wantedSet.machineID,
+            currentSet.controlSHA1 == wantedSet.controlSHA1,
+            currentSet.pcmSHA1 == wantedSet.pcmSHA1
+        {
+            return .unchanged(Self.mt32SetInfo(wantedSet))
+        }
+
+        await mt32SwapLock.acquire()
+        defer { mt32SwapLock.release() }
+        guard myEdit == mt32EditGeneration else {
+            throw EngineError.cancelled
+        }
+        guard let song = current else { throw EngineError.cancelled }
+        guard song.generation == capturedSongGeneration,
+            generation == capturedEngineGeneration
+        else {
+            return .cancelledBySongChange
+        }
+        guard song.backendIDs == [.mt32], !song.mt32ExplicitROMOverride else {
+            return .notUsingMT32
+        }
+        if let currentSet = song.mt32ROMSet,
+            currentSet.machineID == wantedSet.machineID,
+            currentSet.controlSHA1 == wantedSet.controlSHA1,
+            currentSet.pcmSHA1 == wantedSet.pcmSHA1
+        {
+            return .unchanged(Self.mt32SetInfo(wantedSet))
+        }
+        await mt32SwapGateForTesting?()
+        guard myEdit == mt32EditGeneration else {
+            throw EngineError.cancelled
+        }
+        guard current?.generation == capturedSongGeneration,
+            generation == capturedEngineGeneration
+        else {
+            if current == nil { throw EngineError.cancelled }
+            return .cancelledBySongChange
+        }
+        guard let stillLive = current else { throw EngineError.cancelled }
+        let built = try Self.buildBackend(
+            .mt32, stackPaths: [], dls: nil, auUnit: stillLive.auUnit,
+            mt32ROMDirectory: wantedSet.directory,
+            mt32MachineID: wantedSet.machineID,
+            mt32ROMSetOverride: wantedSet,
+            mt32EmulatorForTesting: mt32EmulatorForTesting,
+            mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting
+        )
+        var bases: [[CompatEngine]] = []
+        for initials in stillLive.perSegmentStandards {
+            var segRouting = stillLive.routing
+            segRouting.initialStandards = initials
+            bases.append(
+                Self.buildEngines(
+                    backends: [built.backend], catalogsByStandard: [:],
+                    routing: segRouting, lockedStandard: savedStandardOverride
+                ))
+        }
+        var keyframes: [[KeyframeIndex]] = []
+        var keyBudget = MemoryBudget()
+        for (position, segment) in stillLive.prepared.segments.enumerated() {
+            var perEngine: [KeyframeIndex] = []
+            for backendIndex in bases[position].indices {
+                perEngine.append(
+                    try KeyframeIndex.build(
+                        events: segment.events, tempoMap: segment.tempoMap,
+                        routing: stillLive.routing, arena: stillLive.arena,
+                        baseEngine: bases[position][backendIndex],
+                        loop: segment.loop, budget: &keyBudget
+                    ))
+            }
+            keyframes.append(perEngine)
+        }
+        let loopData = Self.buildLoopData(
+            prepared: stillLive.prepared, keyframes: keyframes,
+            backends: [built.backend], isMT32: true
+        )
+        var live = stillLive
+        live.backends = [built.backend]
+        live.backendIDs = [.mt32]
+        live.catalogs = [:]
+        live.baseEngines = bases
+        live.keyframes = keyframes
+        live.loopApplies = loopData.applies
+        live.loopNeedsPacing = loopData.needsPacing
+        live.mt32ROMSet = built.mt32ROMSet
+        let handoff = try await handoffBackend(
+            from: stillLive, to: &live, pacingIsMT32: true,
+            newRouting: nil, newTracker: nil
+        )
+        switch handoff {
+        case .committed: break
+        case .supersededBySongChange: return .cancelledBySongChange
+        case .supersededByUnload: throw EngineError.cancelled
+        }
+        current = live
+        await publisher.adoptSong(
+            generation: live.generation, enrichment: enrichment(for: live)
+        )
+        return .applied(Self.mt32SetInfo(wantedSet))
+    }
+
+    /// Background inspection: files and/or single-level folders. Never
+    /// mutates engine state and never writes the managed library.
+    public nonisolated static func inspectMT32ROMs(at urls: [URL]) async
+        -> MT32ROMInspection
+    {
+        await Task.detached(priority: .userInitiated) {
+            MT32ROMInspector.inspect(urls: urls)
+        }.value
+    }
+
+    static func syntheticMT32Set(directory: URL?, machineID: String?) -> MT32ROMSet {
+        MT32ROMSet(
+            machineID: machineID ?? "test",
+            family: MidiBackends.MT32ROMFamily.unknown,
+            directory: directory ?? URL(fileURLWithPath: "/"),
+            controlDescription: "Test Control",
+            pcmDescription: "Test PCM",
+            controlSHA1: String(repeating: "0", count: 40),
+            pcmSHA1: String(repeating: "0", count: 40)
+        )
+    }
+
+    static func mt32SetInfo(_ set: MT32ROMSet) -> MT32ROMSetInfo {        MT32ROMSetInfo(
+            machineID: set.machineID,
+            family: mt32Family(set.family),
+            controlDescription: set.controlDescription,
+            pcmDescription: set.pcmDescription,
+            controlSHA1: set.controlSHA1,
+            pcmSHA1: set.pcmSHA1
+        )
+    }
+
+    static func mt32Family(_ family: MidiBackends.MT32ROMFamily) -> MT32ROMFamily {
+        switch family {
+        case .cm32l: return .cm32l
+        case .mt32New: return .mt32New
+        case .mt32Old: return .mt32Old
+        case .unknown: return .unknown
+        }
+    }
+
+    // MARK: - Queries (sync reads; actor hop is the only latency)
+
+    public func currentState() -> MIDIPlayerState { state }
+
+    public func currentSongMetadata() -> SongMetadata? { current?.metadata }
+
+    public func currentScoreSnapshot() -> ScoreTimelineSnapshot? { current?.score }
+
+    public func currentLyricsTimeline() -> LyricsTimeline? { current?.lyricsTimeline }
+
+    public func currentLoopRanges() -> [LoopRange] {
+        current?.prepared.segments.map(\.loop) ?? []
+    }
+
+    public func diagnosticsSummary() async -> DiagnosticsSummary {
+        let counts = await publisher.overflowCounts()
+        return DiagnosticsSummary(
+            diagnostics: current?.diagnostics ?? [],
+            droppedNotifications: counts.lyrics + counts.diagnostics
+        )
+    }
+
+    public func realtimePCMTap() -> RealtimePCMTap {
+        audio.core.realtimePCMTap
+    }
+
+    public func overflowCounts() async -> (states: Int, lyrics: Int, diagnostics: Int) {
+        await publisher.overflowCounts()
+    }
+
+    // MARK: - Streams (publisher passthrough)
+
+    public func playbackPositionStream() async -> AsyncStream<SequencedUpdate<SongPosition>> {
+        publisher.playbackPosition
+    }
+
+    public func channelTelemetryStream() async -> AsyncStream<
+        SequencedUpdate<[ChannelTelemetrySnapshot]>
+    > {
+        publisher.channelTelemetry
+    }
+
+    public func hardwareDisplayStream() async -> AsyncStream<
+        SequencedUpdate<HardwareDisplayEvent>
+    > {
+        publisher.hardwareDisplay
+    }
+
+    public func stateChangesStream() async -> AsyncStream<SequencedUpdate<MIDIPlayerState>> {
+        publisher.stateChanges
+    }
+
+    public func lyricsStream() async -> AsyncStream<SequencedUpdate<LyricLine>> {
+        publisher.lyrics
+    }
+
+    public func diagnosticsStream() async -> AsyncStream<SequencedUpdate<Diagnostic>> {
+        publisher.diagnostics
+    }
+    // MARK: - Test seam (deterministic pump, no hardware)
+
+    /// Renders without AVAudioEngine (E19 tests drive this; production uses
+    /// the render callback — same `EngineRenderCore.render` either way).
+    /// Nonisolated on purpose (see `unsafeCore`).
+    public nonisolated func pumpForTesting(frames: Int = 512) {
+        // Serialized: the MT-32 gate also pumps (ready/no-callback seeks,
+        // headless folds) and two concurrent renders race the synth.
+        pumpLock.withLock {
+            var left = [Float](repeating: 0, count: frames)
+            var right = [Float](repeating: 0, count: frames)
+            left.withUnsafeMutableBufferPointer { lp in
+                right.withUnsafeMutableBufferPointer { rp in
+                    _ = unsafeCore.render(
+                        intoLeft: lp.baseAddress!, intoRight: rp.baseAddress!,
+                        frameCount: frames
+                    )
+                }
+            }
+        }
+    }
+    public func setPrepareGateForTesting(_ gate: (@Sendable () async -> Void)?) {
+        prepareGateForTesting = gate
+    }
+
+    /// E26/E27 test seams: gates hold a hot-swap candidate before handoff.
+    public func setSoundFontSwapGateForTesting(
+        _ gate: (@Sendable () async -> Void)?
+    ) {
+        soundFontSwapGateForTesting = gate
+    }
+
+    public func setMT32SwapGateForTesting(_ gate: (@Sendable () async -> Void)?) {
+        mt32SwapGateForTesting = gate
+    }
+
+    /// Caps the E26 candidate's SoundFont memory accounting (limitExceeded
+    /// rollback test; production leaves nil = 1 GiB).
+    public func setSoundFontSwapBudgetLimitForTesting(_ limit: Int?) {
+        soundFontSwapBudgetLimitForTesting = limit
+    }
+
+    /// Forces the E27 handoff to fail after the candidate was acquired, so
+    /// rollback (old instance re-attached + re-chased) is testable.
+    public func setMT32HandoffFailureForTesting(_ enabled: Bool) {
+        mt32HandoffFailureForTesting = enabled
+    }
+
+    /// Internal counters for gated latest-wins tests.
+    func soundFontEditCountForTesting() -> UInt64 { soundFontEditGeneration }
+    func mt32EditCountForTesting() -> UInt64 { mt32EditGeneration }
+    func soundFontProfileForTesting() -> SoundFontProfile { soundFontProfile }
+    func savedMT32ROMSettingsForTesting() -> (directory: URL?, machineID: String?) {
+        (savedMT32ROMDirectory, savedMT32MachineID)
+    }
+
+    /// Simulates device loss (failed-state tests; production gets this from
+    /// AVAudioEngine notifications).
+    public func simulateDeviceLossForTesting() {
+        noteDeviceEvent(.noDevice)
+    }
+
+    /// Simulates system sleep (E17 would already have paused RT).
+    public func simulateSleepForTesting() {
+        noteDeviceEvent(.willSleep)
+    }
+
+    /// Simulates wake (stays paused; clears the down flag).
+    public func simulateWakeForTesting() {
+        noteDeviceEvent(.didWake)
+    }
+
+    /// Simulates the cause clearing (failed persists until play/unload/load).
+    public func simulateDeviceRestoredForTesting() {
+        deviceDown = false
+    }
+    // MARK: - Private: state + events + load pipeline
+
+    private func transition(to newState: MIDIPlayerState) {
+        state = newState
+        Task { [publisher] in
+            await publisher.publishState(newState)
+        }
+    }
+
+    private func noteDeviceEvent(_ event: AudioDeviceEvent) {
+        switch event {
+        case .noDevice:
+            deviceDown = true
+            if current != nil {
+                transition(to: .failed(.audioDeviceUnavailable))
+            }
+        case .willSleep:
+            // Render callbacks stop: E17 already paused RT; mirror to paused
+            // (never show playing with no sound) and record the interrupt.
+            deviceDown = true
+            if state == .playing {
+                if var song = current {
+                    song.diagnostics.append(
+                        Diagnostic(
+                            severity: .warning, code: .audioSessionInterrupted,
+                            message: "System sleep paused playback (wake stays paused)"
+                        ))
+                    current = song
+                }
+                transition(to: .paused)
+            }
+        case .didWake:
+            deviceDown = false
+            if lastAwaitingPacing {
+                // A fold frozen across the sleep: re-fire its resume now
+                // that renders flow again (the gate re-evaluates the drain).
+                fireFoldResume()
+            }
+        case .configurationChanged:
+            break  // E17 paused/rebuilt/resumed gaplessly; E19 holds state.
+        }
+    }
+
+    private func noteTransportUpdate(_ update: TransportUpdate) {
+        if state == .playing {
+            // Re-read: the delivered sample may predate a just-completed
+            // seek/replay/load (sticky ended + fresh read = race-free; those
+            // commands clear the snapshot synchronously before completing).
+            if audio.core.currentTransportUpdate().reachedEnd {
+                transition(to: .ended)
+            }
+        }
+        // Loop-fold freeze edge (§6.4): the RT side already began the fold
+        // diff; wait the drain out, then release. Rising-edge only (one
+        // waiter per freeze); stale resumes are safe no-ops in E13.
+        let frozen = update.awaitingPacing
+        let rising = frozen && !lastAwaitingPacing
+        lastAwaitingPacing = frozen
+        if rising {
+            fireFoldResume()
+        }
+    }
+
+    /// Releases one pacing freeze once its drain completes (fold resumes).
+    private func fireFoldResume() {
+        Task { [weak self] in
+            guard let self else { return }
+            try? await self.pacingGate.waitForDrain()
+            await self.postFoldResume()
+        }
+    }
+
+    private func postFoldResume() {
+        // No callbacks, no resume (re-fired on wake if still frozen).
+        guard !deviceDown else { return }
+        _ = audio.core.commands.post(
+            .resumeFromPacing, generation: generation, timeout: 5
+        )
+        // E14 1:1 protocol: consume the resume's own completion (applies next
+        // render; stale resumes complete too) so its return slot releases.
+        _ = audio.core.commands.receiveCompletion(timeout: 5)
+    }
+
+    private func enrichment(for song: ActiveSong) -> [TelemetryEnrichment] {
+        // Fan-in: destination (port, channel) -> contributing source channels.
+        // Sized by each backend's supported ports (telemetry buckets exist for
+        // all of them; unused ones simply yield empty lists).
+        let sourcePortCount = song.metadata.standards.count
+        return song.backendIDs.enumerated().map { backendIndex, backendID in
+            let backend = song.backends[backendIndex]
+            let ports = (0..<backend.supportedPortCount).map { UInt8($0) }
+            var sources = [[[UInt8]]](
+                repeating: [[UInt8]](repeating: [], count: 16),
+                count: backend.supportedPortCount
+            )
+            for sourcePort in 0..<sourcePortCount {
+                for channel in 0..<16 {
+                    guard
+                        let dest = song.routing[UInt8(sourcePort), UInt8(channel)],
+                        dest.backend == UInt8(backendIndex),
+                        Int(dest.port) < sources.count
+                    else { continue }
+                    sources[Int(dest.port)][Int(dest.channel & 0x0F)].append(
+                        contentsOf: [UInt8(sourcePort), UInt8(channel)]
+                    )
+                }
+            }
+            return TelemetryEnrichment(
+                backendID: backendID, ports: ports,
+                catalog: Self.mergedCatalog(
+                    song.catalogs, dlsOnTop: song.embeddedDLS != nil),
+                sources: sources
+            )
+        }
+    }
+
+    /// Merges per-source catalogs top-down (first writer wins per slot —
+    /// matches the SF2 stack order E16 loads). Embedded DLS source 1000 is
+    /// appended first when requested so it stays above the file stack.
+    private static func mergedCatalog(
+        _ catalogs: [PresetSourceID: PresetCatalog], dlsOnTop: Bool = false
+    ) -> PresetCatalog {
+        var merged = PresetCatalog(entries: [])
+        let memorySource = FluidSynthBackend.memoryDLSSource
+        if dlsOnTop, let dls = catalogs[memorySource] {
+            for entry in dls.entries { merged.append(entry) }
+        }
+        for source in catalogs.keys.sorted(by: { $0.rawValue < $1.rawValue })
+        where !(dlsOnTop && source == memorySource) {
+            for entry in catalogs[source]?.entries ?? [] {
+                merged.append(entry)
+            }
+        }
+        return merged
+    }
+}
+
+// MARK: - Load pipeline (pure control-side build; E19's Task runs it)
+
+extension MIDIPlayerEngine {
+    /// Resolves a selection to one backend (Phase 1: single-backend songs).
+    /// Automatic picks MT-32 only when every selected port reads MT-32 AND a
+    /// ROM set resolves for the effective directory + machine (E23/E27);
+    /// otherwise FluidSynth + §5.6 fallback.
+    fileprivate func resolveBackend(
+        _ selection: BackendSelection, standards: [MIDIStandard],
+        mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil
+    ) -> BackendID {
+        switch selection {
+        case .automatic:
+            let allMT32 = !standards.isEmpty && standards.allSatisfy { $0 == .mt32 }
+            return allMT32
+                && Self.mt32ROMsAvailable(
+                    directory: mt32ROMDirectory, machineID: mt32MachineID)
+                ? .mt32 : .fluidsynth
+        case .fixed(let id):
+            return id
+        }
+    }
+
+    /// Whether a loadable set resolves for this directory + manual machine.
+    /// Bug 3 (v1.8): a missing manually selected machine is unavailable even
+    /// when the directory contains some other complete set.
+    fileprivate static func mt32ROMsAvailable(directory: URL?, machineID: String?) -> Bool {
+        (try? resolveMT32ROMSet(directory: directory, machineID: machineID)) != nil
+    }
+
+    /// Resolves one loadable ROM set: explicit/manual choice, else priority
+    /// best (CM-32L > MT-32 New > MT-32 Old). Directory: explicit > saved >
+    /// MIDI_PLAYER_MT32_ROM (the saved leg is folded in by callers).
+    fileprivate static func resolveMT32ROMSet(
+        directory: URL?, machineID: String?
+    ) throws -> MT32ROMSet {
+        guard let directory = directory ?? mt32ROMDirectoryFromEnvironment() else {
+            throw EngineError.romUnavailable
+        }
+        return try resolveMT32ROMSet(
+            scan: MT32ROMManager.scan(directory: directory), machineID: machineID
+        )
+    }
+
+    /// Pure scan resolution (unit-testable without any Roland ROM files).
+    static func resolveMT32ROMSet(
+        scan: MT32ROMScan, machineID: String?
+    ) throws -> MT32ROMSet {
+        if let machineID {
+            if let set = scan.complete.first(where: { $0.machineID == machineID }) {
+                return set
+            }
+            throw EngineError.romUnavailable
+        }
+        if let best = scan.complete.first {
+            return best
+        }
+        throw EngineError.romUnavailable
+    }
+
+    fileprivate static func mt32ROMDirectoryFromEnvironment() -> URL? {
+        guard let path = ProcessInfo.processInfo.environment["MIDI_PLAYER_MT32_ROM"],
+            !path.isEmpty
+        else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    fileprivate struct BuiltBackend: Sendable {
+        var backend: any AudioSynthBackend
+        var catalogs: [PresetSourceID: PresetCatalog]
+        /// The ROM set an MT32Backend actually loaded (nil for other backends).
+        var mt32ROMSet: MT32ROMSet?
+    }
+
+    /// Builds + configures one backend (control-side; throws before anything
+    /// goes live, so failures never disturb the current song).
+    fileprivate static func buildBackend(
+        _ target: BackendID, stackPaths: [String], dls: Data?,
+        auUnit: AudioUnitSelection = .default,
+        mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil,
+        mt32ROMSetOverride: MT32ROMSet? = nil,
+        mt32EmulatorForTesting: (any MT32Emulator)? = nil,
+        mt32EmulatorFactoryForTesting: (@Sendable () -> any MT32Emulator)? = nil
+    ) throws -> BuiltBackend {
+        switch target {
+        case .fluidsynth:
+            let backend = FluidSynthBackend()
+            try backend.configure(sampleRate: 48_000)
+            var catalogs = try backend.loadSoundFontStack(stackPaths)
+            if let dls, !dls.isEmpty {
+                if let loaded = try backend.loadMemoryDLS(dls) {
+                    catalogs[loaded.source] = loaded.catalog
+                }
+            }
+            return BuiltBackend(backend: backend, catalogs: catalogs, mt32ROMSet: nil)
+        case .mt32:
+            let emulator =
+                mt32EmulatorFactoryForTesting?() ?? mt32EmulatorForTesting
+            let backend = MT32Backend(emulator: emulator)
+            let set: MT32ROMSet
+            if let mt32ROMSetOverride {
+                set = mt32ROMSetOverride
+            } else if emulator != nil {
+                // Fake-emulator tests need no copyrighted bytes; use a real
+                // set when one happens to resolve so reports stay honest.
+                if let resolved = try? resolveMT32ROMSet(
+                    directory: mt32ROMDirectory, machineID: mt32MachineID)
+                {
+                    set = resolved
+                } else {
+                    set = syntheticMT32Set(
+                        directory: mt32ROMDirectory, machineID: mt32MachineID)
+                }
+            } else {
+                set = try resolveMT32ROMSet(
+                    directory: mt32ROMDirectory, machineID: mt32MachineID)
+            }
+            try backend.loadROMs(set)
+            try backend.configure(sampleRate: 48_000)
+            return BuiltBackend(backend: backend, catalogs: [:], mt32ROMSet: set)
+        case .adlmidi:
+            let backend = ADLMIDIBackend()
+            try backend.configure(sampleRate: 48_000)
+            return BuiltBackend(backend: backend, catalogs: [:], mt32ROMSet: nil)
+        case .audiounit:
+            let backend = AudioUnitBackend(selection: auUnit)
+            try backend.configure(sampleRate: 48_000)
+            return BuiltBackend(backend: backend, catalogs: [:], mt32ROMSet: nil)
+        case .coremidi:
+            throw EngineError.backendInitFailed("CoreMIDI backend is Phase 2 (P2-01)")
+        }
+    }
+
+    /// CompatEngines for adopted backends. E26: each standard's own ordered
+    /// catalog is passed through (no more shared merged catalog).
+    fileprivate static func buildEngines(
+        backends: [any AudioSynthBackend],
+        catalogsByStandard: [MIDIStandard: PresetCatalog],
+        routing: PortRouting, lockedStandard: MIDIStandard?
+    ) -> [CompatEngine] {
+        return backends.enumerated().map { backendIndex, backend in
+            var profiles:
+                [(
+                    standard: MIDIStandard, caps: BackendCapabilities,
+                    catalogs: [MIDIStandard: PresetCatalog]
+                )] = []
+            var port = 0
+            while true {
+                guard
+                    let entry = routing.initialStandards.first(where: {
+                        $0.backend == UInt8(backendIndex) && $0.port == UInt8(port)
+                    })
+                else { break }
+                profiles.append(
+                    (entry.standard, backend.capabilities, catalogsByStandard))
+                port += 1
+            }
+            if profiles.isEmpty {
+                profiles.append((.gm1, backend.capabilities, catalogsByStandard))
+            }
+            var engine = CompatEngine(profiles: profiles)
+            if let locked = lockedStandard {
+                for port in 0..<engine.portCount {
+                    engine.setLockedStandard(port: UInt8(port), standard: locked)
+                }
+            }
+            return engine
+        }
+    }
+
+    /// Narrow-gate decision (E19d): reuse the live FluidSynth only on an
+    /// exact backend/stack/DLS match. Any DLS difference (presence or
+    /// bytes) forces a fresh candidate — a stale memory soundfont must
+    /// never leak across songs. Extracted for direct unit tests.
+    static func shouldReuseFluid(
+        target: BackendID, liveIDs: [BackendID]?, liveStacks: [String]?,
+        liveCatalogs: [PresetSourceID: PresetCatalog]?, liveDLS: Data?,
+        wanted: [String], candidateDLS: Data?
+    ) -> Bool {
+        target == .fluidsynth
+            && liveIDs?.count == 1 && liveIDs?.first == .fluidsynth
+            && liveStacks == wanted && liveCatalogs != nil
+            && liveDLS == candidateDLS
+    }
+
+    // MARK: - E26 SoundFont stack resolution (shared by load/swap/setBackend)
+
+    static func resolveSoundFontStacks(
+        profile: SoundFontProfile, usedStandards: Set<MIDIStandard>,
+        explicit: [String]?, embeddedDLS: Bool
+    ) throws -> (stacks: ResolvedSoundFontStacks, diagnostics: [Diagnostic]) {
+        var byStandard: [MIDIStandard: [String]] = [:]
+        var missingByStandard: [MIDIStandard: [String]] = [:]
+        var union: [String] = []
+        var seen = Set<String>()
+        var reportedMissing = Set<String>()
+        var diagnostics: [Diagnostic] = []
+        let standards = MIDIStandard.allCases.filter { usedStandards.contains($0) }
+        let effectiveStandards = standards.isEmpty ? [MIDIStandard.gm1] : standards
+        for standard in effectiveStandards {
+            let requested = explicit ?? profile.stack(for: standard)
+            var valid: [String] = []
+            var missing: [String] = []
+            for path in requested {
+                if FileManager.default.fileExists(atPath: path) {
+                    if !valid.contains(path) { valid.append(path) }
+                } else {
+                    missing.append(path)
+                    if reportedMissing.insert(path).inserted {
+                        diagnostics.append(
+                            Diagnostic(
+                                severity: .warning, code: .soundFontMissing,
+                                message: "SoundFont missing, skipped: \(path)"
+                            ))
+                    }
+                }
+            }
+            if valid.isEmpty, explicit == nil, profile.perStandard[standard] != nil {
+                // Broken per-standard override: fall back to the valid
+                // default stack (the missing diagnostics above say what).
+                for path in profile.defaultStack {
+                    if FileManager.default.fileExists(atPath: path) {
+                        if !valid.contains(path) { valid.append(path) }
+                    } else {
+                        missing.append(path)
+                        if reportedMissing.insert(path).inserted {
+                            diagnostics.append(
+                                Diagnostic(
+                                    severity: .warning, code: .soundFontMissing,
+                                    message: "SoundFont missing, skipped: \(path)"
+                                ))
+                        }
+                    }
+                }
+            }
+            byStandard[standard] = valid
+            missingByStandard[standard] = missing
+            for path in valid where seen.insert(path).inserted {
+                union.append(path)
+            }
+        }
+        if union.isEmpty, !embeddedDLS {
+            throw EngineError.noSoundFont
+        }
+        var identities: [String: SoundFontFileIdentity] = [:]
+        for path in union {
+            if let identity = fileIdentity(path) { identities[path] = identity }
+        }
+        return (
+            ResolvedSoundFontStacks(
+                byStandard: byStandard, missingByStandard: missingByStandard,
+                union: union, identities: identities
+            ), diagnostics
+        )
+    }
+
+    static func fileIdentity(_ path: String) -> SoundFontFileIdentity? {
+        guard
+            let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+        else { return nil }
+        let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        let modified =
+            (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return SoundFontFileIdentity(size: size, modified: modified)
+    }
+
+    /// One ordered catalog per standard: embedded DLS first (top), then the
+    /// standard's own stack order. The union was loaded once; source IDs are
+    /// the union positions (1...N), DLS stays 1000.
+    static func catalogsByStandard(
+        resolved: ResolvedSoundFontStacks,
+        catalogs: [PresetSourceID: PresetCatalog],
+        dls: PresetCatalog?, dlsOnTop: Bool
+    ) -> [MIDIStandard: PresetCatalog] {
+        guard !resolved.byStandard.isEmpty else { return [:] }
+        var sourceByPath: [String: PresetSourceID] = [:]
+        for (index, path) in resolved.union.enumerated() {
+            sourceByPath[path] = PresetSourceID(rawValue: index + 1)
+        }
+        var out: [MIDIStandard: PresetCatalog] = [:]
+        for standard in MIDIStandard.allCases {
+            guard let stack = resolved.byStandard[standard] else { continue }
+            var catalog = PresetCatalog()
+            if dlsOnTop, let dls {
+                for entry in dls.entries { catalog.append(entry) }
+            }
+            for path in stack {
+                guard let source = sourceByPath[path],
+                    let layer = catalogs[source]
+                else { continue }
+                for entry in layer.entries { catalog.append(entry) }
+            }
+            out[standard] = catalog
+        }
+        return out
+    }
+
+    static func soundFontReport(
+        routing: PortRouting, resolved: ResolvedSoundFontStacks,
+        embeddedDLS: Bool
+    ) -> ActiveSoundFontReport {
+        let perPort = routing.initialStandards.map { entry in
+            PortSoundFontInfo(
+                destinationPort: entry.port, effectiveStandard: entry.standard,
+                loadedPaths: resolved.byStandard[entry.standard] ?? [],
+                missingPaths: resolved.missingByStandard[entry.standard] ?? []
+            )
+        }
+        return ActiveSoundFontReport(
+            perPort: perPort, embeddedDLSOnTop: embeddedDLS
+        )
+    }
+
+    /// True when the effective stacks or any file identity actually changed
+    /// (same path with an overwritten file counts as changed).
+    static func effectiveStacksChanged(
+        oldStacks: [MIDIStandard: [String]],
+        oldIdentities: [String: SoundFontFileIdentity],
+        new: ResolvedSoundFontStacks, usedStandards: Set<MIDIStandard>
+    ) -> Bool {
+        let standards = usedStandards.isEmpty ? Set(MIDIStandard.allCases) : usedStandards
+        for standard in standards {
+            if (oldStacks[standard] ?? []) != (new.byStandard[standard] ?? []) {
+                return true
+            }
+        }
+        for path in new.union {
+            guard let current = fileIdentity(path) else { return true }
+            guard let old = oldIdentities[path] else { return true }
+            if old != current { return true }
+        }
+        return false
+    }
+
+    /// Standards this ActiveSong can sound, for swap comparisons.
+    static func usedStandards(for song: ActiveSong) -> Set<MIDIStandard> {
+        var used = Set(song.perSegmentSource.flatMap { $0 })
+        for segment in song.prepared.segments {
+            for event in segment.events where event.event.kind == .sysEx {
+                guard let slice = event.event.payloadSlice,
+                    let marker = ResetMarker.classify(song.arena[slice])
+                else { continue }
+                used.insert(marker.standard)
+            }
+        }
+        if used.isEmpty { used.insert(.gm1) }
+        return used
+    }
+
+    /// Internal (not fileprivate) for the @testable entry-budget test.
+    static func prepare(
+        url: URL, options: LoadOptions, selection: BackendSelection,
+        lockedStandard: MIDIStandard?, generation: UInt64, profile: SoundFontProfile,
+        liveBackends: [any AudioSynthBackend]?, liveIDs: [BackendID]?,
+        liveStacks: [String]?, liveCatalogs: [PresetSourceID: PresetCatalog]?,
+        liveDLS: Data?, gate: (@Sendable () async -> Void)? = nil,
+        mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil,
+        mt32ExplicitROMOverride: Bool = false,
+        mt32EmulatorForTesting: (any MT32Emulator)? = nil,
+        mt32EmulatorFactoryForTesting: (@Sendable () -> any MT32Emulator)? = nil,
+        budgetLimitForTesting: Int? = nil
+    ) async throws -> ActiveSong {
+        await gate?()
+        var budget = MemoryBudget(limit: budgetLimitForTesting ?? (1 << 30))
+        // Entry pre-check: reserve the input BEFORE reading it, so an
+        // over-budget file is refused without touching its bytes at all.
+        // (Unstattable paths fall through — the read below reports those.)
+        let statedSize =
+            (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
+        if let statedSize, statedSize >= 0 {
+            try budget.reserve(statedSize, context: "song input")
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw EngineError.fileReadFailed(url.lastPathComponent)
+        }
+        // The file may have grown between stat and read; cover the delta.
+        try budget.reserve(max(0, data.count - (statedSize ?? 0)), context: "song input growth")
+        try Task.checkCancellation()
+        let isRMI =
+            data.count >= 12 && data[0] == 0x52 && data[1] == 0x49
+            && data[2] == 0x46 && data[3] == 0x46 && data[8] == 0x52
+            && data[9] == 0x4D && data[10] == 0x49 && data[11] == 0x44
+        var diagnostics: [Diagnostic] = []
+        let file: ParsedMIDIFile
+        let riffInfo: [String: [UInt8]]
+        let embeddedDLS: Data?
+        if isRMI {
+            let (rmi, rmiDiagnostics) = try RIFFMIDIParser().parse(data, budget: &budget)
+            diagnostics += rmiDiagnostics
+            file = rmi.midi
+            riffInfo = rmi.info
+            embeddedDLS = options.useEmbeddedDLS ? rmi.embeddedDLS : nil
+        } else {
+            let (smf, smfDiagnostics) = try SMFParser().parse(data, budget: &budget)
+            diagnostics += smfDiagnostics
+            file = smf
+            riffInfo = [:]
+            embeddedDLS = nil
+        }
+        try Task.checkCancellation()
+        let prescan = try PreScanner().scan(
+            file, fileName: url.lastPathComponent, budget: &budget
+        )
+        diagnostics += prescan.diagnostics
+        // Selected segments' verdicts (mode-aware; OOB single falls through —
+        // E11 throws invalidSequenceIndex below, which is the honest error).
+        let selectedVerdicts: [[UInt8: PreScanResult.PortVerdict]]
+        switch options.sequenceMode {
+        case .single(let index):
+            selectedVerdicts =
+                (file.format == .type2 && index >= 0 && index < prescan.segments.count)
+                ? [prescan.segments[index]] : prescan.segments
+        case .concatenate:
+            selectedVerdicts = prescan.segments
+        }
+        var maxPort = 0
+        for verdicts in selectedVerdicts {
+            for port in verdicts.keys {
+                maxPort = max(maxPort, Int(port))
+            }
+        }
+        let sourcePortCount = max(1, maxPort + 1)
+        // Per-segment source standards (E11b): each selected segment keeps
+        // its own table — never overwritten by another segment's verdicts.
+        // Position-aligned with prepared.segments (single(i) narrows to one;
+        // concatenate keeps all, in order).
+        let perSegmentSource: [[MIDIStandard]] = selectedVerdicts.map { verdicts in
+            var table = [MIDIStandard](repeating: .gm1, count: sourcePortCount)
+            for (port, verdict) in verdicts where Int(port) < table.count {
+                table[Int(port)] = verdict.standard
+            }
+            return table
+        }
+        // Opening table (routing structure, score reference, metadata): the
+        // first selected segment's. Folding is capacity-based, so any table
+        // builds the identical destination mapping.
+        let standards =
+            perSegmentSource.first
+            ?? [MIDIStandard](repeating: .gm1, count: sourcePortCount)
+        // Standards that can actually sound during this load: initial
+        // verdicts, a manual lock, and every reset marker in selected tracks.
+        var usedStandards = Set(perSegmentSource.flatMap { $0 })
+        if let locked = lockedStandard { usedStandards.insert(locked) }
+        let selectedTracks: [Int] =
+            switch (file.format, options.sequenceMode) {
+            case (.type2, .single(let index)): [index]
+            default: Array(file.tracks.indices)
+            }
+        for trackIndex in selectedTracks where file.tracks.indices.contains(trackIndex) {
+            for event in file.tracks[trackIndex].events
+            where event.kind == .sysEx {
+                guard let slice = event.payloadSlice,
+                    let marker = ResetMarker.classify(file.arena[slice])
+                else { continue }
+                usedStandards.insert(marker.standard)
+            }
+        }
+        if usedStandards.isEmpty { usedStandards.insert(.gm1) }
+        let hasFakeMT32 =
+            mt32EmulatorForTesting != nil || mt32EmulatorFactoryForTesting != nil
+        let automaticMT32 =
+            !perSegmentSource.isEmpty
+            && perSegmentSource.allSatisfy({ $0.allSatisfy({ $0 == .mt32 }) })
+            && (hasFakeMT32
+                || mt32ROMsAvailable(
+                    directory: mt32ROMDirectory, machineID: mt32MachineID))
+        let target: BackendID
+        switch selection {
+        case .automatic:
+            target = automaticMT32 ? .mt32 : .fluidsynth
+        case .fixed(let id):
+            target = id
+        }
+        if selection == .automatic, !automaticMT32,
+            perSegmentSource.allSatisfy({ $0.allSatisfy({ $0 == .mt32 }) })
+        {
+            diagnostics.append(
+                Diagnostic(
+                    severity: .warning, code: .mt32ROMFallback,
+                    message:
+                        "MT-32 ROM unavailable for machine "
+                        + "\(mt32MachineID ?? "automatic"); using FluidSynth fallback mapping"
+                ))
+        }
+        // Effective stacks per standard (E26): resolve once, reuse for the
+        // backend load, per-standard catalogs and the UI report.
+        let resolved: ResolvedSoundFontStacks
+        if target == .fluidsynth {
+            let resolution = try Self.resolveSoundFontStacks(
+                profile: profile, usedStandards: usedStandards,
+                explicit: options.soundFonts, embeddedDLS: embeddedDLS != nil
+            )
+            resolved = resolution.stacks
+            diagnostics += resolution.diagnostics
+        } else {
+            resolved = ResolvedSoundFontStacks(
+                byStandard: [:], missingByStandard: [:], union: [], identities: [:]
+            )
+        }
+        let wanted = resolved.union
+        var backends: [any AudioSynthBackend]
+        var catalogs: [PresetSourceID: PresetCatalog]
+        var mt32ROMSet: MT32ROMSet?
+        let reuseFluid = Self.shouldReuseFluid(
+            target: target, liveIDs: liveIDs, liveStacks: liveStacks,
+            liveCatalogs: liveCatalogs, liveDLS: liveDLS, wanted: wanted,
+            candidateDLS: embeddedDLS
+        )
+        if reuseFluid, let liveBackends, let liveCatalogs {
+            backends = liveBackends
+            // Stored tables — the live synth is NEVER touched from this
+            // background task (concurrent fluid_synth_t calls with RT
+            // render would race; E19d forbids it structurally).
+            catalogs = liveCatalogs
+        } else {
+            let built = try buildBackend(
+                target, stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
+                mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
+                mt32EmulatorForTesting: mt32EmulatorForTesting,
+                mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting
+            )
+            backends = [built.backend]
+            catalogs = built.catalogs
+            mt32ROMSet = built.mt32ROMSet
+        }
+        // Defensive refill for fresh backends only — never on the reused
+        // live synth (see above; background + RT must not share it).
+        if !reuseFluid, catalogs.isEmpty,
+            let fluid = backends.first as? FluidSynthBackend
+        {
+            catalogs = (try? fluid.loadSoundFontStack(wanted)) ?? [:]
+        }
+        let catalogsByStandard = Self.catalogsByStandard(
+            resolved: resolved, catalogs: catalogs,
+            dls: catalogs[FluidSynthBackend.memoryDLSSource],
+            dlsOnTop: embeddedDLS != nil
+        )
+        if target != .fluidsynth, embeddedDLS != nil {
+            // SPEC decision 10: embedded DLS is a FluidSynth-only stack
+            // layer; other backends note and ignore it.
+            diagnostics.append(
+                Diagnostic(
+                    severity: .info, code: .embeddedDLSIgnored,
+                    message:
+                        "Embedded DLS ignored (backend \(target.rawValue) has no SoundFont stack)"
+                ))
+        }
+        try Task.checkCancellation()
+        let routing = PortRouting.build(
+            sourcePortCount: sourcePortCount, sourceStandards: standards,
+            backends: backends.map { $0.supportedPortCount }, policy: .fold
+        )
+        diagnostics += routing.diagnostics
+        // Destination initial standards per segment, for the RT switch
+        // (E13 re-profiles at each Type 2 boundary) and per-segment streams.
+        let perSegmentStandards: [[DestPortStandard]] = perSegmentSource.map {
+            routing.initialStandards(for: $0)
+        }
+        let prepared = try PreparedSong.build(
+            file: file, mode: options.sequenceMode, routing: routing, standards: standards,
+            budget: &budget
+        )
+        for segment in prepared.segments {
+            diagnostics += segment.loopDiagnostics
+        }
+        // MTS 改寫需要可變 arena（CoW：無改寫時零拷貝；有改寫時 load 期拷貝一次）。
+        var arena = file.arena
+        let streams = try buildStreams(
+            prepared: prepared, routing: routing, arena: &arena, budget: &budget,
+            backendIDs: [target], segmentStandards: perSegmentStandards
+        )
+        try Task.checkCancellation()
+        let concatenated = prepared.segments.flatMap { $0.events }
+        let tracker = try ActiveNoteTracker.scan(
+            events: concatenated, routing: routing, budget: &budget
+        )
+        // Per-segment base engines (E11b): each segment's keyframes replay
+        // from its own standards (position-aligned with prepared.segments).
+        let baseEngines: [[CompatEngine]] = perSegmentStandards.map { initials in
+            var segRouting = routing
+            segRouting.initialStandards = initials
+            return buildEngines(
+                backends: backends, catalogsByStandard: catalogsByStandard,
+                routing: segRouting, lockedStandard: lockedStandard
+            )
+        }
+        var keyframes: [[KeyframeIndex]] = []
+        for (position, segment) in prepared.segments.enumerated() {
+            var perEngine: [KeyframeIndex] = []
+            for backendIndex in backends.indices {
+                perEngine.append(
+                    try KeyframeIndex.build(
+                        events: segment.events, tempoMap: segment.tempoMap,
+                        routing: routing, arena: file.arena,
+                        baseEngine: baseEngines[position][backendIndex], loop: segment.loop,
+                        budget: &budget
+                    ))
+            }
+            keyframes.append(perEngine)
+        }
+        try Task.checkCancellation()
+        let isMT32 = target == .mt32
+        let loopData = Self.buildLoopData(
+            prepared: prepared, keyframes: keyframes, backends: backends,
+            isMT32: isMT32
+        )
+        let loopApplies = loopData.applies
+        let loopNeedsPacing = loopData.needsPacing
+        // MT-32 song-start setup (§6.4/trim rule): the candidate is still
+        // exclusive here, so begin the setup diff and silent-drive it to
+        // completion — play() then starts with timbres in place (§7.4: only
+        // fully-ready songs enter ready). Later Type 2 segments re-chase
+        // live (documented limitation: transitions carry no pacing freeze).
+        // The drained result also arms the tick-0 re-send skip (K2TEST10_10):
+        // a drained device already holds setup, so the live stream must not
+        // repeat it (which would clobber just-applied programs).
+        var setupPreloaded = false
+        if isMT32, !prepared.segments.isEmpty {
+            let setup = Self.mt32SetupWrites(
+                keyframes: keyframes[0], segments: prepared.segments,
+                backendCount: backends.count
+            )
+            let drained = MT32SilentDrive.drive(backends: backends, writes: setup)
+            setupPreloaded = drained
+            if !drained {
+                diagnostics.append(
+                    Diagnostic(
+                        severity: .warning, code: .mt32SetupDeferred,
+                        message:
+                            "MT-32 setup pacing exceeded the silent-drive budget"
+                    ))
+            }
+        }
+        let detection = try EncodingDetector(forcedEncoding: options.forcedEncoding).detect(
+            file: file, riffInfo: riffInfo, budget: &budget)
+        diagnostics.append(detection.diagnostic)
+        let (lyrics, lyricsTimeline) = buildLyrics(
+            file: file, prepared: prepared, encoding: detection.detection.encoding
+        )
+        let score = buildScore(prepared: prepared)
+        let formatLabel =
+            (isRMI ? "RMI/" : "")
+            + (file.format == .type0 ? "Type 0" : file.format == .type1 ? "Type 1" : "Type 2")
+        let metadata = SongMetadata(
+            title: url.deletingPathExtension().lastPathComponent, url: url,
+            formatDescription: formatLabel, durationSeconds: prepared.totalSeconds,
+            segmentCount: prepared.segments.count, trackCount: file.tracks.count,
+            standards: standards,
+            encodingName: EncodingDetector.encodingName(detection.detection.encoding)
+        )
+        return ActiveSong(
+            generation: generation, url: url, prepared: prepared, streams: streams,
+            baseEngines: baseEngines, perSegmentStandards: perSegmentStandards,
+            perSegmentSource: perSegmentSource,
+            tracker: tracker, routing: routing, keyframes: keyframes,
+            backends: backends, backendIDs: [target], stackPaths: wanted,
+            embeddedDLS: embeddedDLS, auUnit: options.auUnit,
+            mt32ROMDirectory: isMT32 ? mt32ROMDirectory : nil,
+            mt32MachineID: isMT32 ? mt32MachineID : nil, arena: arena,
+            metadata: metadata, lyrics: lyrics,
+            lyricsTimeline: lyricsTimeline, score: score, diagnostics: diagnostics,
+            loopApplies: loopApplies, loopNeedsPacing: loopNeedsPacing, catalogs: catalogs,
+            soundFontProfileUsed: profile,
+            explicitSoundFontPaths: options.soundFonts,
+            resolvedStacks: resolved.byStandard,
+            missingStacks: resolved.missingByStandard,
+            stackIdentities: resolved.identities,
+            soundFontReport: target == .fluidsynth
+                ? Self.soundFontReport(
+                    routing: routing, resolved: resolved,
+                    embeddedDLS: embeddedDLS != nil)
+                : nil,
+            mt32ROMOverrideDirectory: mt32ExplicitROMOverride
+                ? options.mt32ROMDirectory : nil,
+            mt32ROMOverrideMachineID: mt32ExplicitROMOverride
+                ? options.mt32MachineID : nil,
+            mt32ExplicitROMOverride: mt32ExplicitROMOverride,
+            mt32ROMSet: isMT32 ? mt32ROMSet : nil,
+            mt32SetupPreloaded: setupPreloaded
+        )
+    }
+
+    /// Tick-0 setup DT1 predicate (K2TEST10_10): an MT-32 DT1
+    /// (`F0 41 <dev> 16 12 ... F7`) whose top address byte is not `0x20`.
+    /// `0x20xxxx` LCD display writes are tiny and flow live; everything else
+    /// at/below the first note rides the silent drive. Load-side only.
+    static func isPreloadedSetupDT1(_ bytes: ArraySlice<UInt8>) -> Bool {
+        guard ResetMarker.isMT32Data(bytes), bytes.count >= 8 else { return false }
+        return bytes[bytes.startIndex + 5] != 0x20
+    }
+
+    /// Song-start MT-32 setup target: every DT1 at or before the start
+    /// segment's first note-on (tick-ascending, devices preserved), per
+    /// backend. Setup co-timed with the first note (the usual tick-0 case)
+    /// belongs to the upload; strictly-later DT1s flow live mid-song.
+    /// Uploading setup before play() keeps timbres ahead of notes in both
+    /// realtime and offline paths (identical pacing frames by construction).
+    fileprivate static func mt32SetupWrites(
+        keyframes: [KeyframeIndex], segments: [PreparedSegment],
+        segmentIndex: Int = 0, backendCount: Int
+    ) -> [[MT32TargetWrite]] {
+        let empty = [[MT32TargetWrite]](
+            repeating: [], count: max(1, backendCount)
+        )
+        guard backendCount > 0, segmentIndex < segments.count else {
+            return empty
+        }
+        var firstNote = UInt32.max
+        for event in segments[segmentIndex].events {
+            if event.event.kind == .noteOn {
+                firstNote = event.event.tick
+                break
+            }
+        }
+        return (0..<backendCount).map { backendIndex in
+            guard backendIndex < keyframes.count else { return [] }
+            return keyframes[backendIndex].mt32Log.filter { $0.tick <= firstNote }.map {
+                MT32TargetWrite(device: $0.device, address: $0.address, data: $0.data)
+            }
+        }
+    }
+    /// Splits an MT-32 chase application: shorts pack for the pacer (the
+    /// backend releases them strictly after its diff); everything else
+    /// (drum flags + defensive others) stays immediate. Ports collapse:
+    /// MT32Backend is single-port and E19 only ever emits port 0 for it.
+    fileprivate static func splitMT32Chase(
+        _ events: [CompatEvent]
+    ) -> (immediate: [CompatEvent], chase: [MT32ChaseShort]) {
+        var immediate: [CompatEvent] = []
+        var chase: [MT32ChaseShort] = []
+        for event in events {
+            switch event.event {
+            case .controlChange(let controller, let value):
+                chase.append(
+                    MT32ChaseShort(status: 0xB0 | event.channel, data1: controller, data2: value)
+                )
+            case .programChange(let program):
+                chase.append(
+                    MT32ChaseShort(status: 0xC0 | event.channel, data1: program, data2: 0)
+                )
+            case .pitchBend(let value):
+                chase.append(
+                    MT32ChaseShort(
+                        status: 0xE0 | event.channel, data1: UInt8(value & 0x7F),
+                        data2: UInt8((value >> 7) & 0x7F)
+                    ))
+            case .channelPressure(let pressure):
+                chase.append(
+                    MT32ChaseShort(status: 0xD0 | event.channel, data1: pressure, data2: 0)
+                )
+            case .polyPressure(let note, let pressure):
+                chase.append(
+                    MT32ChaseShort(status: 0xA0 | event.channel, data1: note, data2: pressure)
+                )
+            default:
+                immediate.append(event)
+            }
+        }
+        return (immediate, chase)
+    }
+
+    /// Loop-start applications + pacing flags, one entry per segment position
+    /// (keyframes carry their segment's base engines; shared by load,
+    /// setBackend, and setStandardOverride so folds always chase with
+    /// current state).
+    fileprivate static func buildLoopData(
+        prepared: PreparedSong, keyframes: [[KeyframeIndex]],
+        backends: [any AudioSynthBackend], isMT32: Bool
+    ) -> (applies: [[LoopApply]], needsPacing: [Bool]) {
+        var loopApplies: [[LoopApply]] = []
+        var loopNeedsPacing: [Bool] = []
+        for (position, segment) in prepared.segments.enumerated() {
+            var perEngine: [LoopApply] = []
+            for backendIndex in backends.indices {
+                if segment.loop.enabled,
+                    let startState = keyframes[position][backendIndex].loopStartState
+                {
+                    let backend = backends[backendIndex]
+                    let applied = StateChaser.applyEvents(
+                        target: startState,
+                        caps: [BackendCapabilities](
+                            repeating: backend.capabilities,
+                            count: startState.ports.count
+                        )
+                    )
+                    var foldWrites: [MT32TargetWrite] = []
+                    var foldChase: [MT32ChaseShort] = []
+                    var foldEvents = applied.events
+                    if isMT32 {
+                        // Setup union (folds reset toward loop-start: without
+                        // setup the device would lose its timbres for good).
+                        let foldSetup = Self.mt32SetupWrites(
+                            keyframes: keyframes[position],
+                            segments: prepared.segments, segmentIndex: position,
+                            backendCount: backends.count
+                        )
+                        foldWrites =
+                            foldSetup[backendIndex]
+                            + startState.mt32Writes.map {
+                                MT32TargetWrite(
+                                    device: $0.device, address: $0.address, data: $0.data)
+                            }
+                        let split = Self.splitMT32Chase(applied.events)
+                        foldEvents = split.immediate
+                        foldChase = split.chase
+                    }
+                    perEngine.append(
+                        LoopApply(
+                            events: foldEvents, calls: applied.calls,
+                            mt32Writes: foldWrites, mt32ChaseShorts: foldChase
+                        ))
+                } else {
+                    perEngine.append(LoopApply(events: [], calls: []))
+                }
+            }
+            loopApplies.append(perEngine)
+            let carriesDT1 = keyframes[position].contains { !$0.mt32Log.isEmpty }
+            loopNeedsPacing.append(segment.loop.enabled && isMT32 && carriesDT1)
+        }
+        return (loopApplies, loopNeedsPacing)
+    }
+
+    /// Scheduled streams: merged events → CompatInputs, with per-source-port
+    /// synthetic reset inputs prepended unless the file sets up within 480
+    /// ticks (establishes E16 drums + defaults; cleans reused backends),
+    /// except MT32 dests (fresh backends + load-setup: resets redundant).
+    /// Internal (not fileprivate) for the @testable rewrite unit test.
+    static func buildStreams(
+        prepared: PreparedSong, routing: PortRouting, arena: inout PayloadArena,
+        budget: inout MemoryBudget, backendIDs: [BackendID] = [],
+        segmentStandards: [[DestPortStandard]] = []
+    ) throws -> [[ScheduledEvent]] {
+        var scratch = PayloadArena()
+        let dummyHandle = SysExHandle(slice: scratch.append([0xF0, 0xF7] as [UInt8]))
+        let decoder = SysExDecoder()
+        return try prepared.segments.enumerated().map { position, segment in
+            // Synthetic resets use the SEGMENT's own initial standards (E11b);
+            // callers without per-segment tables get the shared mapping.
+            let initials =
+                position < segmentStandards.count
+                ? segmentStandards[position] : routing.initialStandards
+            var maxPort = 0
+            var hasSetup = Set<UInt8>()
+            for merged in segment.events {
+                let event = merged.event
+                maxPort = max(maxPort, Int(event.port))
+                guard event.tick < 480, event.kind == .sysEx,
+                    let slice = event.payloadSlice
+                else { continue }
+                for decoded in decoder.decode(arena[slice]).events {
+                    if case .reset = decoded {
+                        hasSetup.insert(event.port)
+                    }
+                }
+            }
+            var stream: [ScheduledEvent] = []
+            stream.reserveCapacity(segment.events.count + maxPort + 1)
+            // Synthetic resets (tick 0, source-port keyed; E13 routes live).
+            // Standard per port: the routing's initial standard for the dest
+            // this source maps to (folded ports inherit port 0's — matches E13).
+            for sourcePort in 0...maxPort {
+                let port = UInt8(sourcePort)
+                guard !hasSetup.contains(port) else { continue }
+                guard
+                    let dest = routing[port, 0],
+                    let entry = initials.first(where: {
+                        $0.backend == dest.backend && $0.port == dest.port
+                    })
+                else { continue }
+                // MT32 dests skip the synthetic reset: their backends are
+                // never reused (fresh per load) and load-setup already put
+                // known state on the device — a reset here would wipe it
+                // and burn ~0.9 s of wire on 65 restore messages.
+                if Int(dest.backend) < backendIDs.count,
+                    backendIDs[Int(dest.backend)] == .mt32
+                {
+                    continue
+                }
+                let marker: ResetMarker =
+                    switch entry.standard {
+                    case .gm1: .gm1
+                    case .gm2: .gm2
+                    case .gs: .gs
+                    case .xg: .xg
+                    case .mt32: .mt32
+                    }
+                stream.append(
+                    ScheduledEvent(
+                        tick: 0,
+                        input: .sysEx(
+                            port: port, decoded: .reset(marker), handle: dummyHandle
+                        )
+                    ))
+            }
+            // First-note tick for the segment-0 setup mark (same scan shape
+            // as mt32SetupWrites: merged streams are tick-ascending).
+            var firstNoteTick = UInt32.max
+            if position == 0 {
+                for merged in segment.events where merged.event.kind == .noteOn {
+                    firstNoteTick = merged.event.tick
+                    break
+                }
+            }
+            for merged in segment.events {
+                let event = merged.event
+                // K2TEST10_10 setup mark (segment 0 only): tick-0 non-display
+                // MT-32 DT1s ride the silent drive at load, so the live
+                // stream must not repeat them (re-send would clobber the
+                // just-applied programs). Later segments re-chase live.
+                let isSetupDT1: Bool = {
+                    guard position == 0, event.tick <= firstNoteTick,
+                        event.kind == .sysEx, let slice = event.payloadSlice
+                    else { return false }
+                    return Self.isPreloadedSetupDT1(arena[slice])
+                }()
+                switch event.kind {
+                case .noteOn, .noteOff, .polyPressure, .controlChange,
+                    .programChange, .channelPressure, .pitchBend:
+                    stream.append(
+                        ScheduledEvent(tick: event.tick, input: .voice(event)))
+                case .sysEx:
+                    guard let slice = event.payloadSlice else { continue }
+                    let handle = SysExHandle(slice: slice)
+                    let decoded = decoder.decode(arena[slice]).events
+                    if decoded.isEmpty {
+                        stream.append(
+                            ScheduledEvent(
+                                tick: event.tick,
+                                input: .sysExRaw(port: event.port, handle: handle),
+                                isMT32SetupDT1: isSetupDT1
+                            ))
+                    } else {
+                        for item in decoded {
+                            // MTS Device ID 正規化（E08）：解碼器已把 ID 改寫為 All Call 落在 item 資料；
+                            // 播放串流必須用改寫後的 handle，否則後端收到原始 ID（FluidSynth 只認 All Call）。
+                            // 已是 0x7F 者沿用原 handle（arena 不增生）。
+                            var itemHandle = handle
+                            if case .mtsPassthrough(let data) = item,
+                                data.count >= 3, data[2] == 0x7F,
+                                arena[slice].count >= 3,
+                                arena[slice][arena[slice].startIndex + 2] != 0x7F
+                            {
+                                try budget.reserve(data.count, context: "mts device rewrite")
+                                itemHandle = SysExHandle(slice: arena.append(data))
+                            }
+                            stream.append(
+                                ScheduledEvent(
+                                    tick: event.tick,
+                                    input: .sysEx(
+                                        port: event.port, decoded: item, handle: itemHandle
+                                    ),
+                                    isMT32SetupDT1: isSetupDT1
+                                ))
+                        }
+                    }
+                case .escape, .meta:
+                    break  // lyrics/markers extracted separately; escapes are inert
+                }
+            }
+            return stream
+        }
+    }
+
+    /// Lyrics in both shapes (E13 (tick, text) cursors + UI timeline).
+    /// Type 2 maps track → segment index; other formats pool every track.
+    fileprivate static func buildLyrics(
+        file: ParsedMIDIFile, prepared: PreparedSong, encoding: String.Encoding
+    ) -> (e13: [[(tick: UInt32, text: String)]], timeline: LyricsTimeline) {
+        let result = KaraokeLyricExtractor().extract(from: file)
+        let isType2 = file.format == .type2
+        var e13: [[(tick: UInt32, text: String)]] = []
+        var lines: [LyricLine] = []
+        for (position, segment) in prepared.segments.enumerated() {
+            var entries: [(tick: UInt32, text: String)] = []
+            for line in result.lines {
+                if isType2, line.track != segment.index { continue }
+                let bytes = Array(file.arena[line.slice])
+                var text = EncodingDetector.decode(bytes, as: encoding)
+                switch line.breakBefore {
+                case .none:
+                    break
+                case .newLine:
+                    text = "\n" + text
+                case .newParagraph:
+                    text = "\n\n" + text
+                }
+                entries.append((line.tick, text))
+                lines.append(
+                    LyricLine(
+                        songSeconds: segment.startSeconds
+                            + segment.tempoMap.tickToSongSeconds(line.tick),
+                        text: text
+                    ))
+            }
+            entries.sort { $0.tick < $1.tick }
+            e13.append(entries)
+            _ = position
+        }
+        lines.sort { $0.songSeconds < $1.songSeconds }
+        return (e13, LyricsTimeline(lines: lines))
+    }
+
+    /// A3 snapshot: E11 timelines + measure boundaries (+ song end fencepost).
+    fileprivate static func buildScore(prepared: PreparedSong) -> ScoreTimelineSnapshot {
+        let segments = prepared.segments.map { segment in
+            let total = segment.score.totalMeasures
+            var measures: [MeasureBoundary] = []
+            measures.reserveCapacity(total + 1)
+            for m in 0..<total {
+                var active = segment.tempoMap.sigSegments.first
+                for sig in segment.tempoMap.sigSegments where sig.startMeasure <= m {
+                    active = sig
+                }
+                let tick: UInt32
+                if let sig = active {
+                    let offset = Double(m - sig.startMeasure) * sig.ticksPerMeasure
+                    tick = sig.startTick + UInt32(max(0, offset.rounded()))
+                } else {
+                    tick = 0
+                }
+                measures.append(
+                    MeasureBoundary(
+                        tick: tick,
+                        seconds: segment.startSeconds
+                            + segment.tempoMap.tickToSongSeconds(tick)
+                    ))
+            }
+            measures.append(
+                MeasureBoundary(
+                    tick: segment.endTick,
+                    seconds: segment.startSeconds + segment.tempoMap.durationSeconds
+                ))
+            return ScoreTimelineSnapshot.Segment(
+                index: segment.index, timeline: segment.score, measures: measures
+            )
+        }
+        return ScoreTimelineSnapshot(segments: segments)
+    }
+
+    /// Trim (spec: equivalent to seeking to first-note-minus-100 ms).
+    fileprivate func trimLeadingSilence() async throws {
+        guard let song = current, let first = song.prepared.segments.first else {
+            return
+        }
+        var firstTick: UInt32?
+        for merged in first.events {
+            let event = merged.event
+            guard event.kind == .noteOn, event.data2 > 0 else { continue }
+            firstTick = firstTick.map { min($0, event.tick) } ?? event.tick
+        }
+        guard let tick = firstTick else { return }
+        let seconds = first.startSeconds + first.tempoMap.tickToSongSeconds(tick)
+        try await seek(to: max(0, seconds - 0.1))
+    }
+}

@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// U02/U04/U12: app entry — window sizing (1180x760 default, 960x620 min,
+// fullscreen), mode root, view-model environment + focused-value bridge.
+// U12: single-window system open handling (.onOpenURL + AppDelegate
+// application(_:open:)) reuses the one main window + same PlayerViewModel /
+// MIDIPlayerEngine; dev-run loads the freshly rendered AppIcon for preview.
+
+import MidiPlayerAppKit
+import AppKit
+import Foundation
+import SwiftUI
+
+/// Bridges NSApplication open events to the single shared ViewModel.
+/// SwiftUI's `.onOpenURL` covers most launches, but the delegate guarantees
+/// cold-start + multi-file batches arrive together without opening a second
+/// window (v1.8 B3).
+final class OpenBridge: NSObject, NSApplicationDelegate {
+    @MainActor static var pendingURLs: [URL] = []
+    @MainActor static var deliver: (([URL]) -> Void)?
+    @MainActor static var coalesceTask: Task<Void, Never>?
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        Task { @MainActor in
+            if let deliver = Self.deliver {
+                deliver(urls)
+            } else {
+                Self.pendingURLs.append(contentsOf: urls)
+            }
+        }
+    }
+}
+
+@main
+struct MidiPlayerApp: App {
+    @NSApplicationDelegateAdaptor(OpenBridge.self) private var bridge
+    @State private var viewModel: PlayerViewModel
+
+    init() {
+        // A separate acceptance instance can use disposable state without
+        // touching the user's settings, queue or managed ROM library.
+        let args = CommandLine.arguments
+        if let index = args.firstIndex(of: "--acceptance-root"), index + 1 < args.count {
+            let root = URL(fileURLWithPath: args[index + 1], isDirectory: true)
+            let suite = "MIDIPlayer.Acceptance.\(root.deletingLastPathComponent().lastPathComponent)"
+            let settings = SettingsStore(defaults: UserDefaults(suiteName: suite)!)
+            if let fontIndex = args.firstIndex(of: "--acceptance-soundfont"), fontIndex + 1 < args.count {
+                settings.soundFontEntries = [SoundFontEntry(url: URL(fileURLWithPath: args[fontIndex + 1]))]
+            }
+            _viewModel = State(initialValue: PlayerViewModel(settings: settings,
+                playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("Playlists")),
+                romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("MT32ROMs")),
+                demoDirectory: root.appendingPathComponent("Demos")))
+        } else {
+            _viewModel = State(initialValue: PlayerViewModel())
+        }
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            AppleMusicWindow()
+                .focusedSceneValue(\.playerViewModel, viewModel)
+            .environment(viewModel)
+            .frame(
+                minWidth: DesignTokens.windowMinWidth,
+                minHeight: DesignTokens.windowMinHeight
+            )
+            .onOpenURL { url in handleOpen(urls: [url]) }
+            .onAppear {
+                Task { @MainActor in
+                    installDevIconIfNeeded()
+                    applyAcceptanceShow()
+                    OpenBridge.deliver = { urls in handleOpen(urls: urls) }
+                    if !OpenBridge.pendingURLs.isEmpty {
+                        let urls = OpenBridge.pendingURLs
+                        OpenBridge.pendingURLs = []
+                        handleOpen(urls: urls)
+                    }
+                }
+            }
+        }
+        .defaultSize(
+            width: DesignTokens.windowDefaultWidth,
+            height: DesignTokens.windowDefaultHeight
+        )
+        .commands {
+            AppCommands()
+        }
+        // Mini player: compact always-handy window (replaces vinyl mode).
+        Window("迷你播放器", id: "mini-player") {
+            MiniPlayerView()
+                .environment(viewModel)
+        }
+        .windowResizability(.contentSize)
+        .defaultSize(width: 340, height: 140)
+        // Safari-style Settings window (top icon tabs + centered forms).
+        Settings {
+            SafariSettingsView()
+                .environment(viewModel)
+        }
+    }
+
+    /// Acceptance-only (`--acceptance-root` runs): `--acceptance-show
+    /// playlist|library|file|settings` opens one surface for screenshot review.
+    @MainActor
+    private func applyAcceptanceShow() {
+        let args = CommandLine.arguments
+        guard args.contains("--acceptance-root"),
+              let i = args.firstIndex(of: "--acceptance-show"), i + 1 < args.count else { return }
+        switch args[i + 1] {
+        case "playlist": viewModel.playlistVisible = true
+        case "library": viewModel.drawerTab = .library; viewModel.playlistVisible = true
+        case "file": viewModel.showFileSheet()
+        case "settings": viewModel.settingsPinned = true
+        default: break
+        }
+    }
+
+    // MARK: - Single-window open
+
+    /// Coalesces rapid successive deliveries (AppDelegate batch +
+    /// per-URL .onOpenURL can double-fire for the same Finder gesture)
+    /// into one sorted batch: one window, one queue update, no races.
+    @MainActor
+    private func handleOpen(urls: [URL]) {
+        bringMainWindowFront()
+        OpenBridge.pendingURLs.append(contentsOf: urls)
+        OpenBridge.coalesceTask?.cancel()
+        OpenBridge.coalesceTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let batch = OpenBridge.pendingURLs
+            OpenBridge.pendingURLs = []
+            guard !batch.isEmpty else { return }
+            _ = await viewModel.handleSystemOpen(urls: batch)
+        }
+    }
+
+    @MainActor
+    private func bringMainWindowFront() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let win = NSApp.windows.first(where: { $0.isVisible }) ?? NSApp.windows.first {
+            win.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// Dev convenience (`swift run MidiPlayerApp` has no .app bundle):
+    /// loads the freshly rendered master so the Dock/preview shows the icon.
+    /// Runs from .onAppear: NSApp does not exist yet inside App.init.
+    @MainActor
+    private func installDevIconIfNeeded() {
+        if NSApp.applicationIconImage != nil { return }
+        if let bundled = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let img = NSImage(contentsOf: bundled)
+        {
+            NSApp.applicationIconImage = img
+            return
+        }
+        // Repo-relative fallback for `swift run` (executable sits in .build).
+        let exe = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        let candidates = [
+            exe.appendingPathComponent("../../Design/AppIcon/AppIcon-1024.png"),
+            URL(fileURLWithPath: "Design/AppIcon/AppIcon-1024.png"),
+        ]
+        for url in candidates {
+            let path = url.standardizedFileURL.path
+            if FileManager.default.fileExists(atPath: path),
+               let img = NSImage(contentsOfFile: path)
+            {
+                NSApp.applicationIconImage = img
+                break
+            }
+        }
+    }
+}

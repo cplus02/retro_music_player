@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E19: telemetry publisher — 30 Hz Task polling E17's lock-free buffers into
+// AsyncStreams (§2.3 event outputs, p.13 binding).
+//
+// Split: E13/E17 produce (RT rings + snapshots); this actor polls (control
+// side) and publishes. Latest-wins streams ride `.bufferingNewest(1)`;
+// bounded streams add a manual pending queue (drop-newest + exact overflow
+// counts — AsyncStream cannot report its own drops, §2.3 requires queryable
+// counts). Every notification carries the song generation + a per-stream
+// sequence (§2.3). E19 owns one publisher for app scope (the loop runs until
+// the process exits — no shutdown ceremony for an app singleton).
+
+import Foundation
+import MidiAudio
+import MidiCompat
+import MidiEngineCore
+import MidiSequencer
+
+/// Static enrichment for one adopted backend (E19 sets per commit).
+public struct TelemetryEnrichment: Sendable {
+    public var backendID: BackendID
+    /// Destination ports in use (usually 0..<supportedPortCount).
+    public var ports: [UInt8]
+    /// Merged preset catalog (preset-name lookups).
+    public var catalog: PresetCatalog
+    /// Destination → source fan-in, indexed [port][channel] (alternating port and channel bytes).
+    public var sources: [[[UInt8]]]
+
+    public init(
+        backendID: BackendID, ports: [UInt8], catalog: PresetCatalog,
+        sources: [[[UInt8]]] = []
+    ) {
+        self.backendID = backendID
+        self.ports = ports
+        self.catalog = catalog
+        self.sources = sources
+    }
+}
+
+public actor TelemetryPublisher {
+    public static let pollHertz = 30.0
+    public static let boundedCapacity = 64
+    private let core: EngineRenderCore
+    private var enrichment: [TelemetryEnrichment] = []
+    private var generation: UInt64 = 0
+    private var started = false
+    /// E19 sets this (ended transitions): called per poll with the raw update.
+    /// The closure must hop (E19's Task) — publisher never awaits E19.
+    public var onUpdate: (@Sendable (TransportUpdate) -> Void)?
+    // Latest-wins streams (E19 exposes these directly).
+    public let playbackPosition: AsyncStream<SequencedUpdate<SongPosition>>
+    public let channelTelemetry: AsyncStream<SequencedUpdate<[ChannelTelemetrySnapshot]>>
+    public let hardwareDisplay: AsyncStream<SequencedUpdate<HardwareDisplayEvent>>
+    public let stateChanges: AsyncStream<SequencedUpdate<MIDIPlayerState>>
+    public let lyrics: AsyncStream<SequencedUpdate<LyricLine>>
+    public let diagnostics: AsyncStream<SequencedUpdate<Diagnostic>>
+    private let positionContinuation: AsyncStream<SequencedUpdate<SongPosition>>.Continuation
+    private let telemetryContinuation:
+        AsyncStream<SequencedUpdate<[ChannelTelemetrySnapshot]>>.Continuation
+    private let displayContinuation: AsyncStream<SequencedUpdate<HardwareDisplayEvent>>.Continuation
+    private let stateContinuation: AsyncStream<SequencedUpdate<MIDIPlayerState>>.Continuation
+    private let lyricContinuation: AsyncStream<SequencedUpdate<LyricLine>>.Continuation
+    private let diagnosticContinuation: AsyncStream<SequencedUpdate<Diagnostic>>.Continuation
+
+    // Bounded pending queues + exact overflow counts (§2.3 queryable loss).
+    private var pendingLyrics: [SequencedUpdate<LyricLine>] = []
+    private var pendingDiagnostics: [SequencedUpdate<Diagnostic>] = []
+    private var pendingStates: [SequencedUpdate<MIDIPlayerState>] = []
+    private var droppedLyrics = 0
+    private var droppedDiagnostics = 0
+    private var droppedStates = 0
+    /// Last-seen E17 ring counters (monotonic; E19 adds the delta per poll —
+    /// ring loss + publisher loss are one queryable count, §2.3).
+    private var lastRingLyricDrops = 0
+    private var lastRingDiagnosticDrops = 0
+    private var lyricSequence: UInt64 = 0
+    private var diagnosticSequence: UInt64 = 0
+    private var stateSequence: UInt64 = 0
+    private var positionSequence: UInt64 = 0
+    private var telemetrySequence: UInt64 = 0
+    private var displaySequence: UInt64 = 0
+
+    private var telemetryBuffer: [ChannelTelemetry]
+    private var peakBuffer: [PeakEntry]
+
+    public init(core: EngineRenderCore) {
+        self.core = core
+        (playbackPosition, positionContinuation) = AsyncStream.makeStream(
+            of: SequencedUpdate<SongPosition>.self, bufferingPolicy: .bufferingNewest(1)
+        )
+        (channelTelemetry, telemetryContinuation) = AsyncStream.makeStream(
+            of: SequencedUpdate<[ChannelTelemetrySnapshot]>.self,
+            bufferingPolicy: .bufferingNewest(1)
+        )
+        (hardwareDisplay, displayContinuation) = AsyncStream.makeStream(
+            of: SequencedUpdate<HardwareDisplayEvent>.self, bufferingPolicy: .bufferingNewest(1)
+        )
+        (stateChanges, stateContinuation) = AsyncStream.makeStream(
+            of: SequencedUpdate<MIDIPlayerState>.self, bufferingPolicy: .bufferingNewest(1)
+        )
+        (lyrics, lyricContinuation) = AsyncStream.makeStream(
+            of: SequencedUpdate<LyricLine>.self, bufferingPolicy: .bufferingNewest(1)
+        )
+        (diagnostics, diagnosticContinuation) = AsyncStream.makeStream(
+            of: SequencedUpdate<Diagnostic>.self, bufferingPolicy: .bufferingNewest(1)
+        )
+        telemetryBuffer = [ChannelTelemetry](
+            repeating: ChannelTelemetry(
+                backend: 0, port: 0, channel: 0, program: 0, bankMSB: 0, bankLSB: 0,
+                isDrum: false, activeMaskLo: 0, activeMaskHi: 0
+            ),
+            count: 4 * 16 * 16
+        )
+        peakBuffer = [PeakEntry](repeating: PeakEntry(), count: 4 * 16 * 16)
+    }
+
+    /// Starts the 30 Hz poll loop (idempotent; runs for app scope).
+    public func start() {
+        guard !started else { return }
+        started = true
+        Task.detached { [weak self] in
+            await self?.pollLoop()
+        }
+    }
+
+    /// E19 sets the transport hook once (first load — no song, no updates).
+    public func setUpdateHandler(_ handler: (@Sendable (TransportUpdate) -> Void)?) {
+        onUpdate = handler
+    }
+
+    /// E19 calls per commit (generation + enrichment for the live backends).
+    public func adoptSong(generation: UInt64, enrichment: [TelemetryEnrichment]) {
+        self.generation = generation
+        self.enrichment = enrichment
+    }
+
+    /// E19 calls on every state transition (rare + urgent: yielded immediately,
+    /// bounded with loss counting like the polled streams).
+    public func publishState(_ state: MIDIPlayerState) {
+        let item = SequencedUpdate(
+            generation: generation, sequence: stateSequence, payload: state
+        )
+        stateSequence += 1
+        if pendingStates.count < Self.boundedCapacity {
+            pendingStates.append(item)
+        } else {
+            droppedStates += 1
+        }
+        for queued in pendingStates {
+            stateContinuation.yield(queued)
+        }
+        pendingStates.removeAll(keepingCapacity: true)
+    }
+
+    /// Exact overflow counts (§2.3: queryable even when all entries were lost).
+    public func overflowCounts() -> (states: Int, lyrics: Int, diagnostics: Int) {
+        (droppedStates, droppedLyrics, droppedDiagnostics)
+    }
+
+    // MARK: - Poll loop (detached task, 30 Hz)
+
+    private func pollLoop() async {
+        let interval = UInt64(1_000_000_000.0 / Self.pollHertz)
+        while !Task.isCancelled {
+            pollOnce()
+            do {
+                try await Task.sleep(nanoseconds: interval)
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func pollOnce() {
+        let update = core.currentTransportUpdate()
+        onUpdate?(update)
+        positionSequence += 1
+        positionContinuation.yield(
+            SequencedUpdate(
+                generation: generation, sequence: positionSequence, payload: update.position
+            )
+        )
+        pollTelemetry()
+        for event in core.drainDisplays() {
+            displaySequence += 1
+            displayContinuation.yield(
+                SequencedUpdate(generation: generation, sequence: displaySequence, payload: event)
+            )
+        }
+        for event in core.drainLyrics() {
+            appendLyric(LyricLine(songSeconds: event.songSeconds, text: event.text))
+        }
+        let ringLyricDrops = core.lyricOverflowCount
+        droppedLyrics += max(0, ringLyricDrops - lastRingLyricDrops)
+        lastRingLyricDrops = ringLyricDrops
+        flushPendingLyrics()
+        for event in core.drainDiagnostics() {
+            appendDiagnostic(
+                Diagnostic(
+                    severity: .warning, code: event.code,
+                    location: event.tick.map { DiagnosticLocation(tick: $0) },
+                    message: event.code.rawValue
+                )
+            )
+        }
+        let ringDiagnosticDrops = core.diagnosticOverflowCount
+        droppedDiagnostics += max(0, ringDiagnosticDrops - lastRingDiagnosticDrops)
+        lastRingDiagnosticDrops = ringDiagnosticDrops
+        flushPendingDiagnostics()
+    }
+
+    private func pollTelemetry() {
+        telemetryBuffer.withUnsafeMutableBufferPointer { core.readTelemetry(into: $0) }
+        peakBuffer.withUnsafeMutableBufferPointer { core.readPeaks(into: $0) }
+        var snapshots: [ChannelTelemetrySnapshot] = []
+        snapshots.reserveCapacity(enrichment.reduce(0) { $0 + $1.ports.count * 16 })
+        for (backendIndex, info) in enrichment.enumerated() {
+            for port in info.ports {
+                for channel in 0..<16 {
+                    let index = ((backendIndex * 16) + Int(port)) * 16 + channel
+                    guard index < telemetryBuffer.count else { continue }
+                    let live = telemetryBuffer[index]
+                    let peak = peakBuffer[index]
+                    // Resolved truth: fallback-adjusted bank/program when the
+                    // resolver fell back, else the last received bytes.
+                    let bank = live.lastFallback?.appliedBank ?? live.bankMSB
+                    let program = live.lastFallback?.appliedProgram ?? live.program
+                    let presetName =
+                        info.catalog.lookup(bank: bank, program: program)?.name
+                        ?? "Program \(Int(program) + 1)"
+                    snapshots.append(
+                        ChannelTelemetrySnapshot(
+                            key: DestinationKey(
+                                backend: info.backendID, destPort: port,
+                                destChannel: UInt8(channel)
+                            ),
+                            program: live.program, bankMSB: live.bankMSB,
+                            bankLSB: live.bankLSB, isDrum: live.isDrum,
+                            activeMaskLo: live.activeMaskLo, activeMaskHi: live.activeMaskHi,
+                            volume: live.volume, pan: live.pan, reverbSend: live.reverbSend,
+                            chorusSend: live.chorusSend, pitchBend: live.pitchBend,
+                            lastFallback: live.lastFallback, peakL: peak.peakL,
+                            peakR: peak.peakR, presetName: presetName,
+                            sourceChannels: sourceChannels(
+                                info: info, port: port, channel: UInt8(channel)
+                            )
+                        )
+                    )
+                }
+            }
+        }
+        telemetrySequence += 1
+        telemetryContinuation.yield(
+            SequencedUpdate(generation: generation, sequence: telemetrySequence, payload: snapshots)
+        )
+    }
+
+    private func sourceChannels(
+        info: TelemetryEnrichment, port: UInt8, channel: UInt8
+    ) -> [(port: UInt8, channel: UInt8)] {
+        guard Int(port) < info.sources.count,
+            Int(channel) < info.sources[Int(port)].count
+        else { return [] }
+        return Self.decodeSources(info.sources[Int(port)][Int(channel)])
+    }
+
+    // Match MIDIPlayerEngine.enrichment. Source ports range through 127.
+    static func decodeSources(_ bytes: [UInt8]) -> [(port: UInt8, channel: UInt8)] {
+        stride(from: 0, to: bytes.count - 1, by: 2).map { (bytes[$0], bytes[$0 + 1]) }
+    }
+
+    private func appendLyric(_ line: LyricLine) {
+        let item = SequencedUpdate(
+            generation: generation, sequence: lyricSequence, payload: line
+        )
+        lyricSequence += 1
+        if pendingLyrics.count < Self.boundedCapacity {
+            pendingLyrics.append(item)
+        } else {
+            droppedLyrics += 1
+        }
+    }
+
+    private func flushPendingLyrics() {
+        for queued in pendingLyrics {
+            lyricContinuation.yield(queued)
+        }
+        pendingLyrics.removeAll(keepingCapacity: true)
+    }
+
+    private func appendDiagnostic(_ diagnostic: Diagnostic) {
+        let item = SequencedUpdate(
+            generation: generation, sequence: diagnosticSequence, payload: diagnostic
+        )
+        diagnosticSequence += 1
+        if pendingDiagnostics.count < Self.boundedCapacity {
+            pendingDiagnostics.append(item)
+        } else {
+            droppedDiagnostics += 1
+        }
+    }
+
+    private func flushPendingDiagnostics() {
+        for queued in pendingDiagnostics {
+            diagnosticContinuation.yield(queued)
+        }
+        pendingDiagnostics.removeAll(keepingCapacity: true)
+    }
+}

@@ -1,0 +1,524 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E19: public configuration + state + snapshot types (ENGINE_SPEC §2.3).
+//
+// This file is E19's types home: selections, options, profiles, player state,
+// metadata, timelines, summaries, and the A3/A4 UI snapshots. The actor
+// (`MIDIPlayerEngine`) and publisher (`TelemetryPublisher`) consume these;
+// UI/CLI import only this file's vocabulary plus the actor.
+
+import Foundation
+import MidiAudio
+import MidiBackends
+import MidiCompat
+import MidiEngineCore
+import MidiSequencer
+
+// MARK: - Backend selection (Phase 1: 4 software backends; CoreMIDI is P2)
+
+/// Backend identity (stable raw values for UI/CLI).
+public enum BackendID: String, Sendable, Equatable, Hashable, CaseIterable {
+    case fluidsynth
+    case adlmidi
+    case mt32
+    case audiounit
+    /// Phase 2 (A1): selectable nowhere in Phase 1; E19 errors honestly.
+    case coremidi
+}
+
+/// Backend selection (§2.3: automatic resolves once per load).
+public enum BackendSelection: Sendable, Equatable {
+    case automatic
+    case fixed(BackendID)
+}
+
+// MARK: - Load options (per-load overrides; nil = saved value)
+
+public struct LoadOptions: Sendable, Equatable {
+    public var sequenceMode: SequenceMode
+    public var standardOverride: MIDIStandard?
+    public var backend: BackendSelection?
+    public var transpose: Int8?
+    public var tempoScale: Double?
+    public var loopMode: LoopMode?
+    /// RMI embedded DLS stacked on top (default true, §3.1).
+    public var useEmbeddedDLS: Bool
+    /// SoundFont stack override (nil = profile default).
+    public var soundFonts: [String]?
+    /// Audio Unit selection (E24; used only when the target is audiounit).
+    public var auUnit: AudioUnitSelection
+    /// MT-32 ROM directory override (E23 BYOR; nil = saved value, then
+    /// MIDI_PLAYER_MT32_ROM). Used only when the target is mt32.
+    public var mt32ROMDirectory: URL?
+    /// MT-32 machine override (E23 manual set selection; nil = priority
+    /// best (CM-32L > MT-32 New > MT-32 Old)).
+    public var mt32MachineID: String?
+    /// Leading-silence trim (default false — no surprise skips).
+    public var trimLeadingSilence: Bool
+    /// Forced lyric/text encoding (nil = auto-detect; E04).
+    public var forcedEncoding: String.Encoding?
+
+    public init(
+        sequenceMode: SequenceMode = .single(0),
+        standardOverride: MIDIStandard? = nil,
+        backend: BackendSelection? = nil,
+        transpose: Int8? = nil,
+        tempoScale: Double? = nil,
+        loopMode: LoopMode? = nil,
+        useEmbeddedDLS: Bool = true,
+        soundFonts: [String]? = nil,
+        auUnit: AudioUnitSelection = .default,
+        mt32ROMDirectory: URL? = nil,
+        mt32MachineID: String? = nil,
+        trimLeadingSilence: Bool = false,
+        forcedEncoding: String.Encoding? = nil
+    ) {
+        self.sequenceMode = sequenceMode
+        self.standardOverride = standardOverride
+        self.backend = backend
+        self.transpose = transpose
+        self.tempoScale = tempoScale
+        self.loopMode = loopMode
+        self.useEmbeddedDLS = useEmbeddedDLS
+        self.soundFonts = soundFonts
+        self.auUnit = auUnit
+        self.mt32ROMDirectory = mt32ROMDirectory
+        self.mt32MachineID = mt32MachineID
+        self.trimLeadingSilence = trimLeadingSilence
+        self.forcedEncoding = forcedEncoding
+    }
+}
+
+// MARK: - SoundFont profiles (per-standard stacks + default)
+
+/// SoundFont stacks (E19 loads each distinct stack once per candidate).
+public struct SoundFontProfile: Sendable, Equatable {
+    /// Default stack (used unless a standard overrides it).
+    public var defaultStack: [String]
+    /// Per-standard stack overrides (rarely more than one distinct stack).
+    public var perStandard: [MIDIStandard: [String]]
+
+    public init(defaultStack: [String], perStandard: [MIDIStandard: [String]] = [:]) {
+        self.defaultStack = defaultStack
+        self.perStandard = perStandard
+    }
+
+    public func stack(for standard: MIDIStandard) -> [String] {
+        perStandard[standard] ?? defaultStack
+    }
+
+    /// Distinct stacks in first-use order (E19 loads each once).
+    public var distinctStacks: [[String]] {
+        var seen: [[String]] = []
+        for stack in [defaultStack] + perStandard.values {
+            if !seen.contains(stack) {
+                seen.append(stack)
+            }
+        }
+        return seen
+    }
+}
+
+// MARK: - SoundFont inspection + runtime reports (E26 / v1.7 A2)
+
+/// RIFF header summary (never decodes samples).
+public struct SoundFontInfo: Sendable, Equatable {
+    public enum Format: String, Sendable, Equatable, Codable {
+        case sf2, sf3, dls
+    }
+    public var format: Format
+    /// RIFF INFO/INAM (nil when the file has no name chunk).
+    public var name: String?
+    /// RIFF INFO/ICOP (license display).
+    public var copyright: String?
+    public var presetCount: Int
+    /// SF2/SF3 preset bank 128, or the DLS instrument drum flag.
+    public var hasDrumBank: Bool
+    public var fileSize: Int64
+
+    public init(
+        format: Format, name: String?, copyright: String?, presetCount: Int,
+        hasDrumBank: Bool, fileSize: Int64
+    ) {
+        self.format = format
+        self.name = name
+        self.copyright = copyright
+        self.presetCount = presetCount
+        self.hasDrumBank = hasDrumBank
+        self.fileSize = fileSize
+    }
+}
+
+/// One destination port's effective SoundFont stack.
+public struct PortSoundFontInfo: Sendable, Equatable {
+    public var destinationPort: UInt8
+    public var effectiveStandard: MIDIStandard
+    /// Loaded paths, top of the stack first.
+    public var loadedPaths: [String]
+    public var missingPaths: [String]
+
+    public init(
+        destinationPort: UInt8, effectiveStandard: MIDIStandard,
+        loadedPaths: [String], missingPaths: [String]
+    ) {
+        self.destinationPort = destinationPort
+        self.effectiveStandard = effectiveStandard
+        self.loadedPaths = loadedPaths
+        self.missingPaths = missingPaths
+    }
+}
+
+/// What the live FluidSynth song actually uses (UI honesty panel).
+public struct ActiveSoundFontReport: Sendable, Equatable {
+    public var perPort: [PortSoundFontInfo]
+    /// RMI embedded DLS is stacked above every profile layer for this song.
+    public var embeddedDLSOnTop: Bool
+
+    public init(perPort: [PortSoundFontInfo], embeddedDLSOnTop: Bool) {
+        self.perPort = perPort
+        self.embeddedDLSOnTop = embeddedDLSOnTop
+    }
+}
+
+/// `setSoundFontProfile` outcome (v1.7 A2/A3).
+public enum SoundFontApplyResult: Sendable, Equatable {
+    /// No live song, non-FluidSynth backend, or an explicit LoadOptions stack.
+    case savedOnly
+    /// The live FluidSynth song's effective stacks/order did not change.
+    case unchanged
+    /// Candidate handed off and chased successfully.
+    case applied(ActiveSoundFontReport)
+    /// A concurrent load committed a new song before this edit could commit.
+    case cancelledBySongChange
+}
+
+// MARK: - MT-32 ROM DTOs (E27 / v1.8 A3; App never imports MidiBackends)
+
+/// ROM family priority (CM-32L > MT-32 New > MT-32 Old).
+public enum MT32ROMFamily: String, Sendable, Equatable, CaseIterable {
+    case cm32l
+    case mt32New
+    case mt32Old
+    case unknown
+}
+
+/// One half of a ROM pair (incomplete-set hints).
+public enum MT32ROMPart: String, Sendable, Equatable {
+    case control
+    case pcm
+}
+
+/// A complete, backend-loadable control + PCM pair.
+public struct MT32ROMSetInfo: Sendable, Equatable {
+    public var machineID: String
+    public var family: MT32ROMFamily
+    public var controlDescription: String
+    public var pcmDescription: String
+    /// 40-character lowercase hex SHA-1.
+    public var controlSHA1: String
+    public var pcmSHA1: String
+
+    public init(
+        machineID: String, family: MT32ROMFamily, controlDescription: String,
+        pcmDescription: String, controlSHA1: String, pcmSHA1: String
+    ) {
+        self.machineID = machineID
+        self.family = family
+        self.controlDescription = controlDescription
+        self.pcmDescription = pcmDescription
+        self.controlSHA1 = controlSHA1
+        self.pcmSHA1 = pcmSHA1
+    }
+}
+
+/// Half a ROM set (kept in the managed library for later completion).
+public struct MT32IncompleteROMInfo: Sendable, Equatable {
+    public var machineID: String
+    public var family: MT32ROMFamily
+    public var hasControl: Bool
+    public var hasPCM: Bool
+
+    public init(
+        machineID: String, family: MT32ROMFamily, hasControl: Bool, hasPCM: Bool
+    ) {
+        self.machineID = machineID
+        self.family = family
+        self.hasControl = hasControl
+        self.hasPCM = hasPCM
+    }
+
+    public var missing: MT32ROMPart { hasControl ? .pcm : .control }
+}
+
+/// One libmt32emu-recognized source file (managed library copies as <sha1>.rom).
+public struct MT32IdentifiedROMFile: Sendable, Equatable {
+    public var sourceURL: URL
+    public var sha1: String
+    public var matchedMachineIDs: [String]
+
+    public init(sourceURL: URL, sha1: String, matchedMachineIDs: [String]) {
+        self.sourceURL = sourceURL
+        self.sha1 = sha1
+        self.matchedMachineIDs = matchedMachineIDs
+    }
+}
+
+/// Background inspection result; never mutates engine state.
+public struct MT32ROMInspection: Sendable, Equatable {
+    /// Priority-sorted complete sets (CM-32L > MT-32 New > MT-32 Old).
+    public var complete: [MT32ROMSetInfo]
+    public var incomplete: [MT32IncompleteROMInfo]
+    public var identifiedFiles: [MT32IdentifiedROMFile]
+    public var unrecognized: [URL]
+
+    public init(
+        complete: [MT32ROMSetInfo] = [], incomplete: [MT32IncompleteROMInfo] = [],
+        identifiedFiles: [MT32IdentifiedROMFile] = [], unrecognized: [URL] = []
+    ) {
+        self.complete = complete
+        self.incomplete = incomplete
+        self.identifiedFiles = identifiedFiles
+        self.unrecognized = unrecognized
+    }
+}
+
+/// What the live backend actually uses (separate from "identified").
+public enum MT32ROMActiveReport: Sendable, Equatable {
+    case notInUse
+    /// MT-32 ports exist but FluidSynth §5.6 mapping is playing them.
+    case fallbackMapping(requestedMachineID: String?)
+    /// The live MT32Backend's loaded set.
+    case active(MT32ROMSetInfo)
+}
+
+/// `applyMT32ROMSelection()` outcome.
+public enum MT32ROMApplyResult: Sendable, Equatable {
+    case notUsingMT32
+    case unchanged(MT32ROMSetInfo)
+    case applied(MT32ROMSetInfo)
+    case cancelledBySongChange
+}
+
+// MARK: - Player state (§2.3 machine)
+
+public enum MIDIPlayerState: Sendable, Equatable {
+    case idle
+    case loading
+    case ready
+    case playing
+    case paused
+    case ended
+    /// Running failure only (device/backend died mid-play — never load errors).
+    case failed(EngineError)
+}
+
+// MARK: - Song metadata + timelines (E19 builds at load)
+
+public struct SongMetadata: Sendable, Equatable {
+    public var title: String
+    public var url: URL?
+    /// Container + type ("SMF Type 1", "RMI", "KAR", …).
+    public var formatDescription: String
+    /// Full-song 1.0x seconds (concatenated when Type 2).
+    public var durationSeconds: Double
+    public var segmentCount: Int
+    public var trackCount: Int
+    /// Effective detected standard per source port (selected segments merged;
+    /// unused ports read .gm1 — the same array E19 routes with).
+    public var standards: [MIDIStandard]
+    /// Text encoding used for names/lyrics (nil = plain ASCII/UTF-8).
+    public var encodingName: String?
+
+    public init(
+        title: String, url: URL? = nil, formatDescription: String, durationSeconds: Double,
+        segmentCount: Int, trackCount: Int, standards: [MIDIStandard],
+        encodingName: String? = nil
+    ) {
+        self.title = title
+        self.url = url
+        self.formatDescription = formatDescription
+        self.durationSeconds = durationSeconds
+        self.segmentCount = segmentCount
+        self.trackCount = trackCount
+        self.standards = standards
+        self.encodingName = encodingName
+    }
+}
+
+/// One lyric line in song time (E19 converts ticks via the segment map).
+public struct LyricLine: Sendable, Equatable {
+    public var songSeconds: Double
+    public var text: String
+
+    public init(songSeconds: Double, text: String) {
+        self.songSeconds = songSeconds
+        self.text = text
+    }
+}
+
+/// Full lyric timeline (UI scrolls/highlights; E19 also streams lines live).
+public struct LyricsTimeline: Sendable, Equatable {
+    public var lines: [LyricLine]
+
+    public init(lines: [LyricLine] = []) {
+        self.lines = lines
+    }
+}
+
+/// Diagnostics accumulated for the live song + drop counts (ring + stream
+/// overflows stay queryable even when every notification was lost, §2.3).
+public struct DiagnosticsSummary: Sendable, Equatable {
+    public var diagnostics: [Diagnostic]
+    public var droppedNotifications: Int
+
+    public init(diagnostics: [Diagnostic] = [], droppedNotifications: Int = 0) {
+        self.diagnostics = diagnostics
+        self.droppedNotifications = droppedNotifications
+    }
+}
+
+// MARK: - A3 score snapshot (ScoreView reads this — never MIDI)
+
+/// One measure boundary (UI barlines + position mapping).
+public struct MeasureBoundary: Sendable, Equatable {
+    public var tick: UInt32
+    public var seconds: Double
+
+    public init(tick: UInt32, seconds: Double) {
+        self.tick = tick
+        self.seconds = seconds
+    }
+}
+
+/// A3: per-segment score timelines + measure ticks/seconds (O(log N) UI).
+public struct ScoreTimelineSnapshot: Sendable, Equatable {
+    public struct Segment: Sendable, Equatable {
+        /// File track index (Type 2) or 0.
+        public var index: Int
+        public var timeline: ScoreTimeline
+        /// Measure start boundaries (+ song end as the fencepost).
+        public var measures: [MeasureBoundary]
+
+        public init(index: Int, timeline: ScoreTimeline, measures: [MeasureBoundary]) {
+            self.index = index
+            self.timeline = timeline
+            self.measures = measures
+        }
+    }
+
+    public var segments: [Segment]
+
+    public init(segments: [Segment] = []) {
+        self.segments = segments
+    }
+}
+
+// MARK: - A4 enriched channel telemetry (float-bar fields included)
+
+/// Destination key (E19 maps E13's backend index to BackendID).
+public struct DestinationKey: Sendable, Equatable, Hashable {
+    public var backend: BackendID
+    public var destPort: UInt8
+    public var destChannel: UInt8
+
+    public init(backend: BackendID, destPort: UInt8, destChannel: UInt8) {
+        self.backend = backend
+        self.destPort = destPort
+        self.destChannel = destChannel
+    }
+}
+
+/// A4: one destination channel's full UI state (E13 live fields + E19
+/// enrichment: peaks merged, preset name from catalogs, source fan-in).
+public struct ChannelTelemetrySnapshot: Sendable, Equatable {
+    public var key: DestinationKey
+    public var program: UInt8
+    public var bankMSB: UInt8
+    public var bankLSB: UInt8
+    public var isDrum: Bool
+    public var activeMaskLo: UInt64
+    public var activeMaskHi: UInt64
+    public var volume: UInt8
+    public var pan: UInt8
+    public var reverbSend: UInt8
+    public var chorusSend: UInt8
+    public var pitchBend: UInt16
+    public var lastFallback: PresetFallbackInfo?
+    public var peakL: Float
+    public var peakR: Float
+    /// Resolved preset display name (catalog → standard table → program).
+    public var presetName: String
+    /// Source (port, channel)s fanning into this destination.
+    public var sourceChannels: [(port: UInt8, channel: UInt8)]
+
+    public init(
+        key: DestinationKey, program: UInt8, bankMSB: UInt8, bankLSB: UInt8,
+        isDrum: Bool, activeMaskLo: UInt64, activeMaskHi: UInt64, volume: UInt8,
+        pan: UInt8, reverbSend: UInt8, chorusSend: UInt8, pitchBend: UInt16,
+        lastFallback: PresetFallbackInfo?, peakL: Float, peakR: Float,
+        presetName: String, sourceChannels: [(port: UInt8, channel: UInt8)]
+    ) {
+        self.key = key
+        self.program = program
+        self.bankMSB = bankMSB
+        self.bankLSB = bankLSB
+        self.isDrum = isDrum
+        self.activeMaskLo = activeMaskLo
+        self.activeMaskHi = activeMaskHi
+        self.volume = volume
+        self.pan = pan
+        self.reverbSend = reverbSend
+        self.chorusSend = chorusSend
+        self.pitchBend = pitchBend
+        self.lastFallback = lastFallback
+        self.peakL = peakL
+        self.peakR = peakR
+        self.presetName = presetName
+        self.sourceChannels = sourceChannels
+    }
+
+    public static func == (lhs: ChannelTelemetrySnapshot, rhs: ChannelTelemetrySnapshot) -> Bool {
+        lhs.key == rhs.key && lhs.program == rhs.program && lhs.bankMSB == rhs.bankMSB
+            && lhs.bankLSB == rhs.bankLSB && lhs.isDrum == rhs.isDrum
+            && lhs.activeMaskLo == rhs.activeMaskLo && lhs.activeMaskHi == rhs.activeMaskHi
+            && lhs.volume == rhs.volume && lhs.pan == rhs.pan
+            && lhs.reverbSend == rhs.reverbSend && lhs.chorusSend == rhs.chorusSend
+            && lhs.pitchBend == rhs.pitchBend && lhs.lastFallback == rhs.lastFallback
+            && lhs.peakL == rhs.peakL && lhs.peakR == rhs.peakR
+            && lhs.presetName == rhs.presetName
+            && lhs.sourceChannels.elementsEqual(
+                rhs.sourceChannels, by: { $0.port == $1.port && $0.channel == $1.channel }
+            )
+    }
+}
+
+// MARK: - Stream envelopes (§2.3: every item carries generation + sequence)
+
+/// One sequenced notification (bounded streams; E19 assigns both counters).
+public struct SequencedUpdate<Payload: Sendable>: Sendable {
+    public var generation: UInt64
+    public var sequence: UInt64
+    public var payload: Payload
+
+    public init(generation: UInt64, sequence: UInt64, payload: Payload) {
+        self.generation = generation
+        self.sequence = sequence
+        self.payload = payload
+    }
+}
+
+extension SequencedUpdate: Equatable where Payload: Equatable {}
+
+// MARK: - MT-32 pacing gate (E22 conforms; default resumes immediately)
+
+/// E14 SysEx-pacing drain gate (Phase 1D implements for MT32Backend; all other
+/// backends need no pacing, so the default is a no-op — correct, not a stub).
+public protocol PacingGate: Sendable {
+    /// Waits until the backend's pacing queue drains (or throws on error).
+    func waitForDrain() async throws
+}
+
+/// Immediate gate (FluidSynth/ADL/AU: no pacing exists).
+public struct ImmediatePacingGate: PacingGate, Sendable {
+    public init() {}
+    public func waitForDrain() async throws {}
+}

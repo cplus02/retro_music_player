@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E12: seek/loop state chase — replay to target, precise re-application.
+
+import MidiCompat
+import MidiEngineCore
+
+/// Immutable chase result: full compat state at T plus the MT-32 SysEx writes
+/// E14 folds into its shadow image and diffs (never a fixed diff: the live
+/// shadow at foldback time decides what still needs sending).
+public struct ChaseTargetState: Sendable, Equatable {
+    public var ports: [PortState]
+    public var mt32Writes: [(device: UInt8, address: UInt32, data: [UInt8])]
+
+    public init(ports: [PortState], mt32Writes: [(device: UInt8, address: UInt32, data: [UInt8])]) {
+        self.ports = ports
+        self.mt32Writes = mt32Writes
+    }
+
+    public static func == (lhs: ChaseTargetState, rhs: ChaseTargetState) -> Bool {
+        guard lhs.ports == rhs.ports, lhs.mt32Writes.count == rhs.mt32Writes.count else {
+            return false
+        }
+        for (left, right) in zip(lhs.mt32Writes, rhs.mt32Writes) {
+            if left.device != right.device || left.address != right.address
+                || left.data != right.data
+            {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+public enum StateChaser {
+    /// Feeds one merged event's state content into a scratch engine (notes,
+    /// pressures, meta, escapes, MTS/display SysEx skipped: stateless).
+    public static func feed(
+        _ merged: MergedEvent,
+        routing: PortRouting,
+        arena: PayloadArena,
+        engine: inout CompatEngine,
+        dummyHandle: SysExHandle,
+        output: inout CompatOutput
+    ) {
+        let event = merged.event
+        switch event.kind {
+        case .controlChange, .programChange, .pitchBend:
+            guard let dest = routing[event.port, event.channel] else { return }
+            let rerouted = RawMIDIEvent(
+                tick: event.tick, kind: event.kind, channel: dest.channel, port: dest.port,
+                data1: event.data1, data2: event.data2, payload: event.payload
+            )
+            engine.process(.voice(rerouted), into: &output)
+        case .sysEx:
+            guard let slice = event.payloadSlice else { return }
+            let bytes = arena[slice]
+            for decoded in SysExDecoder().decode(bytes).events {
+                switch decoded {
+                case .mtsPassthrough, .hardwareDisplay:
+                    continue  // Backend/UI-side only; no compat state.
+                default:
+                    break
+                }
+                for destPort in destPorts(ofSource: event.port, routing: routing) {
+                    engine.process(
+                        .sysEx(port: destPort, decoded: decoded, handle: dummyHandle),
+                        into: &output
+                    )
+                }
+            }
+        case .noteOn, .noteOff, .polyPressure, .channelPressure, .escape, .meta:
+            break
+        }
+    }
+
+    /// Computes the chase target at tick T: nearest valid keyframe plus
+    /// replay of pre-T state events. Control-side (allocates); E19 hands the
+    /// result to the render loop, which applies without allocation.
+    public static func computeTargetState(
+        atTick tick: UInt32,
+        events: [MergedEvent],
+        keyframes: KeyframeIndex,
+        routing: PortRouting,
+        arena: PayloadArena,
+        baseEngine: CompatEngine
+    ) -> ChaseTargetState {
+        var scratch = baseEngine
+        var output = CompatOutput()
+        var scratchArena = PayloadArena()
+        let dummyHandle = SysExHandle(slice: scratchArena.append([0xF0, 0xF7] as [UInt8]))
+        var startIndex = 0
+        if let keyframe = keyframes.keyframeFor(
+            tick: tick, eventCount: events.count, tickAt: { events[$0].event.tick }
+        ) {
+            scratch.adoptPorts(keyframe.snapshot.ports)
+            startIndex = keyframe.nextEventIndex
+        }
+        var index = startIndex
+        while index < events.count, events[index].event.tick < tick {
+            feed(
+                events[index], routing: routing, arena: arena, engine: &scratch,
+                dummyHandle: dummyHandle, output: &output
+            )
+            index += 1
+        }
+        var ports: [PortState] = []
+        ports.reserveCapacity(scratch.portCount)
+        for port in 0..<scratch.portCount {
+            ports.append(scratch.portState(port: UInt8(port))!)
+        }
+        // MT-32 writes cover [0, T) regardless of the keyframe cursor.
+        var end = 0
+        while end < keyframes.mt32Log.count, keyframes.mt32Log[end].tick < tick {
+            end += 1
+        }
+        let mt32Writes = keyframes.mt32Log[0..<end].map {
+            (device: $0.device, address: $0.address, data: $0.data)
+        }
+        return ChaseTargetState(ports: ports, mt32Writes: mt32Writes)
+    }
+
+    /// Collects one event's MT-32 DT1 framing (recognized or not) into the
+    /// segment log, charging live bytes. Silent when the event is not one.
+    public static func collectMT32Write(
+        _ merged: MergedEvent, arena: PayloadArena,
+        into log: inout [KeyframeIndex.MT32LogEntry],
+        chargedTo budget: inout MemoryBudget
+    ) throws {
+        let event = merged.event
+        guard event.kind == .sysEx, let slice = event.payloadSlice else { return }
+        let bytes = Array(arena[slice])
+        guard bytes.count >= 11, bytes[0] == 0xF0, bytes[1] == 0x41,
+            bytes[3] == 0x16, bytes[4] == 0x12, bytes.last == 0xF7
+        else { return }
+        let address = UInt32(bytes[5]) << 16 | UInt32(bytes[6]) << 8 | UInt32(bytes[7])
+        let data = Array(bytes[8..<(bytes.count - 2)])
+        // Content bytes are authoritative (checksum mismatches were already
+        // leniently accepted at decode); E14 validates on send.
+        try budget.reserve(data.count + 17, context: "KeyframeIndex.mt32Log")
+        log.append(
+            KeyframeIndex.MT32LogEntry(
+                tick: event.tick, device: bytes[2], address: address, data: data
+            ))
+    }
+    public static func prepareEngine(base: CompatEngine, target: ChaseTargetState) -> CompatEngine {
+        var engine = base
+        engine.adoptPorts(target.ports)
+        return engine
+    }
+
+    // MARK: - Application event construction (control-side)
+
+    /// Builds the precise event/call list that establishes the target on
+    /// backends: drums, selections, RPN, shaping, drum keys, all controllers,
+    /// octave, volume, tuning, effects. Never touches notes. Backends missing
+    /// a capability are silently skipped (first occurrences were diagnosed
+    /// live; song-scoped dedup bits in the target state agree).
+    public static func applyEvents(
+        target: ChaseTargetState, caps: [BackendCapabilities]
+    ) -> (events: [CompatEvent], calls: [CompatBackendCall]) {
+        precondition(target.ports.count == caps.count, "port/caps count mismatch")
+        var events: [CompatEvent] = []
+        var calls: [CompatBackendCall] = []
+        for port in 0..<target.ports.count {
+            let state = target.ports[port]
+            if caps[port].contains(.masterVolume) {
+                calls.append(.setMasterVolume(port: UInt8(port), gain: state.masterVolume))
+            }
+            if caps[port].contains(.masterTuning) {
+                calls.append(
+                    .setMasterTuning(
+                        port: UInt8(port), coarseSemitones: state.masterCoarseSemitones,
+                        fineCents: state.masterFineCents
+                    ))
+            }
+            let fxOK =
+                caps[port].contains(.reverb) || caps[port].contains(.chorus)
+                || caps[port].contains(.variationEffect)
+            if fxOK {
+                calls.append(.setEffectParameters(port: UInt8(port), params: state.effectParams))
+            }
+            for channel in 0..<16 {
+                let channelState = state.channels[channel]
+                applyChannel(
+                    port: port, channel: channel, state: channelState, caps: caps[port],
+                    events: &events, calls: &calls
+                )
+            }
+        }
+        return (events, calls)
+    }
+
+    private static func applyChannel(
+        port: Int, channel: Int, state: ChannelState, caps: BackendCapabilities,
+        events: inout [CompatEvent], calls: inout [CompatBackendCall]
+    ) {
+        let port8 = UInt8(port)
+        let channel8 = UInt8(channel)
+        func emit(_ event: BackendEvent) {
+            events.append(CompatEvent(port: port8, channel: channel8, event: event))
+        }
+        let catalog = caps.contains(.presetSelection)
+        emit(.setDrumChannel(state.isDrum))
+        // Voice selection.
+        switch state.selection {
+        case .none:
+            if !catalog {
+                // Never selected, but pending bank bytes still restore.
+                if let msb = state.bankMSB {
+                    emit(.controlChange(controller: 0, value: msb))
+                }
+                if let lsb = state.bankLSB {
+                    emit(.controlChange(controller: 32, value: lsb))
+                }
+            }
+        case .native(let bankMSB, let bankLSB, let program):
+            // Active first, then pending (spec order).
+            if let msb = bankMSB { emit(.controlChange(controller: 0, value: msb)) }
+            if let lsb = bankLSB { emit(.controlChange(controller: 32, value: lsb)) }
+            emit(.programChange(program))
+            if state.bankMSB != bankMSB, let pending = state.bankMSB {
+                emit(.controlChange(controller: 0, value: pending))
+            }
+            if state.bankLSB != bankLSB, let pending = state.bankLSB {
+                emit(.controlChange(controller: 32, value: pending))
+            }
+        case .catalog(let source, let bank, let program):
+            emit(.selectPreset(source: source, bank: bank, program: program))
+        }
+        // RPN values.
+        if catalog {
+            emit(
+                .pitchBendRange(
+                    semitones: state.bendRangeSemitones, cents: state.bendRangeCents
+                ))
+            emit(
+                .channelFineTuning(
+                    cents: Float(Int(state.fineTuning14) - 8192) * 100 / 8192
+                ))
+            emit(.channelCoarseTuning(semitones: state.coarseTuning))
+            emit(
+                .modDepthRange(
+                    semitones: state.modDepthSemitones, cents: state.modDepthCents
+                ))
+        } else {
+            emitRPN(
+                port: port8, channel: channel8, msb: 0, lsb: 0,
+                dataMSB: state.bendRangeSemitones, dataLSB: state.bendRangeCents,
+                events: &events
+            )
+            emitRPN(
+                port: port8, channel: channel8, msb: 0, lsb: 1,
+                dataMSB: UInt8(state.fineTuning14 >> 7), dataLSB: UInt8(state.fineTuning14 & 0x7F),
+                events: &events
+            )
+            emitRPN(
+                port: port8, channel: channel8, msb: 0, lsb: 2,
+                dataMSB: UInt8(Int(state.coarseTuning) + 64), dataLSB: nil,
+                events: &events
+            )
+            emitRPN(
+                port: port8, channel: channel8, msb: 0, lsb: 5,
+                dataMSB: state.modDepthSemitones, dataLSB: state.modDepthCents,
+                events: &events
+            )
+            // Leave the hardware selector exactly as tracked.
+            emit(.controlChange(controller: 101, value: state.rpnMSB))
+            emit(.controlChange(controller: 100, value: state.rpnLSB))
+            emit(.controlChange(controller: 99, value: state.nrpnMSB))
+            emit(.controlChange(controller: 98, value: state.nrpnLSB))
+        }
+        // Shaping (catalog: translated; native rides the CC loop below).
+        if catalog {
+            for index in 0..<8 {
+                emit(
+                    .voiceShaping(
+                        shapingParameter(index: index),
+                        value: Float(Int(state.shapingRaw[index]) - 64) / 64
+                    ))
+            }
+        }
+        // Drum table (catalog: translated; native: raw NRPN replay).
+        for entry in state.drumEntries {
+            if catalog {
+                if caps.contains(.drumKeyParameters) {
+                    emit(
+                        .drumKeyParameter(
+                            key: entry.key, parameter: entry.parameter, value: entry.value
+                        ))
+                }
+            } else {
+                let msb: UInt8 =
+                    switch entry.parameter {
+                    case .pitchCoarse: 0x18
+                    case .pitchFine: 0x19
+                    case .level: 0x1A
+                    case .pan: 0x1C
+                    }
+                emit(.controlChange(controller: 99, value: msb))
+                emit(.controlChange(controller: 98, value: entry.key))
+                emit(.controlChange(controller: 6, value: entry.value))
+            }
+        }
+        // Controllers (all except path-consumed/routed ones).
+        for controller in 0..<128 {
+            let value = state.controllers[controller]
+            switch controller {
+            case 0, 32, 6, 38, 96, 97, 98, 99, 100, 101:
+                break  // Bank/RPN/NRPN handled above on both paths.
+            case 71...78 where catalog:
+                break  // Shaping handled above on the catalog path.
+            default:
+                emit(.controlChange(controller: UInt8(controller), value: value))
+            }
+        }
+        // Octave tuning.
+        if caps.contains(.octaveTuning) {
+            calls.append(
+                .setOctaveTuning(
+                    port: port8, channel: channel8, tuning: state.octaveTuning
+                ))
+        }
+    }
+
+    private static func emitRPN(
+        port: UInt8, channel: UInt8, msb: UInt8, lsb: UInt8,
+        dataMSB: UInt8, dataLSB: UInt8?, events: inout [CompatEvent]
+    ) {
+        events.append(
+            CompatEvent(
+                port: port, channel: channel, event: .controlChange(controller: 101, value: msb)
+            ))
+        events.append(
+            CompatEvent(
+                port: port, channel: channel, event: .controlChange(controller: 100, value: lsb)
+            ))
+        events.append(
+            CompatEvent(
+                port: port, channel: channel, event: .controlChange(controller: 6, value: dataMSB)
+            ))
+        if let dataLSB {
+            events.append(
+                CompatEvent(
+                    port: port, channel: channel,
+                    event: .controlChange(controller: 38, value: dataLSB)
+                ))
+        }
+    }
+
+    private static func destPorts(ofSource sourcePort: UInt8, routing: PortRouting) -> [UInt8] {
+        var seen = Set<UInt8>()
+        var out: [UInt8] = []
+        for channel in 0..<16 {
+            if let dest = routing[sourcePort, UInt8(channel)], !seen.contains(dest.port) {
+                seen.insert(dest.port)
+                out.append(dest.port)
+            }
+        }
+        return out
+    }
+}

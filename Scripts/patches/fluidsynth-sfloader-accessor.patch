@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] synth: add fluid_synth_get_sfloader() for memory loading
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+
+Upstream status: local (E16 needs it now; structured as an upstreamable PR --
+additive, no behavior change, no ABI break).
+
+Why: the built-in DLS loader parses via its own loader->file_callbacks,
+which are unreachable through the public API (only add_sfloader exists).
+RMI-embedded DLS must load from memory without temp files (ENGINE_SPEC 7.2
+item 1, section 11 item 3), so E16 enumerates every loader and installs
+memory+file callbacks on each. Without this accessor only SF2-bytes
+(default loader) could load from memory; DLS always fell back to fopen()
+and failed on pseudo-names.
+
+--- a/include/fluidsynth/synth.h
++++ b/include/fluidsynth/synth.h
+@@ -590,6 +590,20 @@
+ /** @ingroup soundfont_loader */
+ FLUIDSYNTH_API void fluid_synth_add_sfloader(fluid_synth_t *synth, fluid_sfloader_t *loader);
+
++/**
++ * Get a SoundFont loader by index, e.g. to install file callbacks on the
++ * built-in loaders for memory loading.
++ * @param synth FluidSynth instance
++ * @param num 0 = most recently added loader, increasing age after that
++ * @return the loader, or NULL if num is out of range
++ *
++ * @note Not thread-safe; call during setup (no concurrent sfload/sfunload),
++ * matching add_sfloader's own setup-time constraint.
++ *
++ * @ingroup soundfont_loader
++ */
++FLUIDSYNTH_API fluid_sfloader_t *fluid_synth_get_sfloader(fluid_synth_t *synth, unsigned int num);
++
+ /** @ingroup soundfont_loader */
+ FLUIDSYNTH_API fluid_preset_t *fluid_synth_get_channel_preset(fluid_synth_t *synth, int chan);
+
+--- a/src/synth/fluid_synth.c
++++ b/src/synth/fluid_synth.c
+@@ -5570,8 +5570,37 @@
+     }
+
+     fluid_synth_api_exit(synth);
+ }
+ 
++/**
++ * Get a SoundFont loader by index, e.g. to install file callbacks on the
++ * built-in loaders for memory loading.
++ * @param synth FluidSynth instance
++ * @param num 0 = most recently added loader, increasing age after that
++ * @return the loader, or NULL if num is out of range
++ *
++ * @note Not thread-safe; call during setup (no concurrent sfload/sfunload),
++ * matching add_sfloader's own setup-time constraint.
++ */
++fluid_sfloader_t *
++fluid_synth_get_sfloader(fluid_synth_t *synth, unsigned int num)
++{
++    fluid_list_t *list;
++    unsigned int i = 0;
++    fluid_return_val_if_fail(synth != NULL, NULL);
++    /* Plain pointer read (no api_enter): callers must serialize with sfload.
++     * Setup-time use only, matching add_sfloader's own constraint. */
++    for(list = synth->loaders; list != NULL; list = fluid_list_next(list))
++    {
++        if(i == num)
++        {
++            return (fluid_sfloader_t *)fluid_list_get(list);
++        }
++        i++;
++    }
++    return NULL;
++}
++
+ /**
+  * Load a SoundFont file.
+  *

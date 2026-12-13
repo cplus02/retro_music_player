@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// U10: queue management through the ViewModel — play next, relink a queue
+// track, append a saved list, delete/restore a list, open a folder.
+
+import Foundation
+import MidiEngineCore
+import MidiEngineKit
+@testable import MidiPlayerAppKit
+import Testing
+
+private func minimalMIDI() -> Data {
+    let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
+    return Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                 0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+}
+
+/// Isolated VM: temp playlist/ROM dirs, private defaults, no audio.
+@MainActor
+private final class Harness {
+    let player: PlayerViewModel
+    let root: URL
+    private let suite: String
+    private let pump: Task<Void, Never>
+
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        suite = "midi-queue-mgmt-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let settings = SettingsStore(defaults: defaults)
+        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        pump = Task.detached {
+            while !Task.isCancelled {
+                engine.pumpForTesting(frames: 4096)
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        player = PlayerViewModel(engine: engine, settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
+            romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
+    }
+
+    func song(_ name: String, in dir: URL? = nil) throws -> URL {
+        let url = (dir ?? root).appendingPathComponent(name)
+        try minimalMIDI().write(to: url)
+        return url
+    }
+
+    func tearDown() {
+        pump.cancel()
+        try? FileManager.default.removeItem(at: root)
+        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+    }
+}
+
+@Suite struct QueueManagementTests {
+    @Test @MainActor func playNextMovesTrackAfterCurrent() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: try ["a.mid", "b.mid", "c.mid", "d.mid"].map { try h.song($0) })
+        p.queue.play(at: 1)
+        p.playNext(at: 3)
+        #expect(p.queue.queue.map(\.title) == ["a", "b", "d", "c"])
+        #expect(p.queue.currentIndex == 1 && p.queue.currentItem?.title == "b")
+        #expect(p.queue.isDirty)
+        #expect(p.queueIndex == 2 && p.queueCount == 4)
+    }
+
+    @Test @MainActor func relinkQueueItemKeepsPlaceAndClearsMissing() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        let gone = h.root.appendingPathComponent("gone.mid")  // never created
+        let b = try h.song("b.mid")
+        p.appendToQueue(urls: [gone, b])
+        let item = p.queue.queue[0]
+        #expect(p.playlistStore.isMissing(item))
+
+        let newURL = try h.song("renamed.mid")
+        p.relinkQueueItem(item, to: newURL)
+        let fixed = p.queue.queue[0]
+        #expect(p.queue.queue.count == 2)
+        #expect(fixed.id == item.id)
+        #expect(fixed.title == item.title)  // relink keeps the song's title
+        #expect(fixed.fallbackPath == newURL.path)
+        #expect(fixed.fallbackPath != item.fallbackPath)
+        #expect(!p.playlistStore.isMissing(fixed))
+        #expect(p.queue.queue[1].title == "b")
+        #expect(p.queue.isDirty)
+    }
+
+    @Test @MainActor func relinkAlsoFixesSourceList() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        let gone = h.root.appendingPathComponent("gone.mid")
+        let item = p.playlistStore.makeItem(for: gone)
+        let doc = p.playlistStore.createPlaylist(named: "清單", items: [item])
+        p.openList(doc)
+        #expect(p.queue.sourceListID == doc.id)
+        let newURL = try h.song("found.mid")
+        p.relinkQueueItem(item, to: newURL)
+        let saved = try #require(p.playlistStore.loadDocument(id: doc.id))
+        #expect(saved.items.first?.id == item.id)
+        #expect(saved.items.first?.fallbackPath == newURL.path)
+        #expect(p.queue.sourceListID == doc.id)
+        // Written back to the list already: titles match, queue stays clean.
+        #expect(saved.items.first?.title == p.queue.queue.first?.title)
+        #expect(!p.queue.isDirty)
+    }
+
+    @Test @MainActor func appendListToQueueAppendsWithoutReplacing() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("x.mid")])
+        let listItems = try ["l1.mid", "l2.mid"].map { p.playlistStore.makeItem(for: try h.song($0)) }
+        let doc = p.playlistStore.createPlaylist(named: "L", items: listItems)
+
+        p.appendListToQueue(id: doc.id)
+        #expect(p.queue.queue.map(\.title) == ["x", "l1", "l2"])
+        #expect(p.queue.currentItem?.title == "x")
+        #expect(p.queue.sourceListID == nil)  // not replaced by the list
+        #expect(p.queue.isDirty)
+        #expect(p.toasts.toasts.contains { $0.text == DesignTokens.Copy.addedToQueue(2) })
+
+        p.appendListToQueue(id: UUID())  // unknown list
+        #expect(p.queue.queue.count == 3)
+        #expect(p.toasts.toasts.contains { $0.text == DesignTokens.Copy.listUnreadable })
+    }
+
+    @Test @MainActor func deleteListThenRestore() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        let store = p.playlistStore
+        let items = try ["a.mid", "b.mid"].map { store.makeItem(for: try h.song($0)) }
+        let doc = store.createPlaylist(named: "要刪的", items: items)
+        let file = store.baseDirectory.appendingPathComponent("\(doc.id.uuidString).json")
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(store.summaries.contains { $0.id == doc.id })
+
+        p.deleteList(id: doc.id)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(store.loadDocument(id: doc.id) == nil)
+        #expect(!store.summaries.contains { $0.id == doc.id })
+        #expect(p.recentlyDeletedList?.id == doc.id)
+
+        p.restoreDeletedList()
+        #expect(p.recentlyDeletedList == nil)
+        let back = try #require(store.loadDocument(id: doc.id))
+        #expect(back.name == "要刪的")
+        #expect(back.items.map(\.id) == items.map(\.id))
+        #expect(store.summaries.contains { $0.id == doc.id && $0.name == "要刪的" && $0.count == 2 })
+
+        p.restoreDeletedList()  // nothing pending: no-op
+        #expect(store.summaries.filter { $0.id == doc.id }.count == 1)
+    }
+
+    @Test @MainActor func openFolderAppendsAllMIDIs() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("x.mid")])
+        let folder = h.root.appendingPathComponent("folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        _ = try h.song("b.mid", in: folder)
+        _ = try h.song("a.mid", in: folder)
+        try "hi".write(to: folder.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+
+        await p.open(urls: [folder])
+        #expect(p.queue.queue.map(\.title) == ["x", "a", "b"])
+        #expect(p.queue.currentItem?.title == "x")
+        #expect(p.queue.isDirty)
+        // No toast assertion here: open() then loads the first song, which
+        // can outlast the toast lifetime (timing-dependent).
+    }
+
+    @Test @MainActor func importingPlaylistIntoDirtyQueueAsksFirst() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("x.mid"), try h.song("y.mid")])
+        #expect(p.queue.isDirty)
+        let song = try h.song("z.mid")
+        let m3u = h.root.appendingPathComponent("in.m3u8")
+        try "#EXTM3U\n\(song.path)\n".write(to: m3u, atomically: true, encoding: .utf8)
+
+        await p.open(urls: [m3u])
+        #expect(p.pendingListDoc != nil)
+        #expect(p.queue.queue.map(\.title) == ["x", "y"])
+    }
+
+    @Test @MainActor func openingOneFileWithQueueKeepsQueueAndPlayerInSync() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("a.mid"), try h.song("b.mid"), try h.song("c.mid")])
+        p.queue.play(at: 0)
+        let other = try h.song("other.mid")
+
+        await p.open(urls: [other])
+        let current = try #require(p.queue.currentItem)
+        #expect(BookmarkResolver.resolve(current).url?.standardizedFileURL == other.standardizedFileURL)
+        #expect(p.songMetadata?.url?.standardizedFileURL == other.standardizedFileURL)
+        #expect(p.queue.queue.map(\.title) == ["a", "other", "b", "c"])
+    }
+
+    @Test @MainActor func clearEmptiesQueueAndUndoRestores() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("a.mid"), try h.song("b.mid")])
+        p.queue.play(at: 1)
+        p.queue.setShuffle(true)
+
+        p.queue.clear()
+        #expect(p.queue.queue.isEmpty)
+        #expect(p.queue.currentIndex == nil)
+        #expect(!p.queue.shuffleEnabled)
+        #expect(p.queue.canUndo)
+
+        p.queue.undoRemove()
+        #expect(p.queue.queue.map(\.title) == ["a", "b"])
+        #expect(p.queue.currentIndex == 1)
+        #expect(p.queue.shuffleEnabled)
+        #expect(!p.queue.canUndo)
+    }
+
+    @Test @MainActor func clearQueueUnloadsSongAndOffersUndo() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("a.mid"), try h.song("b.mid")])
+        await p.playQueueItem(at: 0)
+        #expect(p.hasSong)
+
+        await p.clearQueue()
+        #expect(p.queue.queue.isEmpty)
+        #expect(!p.hasSong)
+        #expect(p.toasts.toasts.contains { $0.text == "已清空待播清單" && $0.action == .undoQueue })
+
+        p.undoQueueRemove()
+        #expect(p.queue.queue.map(\.title) == ["a", "b"])
+    }
+
+    @Test @MainActor func clearThenAddPlaysNewSongNotOld() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        let a = try h.song("old.mid")
+        p.appendToQueue(urls: [a])
+        await p.playQueueItem(at: 0)
+        try #require(p.hasSong)
+
+        await p.clearQueue()
+        #expect(!p.hasSong)
+
+        let b = try h.song("new.mid")
+        p.appendToQueue(urls: [b])
+        // 播放鍵 fallback：沒有載入歌曲但佇列有歌時，先載入目前曲目再播。
+        await p.play()
+        try #require(p.hasSong)
+        #expect(p.songMetadata?.url?.standardizedFileURL == b.standardizedFileURL)
+        #expect(p.queue.currentItem?.title == "new")
+    }
+
+    @Test @MainActor func removeAllViaDeleteUnloadsStaleSong() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("a.mid")])
+        await p.playQueueItem(at: 0)
+        try #require(p.hasSong)
+
+        // 全選刪除（不走清空鈕）也要卸載，否則加新歌後播放鍵續播舊歌。
+        p.removeQueue(at: IndexSet(integersIn: 0..<p.queue.queue.count))
+        #expect(p.queue.queue.isEmpty)
+        #expect(!p.hasSong)
+
+        let b = try h.song("b.mid")
+        p.appendToQueue(urls: [b])
+        await p.play()
+        try #require(p.hasSong)
+        #expect(p.songMetadata?.url?.standardizedFileURL == b.standardizedFileURL)
+    }
+
+    @Test @MainActor func playQueueItemStartsPlayback() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        let a = try h.song("a.mid")
+        let b = try h.song("b.mid")
+        p.appendToQueue(urls: [a, b])
+        // 直接點播第二首（雙擊路徑）：載入後要自動播，不只停在 ready。
+        await p.playQueueItem(at: 1)
+        try #require(p.hasSong)
+        #expect(p.songMetadata?.url?.standardizedFileURL == b.standardizedFileURL)
+        // playbackState 經 stateChangesStream 非同步送達，等一下再斷言。
+        #expect(await waitForPlaying(p))
+    }
+
+    @Test @MainActor func stepNextAutoPlaysWhilePlaying() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        let a = try h.song("a.mid")
+        let b = try h.song("b.mid")
+        p.appendToQueue(urls: [a, b])
+        await p.playQueueItem(at: 0)
+        try #require(p.hasSong)
+        try #require(await waitForPlaying(p))
+
+        // 播放狀態下按下一首：要自動播下一首，不停在 ready。
+        await p.stepNext()
+        try #require(p.hasSong)
+        #expect(p.songMetadata?.url?.standardizedFileURL == b.standardizedFileURL)
+        #expect(await waitForPlaying(p))
+    }
+}
+
+@MainActor
+private func waitForPlaying(_ p: PlayerViewModel, timeout: TimeInterval = 5) async -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if p.playbackState == .playing { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return p.playbackState == .playing
+}

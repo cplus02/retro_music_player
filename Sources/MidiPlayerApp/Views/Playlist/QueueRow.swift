@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Queue row: slot number (the queue is a real sequence), title, duration on
+// the right; standard / missing on a quiet second line only when present.
+// Current track gets an amber bar + speaker in place of its number.
+
+import SwiftUI
+
+public struct QueueRow: View {
+    let item: PlaylistItem
+    let index: Int
+    let isCurrent: Bool
+    let isMissing: Bool
+
+    public init(item: PlaylistItem, index: Int, isCurrent: Bool, isMissing: Bool = false) {
+        self.item = item
+        self.index = index
+        self.isCurrent = isCurrent
+        self.isMissing = isMissing
+    }
+
+    public var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.space8) {
+            Group {
+                if isCurrent {
+                    Image(systemName: "speaker.wave.2.fill")
+                        .foregroundStyle(DesignTokens.accentAmber)
+                        .accessibilityHidden(true)
+                } else {
+                    Text("\(index + 1)")
+                        .foregroundStyle(Color.secondary)
+                }
+            }
+            .font(DesignTokens.auxFont)
+            .monospacedDigit()
+            .frame(width: DesignTokens.minHeatSize, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(DesignTokens.bodyFont)
+                    .fontWeight(isCurrent ? .semibold : .regular)
+                    .foregroundStyle(isMissing ? Color.secondary : Color.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let detail {
+                    HStack(spacing: DesignTokens.space4) {
+                        if isMissing {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Color.orange)
+                                .accessibilityHidden(true)
+                        }
+                        Text(detail)
+                    }
+                    .font(DesignTokens.auxFont)
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+                }
+            }
+            Spacer(minLength: DesignTokens.space4)
+            Text(item.durationSec.flatMap { $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil } ?? "--:--")
+                .font(DesignTokens.auxFont)
+                .monospacedDigit()
+                .foregroundStyle(Color.secondary)
+        }
+        .padding(.vertical, DesignTokens.space4)
+        .padding(.trailing, DesignTokens.space4)
+        .overlay(alignment: .leading) {
+            if isCurrent {
+                Capsule()
+                    .fill(DesignTokens.accentAmber)
+                    .frame(width: DesignTokens.currentBarWidth)
+                    .padding(.vertical, 2)
+            }
+        }
+        .contentShape(Rectangle())
+        .help(isMissing ? DesignTokens.Copy.missingFileTip(path: item.fallbackPath) : "")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(item.title)\(isMissing ? "，找不到檔案" : "")\(isCurrent ? "，播放中" : "")")
+    }
+
+    private var detail: String? {
+        var parts: [String] = []
+        if let s = item.standard, !s.isEmpty { parts.append(s) }
+        if isMissing { parts.append(DesignTokens.Copy.missingFile) }
+        return parts.isEmpty ? nil : parts.joined(separator: DesignTokens.Copy.listSeparator)
+    }
+}

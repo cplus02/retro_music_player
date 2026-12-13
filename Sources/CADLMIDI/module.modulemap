@@ -1,0 +1,4 @@
+module CADLMIDI {
+    umbrella header "shim.h"
+    export *
+}

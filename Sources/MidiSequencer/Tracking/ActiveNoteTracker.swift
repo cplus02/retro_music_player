@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E10: pre-sized same-key overlap accounting (ENGINE_SPEC §6.2.1).
+//
+// Load-time `scan` walks the merged stream once (modeling sustain-held Offs
+// and per-reset pairing epochs) to size one flat slot array; the render loop
+// then pushes/pops ring records with zero allocation. Muted/skipped notes
+// still consume slots (their late Offs must find a record to consume), so
+// the scan counts every On/Off including muted ones. Depths never evict:
+// capacity is the true worst case, and overflow is a precondition failure
+// (E19 must recompute on §7.4 route changes before the new route goes live).
+
+import MidiEngineCore
+
+public struct ActiveNoteTracker: Sendable {
+    /// One pushed record: what was actually sent (`-1` = muted/transposed
+    /// out of range, never sent) and whether it was released early.
+    public struct Slot: Sendable, Equatable {
+        public var sentPitch: Int8
+        public var released: Bool
+
+        public init(sentPitch: Int8, released: Bool) {
+            self.sentPitch = sentPitch
+            self.released = released
+        }
+    }
+
+    public enum NoteOffAction: Sendable, Equatable {
+        /// A sent, unreleased note: Off goes to the recorded pitch now.
+        case send(pitch: UInt8)
+        /// A skipped/released note: record consumed, nothing sent.
+        case consume
+        /// No record (orphan Off): caller sends the raw Off + diagnoses.
+        case orphan
+    }
+
+    private struct FIFO: Sendable {
+        var packed: UInt32
+        var start: Int
+        var capacity: Int
+        var head: Int
+        var count: Int
+    }
+
+    /// Packed (backend, port, channel, sourceKey) -> FIFO index. Built at
+    /// load; the render loop only reads (no allocation, no ARC traffic).
+    private var index: [UInt32: Int]
+    private var fifos: [FIFO]
+    private var slots: [Slot]
+
+    private init(index: [UInt32: Int], fifos: [FIFO], slots: [Slot]) {
+        self.index = index
+        self.fifos = fifos
+        self.slots = slots
+    }
+
+    /// Scans the merged stream for worst-case depths and pre-sizes the
+    /// tracker, charging `MemoryBudget` (throws `limitExceeded` when over).
+    public static func scan(
+        events: [MergedEvent],
+        routing: PortRouting,
+        budget: inout MemoryBudget
+    ) throws -> ActiveNoteTracker {
+        var unmatched: [UInt32: Int] = [:]
+        var depths: [UInt32: Int] = [:]
+        var held: [UInt32: Int] = [:]  // packed key -> sustain-held Off count
+        var pedals: [UInt32: UInt8] = [:]  // dest-channel prefix -> CC64/CC66 bits
+        for merged in events {
+            let event = merged.event
+            switch event.kind {
+            case .noteOn:
+                guard let packed = packedKey(event: event, routing: routing) else { continue }
+                let next = unmatched[packed, default: 0] + 1
+                unmatched[packed] = next
+                depths[packed] = max(depths[packed, default: 0], next)
+            case .noteOff:
+                guard let packed = packedKey(event: event, routing: routing) else { continue }
+                if pedals[prefix(packed), default: 0] != 0 {
+                    held[packed, default: 0] += 1
+                } else {
+                    unmatched[packed] = max(0, unmatched[packed, default: 0] - 1)
+                }
+            case .controlChange where event.data1 == 64 || event.data1 == 66:
+                guard let dest = routed(event: event, routing: routing) else { continue }
+                let key = UInt32(dest.backend) << 16 | UInt32(dest.port) << 8 | UInt32(dest.channel)
+                let bit: UInt8 = event.data1 == 64 ? 0x01 : 0x02
+                if event.data2 >= 64 {
+                    pedals[key, default: 0] |= bit
+                } else {
+                    pedals[key, default: 0] &= ~bit
+                    if pedals[key, default: 0] == 0 {
+                        for (packed, count) in held where prefix(packed) == key {
+                            unmatched[packed] = max(0, unmatched[packed, default: 0] - count)
+                            held[packed] = 0
+                        }
+                    }
+                }
+            case .sysEx where merged.priority == 0:
+                // Pairing epoch ends (E13 clears live state on resets too).
+                unmatched.removeAll(keepingCapacity: true)
+                held.removeAll(keepingCapacity: true)
+                pedals.removeAll(keepingCapacity: true)
+            default:
+                break
+            }
+        }
+        var index: [UInt32: Int] = [:]
+        index.reserveCapacity(depths.count)
+        var fifos: [FIFO] = []
+        fifos.reserveCapacity(depths.count)
+        var total = 0
+        for packed in depths.keys.sorted() {
+            index[packed] = fifos.count
+            fifos.append(
+                FIFO(packed: packed, start: total, capacity: depths[packed]!, head: 0, count: 0))
+            total += depths[packed]!
+        }
+        // Slots (2 bytes each) + FIFO headers + dictionary internals (generous).
+        try budget.reserve(total * 2 + fifos.count * 96, context: "ActiveNoteTracker.scan")
+        return ActiveNoteTracker(
+            index: index, fifos: fifos,
+            slots: [Slot](repeating: Slot(sentPitch: -1, released: false), count: total)
+        )
+    }
+
+    /// FIFO capacity for a key (test seam + telemetry sizing).
+    public func capacity(packed: UInt32) -> Int {
+        guard let at = index[packed] else { return 0 }
+        return fifos[at].capacity
+    }
+
+    /// Pushes a sent (`0...127`) or skipped (`-1`) record. Keys unseen at
+    /// load and over-capacity pushes are E19 recompute bugs: fail fast.
+    public mutating func noteOn(packed: UInt32, sentPitch: Int8) {
+        guard let at = index[packed] else {
+            preconditionFailure("note key unseen at load (route changed without recompute?)")
+        }
+        var fifo = fifos[at]
+        precondition(
+            fifo.count < fifo.capacity, "note FIFO overflow (route changed without recompute?)")
+        slots[fifo.start + (fifo.head + fifo.count) % fifo.capacity] = Slot(
+            sentPitch: sentPitch, released: false
+        )
+        fifo.count += 1
+        fifos[at] = fifo
+    }
+
+    /// Pops the oldest record: sent + unreleased notes fire immediately,
+    /// skipped/released notes just consume, empty means orphan.
+    public mutating func noteOff(packed: UInt32) -> NoteOffAction {
+        guard let at = index[packed], fifos[at].count > 0 else { return .orphan }
+        let slot = slots[fifos[at].start + fifos[at].head]
+        fifos[at].head = (fifos[at].head + 1) % fifos[at].capacity
+        fifos[at].count -= 1
+        if slot.sentPitch >= 0, !slot.released {
+            return .send(pitch: UInt8(slot.sentPitch))
+        }
+        return .consume
+    }
+
+    /// Calls `body` for every sounding record (sent, unreleased) under the
+    /// prefix/mask. Non-destructive (telemetry uses this); zero allocation.
+    public func forEachSounding(
+        prefix: UInt32, mask: UInt32, _ body: (UInt32, UInt8) -> Void
+    ) {
+        for fifo in fifos where fifo.packed & mask == prefix {
+            for offset in 0..<fifo.count {
+                let slot = slots[fifo.start + (fifo.head + offset) % fifo.capacity]
+                if slot.sentPitch >= 0, !slot.released {
+                    body(fifo.packed, UInt8(slot.sentPitch))
+                }
+            }
+        }
+    }
+
+    /// Marks every unpopped record under the prefix/mask released (their late
+    /// Offs will consume instead of re-sending). Zero allocation.
+    public mutating func markReleased(prefix: UInt32, mask: UInt32) {
+        for f in fifos.indices where fifos[f].packed & mask == prefix {
+            for offset in 0..<fifos[f].count {
+                slots[fifos[f].start + (fifos[f].head + offset) % fifos[f].capacity].released = true
+            }
+        }
+    }
+
+    /// Emits + marks sounding records in one pass (mute/seek/foldback path).
+    public mutating func drainSounding(
+        prefix: UInt32, mask: UInt32, emit: (UInt32, UInt8) -> Void
+    ) {
+        forEachSounding(prefix: prefix, mask: mask, emit)
+        markReleased(prefix: prefix, mask: mask)
+    }
+
+    /// Drops all records, keeping allocations (loop foldback / seek tail).
+    public mutating func clear() {
+        for f in fifos.indices {
+            fifos[f].count = 0
+            fifos[f].head = 0
+        }
+    }
+
+    // MARK: - Scan helpers
+
+    private static func routed(event: RawMIDIEvent, routing: PortRouting) -> RouteDestination? {
+        routing[event.port, event.channel]
+    }
+
+    private static func packedKey(event: RawMIDIEvent, routing: PortRouting) -> UInt32? {
+        routed(event: event, routing: routing)?.packed(sourceKey: event.data1)
+    }
+
+    private static func prefix(_ packed: UInt32) -> UInt32 {
+        packed & 0xFFFF_FF00
+    }
+}

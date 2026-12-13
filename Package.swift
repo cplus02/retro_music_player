@@ -1,0 +1,131 @@
+// swift-tools-version: 6.0
+// S03: MidiEngineKit package skeleton (Swift 6 strict concurrency).
+// Native deps come from S01 xcframeworks (Vendor/Frameworks, gitignored).
+
+import PackageDescription
+
+let package = Package(
+    name: "MidiEngineKit",
+    platforms: [.macOS("27.0")],
+    products: [
+        .library(name: "MidiEngineKit", targets: ["MidiEngineKit"]),
+        .executable(name: "midi-cli", targets: ["midi-cli"]),
+        .executable(name: "MidiPlayerApp", targets: ["MidiPlayerApp"]),
+    ],
+    targets: [
+        // S01 vendored dynamic libraries.
+        .binaryTarget(
+            name: "FluidSynth",
+            path: "Vendor/Frameworks/FluidSynth.xcframework"
+        ),
+        .binaryTarget(
+            name: "MT32Emu",
+            path: "Vendor/Frameworks/MT32Emu.xcframework"
+        ),
+        .binaryTarget(
+            name: "ADLMIDI",
+            path: "Vendor/Frameworks/ADLMIDI.xcframework"
+        ),
+        // C interop wrappers (modulemap + shim over xcframework headers).
+        .target(
+            name: "CFluidSynth",
+            dependencies: ["FluidSynth"],
+            publicHeadersPath: "."
+        ),
+        .target(
+            name: "CMT32Emu",
+            dependencies: ["MT32Emu"],
+            publicHeadersPath: "."
+        ),
+        .target(
+            name: "CADLMIDI",
+            dependencies: ["ADLMIDI"],
+            publicHeadersPath: "."
+        ),
+        // Swift modules (single-direction DAG, no cycles).
+        .target(name: "MidiEngineCore"),
+        // E21: malloc interpose hook for the RT zero-alloc test (test-only dep).
+        .target(name: "CRTAllocHook"),
+        .target(name: "MidiCompat", dependencies: ["MidiEngineCore"]),
+        .target(
+            name: "MidiSequencer",
+            dependencies: ["MidiEngineCore", "MidiCompat"]
+        ),
+        .target(
+            name: "MidiBackends",
+            dependencies: [
+                "MidiEngineCore", "MidiCompat",
+                "CFluidSynth", "CMT32Emu", "CADLMIDI",
+            ]
+        ),
+        .target(
+            name: "MidiAudio",
+            dependencies: [
+                "MidiEngineCore", "MidiCompat", "MidiSequencer", "MidiBackends",
+            ]
+        ),
+        .target(
+            name: "MidiEngineKit",
+            dependencies: [
+                "MidiEngineCore", "MidiCompat", "MidiSequencer", "MidiBackends",
+                "MidiAudio",
+            ]
+        ),
+        .executableTarget(
+            name: "midi-cli",
+            dependencies: [
+                "MidiEngineKit", "MidiEngineCore", "MidiCompat", "MidiSequencer",
+                "MidiAudio", "MidiBackends",
+            ]
+        ),
+        // U01: macOS SwiftUI frontend (Milestone 5). UI logic lives in the
+        // MidiPlayerAppKit library (test-importable); the executable holds
+        // only the App entry + commands. Layout stays Sources/MidiPlayerApp/.
+        .target(
+            name: "MidiPlayerAppKit",
+            dependencies: ["MidiEngineKit"],
+            path: "Sources/MidiPlayerApp",
+            exclude: ["App"]
+        ),
+        .executableTarget(
+            name: "MidiPlayerApp",
+            dependencies: ["MidiPlayerAppKit"],
+            path: "Sources/MidiPlayerApp/App"
+        ),
+        // Tests (backend/audio tests consolidate here per plan convention).
+        .testTarget(
+            name: "MidiEngineCoreTests",
+            dependencies: ["MidiEngineCore"]
+        ),
+        .testTarget(
+            name: "MidiCompatTests",
+            dependencies: [
+                "MidiCompat", "MidiEngineCore", "MidiBackends", "CFluidSynth", "CMT32Emu",
+                "CADLMIDI",
+            ],
+            // Binary blobs are read source-relative (#filePath); not resources.
+            exclude: ["Fixtures/adlmidi-test.wopl"]
+        ),
+        .testTarget(
+            name: "MidiSequencerTests",
+            dependencies: [
+                "MidiSequencer", "MidiEngineCore", "MidiCompat", "MidiAudio",
+                "MidiBackends", "CRTAllocHook",
+            ]
+        ),
+        .testTarget(
+            name: "MidiEngineKitTests",
+            dependencies: [
+                "MidiEngineKit", "MidiEngineCore", "MidiBackends", "MidiSequencer",
+                "MidiCompat", "MidiAudio",
+            ]
+        ),
+        .testTarget(
+            name: "MidiPlayerAppTests",
+            dependencies: [
+                "MidiPlayerAppKit", "MidiEngineKit", "MidiEngineCore",
+                "MidiSequencer", "MidiCompat", "MidiAudio",
+            ]
+        ),
+    ]
+)

@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E06: backend protocols (ENGINE_SPEC §7.1, verbatim).
+// Thread contract: only the current exclusive owner calls send/render.
+
+import MidiEngineCore
+
+public protocol MIDISinkBackend: AnyObject, Sendable {
+    var id: String { get }
+    var displayName: String { get }
+    /// 例如 FluidSynth = 4 (64ch), MT-32 = 1 (16ch)
+    var supportedPortCount: Int { get }
+    var capabilities: BackendCapabilities { get }
+
+    func reset(port: UInt8, standard: MIDIStandard)
+    func send(_ events: UnsafeBufferPointer<TimedBackendEvent>)
+    func setMasterVolume(port: UInt8, _ linearGain: Float)
+    func setMasterTuning(port: UInt8, coarseSemitones: Int8, fineCents: Float)
+    func setEffectParameters(port: UInt8, _ params: EffectParameters)
+    /// 12 個音級的 cents 偏移
+    func setOctaveTuning(port: UInt8, channel: UInt8, _ tuning: OctaveTuning)
+    /// nil = 所有目的埠
+    func allNotesOff(port: UInt8?)
+    /// nil = 所有目的埠
+    func allSoundOff(port: UInt8?)
+}
+
+/// 軟體 PCM 合成後端（輸出至 AudioEngine 與離線 WAV 渲染器）
+public protocol AudioSynthBackend: MIDISinkBackend {
+    var sampleRate: Double { get }
+    func configure(sampleRate: Double) throws
+    /// 將 frameCount 個立體聲 Float32 樣本寫入 left / right 緩衝區
+    func render(
+        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+        frameCount: Int
+    )
+}
+
+/// 實體硬體 / 虛擬埠後端（Phase 1 僅定義介面，實作於 Phase 2）
+public protocol HardwareMIDIBackend: MIDISinkBackend {
+    /// 以 host time 排程送出；由 HostTimeClock 驅動（§7.2 第 4 項）。
+    /// The hostTime is the SUB-BLOCK start (§7.2: offsets restart at 0 per
+    /// cut); per-event time = hostTime + sampleOffset in frame ticks.
+    /// Without a HostTimeClock the sequencer falls back to plain `send`.
+    func sendScheduled(_ events: UnsafeBufferPointer<TimedBackendEvent>, hostTime: UInt64)
+}

@@ -1,0 +1,1378 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E19: facade state-machine + load-race + query acceptance (§2.3, §7.4).
+//
+// Headless (startAudio: false, empty SoundFont stack — FluidSynth renders
+// silence, which is all a state machine needs). E17 completions flow from
+// render, so every test runs a background PumpDriver (production renders
+// continuously — same contract, no test-only path). Poll sleeps are generous
+// (150 ms vs the 33 ms cadence); synchronous bursts stay exact.
+
+import Foundation
+import MidiAudio
+import MidiCompat
+import MidiEngineCore
+import MidiSequencer
+import Testing
+
+@testable import MidiEngineKit
+
+// MARK: - Minimal SMF builder (E19's subset; the full builder lives in
+// MidiEngineCoreTests, which test targets cannot import)
+
+private enum SMF {
+    static func vlq(_ value: UInt32) -> [UInt8] {
+        var v = value
+        var out = [UInt8(v & 0x7F)]
+        v >>= 7
+        while v > 0 {
+            out.append(UInt8((v & 0x7F) | 0x80))
+            v >>= 7
+        }
+        return out.reversed()
+    }
+
+    static func be32(_ v: UInt32) -> [UInt8] {
+        [
+            UInt8(v >> 24), UInt8((v >> 16) & 0xFF),
+            UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF),
+        ]
+    }
+
+    static func le32(_ v: UInt32) -> [UInt8] {
+        [
+            UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF),
+            UInt8((v >> 16) & 0xFF), UInt8(v >> 24),
+        ]
+    }
+    /// Port meta (FF 21 01 pp) at the current position (delta 0).
+    static func portMeta(_ port: UInt8) -> [UInt8] {
+        [0x00, 0xFF, 0x21, 0x01, port]
+    }
+
+    /// One track: lyric FF05s (spread or burst-at-zero) + one note + EOT.
+    static func track(
+        lyrics: Int = 0, burstLyrics: Bool = false,
+        noteTick: UInt32 = 0, noteLength: UInt32 = 480
+    ) -> [UInt8] {
+        var body: [UInt8] = []
+        var lastTick: UInt32 = 0
+        func advance(to tick: UInt32) {
+            body += vlq(tick - lastTick)
+            lastTick = tick
+        }
+        for i in 0..<lyrics {
+            advance(to: burstLyrics ? 0 : UInt32(i) * 10)
+            let text = Array("line\(i)".utf8)
+            body += [0xFF, 0x05] + vlq(UInt32(text.count)) + text
+        }
+        advance(to: noteTick)
+        body += [0x90, 60, 90]
+        advance(to: noteTick + noteLength)
+        body += [0x80, 60, 0]
+        advance(to: noteTick + noteLength)
+        body += [0xFF, 0x2F, 0x00]
+        return body
+    }
+
+    /// One track: FF05 lyrics (raw bytes) + one note 60 + EOT.
+    static func lyricTrack(texts: [[UInt8]], noteLength: UInt32 = 480) -> [UInt8] {
+        var body: [UInt8] = []
+        var last: UInt32 = 0
+        for (i, text) in texts.enumerated() {
+            let at = UInt32(i * 10)
+            body += vlq(at - last)
+            last = at
+            body += [0xFF, 0x05] + vlq(UInt32(text.count)) + text
+        }
+        body += vlq(0) + [0x90, 60, 90]
+        body += vlq(noteLength) + [0x80, 60, 0]
+        body += vlq(0) + [0xFF, 0x2F, 0x00]
+        return body
+    }
+
+    /// One track: DT1 SysEx at 0 + note 60 + pitch bend + EOT (Type 2 seg).
+    static func bendTrack(
+        dt1: [UInt8], bendTick: UInt32, bendValue: UInt16, noteLength: UInt32 = 960,
+        channel: UInt8 = 0
+    ) -> [UInt8] {
+        precondition(dt1.first == 0xF0 && dt1.last == 0xF7)
+        var body: [UInt8] = []
+        body += vlq(0) + [0xF0] + vlq(UInt32(dt1.count - 1)) + Array(dt1.dropFirst())
+        body += vlq(0) + [0x90 | (channel & 0x0F), 60, 90]
+        body +=
+            vlq(bendTick) + [
+                0xE0 | (channel & 0x0F), UInt8(bendValue & 0x7F), UInt8((bendValue >> 7) & 0x7F),
+            ]
+        body += vlq(noteLength - bendTick) + [0x80 | (channel & 0x0F), 60, 0]
+        body += vlq(0) + [0xFF, 0x2F, 0x00]
+        return body
+    }
+
+    static func sysExTrack(packet: [UInt8], noteLength: UInt32 = 960) -> [UInt8] {
+        precondition(packet.first == 0xF0 && packet.last == 0xF7)
+        var body: [UInt8] = []
+        body += vlq(0) + [0xF0] + vlq(UInt32(packet.count - 1)) + Array(packet.dropFirst())
+        body += vlq(0) + [0x90, 60, 90]
+        body += vlq(noteLength) + [0x80, 60, 0]
+        body += vlq(0) + [0xFF, 0x2F, 0x00]
+        return body
+    }
+
+    static func file(tracks: [[UInt8]], format: UInt16? = nil) -> Data {
+        var out: [UInt8] = []
+        let f = format ?? (tracks.count > 1 ? 1 : 0)
+        out += [0x4D, 0x54, 0x68, 0x64]  // MThd
+        out += be32(6)
+        out += [UInt8(f >> 8), UInt8(f & 0xFF)]
+        out += [0x00, UInt8(tracks.count)]
+        out += [0x01, 0xE0]  // PPQ 480
+        for body in tracks {
+            out += [0x4D, 0x54, 0x72, 0x6B]  // MTrk
+            out += be32(UInt32(body.count))
+            out += body
+        }
+        return Data(out)
+    }
+}
+
+private func writeTemp(_ data: Data, name: String) throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("e19-\(name)-\(UInt64.random(in: 0...UInt64.max)).mid")
+    try data.write(to: url)
+    return url
+}
+
+// MARK: - MTS audio helpers (E08/E16)
+
+private func mtsPacket(device: UInt8) -> [UInt8] {
+    [0xF0, 0x7F, device, 0x08, 0x02, 0x00, 0x01, 0x3C, 0x3C, 0x40, 0x00, 0xF7]
+}
+
+/// Fundamental peak over the first 16384 frames (Hann + 65536 zero-padded
+/// DFT, 150..400 Hz zone = C4 ± a semitone; test-only).
+private func mtsFundamental(_ s: [Float], lo: Double = 150, hi: Double = 400) -> Double {
+    let take = min(16384, s.count)
+    var windowed = [Double](repeating: 0, count: take)
+    for i in 0..<take {
+        let w = 0.5 - 0.5 * cos(2 * Double.pi * Double(i) / Double(take - 1))
+        windowed[i] = Double(s[i]) * w
+    }
+    let n = 65536.0
+    let klo = Int(lo / (48_000.0 / n))
+    let khi = Int(hi / (48_000.0 / n))
+    var best = klo
+    var bestMag = -1.0
+    for k in klo...khi {
+        var re = 0.0
+        var im = 0.0
+        for i in 0..<take {
+            let a = 2 * Double.pi * Double(k * i) / n
+            re += windowed[i] * cos(a)
+            im -= windowed[i] * sin(a)
+        }
+        let mag = re * re + im * im
+        if mag > bestMag {
+            bestMag = mag
+            best = k
+        }
+    }
+    return Double(best) * 48_000.0 / n
+}
+
+/// First 16384 mono frames of a pcm16 stereo WAV (44-byte header, E18 shape).
+private func wavMono16(_ url: URL) throws -> [Float] {
+    try wavMonoWindow(url, fromSample: 0, count: 16384)
+}
+
+/// Mono frames [fromSample, fromSample+count) of a pcm16 stereo WAV.
+private func wavMonoWindow(_ url: URL, fromSample: Int, count: Int) throws -> [Float] {
+    let data = try Data(contentsOf: url)
+    let bytes = [UInt8](data)
+    var mono: [Float] = []
+    mono.reserveCapacity(count)
+    var at = 44 + fromSample * 4
+    while at + 4 <= bytes.count, mono.count < count {
+        let l = Int16(bitPattern: UInt16(bytes[at]) | UInt16(bytes[at + 1]) << 8)
+        let r = Int16(bitPattern: UInt16(bytes[at + 2]) | UInt16(bytes[at + 3]) << 8)
+        mono.append((Float(l) + Float(r)) / 2 / 32768)
+        at += 4
+    }
+    return mono
+}
+
+/// Single-bin DFT magnitude at an exact frequency (Hann, first 16384
+/// frames; test-only polyphony probe).
+private func bandEnergy(_ s: [Float], freq: Double, rate: Double = 48_000) -> Double {
+    let take = min(16384, s.count)
+    var re = 0.0
+    var im = 0.0
+    for i in 0..<take {
+        let w = 0.5 - 0.5 * cos(2 * Double.pi * Double(i) / Double(take - 1))
+        let a = 2 * Double.pi * freq * Double(i) / rate
+        re += Double(s[i]) * w * cos(a)
+        im -= Double(s[i]) * w * sin(a)
+    }
+    return re * re + im * im
+}
+
+/// Downsampled spectral centroid (4x decimate + 2048-bin DFT, test-only
+/// brightness probe for timbre contrasts like piano-vs-SFX).
+private func centroid(_ s: [Float], rate: Double = 48_000) -> Double {
+    let take = min(16384, s.count)
+    var ds: [Double] = []
+    ds.reserveCapacity(4096)
+    var i = 0
+    while i < take {
+        ds.append(Double(s[i]))
+        i += 4
+    }
+    let n = ds.count
+    var num = 0.0
+    var den = 0.0
+    for k in 1..<(n / 2) {
+        var re = 0.0
+        var im = 0.0
+        for j in 0..<n {
+            let a = 2 * Double.pi * Double(k * j) / Double(n)
+            re += ds[j] * cos(a)
+            im -= ds[j] * sin(a)
+        }
+        let mag = re * re + im * im
+        num += Double(k) * mag
+        den += mag
+    }
+    guard den > 0 else { return 0 }
+    return (num / den) * (rate / 4.0) / Double(n)
+}
+
+private let e19GUPath: String = {
+    let here = URL(fileURLWithPath: #filePath)
+    return
+        here.deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Vendor/SoundFonts/GeneralUser-GS.sf2").path
+}()
+
+private func makeEngine() -> MIDIPlayerEngine {
+    // R2: empty stacks no longer load (§5.4 item 4 noSoundFont), so the
+    // default engine carries the vendored GeneralUser stack.
+    MIDIPlayerEngine(
+        soundFontProfile: SoundFontProfile(defaultStack: [e19GUPath]),
+        startAudio: false
+    )
+}
+
+private func makeEmptyEngine() -> MIDIPlayerEngine {
+    MIDIPlayerEngine(
+        soundFontProfile: SoundFontProfile(defaultStack: []),
+        startAudio: false
+    )
+}
+
+/// Drives renders until `work` finishes (sole-renderer tests run WITHOUT
+/// PumpDriver — concurrent pumps race the single-threaded synth).
+private func pumpUntilDone(
+    _ engine: MIDIPlayerEngine, _ work: @escaping @Sendable () async throws -> Void
+) async throws {
+    let done = LockIsolated(false)
+    let task = Task {
+        defer { done.setValue(true) }
+        try await work()
+    }
+    var spins = 0
+    while !done.value {
+        engine.pumpForTesting(frames: 512)
+        try await Task.sleep(nanoseconds: 500_000)
+        spins += 1
+        if spins > 20_000 {
+            Issue.record("pumpUntilDone timed out")
+            task.cancel()
+            break
+        }
+    }
+    try await task.value
+}
+
+/// Polls for a state (bounded; slow CI just waits longer — no fixed-sleep
+/// flakiness, real hangs still fail loudly at the bound).
+private func pollState(
+    _ engine: MIDIPlayerEngine, _ want: MIDIPlayerState, tries: Int = 150
+) async -> Bool {
+    for _ in 0..<tries {
+        if await engine.currentState() == want { return true }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    return await engine.currentState() == want
+}
+
+/// Background renderer (headless completions need render; production's audio
+/// callback does this continuously — the test driver is the same contract).
+/// Sole renderer per test (E16's synth is single-threaded; concurrent pumps
+/// race — tests advance time with sleeps, never explicit pumps).
+private final class PumpDriver: Sendable {
+    private let running = LockIsolated(true)
+    private let task: Task<Void, Never>
+
+    init(_ engine: MIDIPlayerEngine) {
+        let running = running
+        task = Task {
+            while running.value {
+                engine.pumpForTesting(frames: 4096)
+                try? await Task.sleep(nanoseconds: 1_000_000)
+            }
+        }
+    }
+
+    func stop() async {
+        running.setValue(false)
+        await task.value
+    }
+}
+
+// Serialized: pump/audio-heavy tests flake under parallel load (R3).
+@Suite(.serialized) struct FacadeStateMachineTests {
+    // MARK: - Illegal transitions (§2.3 matrix)
+
+    @Test func idleRejectsTransport() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        #expect(await engine.currentState() == .idle)
+        await #expect(throws: EngineError.self) { try await engine.play() }
+        await #expect(throws: EngineError.self) { try await engine.pause() }
+        await #expect(throws: EngineError.self) { try await engine.stop() }
+        await #expect(throws: EngineError.self) { try await engine.seek(to: 1) }
+        await #expect(throws: EngineError.self) {
+            try await engine.setMute(sourcePort: 0, sourceChannel: 0, muted: true)
+        }
+        #expect(await engine.currentState() == .idle)
+    }
+
+    @Test func readyPauseAndFailedStopError() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "ready")
+        try await engine.load(url: url)
+        #expect(await engine.currentState() == .ready)
+        await #expect(throws: EngineError.self) { try await engine.pause() }
+        try await engine.play()
+        #expect(await engine.currentState() == .playing)
+        try await engine.pause()  // playing -> paused works
+        #expect(await engine.currentState() == .paused)
+        try await engine.pause()  // paused -> paused no-ops
+        #expect(await engine.currentState() == .paused)
+        await engine.simulateDeviceLossForTesting()
+        #expect(await engine.currentState() == .failed(.audioDeviceUnavailable))
+        await #expect(throws: EngineError.self) { try await engine.stop() }
+    }
+
+    // MARK: - Latest-wins revocation (deterministic via the prepare gate)
+
+    @Test func newerLoadRevokesGatedLoad() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let urlA = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "a")
+        let urlB = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "b")
+        let entered = LockIsolated(false)
+        await engine.setPrepareGateForTesting {
+            entered.setValue(true)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        let taskA = Task { try await engine.load(url: urlA) }
+        // Wait until A's prepare is gated, then supersede it.
+        while !entered.value {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        await engine.setPrepareGateForTesting(nil)
+        try await engine.load(url: urlB)
+        await #expect(throws: EngineError.cancelled) { try await taskA.value }
+        #expect(await engine.currentSongMetadata()?.url == urlB)
+    }
+
+    @Test func unloadRevokesGatedLoad() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "gated")
+        let entered = LockIsolated(false)
+        await engine.setPrepareGateForTesting {
+            entered.setValue(true)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        let task = Task { try await engine.load(url: url) }
+        while !entered.value {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        await engine.unload()
+        await engine.setPrepareGateForTesting(nil)
+        await #expect(throws: EngineError.cancelled) { try await task.value }
+        #expect(await engine.currentState() == .idle)
+        #expect(await engine.currentSongMetadata() == nil)
+    }
+
+    // MARK: - Candidate failure never disturbs the live song
+
+    @Test func failedCandidateKeepsOldSongPlaying() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let urlA = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "live")
+        try await engine.load(url: urlA)
+        try await engine.play()
+        let stream = await engine.playbackPositionStream()
+        var firstSeconds = -1.0
+        for await update in stream {
+            firstSeconds = update.payload.songSeconds
+            break
+        }
+        #expect(firstSeconds >= 0)
+        // Invalid candidate (not MIDI at all).
+        let badURL = try writeTemp(Data("definitely not midi".utf8), name: "bad")
+        await #expect(throws: EngineError.self) { try await engine.load(url: badURL) }
+        #expect(await engine.currentState() == .playing)
+        #expect(await engine.currentSongMetadata()?.url == urlA)
+        try await Task.sleep(nanoseconds: 100_000_000)  // driver advances meanwhile
+        let stream2 = await engine.playbackPositionStream()
+        for await update in stream2 {
+            #expect(update.payload.songSeconds >= firstSeconds)
+            break
+        }
+    }
+
+    @Test func failedExplicitStackKeepsOldOutput() async throws {
+        // §9.2 MT-32/換曲 bullet (candidate-failure isolation, output-strong):
+        // song A sounding (piano C4) keeps its OUTPUT + cursor + timbre
+        // while song B's candidate dies on an all-broken explicit stack.
+        // (R2 fallback: partial stacks degrade with a diagnostic and never
+        // throw — only total failure throws noSoundFont, pinned here.)
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let urlA = try writeTemp(
+            SMF.file(tracks: [SMF.track(noteLength: 5760)]), name: "keepa"
+        )
+        let urlB = try writeTemp(
+            SMF.file(tracks: [SMF.track(noteLength: 5760)]), name: "keepb"
+        )
+        func tapPeak() async throws -> Double {
+            let tap = await engine.realtimePCMTap()
+            let base = tap.totalWritten
+            var spins = 0
+            while tap.totalWritten - base < 40000 && spins < 150 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                spins += 1
+            }
+            var window: [Float] = []
+            tap.readLatest(&window, count: 16384)
+            return mtsFundamental(window, lo: 200, hi: 600)
+        }
+        try await engine.load(url: urlA)
+        try await engine.play()
+        let before = try await tapPeak()
+        print("keep-output: songA=\(before)Hz")
+        #expect(before / 261.63 > 0.97 && before / 261.63 < 1.03)
+        let tap = await engine.realtimePCMTap()
+        let writtenBefore = tap.totalWritten
+        var options = LoadOptions()
+        options.soundFonts = ["/nonexistent/e25-bogus.sf2"]
+        await #expect(throws: EngineError.noSoundFont) {
+            try await engine.load(url: urlB, options: options)
+        }
+        #expect(await engine.currentState() == .playing)
+        #expect(await engine.currentSongMetadata()?.url == urlA)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(tap.totalWritten > writtenBefore)  // output never stopped
+        let after = try await tapPeak()
+        print("keep-output: stillA=\(after)Hz")
+        #expect(after / 261.63 > 0.97 && after / 261.63 < 1.03)  // timbre kept
+    }
+
+    // MARK: - Ended transitions
+
+    @Test func endedPlayReplaysAndEndedSeekPauses() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        // One 0.5 s note (480 ticks @120bpm); short enough to pump past.
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "short")
+        try await engine.load(url: url)
+        try await engine.play()
+        // Bounded polls, not fixed sleeps (the old 2.5 s sleeps flaked once
+        // under full-suite load; slow machines just poll longer).
+        #expect(await pollState(engine, .ended))
+        try await engine.play()  // ended -> replay from the top
+        #expect(await engine.currentState() == .playing)
+        #expect(await pollState(engine, .ended))
+        try await engine.seek(to: 0.1)  // ended -> seek parks paused
+        #expect(await engine.currentState() == .paused)
+    }
+
+    // MARK: - Failed recovery
+
+    @Test func failedPlayRecovers() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "fail")
+        try await engine.load(url: url)
+        try await engine.play()
+        await engine.simulateDeviceLossForTesting()
+        #expect(await engine.currentState() == .failed(.audioDeviceUnavailable))
+        // R3: recovery requires the cause to clear first (§2.3: play() retries
+        // after the cause clears — commands fail fast while down).
+        do {
+            try await engine.play()
+            Issue.record("commands must fail fast while the device is down")
+        } catch let error as EngineError {
+            #expect(error == .audioDeviceUnavailable)
+        }
+        await engine.simulateDeviceRestoredForTesting()
+        try await engine.play()
+        #expect(await engine.currentState() == .playing)
+    }
+
+    // MARK: - Overflow counts queryable (§2.3)
+
+    @Test func lyricOverflowCountIsExact() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let counts = await engine.overflowCounts()
+        #expect(counts == (0, 0, 0))
+        // 100 lyrics burst at tick 0: the first pump past zero emits all 100
+        // synchronously (no poll can interleave), so the 64-deep ring drops
+        // exactly 36 — deterministic.
+        let url = try writeTemp(
+            SMF.file(
+                tracks: [
+                    SMF.track(
+                        lyrics: 100, burstLyrics: true, noteTick: 2000, noteLength: 480
+                    )
+                ]),
+            name: "lyrics"
+        )
+        try await engine.load(url: url)
+        try await engine.play()
+        // The driver's first pump past tick 0 emits all 100 synchronously —
+        // the 64-deep ring drops exactly 36 (no poll can interleave a pump).
+        // The count surfaces via the publisher's poll, so poll for it (a
+        // fixed 500 ms sleep flakes under full-suite load — R2 caught this
+        // once the suite grew GU SoundFont pressure).
+        var after = await engine.overflowCounts()
+        var spins = 0
+        while after.lyrics != 36 && spins < 100 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            after = await engine.overflowCounts()
+            spins += 1
+        }
+        #expect(after.lyrics == 36)
+        let summary = await engine.diagnosticsSummary()
+        #expect(summary.droppedNotifications >= 36)
+    }
+
+    // MARK: - Queries
+
+    @Test func queriesReturnSongData() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        #expect(await engine.currentSongMetadata() == nil)
+        #expect(await engine.currentScoreSnapshot() == nil)
+        #expect(await engine.currentLyricsTimeline() == nil)
+        let url = try writeTemp(
+            SMF.file(tracks: [SMF.track(lyrics: 3, noteTick: 480, noteLength: 480)]),
+            name: "query"
+        )
+        try await engine.load(url: url)
+        let metadata = await engine.currentSongMetadata()
+        #expect(metadata?.segmentCount == 1)
+        #expect(metadata?.trackCount == 1)
+        #expect((metadata?.durationSeconds ?? 0) > 0)
+        let score = await engine.currentScoreSnapshot()
+        #expect(score?.segments.count == 1)
+        #expect((score?.segments.first?.measures.count ?? 0) >= 2)  // ≥1 bar + fencepost
+        let lyrics = await engine.currentLyricsTimeline()
+        #expect(lyrics?.lines.count == 3)
+        // Mixer setters stick (and clamp).
+        try await engine.setTranspose(100)
+        try await engine.setTempoScale(99)
+        try await engine.setLoopMode(.infinite)
+        try await engine.setMute(sourcePort: 0, sourceChannel: 0, muted: true)
+        try await engine.setMute(sourcePort: 0, sourceChannel: 0, muted: false)
+        try await engine.setSolo(sourcePort: 0, sourceChannel: 0, soloed: true)
+        try await engine.setSolo(sourcePort: 0, sourceChannel: 0, soloed: false)
+        try await engine.setMasterGainDB(-6)
+    }
+
+    // MARK: - R2: load failure unwinds (§2.3: idle, never stuck loading)
+
+    @Test func failedFirstLoadReturnsToIdle() async throws {
+        // No pumps needed: prepare fails before anything awaits render.
+        let engine = makeEngine()
+        let badURL = try writeTemp(Data("definitely not midi".utf8), name: "bad")
+        await #expect(throws: EngineError.self) { try await engine.load(url: badURL) }
+        #expect(await engine.currentState() == .idle)
+        #expect(await engine.currentSongMetadata() == nil)
+        // The engine still loads afterwards (nothing wedged).
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "after")
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        try await engine.load(url: url)
+        #expect(await engine.currentState() == .ready)
+    }
+
+    // MARK: - R2: stop/switch freeze the RT side (no PCM, no dispatch)
+
+    @Test func stopFreezesPCMAndDispatch() async throws {
+        // Sole-renderer test (no PumpDriver): manual 512-frame pumps are the
+        // reviewer's literal repro. The tap writes iff RT `playing` is true,
+        // and that same flag gates cursor advance + dispatch — a frozen tap
+        // across fixed pumps proves all three stopped.
+        let engine = makeEngine()
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "stop")
+        try await pumpUntilDone(engine) { try await engine.load(url: url) }
+        #expect(await engine.currentState() == .ready)
+        try await pumpUntilDone(engine) { try await engine.play() }
+        #expect(await engine.currentState() == .playing)
+        for _ in 0..<10 { engine.pumpForTesting(frames: 512) }
+        let tap = await engine.realtimePCMTap()
+        #expect(tap.totalWritten > 0)  // playing wrote PCM
+        try await pumpUntilDone(engine) { try await engine.stop() }
+        #expect(await engine.currentState() == .ready)
+        let frozen = tap.totalWritten
+        for _ in 0..<8 { engine.pumpForTesting(frames: 512) }
+        #expect(tap.totalWritten == frozen)
+        // 80 more blocks (0.85 s of render) move nothing: the 0.65 s song
+        // would have ended long ago if RT were still playing.
+        for _ in 0..<80 { engine.pumpForTesting(frames: 512) }
+        #expect(tap.totalWritten == frozen)
+        try await Task.sleep(nanoseconds: 300_000_000)  // publisher chain lag
+        #expect(await engine.currentState() == .ready)
+    }
+
+    @Test func switchSongWhilePlayingLandsStopped() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        let urlA = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "live")
+        try await engine.load(url: urlA)
+        try await engine.play()
+        let urlB = try writeTemp(
+            SMF.file(tracks: [SMF.track(noteTick: 480)]), name: "next"
+        )
+        try await engine.load(url: urlB)  // switch mid-play lands ready…
+        #expect(await engine.currentState() == .ready)
+        #expect(await engine.currentSongMetadata()?.url == urlB)
+        await pump.stop()  // …and RT stopped too (manual pumps prove it).
+        let tap = await engine.realtimePCMTap()
+        let frozen = tap.totalWritten
+        for _ in 0..<8 { engine.pumpForTesting(frames: 512) }
+        #expect(tap.totalWritten == frozen)
+    }
+
+    // MARK: - R2: per-standard stacks + noSoundFont (§5.4 item 4)
+
+    @Test func emptyStackThrowsNoSoundFont() async throws {
+        let engine = makeEmptyEngine()
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "silent")
+        do {
+            try await engine.load(url: url)
+            Issue.record("empty FluidSynth stack must throw noSoundFont")
+        } catch let error as EngineError {
+            #expect(error == .noSoundFont)
+        }
+        #expect(await engine.currentState() == .idle)
+        #expect(await engine.currentSongMetadata() == nil)
+    }
+
+    @Test func brokenProfileFallsBackToDefault() async throws {
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(
+                defaultStack: [e19GUPath],
+                perStandard: [.gm1: ["/nonexistent/r2-bogus.sf2"]]
+            ),
+            startAudio: false
+        )
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "fb")
+        try await engine.load(url: url)  // GM override broken → default saves it
+        #expect(await engine.currentState() == .ready)
+        let summary = await engine.diagnosticsSummary()
+        #expect(summary.diagnostics.contains(where: { $0.code == .soundFontMissing }))
+    }
+
+    @Test func brokenProfileWithoutFallbackThrows() async throws {
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(
+                defaultStack: [],
+                perStandard: [.gm1: ["/nonexistent/r2-bogus.sf2"]]
+            ),
+            startAudio: false
+        )
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "nofb")
+        do {
+            try await engine.load(url: url)
+            Issue.record("nothing valid anywhere must throw noSoundFont")
+        } catch let error as EngineError {
+            #expect(error == .noSoundFont)
+        }
+        #expect(await engine.currentState() == .idle)
+    }
+    // MARK: - R3: MTS rewrite + tuning audio (E08/E16)
+
+    @Test func mtsDeviceRewriteLandsInStream() throws {
+        // Direct rewrite proof: a 0x10 packet in the file must reach the
+        // stream with byte 2 == 0x7F (new arena tail); an All-Call original
+        // keeps its handle with zero arena growth.
+        func rewrite(device: UInt8) throws -> (rewrote: Bool, grown: Int) {
+            let packet = mtsPacket(device: device)
+            let data = SMF.file(tracks: [SMF.sysExTrack(packet: packet)])
+            var budget = MemoryBudget(limit: 1 << 20)
+            let (file, _) = try SMFParser().parse(data, budget: &budget)
+            let routing = PortRouting.build(
+                sourcePortCount: 1, sourceStandards: [.gm1], backends: [4], policy: .fold
+            )
+            let prepared = try PreparedSong.build(
+                file: file, mode: .single(0), routing: routing, standards: [.gm1],
+                budget: &budget
+            )
+            var arena = file.arena
+            let before = arena.count
+            let streams = try MIDIPlayerEngine.buildStreams(
+                prepared: prepared, routing: routing, arena: &arena, budget: &budget
+            )
+            var saw = false
+            var idIsAllCall = false
+            for event in streams[0] {
+                if case .sysEx(_, let decoded, let handle) = event.input,
+                    case .mtsPassthrough(_) = decoded
+                {
+                    saw = true
+                    idIsAllCall = Array(arena[handle.slice])[2] == 0x7F
+                }
+            }
+            #expect(saw)
+            return (idIsAllCall, arena.count - before)
+        }
+        let foreign = try rewrite(device: 0x10)
+        #expect(foreign.rewrote)
+        #expect(foreign.grown == 12)  // exactly one rewrite append
+        let allCall = try rewrite(device: 0x7F)
+        #expect(allCall.rewrote)
+        #expect(allCall.grown == 0)  // 7F originals reuse the handle
+    }
+
+    @Test func mtsOfflineExportRetunes() async throws {
+        // Offline path (renderOffline → exporter → FluidSynth): control at
+        // C4, both All-Call and rewritten 0x10 at +50 cents (≈ ×1.0293).
+        func export(device: UInt8?) async throws -> Double {
+            let engine = makeEngine()
+            let url: URL
+            if let device {
+                url = try writeTemp(
+                    SMF.file(tracks: [SMF.sysExTrack(packet: mtsPacket(device: device))]),
+                    name: "mts")
+            } else {
+                url = try writeTemp(SMF.file(tracks: [SMF.track(noteLength: 960)]), name: "plain")
+            }
+            let out = FileManager.default.temporaryDirectory
+                .appendingPathComponent("e19-mts-\(UInt64.random(in: 0...UInt64.max)).wav")
+            defer { try? FileManager.default.removeItem(at: out) }
+            try await engine.renderOffline(
+                url: url, loadOptions: LoadOptions(), to: out,
+                exportOptions: ExportOptions(format: .pcm16, overwrite: true)
+            )
+            return mtsFundamental(try wavMono16(out))
+        }
+        let plain = try await export(device: nil)
+        let allCall = try await export(device: 0x7F)
+        let foreign = try await export(device: 0x10)
+        print("MTS offline: plain=\(plain)Hz 7F=\(allCall)Hz 10=\(foreign)Hz")
+        #expect(plain / 261.63 > 0.99 && plain / 261.63 < 1.01)
+        #expect(allCall / plain > 1.02 && allCall / plain < 1.04)
+        #expect(foreign / plain > 1.02 && foreign / plain < 1.04)
+    }
+
+    @Test func mtsRealtimePlayRetunes() async throws {
+        // Realtime path (load → play → pumps → tap): a 0x10 packet retunes
+        // the tap mix, proving live delivery + rewrite together.
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let url = try writeTemp(
+            SMF.file(tracks: [SMF.sysExTrack(packet: mtsPacket(device: 0x10), noteLength: 2880)]),
+            name: "mtslive")
+        try await engine.load(url: url)
+        try await engine.play()
+        let tap = await engine.realtimePCMTap()
+        var spins = 0
+        while tap.totalWritten < 48000 && spins < 150 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            spins += 1
+        }
+        #expect(tap.totalWritten >= 48000)
+        var window: [Float] = []
+        tap.readLatest(&window, count: 16384)
+        let peak = mtsFundamental(window)
+        print("MTS realtime 0x10: tap peak=\(peak)Hz")
+        #expect(peak / 261.63 > 1.02 && peak / 261.63 < 1.04)
+    }
+
+    // MARK: - R3: entry budget (E01)
+
+    @Test func tinyBudgetRefusesAtEntry() async throws {
+        // A ~300-byte file against a 64-byte budget: the entry pre-check
+        // throws limitExceeded before any parse structure is allocated.
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "entry")
+        do {
+            _ = try await MIDIPlayerEngine.prepare(
+                url: url, options: LoadOptions(), selection: .automatic,
+                lockedStandard: nil, generation: 1,
+                profile: SoundFontProfile(defaultStack: [e19GUPath]),
+                liveBackends: nil, liveIDs: nil, liveStacks: nil,
+                liveCatalogs: nil, liveDLS: nil,
+                budgetLimitForTesting: 64
+            )
+            Issue.record("expected limitExceeded")
+        } catch EngineError.limitExceeded {
+        } catch {
+            Issue.record("wrong error: \(error)")
+        }
+    }
+
+    // MARK: - R3: encoding metadata (E04)
+
+    @Test func encodingNameAndDiagnostic() async throws {
+        // Auto UTF-8 (locale-proof: strict gate), auto Big5 / Shift-JIS
+        // (long genuine text — statistics dominate the detector), and a
+        // forced override. encodingName is always set; the .encodingDetected
+        // diagnostic is retained on the song (previously dropped).
+        struct Case {
+            var name: String
+            var texts: [[UInt8]]
+            var forced: String.Encoding?
+            var want: String
+        }
+        func bytes(_ string: String, _ encoding: String.Encoding) throws -> [UInt8] {
+            guard let data = string.data(using: encoding, allowLossyConversion: false) else {
+                throw NSError(domain: "enc", code: 1)
+            }
+            return [UInt8](data)
+        }
+        let big5 = EncodingDetector.cjkBig5
+        let cases: [Case] = [
+            Case(
+                name: "utf8", texts: [Array("Hello 世界 🎵".utf8)], forced: nil,
+                want: "UTF-8"
+            ),
+            Case(
+                name: "big5",
+                texts: [try bytes(String(repeating: "繁體中文測試歌詞", count: 6), big5)],
+                forced: nil, want: "Big5"
+            ),
+            Case(
+                name: "sjis",
+                texts: [
+                    try bytes(
+                        String(repeating: "こんにちは世界テスト", count: 4), .shiftJIS
+                    )
+                ],
+                forced: nil, want: "Shift-JIS"
+            ),
+            Case(
+                name: "forced", texts: [Array("Hello 世界".utf8)],
+                forced: String.Encoding.shiftJIS, want: "Shift-JIS"
+            ),
+        ]
+        for c in cases {
+            let engine = makeEngine()
+            let pump = PumpDriver(engine)
+            let url = try writeTemp(
+                SMF.file(tracks: [SMF.lyricTrack(texts: c.texts)]), name: "enc-\(c.name)"
+            )
+            var options = LoadOptions()
+            options.forcedEncoding = c.forced
+            try await engine.load(url: url, options: options)
+            await pump.stop()
+            let metadata = await engine.currentSongMetadata()
+            #expect(metadata?.encodingName == c.want, "\(c.name)")
+            let summary = await engine.diagnosticsSummary()
+            #expect(
+                summary.diagnostics.contains(where: { $0.code == .encodingDetected }),
+                "\(c.name)"
+            )
+        }
+    }
+
+    // MARK: - R3: backend switch + reuse gate (E10a/E19d)
+
+    @Test func setBackendReroutesForNewCapacity() async throws {
+        // Two-port song on FluidSynth (4 ports, no fold) → AU (1 port:
+        // port 1 folds, exactly one .portFolded) → back to FluidSynth (no
+        // second fold). Then both voices must sound through the folded
+        // routing (stale routing would drop port 1 at the 1-port backend).
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let b0: [UInt8] =
+            SMF.portMeta(0) + SMF.vlq(0) + [0x90, 60, 90] + SMF.vlq(19200)
+            + [0x80, 60, 0] + SMF.vlq(0) + [0xFF, 0x2F, 0x00]
+        let b1: [UInt8] =
+            SMF.portMeta(1) + SMF.vlq(0) + [0x90, 64, 90] + SMF.vlq(19200)
+            + [0x80, 64, 0] + SMF.vlq(0) + [0xFF, 0x2F, 0x00]
+        // 20 s voices: the release pump outruns 1 s songs, and post-P0 ended
+        // detection is reliable — the seeks below need a genuinely live song.
+        let url = try writeTemp(SMF.file(tracks: [b0, b1]), name: "twoport")
+        try await engine.load(url: url)
+        func folds() async -> Int {
+            let summary = await engine.diagnosticsSummary()
+            return summary.diagnostics.filter({ $0.code == .portFolded }).count
+        }
+        #expect(await folds() == 0)
+        try await engine.setBackend(.fixed(.audiounit))
+        #expect(await folds() == 1)
+        try await engine.play()
+        #expect(await engine.currentState() == .playing)
+        // Both voices through the 1-port backend (C4 + E4 chord).
+        let tap = await engine.realtimePCMTap()
+        var spins = 0
+        while tap.totalWritten < 24000 && spins < 150 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            spins += 1
+        }
+        #expect(tap.totalWritten >= 24000)
+        var window: [Float] = []
+        tap.readLatest(&window, count: 16384)
+        let e60 = bandEnergy(window, freq: 261.63)
+        let e64 = bandEnergy(window, freq: 329.63)
+        print("setBackend fold: E4/C4 = \(e64 / max(e60, 1e-9))")
+        #expect(e60 > 0)
+        #expect(e64 / max(e60, 1e-9) > 0.3)
+        try await engine.setBackend(.fixed(.fluidsynth))
+        #expect(await folds() == 1)  // re-routed to 4 ports: no new fold
+        try await engine.seek(to: 0.1)  // chase coherent under new routing
+        #expect(await engine.currentState() == .playing)
+    }
+
+    @Test func fluidReuseGateMatrix() {
+        // Narrow-gate decision matrix (E19d): exact backend/stack/DLS
+        // match reuses; any DLS presence/bytes difference forces fresh.
+        let cats: [PresetSourceID: PresetCatalog] = [
+            PresetSourceID(rawValue: 1): PresetCatalog(entries: [])
+        ]
+        let dlsA = Data([1, 2, 3])
+        let dlsB = Data([1, 2, 4])
+        func gate(
+            target: BackendID = .fluidsynth, liveIDs: [BackendID]? = [.fluidsynth],
+            liveStacks: [String]? = ["a"], liveCatalogs: [PresetSourceID: PresetCatalog]? = cats,
+            liveDLS: Data? = nil, wanted: [String] = ["a"], candidateDLS: Data? = nil
+        ) -> Bool {
+            MIDIPlayerEngine.shouldReuseFluid(
+                target: target, liveIDs: liveIDs, liveStacks: liveStacks,
+                liveCatalogs: liveCatalogs, liveDLS: liveDLS, wanted: wanted,
+                candidateDLS: candidateDLS
+            )
+        }
+        #expect(gate())  // exact match, no DLS either side
+        #expect(gate(liveDLS: dlsA, candidateDLS: dlsA))  // identical DLS
+        #expect(!gate(liveDLS: nil, candidateDLS: dlsA))  // DLS appears
+        #expect(!gate(liveDLS: dlsA, candidateDLS: nil))  // DLS disappears
+        #expect(!gate(liveDLS: dlsA, candidateDLS: dlsB))  // DLS differs
+        #expect(!gate(liveStacks: ["b"]))  // stack differs
+        #expect(!gate(liveIDs: [.adlmidi]))  // backend differs
+        #expect(!gate(liveIDs: nil, liveStacks: nil, liveCatalogs: nil))  // no live song
+        #expect(!gate(target: .adlmidi))  // non-fluid target
+    }
+    @Test func type2SegmentsKeepOwnStandards() async throws {
+        // E11b: seg1 = MT32 verdict (DT1 data, NO reset) + note + full bend;
+        // seg2 = plain GM. Concatenate export: seg1 must bend an octave
+        // (MT32 PBS ±12 via its own initial table), seg2 plain C4. Under the
+        // old last-wins merge both played GM (bend = whole step).
+        var dt1: [UInt8] = [0xF0, 0x41, 0x10, 0x16, 0x12, 0x03, 0x00, 0x00, 0x01, 0x02]
+        dt1.append(SysExDecoder.rolandChecksum(of: dt1[5...]))
+        dt1.append(0xF7)
+        // Channel 1 (0-based): MT32 factory map leaves MIDI ch 1 silent like hardware.
+        let seg1 = SMF.bendTrack(dt1: dt1, bendTick: 10, bendValue: 16383, channel: 1)
+        let url = try writeTemp(
+            SMF.file(tracks: [seg1, SMF.track(noteLength: 960)], format: 2),
+            name: "type2std"
+        )
+        let engine = makeEngine()
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("e19-type2-\(UInt64.random(in: 0...UInt64.max)).wav")
+        defer { try? FileManager.default.removeItem(at: out) }
+        var options = LoadOptions()
+        options.backend = .fixed(.fluidsynth)
+        options.sequenceMode = .concatenate
+        try await engine.renderOffline(
+            url: url, loadOptions: options, to: out,
+            exportOptions: ExportOptions(format: .pcm16, overwrite: true)
+        )
+        // seg1 bent sustain [0.3, 0.8]s: octave (523) iff MT32 table applied.
+        let bent = try wavMonoWindow(out, fromSample: 14400, count: 16384)
+        let bentPeak = mtsFundamental(bent, lo: 200, hi: 600)
+        // seg2 sustain [1.3, 1.8]s: plain C4 control.
+        let plainSeg = try wavMonoWindow(out, fromSample: 62400, count: 16384)
+        let plainPeak = mtsFundamental(plainSeg)
+        print("type2: seg1bent=\(bentPeak)Hz seg2=\(plainPeak)Hz")
+        #expect(bentPeak / 523.25 > 0.97 && bentPeak / 523.25 < 1.03)
+        #expect(plainPeak / 261.63 > 0.97 && plainPeak / 261.63 < 1.03)
+    }
+    @Test func standardOverrideReachesLoopFolds() async throws {
+        // E12c: XG song (SFX bank 64 + program 32 setup outside a tight
+        // 0.5 s loop). Without override the folds keep chasing SFX (real
+        // SFX or static-approx Seashore); after a GM1 override the folds
+        // must chase Acoustic Bass (bank ignored). Steady-state timbre well
+        // after several folds distinguishes them (timing-insensitive).
+        func songURL() throws -> URL {
+            let xg: [UInt8] = [0x43, 0x10, 0x4C, 0x02, 0x01, 0x00, 0x01, 0xF7]
+            let xgr: [UInt8] = [0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7]
+            var body: [UInt8] = []
+            // Real XG reset first: locks take effect through resets (E09 keeps
+            // the locked profile across them; bank mapping follows active).
+            body += SMF.vlq(0) + [0xF0] + SMF.vlq(UInt32(xgr.count)) + xgr
+            body += SMF.vlq(0) + [0xF0] + SMF.vlq(UInt32(xg.count)) + xg
+            body += SMF.vlq(0) + [0xB0, 0, 64]
+            body += SMF.vlq(0) + [0xC0, 0]
+            body += SMF.vlq(480) + [0xFF, 0x06] + SMF.vlq(9) + Array("LoopStart".utf8)
+            body += SMF.vlq(0) + [0x90, 60, 90]
+            body += SMF.vlq(240) + [0x80, 60, 0]
+            body += SMF.vlq(240) + [0xFF, 0x06] + SMF.vlq(7) + Array("LoopEnd".utf8)
+            body += SMF.vlq(0) + [0xFF, 0x2F, 0x00]
+            return try writeTemp(SMF.file(tracks: [body]), name: "xgloop")
+        }
+        func steadyCentroid(overrideTo gm1: Bool) async throws -> Double {
+            let engine = makeEngine()
+            let pump = PumpDriver(engine)
+            defer { await pump.stop() }
+            var options = LoadOptions()
+            options.loopMode = .infinite
+            try await engine.load(url: songURL(), options: options)
+            try await engine.play()
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if gm1 {
+                try await engine.setStandardOverride(.gm1)
+            }
+            // Several folds in: the loop-start chase owns the bank state.
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            let tap = await engine.realtimePCMTap()
+            var window: [Float] = []
+            tap.readLatest(&window, count: 16384)
+            return centroid(window)
+        }
+        let sfx = try await steadyCentroid(overrideTo: false)
+        let piano = try await steadyCentroid(overrideTo: true)
+        print("override-fold: sfx=\(sfx)Hz piano=\(piano)Hz")
+        #expect(sfx > 0 && piano > 0)  // both runs audible
+        let ratio = max(sfx, piano) / min(sfx, piano)
+        #expect(ratio > 1.3)  // SFX vs piano timbres differ decisively
+    }
+    @Test func loopChaseFollowsOverrideContent() async throws {
+        // E12c content pin: the same loop-start chase selects Seashore
+        // (bank 64 → static SFX) under XG and Acoustic Piano (bank ignored)
+        // under a GM1 lock. Locks take effect through resets (the XG reset
+        // heads the prefix); bank mapping follows the active profile.
+        let xgr: [UInt8] = [0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7]
+        let xg: [UInt8] = [0x43, 0x10, 0x4C, 0x02, 0x01, 0x00, 0x01, 0xF7]
+        var body: [UInt8] = []
+        body += SMF.vlq(0) + [0xF0] + SMF.vlq(UInt32(xgr.count)) + xgr
+        body += SMF.vlq(0) + [0xF0] + SMF.vlq(UInt32(xg.count)) + xg
+        body += SMF.vlq(0) + [0xB0, 0, 64]
+        body += SMF.vlq(0) + [0xC0, 0]
+        body += SMF.vlq(480) + [0xFF, 0x06] + SMF.vlq(9) + Array("LoopStart".utf8)
+        body += SMF.vlq(0) + [0x90, 60, 90]
+        body += SMF.vlq(240) + [0x80, 60, 0]
+        body += SMF.vlq(240) + [0xFF, 0x06] + SMF.vlq(7) + Array("LoopEnd".utf8)
+        body += SMF.vlq(0) + [0xFF, 0x2F, 0x00]
+        let url = try writeTemp(SMF.file(tracks: [body]), name: "xgchase")
+        func chaseSelections(locked: MIDIStandard?) async throws -> String {
+            let song = try await MIDIPlayerEngine.prepare(
+                url: url, options: LoadOptions(), selection: .automatic,
+                lockedStandard: locked, generation: 1,
+                profile: SoundFontProfile(defaultStack: [e19GUPath]),
+                liveBackends: nil, liveIDs: nil, liveStacks: nil,
+                liveCatalogs: nil, liveDLS: nil
+            )
+            var out: [String] = []
+            for event in song.loopApplies[0][0].events {
+                if case .selectPreset(_, let bank, let program) = event.event {
+                    out.append("\(bank):\(program)")
+                }
+            }
+            return out.joined(separator: ",")
+        }
+        #expect(try await chaseSelections(locked: nil) == "0:120")
+        #expect(try await chaseSelections(locked: .gm1) == "0:0")
+    }
+    @Test func dlsSongThenPlainDoesNotLeakDLS() async throws {
+        // E19d E2E: song A (RMI + 440 Hz sine DLS on program 0) then song B
+        // (plain MIDI). B must build a FRESH synth (piano C4); reusing A's
+        // synth would leak the memory DLS (B hears sine). The control leg
+        // (A hears sine) proves the DLS actually loaded — without it a
+        // broken fixture would false-pass.
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let dls = e19MinimalDLS()
+        let urlA = try writeTemp(
+            e19RMI(smf: SMF.file(tracks: [SMF.track(noteLength: 2880)]), dls: dls),
+            name: "dlsa"
+        )
+        let urlB = try writeTemp(
+            SMF.file(tracks: [SMF.track(noteLength: 2880)]), name: "dlsb"
+        )
+        func tapPeak() async throws -> Double {
+            let tap = await engine.realtimePCMTap()
+            let base = tap.totalWritten
+            var spins = 0
+            while tap.totalWritten - base < 40000 && spins < 150 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                spins += 1
+            }
+            var window: [Float] = []
+            tap.readLatest(&window, count: 16384)
+            return mtsFundamental(window, lo: 200, hi: 600)
+        }
+        try await engine.load(url: urlA)
+        try await engine.play()
+        let sine = try await tapPeak()
+        print("dls-leak: songA=\(sine)Hz")
+        #expect(sine / 440.0 > 0.97 && sine / 440.0 < 1.03)
+        try await engine.load(url: urlB)  // must NOT reuse A's DLS synth
+        #expect(await engine.currentState() == .ready)
+        try await engine.play()
+        let piano = try await tapPeak()
+        print("dls-leak: songB=\(piano)Hz")
+        #expect(piano / 261.63 > 0.97 && piano / 261.63 < 1.03)
+    }
+
+    // MARK: - R3: sleep/device sync (E17)
+
+    @Test func sleepPausesPlaybackAndPublishes() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "sleep")
+        try await engine.load(url: url)
+        try await engine.play()
+        #expect(await engine.currentState() == .playing)
+        await engine.simulateSleepForTesting()
+        #expect(await engine.currentState() == .paused)
+        // The buffered newest state change is the pause (published async).
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        let stream = await engine.stateChangesStream()
+        var iterator = stream.makeAsyncIterator()
+        let first = await iterator.next()
+        #expect(first?.payload == .paused)
+        let summary = await engine.diagnosticsSummary()
+        #expect(summary.diagnostics.contains(where: { $0.code == .audioSessionInterrupted }))
+        await engine.simulateWakeForTesting()
+        #expect(await engine.currentState() == .paused)  // wake stays paused
+    }
+
+    @Test func deviceDownCommandsFailFast() async throws {
+        // No-callback commands resolve deterministically (error), never by
+        // stalling out timeouts: three commands must all throw in well
+        // under one timeout quantum.
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "down")
+        try await engine.load(url: url)
+        try await engine.play()
+        await engine.simulateDeviceLossForTesting()
+        #expect(await engine.currentState() == .failed(.audioDeviceUnavailable))
+        let start = Date()
+        do {
+            try await engine.play()
+            Issue.record("play must throw while down")
+        } catch let error as EngineError {
+            #expect(error == .audioDeviceUnavailable)
+        }
+        do {
+            try await engine.seek(to: 0.1)
+            Issue.record("seek must throw while down")
+        } catch let error as EngineError {
+            #expect(error == .audioDeviceUnavailable)
+        }
+        do {
+            try await engine.setTempoScale(1.5)
+            Issue.record("setTempoScale must throw while down")
+        } catch let error as EngineError {
+            #expect(error == .audioDeviceUnavailable)
+        }
+        #expect(Date().timeIntervalSince(start) < 4.0)
+    }
+
+    @Test func unloadWhileDownIsFast() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "undown")
+        try await engine.load(url: url)
+        await engine.simulateDeviceLossForTesting()
+        let start = Date()
+        await engine.unload()
+        #expect(Date().timeIntervalSince(start) < 4.0)
+        #expect(await engine.currentState() == .idle)
+    }
+}
+
+// MARK: - Minimal DLS + RMI fixtures (E19d; byte-identical to E16's packer)
+
+private struct E19RIFF {
+    var bytes: [UInt8] = []
+    mutating func u16(_ v: UInt16) {
+        bytes.append(UInt8(v & 255))
+        bytes.append(UInt8(v >> 8))
+    }
+    mutating func u32(_ v: UInt32) {
+        for i in 0..<4 { bytes.append(UInt8((v >> (i * 8)) & 255)) }
+    }
+    mutating func i16(_ v: Int16) { u16(UInt16(bitPattern: v)) }
+    mutating func i32(_ v: Int32) { u32(UInt32(bitPattern: v)) }
+    mutating func tag(_ s: String) {
+        precondition(s.utf8.count == 4)
+        bytes += s.utf8
+    }
+    mutating func chunk(_ id: String, _ body: (inout E19RIFF) -> Void) {
+        tag(id)
+        var inner = E19RIFF()
+        body(&inner)
+        u32(UInt32(inner.bytes.count))
+        bytes += inner.bytes
+        if inner.bytes.count & 1 == 1 { bytes.append(0) }
+    }
+    mutating func list(_ type: String, _ body: (inout E19RIFF) -> Void) {
+        tag("LIST")
+        var inner = E19RIFF()
+        inner.tag(type)
+        body(&inner)
+        u32(UInt32(inner.bytes.count))
+        bytes += inner.bytes
+        if inner.bytes.count & 1 == 1 { bytes.append(0) }
+    }
+    mutating func riff(_ type: String, _ body: (inout E19RIFF) -> Void) {
+        tag("RIFF")
+        var inner = E19RIFF()
+        inner.tag(type)
+        body(&inner)
+        u32(UInt32(inner.bytes.count))
+        bytes += inner.bytes
+    }
+}
+
+/// 1 sine instrument (bank 0 program 0, 440 Hz, 1 s one-shot).
+private func e19MinimalDLS() -> Data {
+    var b = E19RIFF()
+    b.riff("DLS ") { root in
+        root.chunk("colh") { $0.u32(1) }
+        root.chunk("vers") {
+            $0.u32(1)
+            $0.u32(0)
+        }
+        root.chunk("ptbl") {
+            $0.u32(8)
+            $0.u32(1)
+            $0.u32(0)
+        }
+        root.list("lins") { lins in
+            lins.list("ins ") { ins in
+                ins.chunk("insh") {
+                    $0.u32(1)
+                    $0.u32(0)
+                    $0.u32(0)
+                }
+                ins.list("lrgn") { lrgn in
+                    lrgn.list("rgn ") { rgn in
+                        rgn.chunk("rgnh") {
+                            $0.u16(0)
+                            $0.u16(127)
+                            $0.u16(0)
+                            $0.u16(127)
+                            $0.u16(0)
+                            $0.u16(0)
+                        }
+                        rgn.chunk("wlnk") {
+                            $0.u16(0)
+                            $0.u16(0)
+                            $0.u32(0)
+                            $0.u32(0)
+                        }
+                        rgn.chunk("wsmp") {
+                            $0.u32(20)
+                            $0.u16(60)
+                            $0.i16(0)
+                            $0.i32(0)
+                            $0.u32(0)
+                            $0.u32(0)
+                        }
+                        rgn.list("lart") { lart in
+                            lart.chunk("art1") {
+                                $0.u32(8)
+                                $0.u32(1)
+                                $0.u16(0)
+                                $0.u16(0)
+                                $0.u16(1)
+                                $0.u16(0)
+                                $0.i32(0)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        root.list("wvpl") { wvpl in
+            wvpl.list("wave") { wave in
+                wave.chunk("fmt ") {
+                    $0.u16(1)
+                    $0.u16(1)
+                    $0.u32(44100)
+                    $0.u32(44100 * 2)
+                    $0.u16(2)
+                    $0.u16(16)
+                }
+                wave.chunk("data") { data in
+                    for i in 0..<44100 {
+                        let v = sin(2 * Double.pi * 440 * Double(i) / 44100) * 0.8
+                        data.i16(Int16((v * 32767).rounded()))
+                    }
+                }
+            }
+        }
+    }
+    return Data(b.bytes)
+}
+
+/// RIFF RMID: data chunk (SMF) + trailing nested-DLS chunk.
+private func e19RMI(smf: Data, dls: Data) -> Data {
+    var dataChunk: [UInt8] = Array("data".utf8) + SMF.le32(UInt32(smf.count)) + [UInt8](smf)
+    if smf.count % 2 == 1 { dataChunk += [0] }
+    let body: [UInt8] = Array("RMID".utf8) + dataChunk + [UInt8](dls)
+    return Data(Array("RIFF".utf8) + SMF.le32(UInt32(body.count)) + body)
+}
+
+// MARK: - Test lock box (gated-load handshake + pump flag)
+
+private final class LockIsolated<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: T
+
+    init(_ value: T) {
+        _value = value
+    }
+
+    var value: T {
+        lock.lock()
+        defer { lock.unlock() }
+        return _value
+    }
+
+    func setValue(_ newValue: T) {
+        lock.lock()
+        defer { lock.unlock() }
+        _value = newValue
+    }
+}

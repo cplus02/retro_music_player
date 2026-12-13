@@ -1,0 +1,1027 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E09: real-time-safe compatibility engine (ENGINE_SPEC §5.4.3-5.6).
+//
+// Data flow: E10 merges + routes + pre-decodes SysEx (control side) into
+// `CompatInput`; the render loop calls `process` per input (zero heap
+// allocation: fixed InlineArray state, scalar outputs, diagnostic codes
+// instead of messages); E13 stamps sample offsets, executes backend calls,
+// and routes display/diagnostic codes.
+//
+// RT contracts (E13/E19 must honor):
+// - Input port/channel are DESTINATION (E10 routes first).
+// - Within one output, E13 executes calls before sending events (reset must
+//   land before the re-establishing drum selections).
+// - `backend.reset(port:standard:)` is a FULL port factory reset (§5.5 table
+//   for that standard, incl. PBS ±12 for MT-32, vol/tuning/effects/octave,
+//   all melodic, sound off). E09 only re-sends drum selections after it.
+// - Engine instances are never shared across threads; §7.4 handoff uses
+//   `exchangeStorage` (pointer swaps, no allocation), never plain assignment
+//   across the render boundary (that would copy-on-write on the audio thread).
+
+import MidiEngineCore
+
+/// One translator input: a voice event (destination port/channel) or a
+/// load-side pre-decoded SysEx (plus its arena handle for MTS/raw delivery).
+public enum CompatInput: Sendable, Equatable {
+    case voice(RawMIDIEvent)
+    case sysEx(port: UInt8, decoded: DecodedSysEx, handle: SysExHandle)
+    /// Undecodable SysEx E10 kept for raw-capable backends (MT-32 DT1 only).
+    case sysExRaw(port: UInt8, handle: SysExHandle)
+}
+
+/// One translated event (untimed; E13 stamps the sample offset).
+public struct CompatEvent: Sendable, Equatable {
+    public var port: UInt8
+    public var channel: UInt8
+    public var event: BackendEvent
+
+    public init(port: UInt8, channel: UInt8, event: BackendEvent) {
+        self.port = port
+        self.channel = channel
+        self.event = event
+    }
+}
+
+/// Backend control call (E13 executes these before sending the events).
+public enum CompatBackendCall: Sendable, Equatable {
+    case reset(port: UInt8, standard: MIDIStandard)
+    case setMasterVolume(port: UInt8, gain: Float)
+    case setMasterTuning(port: UInt8, coarseSemitones: Int8, fineCents: Float)
+    case setEffectParameters(port: UInt8, params: EffectParameters)
+    case setOctaveTuning(port: UInt8, channel: UInt8, tuning: OctaveTuning)
+}
+
+/// Fixed-size translation output (worst case: reset = 16 drum selections).
+public struct CompatOutput: Sendable, Equatable {
+    public static let maxEvents = 20
+    public static let maxCalls = 2
+
+    public var events: InlineArray<20, CompatEvent?>
+    public var eventCount: Int
+    public var calls: InlineArray<2, CompatBackendCall?>
+    public var callCount: Int
+    public var diagnostic: DiagnosticCode?
+    public var display: HardwareDisplayEvent?
+
+    public init() {
+        events = InlineArray(repeating: nil)
+        eventCount = 0
+        calls = InlineArray(repeating: nil)
+        callCount = 0
+        diagnostic = nil
+        display = nil
+    }
+
+    public mutating func clear() {
+        // Stale slots hold no heap references (all outputs are scalars or
+        // load-owned references), so resetting counts is a complete clear.
+        eventCount = 0
+        callCount = 0
+        diagnostic = nil
+        display = nil
+    }
+
+    public mutating func appendEvent(port: UInt8, channel: UInt8, event: BackendEvent) {
+        precondition(eventCount < Self.maxEvents, "CompatOutput event overflow (E09 bug)")
+        events[eventCount] = CompatEvent(port: port, channel: channel, event: event)
+        eventCount += 1
+    }
+
+    public mutating func appendCall(_ call: CompatBackendCall) {
+        precondition(callCount < Self.maxCalls, "CompatOutput call overflow (E09 bug)")
+        calls[callCount] = call
+        callCount += 1
+    }
+
+    public static func == (lhs: CompatOutput, rhs: CompatOutput) -> Bool {
+        guard lhs.eventCount == rhs.eventCount, lhs.callCount == rhs.callCount,
+            lhs.diagnostic == rhs.diagnostic, lhs.display == rhs.display
+        else { return false }
+        for i in 0..<lhs.eventCount {
+            if lhs.events[i] != rhs.events[i] { return false }
+        }
+        for i in 0..<lhs.callCount {
+            if lhs.calls[i] != rhs.calls[i] { return false }
+        }
+        return true
+    }
+}
+
+public struct CompatEngine: Sendable {
+    /// Per-port backend wiring (caps + per-standard catalogs for the path).
+    public struct PortConfig: Sendable {
+        public var caps: BackendCapabilities
+        public var catalogs: [MIDIStandard: PresetCatalog]
+
+        public init(caps: BackendCapabilities, catalogs: [MIDIStandard: PresetCatalog] = [:]) {
+            self.caps = caps
+            self.catalogs = catalogs
+        }
+    }
+
+    // diagnosedCaps bits (song-scoped per-port dedup).
+    private static let diagReverb: UInt8 = 0x01
+    private static let diagChorus: UInt8 = 0x02
+    private static let diagVariation: UInt8 = 0x04
+    private static let diagOctave: UInt8 = 0x08
+    private static let diagMTS: UInt8 = 0x10
+    private static let diagTuning: UInt8 = 0x20
+    private static let diagDrum: UInt8 = 0x40
+
+    /// XG drum NRPN MSBs defined but out of Phase 1 scope (per-key filter/env
+    /// and send levels): diagnose once, never reinterpret as channel shaping.
+    private static let unsupportedDrumMSBs: Set<UInt8> = [0x14, 0x15, 0x16, 0x17, 0x1D, 0x1E, 0x1F]
+
+    private var ports: [PortState]
+    private var configs: [PortConfig]
+    private let resolver = PresetResolver()
+    private let fxMapper = EffectMacroMapper()
+    private let mt32Mapper = MT32FallbackMapper()
+
+    public var portCount: Int { ports.count }
+
+    /// Control-side init: profiles per port + static-table warm-up so the
+    /// first render-loop call never lazily initializes shared tables.
+    public init(
+        profiles: [(
+            standard: MIDIStandard, caps: BackendCapabilities,
+            catalogs: [MIDIStandard: PresetCatalog]
+        )]
+    ) {
+        precondition(!profiles.isEmpty, "CompatEngine needs at least one port")
+        PresetTables.warm()
+        ports = profiles.map { PortState(standard: $0.standard) }
+        configs = profiles.map { PortConfig(caps: $0.caps, catalogs: $0.catalogs) }
+    }
+
+    /// RT-safe §7.4 handoff primitive: exchanges full state with another
+    /// engine (pointer swaps only). See the file header for the contract.
+    public mutating func exchangeStorage(with other: inout CompatEngine) {
+        precondition(ports.count == other.ports.count, "port count mismatch")
+        swap(&ports, &other.ports)
+        swap(&configs, &other.configs)
+    }
+
+    // MARK: - RT path
+
+    /// Translates one input. Zero heap allocation (fixed state + outputs).
+    public mutating func process(_ input: CompatInput, into output: inout CompatOutput) {
+        output.clear()
+        switch input {
+        case .voice(let event):
+            guard Int(event.port) < ports.count else { return }
+            processVoice(event, into: &output)
+        case .sysEx(let port, let decoded, let handle):
+            guard Int(port) < ports.count else { return }
+            processSysEx(port: Int(port), decoded: decoded, handle: handle, into: &output)
+        case .sysExRaw(let port, let handle):
+            guard Int(port) < ports.count else { return }
+            if configs[Int(port)].caps.contains(.rawSysEx) {
+                output.appendEvent(port: port, channel: 0, event: .sysEx(handle))
+            }
+        }
+    }
+
+    // MARK: - Voice events
+
+    private mutating func processVoice(_ event: RawMIDIEvent, into output: inout CompatOutput) {
+        let port = Int(event.port)
+        let channel = Int(event.channel)
+        switch event.kind {
+        case .noteOn:
+            processNoteOn(
+                port: port, channel: channel, note: event.data1, velocity: event.data2,
+                into: &output
+            )
+        case .noteOff:
+            processNoteOff(
+                port: port, channel: channel, note: event.data1, velocity: event.data2,
+                into: &output
+            )
+        case .polyPressure:
+            output.appendEvent(
+                port: event.port, channel: event.channel,
+                event: .polyPressure(note: event.data1, pressure: event.data2)
+            )
+        case .controlChange:
+            processCC(
+                port: port, channel: channel, controller: event.data1, value: event.data2,
+                into: &output
+            )
+        case .programChange:
+            processPC(port: port, channel: channel, program: event.data1, into: &output)
+        case .channelPressure:
+            output.appendEvent(
+                port: event.port, channel: event.channel, event: .channelPressure(event.data1)
+            )
+        case .pitchBend:
+            let value = UInt16(event.data1) | UInt16(event.data2) << 7
+            ports[port].channels[channel].pitchBend = value
+            output.appendEvent(
+                port: event.port, channel: event.channel, event: .pitchBend(value: value)
+            )
+        case .sysEx, .escape, .meta:
+            break  // E10 routes SysEx as .sysEx inputs; meta/escape never reach us.
+        }
+    }
+
+    private func isMT32Degraded(port: Int) -> Bool {
+        ports[port].activeStandard == .mt32 && configs[port].caps.contains(.presetSelection)
+    }
+
+    private mutating func processNoteOn(
+        port: Int, channel: Int, note: UInt8, velocity: UInt8, into output: inout CompatOutput
+    ) {
+        if velocity == 0 {
+            processNoteOff(
+                port: port, channel: channel, note: note, velocity: velocity, into: &output)
+            return
+        }
+        if isMT32Degraded(port: port) {
+            let part = ports[port].mt32PartForChannel[channel]
+            if part < 0 { return }  // Unassigned channel: silent like hardware.
+            let key = part == 8 ? mt32Mapper.gmDrumNote(mt32Key: note) : note
+            if ports[port].channels[channel].unresolved { return }
+            output.appendEvent(
+                port: UInt8(port), channel: UInt8(channel),
+                event: .noteOn(note: key, velocity: velocity)
+            )
+            return
+        }
+        if configs[port].caps.contains(.presetSelection),
+            ports[port].channels[channel].unresolved
+        {
+            return
+        }
+        output.appendEvent(
+            port: UInt8(port), channel: UInt8(channel),
+            event: .noteOn(note: note, velocity: velocity)
+        )
+    }
+
+    private mutating func processNoteOff(
+        port: Int, channel: Int, note: UInt8, velocity: UInt8, into output: inout CompatOutput
+    ) {
+        // Note Off is never suppressed (unresolved/unassigned channels alike).
+        var key = note
+        if isMT32Degraded(port: port), ports[port].mt32PartForChannel[channel] == 8 {
+            key = mt32Mapper.gmDrumNote(mt32Key: note)
+        }
+        output.appendEvent(
+            port: UInt8(port), channel: UInt8(channel),
+            event: .noteOff(note: key, velocity: velocity)
+        )
+    }
+
+    // MARK: - Controllers
+
+    private mutating func processCC(
+        port: Int, channel: Int, controller: UInt8, value: UInt8, into output: inout CompatOutput
+    ) {
+        ports[port].channels[channel].controllers[Int(controller)] = value
+        let catalog = configs[port].caps.contains(.presetSelection)
+        switch controller {
+        case 0:
+            ports[port].channels[channel].bankMSB = value
+            if !catalog {
+                forwardCC(port: port, channel: channel, controller: 0, value: value, into: &output)
+            }
+        case 32:
+            ports[port].channels[channel].bankLSB = value
+            if !catalog {
+                forwardCC(port: port, channel: channel, controller: 32, value: value, into: &output)
+            }
+        case 6:
+            processDataEntry(port: port, channel: channel, msb: true, value: value, into: &output)
+        case 38:
+            processDataEntry(port: port, channel: channel, msb: false, value: value, into: &output)
+        case 96:
+            processDataAdjust(port: port, channel: channel, delta: 1, into: &output)
+        case 97:
+            processDataAdjust(port: port, channel: channel, delta: -1, into: &output)
+        case 98, 99, 100, 101:
+            processSelector(
+                port: port, channel: channel, controller: controller, value: value, into: &output)
+        case 71...78:
+            if catalog {
+                let param = ccShaping(controller)
+                ports[port].channels[channel].shapingRaw[shapingIndex(param)] = value
+                output.appendEvent(
+                    port: UInt8(port), channel: UInt8(channel),
+                    event: .voiceShaping(param, value: norm(value))
+                )
+            } else {
+                forwardCC(
+                    port: port, channel: channel, controller: controller, value: value,
+                    into: &output)
+            }
+        case 121:
+            processCC121(port: port, channel: channel, into: &output)
+        default:
+            // 120/123 (sound/note off), 126/127 (mono/poly), pedals, sends,
+            // volume/pan/expression, CC70/79 and all the rest: forward + store.
+            forwardCC(
+                port: port, channel: channel, controller: controller, value: value, into: &output)
+        }
+    }
+
+    private mutating func forwardCC(
+        port: Int, channel: Int, controller: UInt8, value: UInt8, into output: inout CompatOutput
+    ) {
+        output.appendEvent(
+            port: UInt8(port), channel: UInt8(channel),
+            event: .controlChange(controller: controller, value: value)
+        )
+    }
+
+    /// CC121: RP-015 state reset + forwarded raw (native only) + compensation
+    /// events (both paths). Compensation is required on the catalog path:
+    /// FluidSynth's CC121 handler wipes generator overrides (verified in
+    /// `fluid_chan.c`), which §5.5/§7.2 forbid, so the raw message is consumed
+    /// and the RP-015 set is delivered explicitly instead.
+    private mutating func processCC121(port: Int, channel: Int, into output: inout CompatOutput) {
+        ports[port].channels[channel].resetControllersRP015()
+        let catalog = configs[port].caps.contains(.presetSelection)
+        if !catalog {
+            forwardCC(port: port, channel: channel, controller: 121, value: 0, into: &output)
+        }
+        output.appendEvent(
+            port: UInt8(port), channel: UInt8(channel), event: .pitchBend(value: 8192))
+        output.appendEvent(port: UInt8(port), channel: UInt8(channel), event: .channelPressure(0))
+        for (controller, value) in [(1, 0), (11, 127), (64, 0), (66, 0), (67, 0), (69, 0), (65, 0)]
+        {
+            forwardCC(
+                port: port, channel: channel, controller: UInt8(controller), value: UInt8(value),
+                into: &output
+            )
+        }
+    }
+
+    // MARK: - RPN/NRPN selector
+
+    private mutating func processSelector(
+        port: Int, channel: Int, controller: UInt8, value: UInt8, into output: inout CompatOutput
+    ) {
+        switch controller {
+        case 101:
+            ports[port].channels[channel].rpnMSB = value
+            ports[port].channels[channel].selectorMode =
+                (value == 0x7F && ports[port].channels[channel].rpnLSB == 0x7F) ? .none : .rpn
+        case 100:
+            ports[port].channels[channel].rpnLSB = value
+            ports[port].channels[channel].selectorMode =
+                (ports[port].channels[channel].rpnMSB == 0x7F && value == 0x7F) ? .none : .rpn
+        case 99:
+            ports[port].channels[channel].nrpnMSB = value
+            ports[port].channels[channel].selectorMode =
+                (value == 0x7F && ports[port].channels[channel].nrpnLSB == 0x7F) ? .none : .nrpn
+        default:  // 98
+            ports[port].channels[channel].nrpnLSB = value
+            ports[port].channels[channel].selectorMode =
+                (ports[port].channels[channel].nrpnMSB == 0x7F && value == 0x7F) ? .none : .nrpn
+        }
+        if !configs[port].caps.contains(.presetSelection) {
+            forwardCC(
+                port: port, channel: channel, controller: controller, value: value, into: &output)
+        }
+    }
+
+    // MARK: - Data entry
+
+    private mutating func processDataEntry(
+        port: Int, channel: Int, msb: Bool, value: UInt8, into output: inout CompatOutput
+    ) {
+        let catalog = configs[port].caps.contains(.presetSelection)
+        switch ports[port].channels[channel].selectorMode {
+        case .none:
+            if !catalog {
+                forwardCC(
+                    port: port, channel: channel, controller: msb ? 6 : 38, value: value,
+                    into: &output
+                )
+            }
+        case .rpn:
+            let msbReg = ports[port].channels[channel].rpnMSB
+            let lsbReg = ports[port].channels[channel].rpnLSB
+            if let translated = applyRPNValue(
+                port: port, channel: channel, msb: msbReg, lsb: lsbReg, isMSB: msb, value: value
+            ) {
+                if catalog {
+                    output.appendEvent(
+                        port: UInt8(port), channel: UInt8(channel), event: translated)
+                } else {
+                    forwardCC(
+                        port: port, channel: channel, controller: msb ? 6 : 38, value: value,
+                        into: &output
+                    )
+                }
+            } else if !catalog {
+                forwardCC(
+                    port: port, channel: channel, controller: msb ? 6 : 38, value: value,
+                    into: &output
+                )
+            }
+        // Catalog + unknown RPN number: consumed silently.
+        case .nrpn:
+            processNRPNData(
+                port: port, channel: channel, msb: msb, value: value, delta: nil, into: &output
+            )
+        }
+    }
+
+    private mutating func processDataAdjust(
+        port: Int, channel: Int, delta: Int, into output: inout CompatOutput
+    ) {
+        let catalog = configs[port].caps.contains(.presetSelection)
+        switch ports[port].channels[channel].selectorMode {
+        case .none:
+            if !catalog {
+                forwardCC(
+                    port: port, channel: channel, controller: delta > 0 ? 96 : 97, value: 0,
+                    into: &output
+                )
+            }
+        case .rpn:
+            let msbReg = ports[port].channels[channel].rpnMSB
+            let lsbReg = ports[port].channels[channel].rpnLSB
+            if let translated = adjustRPNValue(
+                port: port, channel: channel, msb: msbReg, lsb: lsbReg, delta: delta
+            ) {
+                if catalog {
+                    output.appendEvent(
+                        port: UInt8(port), channel: UInt8(channel), event: translated)
+                } else {
+                    forwardCC(
+                        port: port, channel: channel, controller: delta > 0 ? 96 : 97, value: 0,
+                        into: &output
+                    )
+                }
+            } else if !catalog {
+                forwardCC(
+                    port: port, channel: channel, controller: delta > 0 ? 96 : 97, value: 0,
+                    into: &output
+                )
+            }
+        case .nrpn:
+            processNRPNData(
+                port: port, channel: channel, msb: true, value: 0, delta: delta, into: &output
+            )
+        }
+    }
+
+    /// Applies an RPN data value to stored state; returns the translated
+    /// catalog event, or nil for RPN numbers Phase 1 does not translate.
+    private mutating func applyRPNValue(
+        port: Int, channel: Int, msb: UInt8, lsb: UInt8, isMSB: Bool, value: UInt8
+    ) -> BackendEvent? {
+        switch (msb, lsb) {
+        case (0, 0):
+            if isMSB {
+                ports[port].channels[channel].bendRangeSemitones = value
+            } else {
+                ports[port].channels[channel].bendRangeCents = value
+            }
+            return .pitchBendRange(
+                semitones: ports[port].channels[channel].bendRangeSemitones,
+                cents: ports[port].channels[channel].bendRangeCents
+            )
+        case (0, 1):
+            let current = ports[port].channels[channel].fineTuning14
+            ports[port].channels[channel].fineTuning14 =
+                isMSB ? (current & 0x7F) | UInt16(value) << 7 : (current & 0x3F80) | UInt16(value)
+            let updated = ports[port].channels[channel].fineTuning14
+            return .channelFineTuning(cents: Float(Int(updated) - 8192) * 100 / 8192)
+        case (0, 2):
+            if isMSB {
+                ports[port].channels[channel].coarseTuning = Int8(Int(value) - 64)
+            }
+            return .channelCoarseTuning(semitones: ports[port].channels[channel].coarseTuning)
+        case (0, 5):
+            if isMSB {
+                ports[port].channels[channel].modDepthSemitones = value
+            } else {
+                ports[port].channels[channel].modDepthCents = value
+            }
+            return .modDepthRange(
+                semitones: ports[port].channels[channel].modDepthSemitones,
+                cents: ports[port].channels[channel].modDepthCents
+            )
+        default:
+            return nil
+        }
+    }
+
+    private mutating func adjustRPNValue(
+        port: Int, channel: Int, msb: UInt8, lsb: UInt8, delta: Int
+    ) -> BackendEvent? {
+        switch (msb, lsb) {
+        case (0, 0):
+            let next = clamp7(Int(ports[port].channels[channel].bendRangeSemitones) + delta)
+            ports[port].channels[channel].bendRangeSemitones = next
+            return .pitchBendRange(
+                semitones: next, cents: ports[port].channels[channel].bendRangeCents
+            )
+        case (0, 1):
+            let next = min(max(Int(ports[port].channels[channel].fineTuning14) + delta, 0), 16383)
+            ports[port].channels[channel].fineTuning14 = UInt16(next)
+            return .channelFineTuning(cents: Float(next - 8192) * 100 / 8192)
+        case (0, 2):
+            let raw = clamp7(Int(ports[port].channels[channel].coarseTuning) + 64 + delta)
+            ports[port].channels[channel].coarseTuning = Int8(Int(raw) - 64)
+            return .channelCoarseTuning(semitones: ports[port].channels[channel].coarseTuning)
+        case (0, 5):
+            let next = clamp7(Int(ports[port].channels[channel].modDepthSemitones) + delta)
+            ports[port].channels[channel].modDepthSemitones = next
+            return .modDepthRange(
+                semitones: next, cents: ports[port].channels[channel].modDepthCents
+            )
+        default:
+            return nil
+        }
+    }
+
+    private func clamp7(_ value: Int) -> UInt8 {
+        UInt8(min(max(value, 0), 127))
+    }
+
+    // MARK: - NRPN data (shaping + drum keys)
+
+    private mutating func processNRPNData(
+        port: Int, channel: Int, msb: Bool, value: UInt8, delta: Int?,
+        into output: inout CompatOutput
+    ) {
+        let catalog = configs[port].caps.contains(.presetSelection)
+        let msbReg = ports[port].channels[channel].nrpnMSB
+        let lsbReg = ports[port].channels[channel].nrpnLSB
+        let rawController: UInt8 =
+            if let delta { delta > 0 ? 96 : 97 } else { msb ? 6 : 38 }
+        // Melodic shaping NRPN (01 xx): no drum-ness gate.
+        if msbReg == 0x01, let param = shapingNRPN(lsbReg) {
+            if catalog {
+                let idx = shapingIndex(param)
+                let raw: UInt8 =
+                    if let delta {
+                        clamp7(Int(ports[port].channels[channel].shapingRaw[idx]) + delta)
+                    } else if msb {
+                        value
+                    } else {
+                        ports[port].channels[channel].shapingRaw[idx]
+                    }
+                // CC38 alone (no MSB yet this session is impossible: raw always
+                // exists): re-emit current for LSB writes to keep flows uniform.
+                // LSB carries no shaping data, so a lone LSB only re-emits.
+                if delta != nil || msb {
+                    ports[port].channels[channel].shapingRaw[idx] = raw
+                }
+                output.appendEvent(
+                    port: UInt8(port), channel: UInt8(channel),
+                    event: .voiceShaping(
+                        param, value: norm(ports[port].channels[channel].shapingRaw[idx])
+                    )
+                )
+            } else {
+                forwardCC(
+                    port: port, channel: channel, controller: rawController,
+                    value: delta == nil ? value : 0, into: &output
+                )
+            }
+            return
+        }
+        // Drum NRPN (MSB 14-1F per XG; GS uses the 18/19/1A/1C subset).
+        if msbReg >= 0x14, msbReg <= 0x1F {
+            // Real devices ignore drum NRPN on melodic parts; mirror that.
+            guard ports[port].channels[channel].isDrum else {
+                if !catalog {
+                    forwardCC(
+                        port: port, channel: channel, controller: rawController,
+                        value: delta == nil ? value : 0, into: &output
+                    )
+                }
+                return
+            }
+            processDrumNRPN(
+                port: port, channel: channel, msb: msbReg, key: lsbReg, dataMSB: msb, value: value,
+                delta: delta, into: &output
+            )
+            return
+        }
+        // Anything else: catalog consumes, native forwards.
+        if !catalog {
+            forwardCC(
+                port: port, channel: channel, controller: rawController,
+                value: delta == nil ? value : 0, into: &output
+            )
+        }
+    }
+
+    private mutating func processDrumNRPN(
+        port: Int, channel: Int, msb: UInt8, key: UInt8, dataMSB: Bool, value: UInt8, delta: Int?,
+        into output: inout CompatOutput
+    ) {
+        let catalog = configs[port].caps.contains(.presetSelection)
+        let rawController: UInt8 =
+            if let delta { delta > 0 ? 96 : 97 } else { dataMSB ? 6 : 38 }
+        guard let param = drumParameter(msb) else {
+            // Defined-but-unsupported (14/15/16/17/1D/1E/1F): diagnose once.
+            if catalog, Self.unsupportedDrumMSBs.contains(msb) {
+                dedupEmit(
+                    port: port, bit: Self.diagDrum, code: .unsupportedDrumKeyParameter,
+                    into: &output)
+            } else if !catalog {
+                forwardCC(
+                    port: port, channel: channel, controller: rawController,
+                    value: delta == nil ? value : 0, into: &output
+                )
+            }
+            return
+        }
+        // CC38 carries no drum value (value = CC6 only, §5.5).
+        if delta == nil, !dataMSB {
+            if !catalog {
+                forwardCC(port: port, channel: channel, controller: 38, value: value, into: &output)
+            }
+            return
+        }
+        let resolved: UInt8 =
+            if let delta {
+                clamp7(
+                    Int(ports[port].channels[channel].drumValue(key: key, parameter: param) ?? 64)
+                        + delta)
+            } else {
+                value
+            }
+        ports[port].channels[channel].setDrumValue(key: key, parameter: param, value: resolved)
+        if !catalog {
+            forwardCC(
+                port: port, channel: channel, controller: rawController,
+                value: delta == nil ? value : 0, into: &output
+            )
+            return
+        }
+        // Pan value 0 (XG Random) is unsupported: keep default + diagnose.
+        if param == .pan, resolved == 0 {
+            dedupEmit(
+                port: port, bit: Self.diagDrum, code: .unsupportedDrumKeyParameter, into: &output)
+            return
+        }
+        if configs[port].caps.contains(.drumKeyParameters) {
+            output.appendEvent(
+                port: UInt8(port), channel: UInt8(channel),
+                event: .drumKeyParameter(key: key, parameter: param, value: resolved)
+            )
+        } else {
+            dedupEmit(
+                port: port, bit: Self.diagDrum, code: .unsupportedDrumKeyParameter, into: &output)
+        }
+    }
+
+    private func shapingNRPN(_ lsb: UInt8) -> VoiceShapingParameter? {
+        switch lsb {
+        case 0x20: .filterCutoff
+        case 0x21: .filterResonance
+        case 0x63: .attackTime
+        case 0x64: .decayTime
+        case 0x66: .releaseTime
+        case 0x08: .vibratoRate
+        case 0x09: .vibratoDepth
+        case 0x0A: .vibratoDelay
+        default: nil
+        }
+    }
+
+    private func ccShaping(_ cc: UInt8) -> VoiceShapingParameter {
+        switch cc {
+        case 71: .filterResonance
+        case 72: .releaseTime
+        case 73: .attackTime
+        case 74: .filterCutoff
+        case 75: .decayTime
+        case 76: .vibratoRate
+        case 77: .vibratoDepth
+        default: .vibratoDelay
+        }
+    }
+
+    private func drumParameter(_ msb: UInt8) -> DrumKeyParameter? {
+        switch msb {
+        case 0x18: .pitchCoarse
+        case 0x19: .pitchFine
+        case 0x1A: .level
+        case 0x1C: .pan
+        default: nil
+        }
+    }
+
+    private func norm(_ raw: UInt8) -> Float {
+        Float(Int(raw) - 64) / 64
+    }
+
+    // MARK: - Program change (catalog vs native split, §5.4.3)
+
+    private mutating func processPC(
+        port: Int, channel: Int, program: UInt8, into output: inout CompatOutput
+    ) {
+        ports[port].channels[channel].program = program
+        if configs[port].caps.contains(.presetSelection) {
+            processCatalogPC(port: port, channel: channel, program: program, into: &output)
+            return
+        }
+        ports[port].channels[channel].selection = .native(
+            bankMSB: ports[port].channels[channel].bankMSB,
+            bankLSB: ports[port].channels[channel].bankLSB,
+            program: program
+        )
+        ports[port].channels[channel].lastFallback = nil
+        output.appendEvent(
+            port: UInt8(port), channel: UInt8(channel), event: .programChange(program)
+        )
+    }
+
+    private mutating func processCatalogPC(
+        port: Int, channel: Int, program: UInt8, into output: inout CompatOutput
+    ) {
+        let standard = ports[port].activeStandard
+        let isDrum = ports[port].channels[channel].isDrum
+        var queryProgram = program
+        if standard == .mt32 {
+            // Patch changes on the rhythm channel do nothing on an MT-32
+            // (ScummVM-confirmed hardware behavior).
+            if isDrum { return }
+            queryProgram = mt32Mapper.gmProgram(mt32Program: program)
+        }
+        guard let catalog = configs[port].catalogs[standard] else {
+            // Missing catalog (E19 guards with noSoundFont; unreachable in
+            // practice): degrade to unresolved, never to piano.
+            markUnresolved(
+                port: port, channel: channel,
+                reason: isDrum ? .missingDrumPreset : .missingMelodicPreset,
+                into: &output
+            )
+            return
+        }
+        let query = PresetQuery(
+            standard: standard, cc0: ports[port].channels[channel].bankMSB,
+            cc32: ports[port].channels[channel].bankLSB, program: queryProgram, isDrumPart: isDrum
+        )
+        let selection = resolver.select(query, in: catalog)
+        if let reason = selection.unresolved {
+            markUnresolved(port: port, channel: channel, reason: reason, into: &output)
+            return
+        }
+        ports[port].channels[channel].unresolved = false
+        ports[port].channels[channel].selection = .catalog(
+            source: selection.source, bank: UInt16(selection.bank), program: selection.program
+        )
+        if let kind = selection.fallbackKind {
+            ports[port].channels[channel].lastFallback = PresetFallbackInfo(
+                kind: kind, requestedCC0: selection.requestedCC0,
+                requestedCC32: selection.requestedCC32,
+                requestedProgram: selection.requestedProgram,
+                appliedBank: selection.bank, appliedProgram: selection.program
+            )
+        } else {
+            ports[port].channels[channel].lastFallback = nil
+        }
+        output.appendEvent(
+            port: UInt8(port), channel: UInt8(channel),
+            event: .selectPreset(
+                source: selection.source, bank: UInt16(selection.bank), program: selection.program
+            )
+        )
+    }
+
+    /// Edge-triggered unresolved: reports only on the resolved -> muted
+    /// transition (staying muted is silent; the next success resumes).
+    private mutating func markUnresolved(
+        port: Int, channel: Int, reason: MissingPresetReason, into output: inout CompatOutput
+    ) {
+        ports[port].channels[channel].selection = .none
+        ports[port].channels[channel].lastFallback = nil
+        if !ports[port].channels[channel].unresolved {
+            ports[port].channels[channel].unresolved = true
+            output.diagnostic = reason.code
+        }
+    }
+
+    // MARK: - SysEx (pre-decoded at load; RT applies)
+
+    private mutating func processSysEx(
+        port: Int, decoded: DecodedSysEx, handle: SysExHandle, into output: inout CompatOutput
+    ) {
+        switch decoded {
+        case .reset(let marker):
+            let effective = ports[port].lockedStandard ?? marker.standard
+            resetState(port: port, standard: effective, into: &output)
+        case .gsRhythmPart(let channel, let isDrum, let map):
+            ports[port].channels[Int(channel)].gsDrumMap = isDrum ? map : 0
+            setDrum(port: port, channel: Int(channel), isDrum: isDrum, into: &output)
+        case .xgPartMode(let channel, let mode):
+            ports[port].channels[Int(channel)].xgPartMode = mode
+            setDrum(port: port, channel: Int(channel), isDrum: mode.isDrum, into: &output)
+        case .masterVolume(let level):
+            ports[port].masterVolume = level
+            if configs[port].caps.contains(.masterVolume) {
+                output.appendCall(.setMasterVolume(port: UInt8(port), gain: level))
+            }
+        // All Phase 1 backends declare masterVolume; missing = silent skip.
+        case .masterFineTuning(let cents):
+            ports[port].masterFineCents = cents
+            emitMasterTuning(port: port, into: &output)
+        case .masterCoarseTuning(let semitones):
+            ports[port].masterCoarseSemitones = semitones
+            emitMasterTuning(port: port, into: &output)
+        case .effect(let macro):
+            processEffectMacro(port: port, macro: macro, into: &output)
+        case .mtsPassthrough:
+            if configs[port].caps.contains(.mtsTuning) {
+                output.appendEvent(port: UInt8(port), channel: 0, event: .sysEx(handle))
+            } else {
+                dedupEmit(port: port, bit: Self.diagMTS, code: .mtsTuningUnsupported, into: &output)
+            }
+        case .scaleTuning(let channel, let tuning):
+            ports[port].channels[Int(channel)].octaveTuning = tuning
+            if configs[port].caps.contains(.octaveTuning) {
+                output.appendCall(
+                    .setOctaveTuning(
+                        port: UInt8(port), channel: channel, tuning: tuning
+                    ))
+            } else {
+                dedupEmit(
+                    port: port, bit: Self.diagOctave, code: .octaveTuningUnsupported, into: &output)
+            }
+        case .hardwareDisplay(let display):
+            output.display = display
+            if configs[port].caps.contains(.rawSysEx), display.source == .mt32 {
+                output.appendEvent(port: UInt8(port), channel: 0, event: .sysEx(handle))
+            }
+        case .mt32ChannelAssignment(let assignment):
+            ports[port].mt32Assignment = assignment
+            ports[port].mt32PartForChannel = mt32Mapper.partMap(assignment: assignment)
+            // The device needs the actual DT1 (its own channel map), so raw
+            // backends get the original bytes too (mirrors hardwareDisplay).
+            if configs[port].caps.contains(.rawSysEx) {
+                output.appendEvent(port: UInt8(port), channel: 0, event: .sysEx(handle))
+            }
+            if ports[port].activeStandard == .mt32 {
+                for c in 0..<16 {
+                    setDrum(
+                        port: port, channel: c,
+                        isDrum: ports[port].mt32PartForChannel[c] == 8, into: &output
+                    )
+                }
+            }
+        case .xgVariationConnection(let system):
+            ports[port].variationSystem = system
+        }
+    }
+
+    private mutating func setDrum(
+        port: Int, channel: Int, isDrum: Bool, into output: inout CompatOutput
+    ) {
+        if ports[port].channels[channel].isDrum != isDrum {
+            ports[port].channels[channel].isDrum = isDrum
+            output.appendEvent(
+                port: UInt8(port), channel: UInt8(channel), event: .setDrumChannel(isDrum)
+            )
+        }
+    }
+
+    private mutating func emitMasterTuning(port: Int, into output: inout CompatOutput) {
+        if configs[port].caps.contains(.masterTuning) {
+            output.appendCall(
+                .setMasterTuning(
+                    port: UInt8(port), coarseSemitones: ports[port].masterCoarseSemitones,
+                    fineCents: ports[port].masterFineCents
+                ))
+        } else {
+            dedupEmit(
+                port: port, bit: Self.diagTuning, code: .masterTuningUnsupported, into: &output)
+        }
+    }
+
+    private mutating func processEffectMacro(
+        port: Int, macro: EffectMacroEvent, into output: inout CompatOutput
+    ) {
+        let required: BackendCapabilities =
+            switch macro {
+            case .gsReverbMacro(let m), .gsReverbCharacter(let m):
+                (m == 6 || m == 7) ? .variationEffect : .reverb
+            case .gsReverbLevel:
+                ports[port].effectParams.reverbType == .delay ? .variationEffect : .reverb
+            case .gsReverbTime, .gsReverbDelayFeedback:
+                .reverb
+            case .gsChorusMacro(let m):
+                (m == 6 || m == 7) ? .variationEffect : .chorus
+            case .gsChorusLevel:
+                .chorus
+            case .xgReverbType, .xgReverbReturn:
+                .reverb
+            case .xgChorusType, .xgChorusReturn:
+                .chorus
+            case .xgVariationType, .xgVariationReturn:
+                .variationEffect
+            }
+        // Insertion connection degrades: Phase 1 renders System Delay only.
+        if required == .variationEffect, macroNeedsSystem(macro),
+            !ports[port].variationSystem
+        {
+            dedupEmit(port: port, bit: Self.diagVariation, code: .unsupportedEffect, into: &output)
+            return
+        }
+        guard configs[port].caps.contains(required) else {
+            dedupEmit(
+                port: port, bit: diagBit(for: required), code: .unsupportedEffect, into: &output)
+            return
+        }
+        let (params, code) = fxMapper.apply(macro, onto: ports[port].effectParams)
+        ports[port].effectParams = params
+        output.appendCall(.setEffectParameters(port: UInt8(port), params: params))
+        if let code {
+            dedupEmit(port: port, bit: diagBit(for: required), code: code, into: &output)
+        }
+    }
+
+    private func macroNeedsSystem(_ macro: EffectMacroEvent) -> Bool {
+        switch macro {
+        case .xgVariationType, .xgVariationReturn: true
+        default: false
+        }
+    }
+
+    private func diagBit(for caps: BackendCapabilities) -> UInt8 {
+        if caps == .reverb { return Self.diagReverb }
+        if caps == .chorus { return Self.diagChorus }
+        return Self.diagVariation
+    }
+
+    private mutating func dedupEmit(
+        port: Int, bit: UInt8, code: DiagnosticCode, into output: inout CompatOutput
+    ) {
+        if ports[port].diagnosedCaps & bit == 0 {
+            ports[port].diagnosedCaps |= bit
+            output.diagnostic = code
+        }
+    }
+
+    // MARK: - Reset (event-stream + load share one core)
+
+    private mutating func resetState(
+        port: Int, standard: MIDIStandard, into output: inout CompatOutput
+    ) {
+        ports[port].systemReset(standard: standard)
+        output.appendCall(.reset(port: UInt8(port), standard: standard))
+        for c in 0..<16 {
+            output.appendEvent(
+                port: UInt8(port), channel: UInt8(c),
+                event: .setDrumChannel(ports[port].channels[c].isDrum)
+            )
+        }
+    }
+
+    /// Control-side reset (E19 load): same core as event-stream resets.
+    public mutating func reset(port: UInt8, standard: MIDIStandard, into output: inout CompatOutput)
+    {
+        output.clear()
+        guard Int(port) < ports.count else { return }
+        resetState(port: Int(port), standard: standard, into: &output)
+    }
+
+    // MARK: - Control-side access
+
+    public func channelState(port: UInt8, channel: UInt8) -> ChannelState? {
+        guard Int(port) < ports.count, channel < 16 else { return nil }
+        return ports[Int(port)].channels[Int(channel)]
+    }
+
+    public func portState(port: UInt8) -> PortState? {
+        guard Int(port) < ports.count else { return nil }
+        return ports[Int(port)]
+    }
+
+    /// Rewires a port's backend (E19 `setBackend` support): swaps caps and
+    /// catalogs, re-arms capability diagnostics for the new backend.
+    public mutating func setBackendCaps(
+        port: UInt8, caps: BackendCapabilities, catalogs: [MIDIStandard: PresetCatalog]
+    ) {
+        guard Int(port) < ports.count else { return }
+        configs[Int(port)].caps = caps
+        configs[Int(port)].catalogs = catalogs
+        ports[Int(port)].diagnosedCaps = 0
+    }
+
+    /// Locks a port to a standard (E19 override): event-stream resets clear
+    /// sound but keep this profile.
+    public mutating func setLockedStandard(port: UInt8, standard: MIDIStandard?) {
+        guard Int(port) < ports.count else { return }
+        ports[Int(port)].lockedStandard = standard
+    }
+
+    /// Control-side state adoption (seek/Chase preparation): E19 calls this
+    /// on a scratch engine, then `exchangeStorage` to go live (never adopt
+    /// directly on the render loop: the struct assign would share buffers
+    /// and copy-on-write on the audio thread).
+    public mutating func adoptPorts(_ ports: [PortState]) {
+        precondition(ports.count == self.ports.count, "port count mismatch")
+        self.ports = ports
+    }
+}

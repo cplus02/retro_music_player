@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// U04: SettingsStore acceptance — defaults, round-trips, and the never-
+// persist-drawer rule. Uses an ephemeral suite (scrubbed after each test).
+
+import Foundation
+import MidiEngineKit
+import MidiPlayerAppKit
+import Testing
+
+private struct EphemeralDefaults {
+    let name = "midi-player-test-\(UUID().uuidString)"
+    var defaults: UserDefaults { UserDefaults(suiteName: name)! }
+    func scrub() { UserDefaults.standard.removePersistentDomain(forName: name) }
+}
+
+@Suite struct SettingsStoreTests {
+    @Test @MainActor func defaults() {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        #expect(store.displayMode == .pro)
+        #expect(store.backendSelection == .automatic)
+        #expect(store.sf2Stack.count == 1)
+        #expect(store.sf2Stack[0].hasSuffix("GeneralUser-GS.sf2") || store.sf2Stack[0].isEmpty)
+        #expect(store.perStandardStacks.isEmpty)
+        #expect(store.mt32ROMDirectory == nil)
+        #expect(store.mt32MachineID == nil)
+        #expect(store.polyphony == 512)
+        #expect(store.trimLeadingSilence)
+        #expect(store.lcdModel == .mt32)
+        #expect(store.lcdTintRaw == "green")
+        #expect(!store.showEmptyChannels)
+        #expect(store.encodingRegion == "auto")
+    }
+
+    @Test @MainActor func roundTrips() {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        store.displayMode = .simple
+        store.backendSelection = .fixed(.mt32)
+        store.sf2Stack = ["/a.sf2", "/b.sf2"]
+        store.perStandardStacks = ["gs": ["/gs.sf2"]]
+        store.mt32ROMDirectory = URL(fileURLWithPath: "/roms")
+        store.mt32MachineID = "cm32l_1_02"
+        store.polyphony = 1024
+        store.trimLeadingSilence = false
+        store.lcdModel = .mu100
+        store.lcdTintRaw = "amber"
+        store.showEmptyChannels = true
+        store.encodingRegion = "Big5"
+        let reloaded = SettingsStore(defaults: ephemeral.defaults)
+        #expect(reloaded.displayMode == .simple)
+        #expect(reloaded.backendSelection == .fixed(.mt32))
+        #expect(reloaded.sf2Stack == ["/a.sf2", "/b.sf2"])
+        #expect(reloaded.perStandardStacks == ["gs": ["/gs.sf2"]])
+        #expect(reloaded.mt32ROMDirectory?.path == "/roms")
+        #expect(reloaded.mt32MachineID == "cm32l_1_02")
+        #expect(reloaded.polyphony == 1024)
+        #expect(!reloaded.trimLeadingSilence)
+        #expect(reloaded.lcdModel == .mu100)
+        #expect(reloaded.lcdTintRaw == "amber")
+        #expect(reloaded.showEmptyChannels)
+        #expect(reloaded.encodingRegion == "Big5")
+        let profile = reloaded.soundFontProfile()
+        #expect(profile.defaultStack.isEmpty) // missing legacy entries remain visible, but are not sent to the engine
+        #expect(reloaded.soundFontEntries.map(\.fallbackPath) == ["/a.sf2", "/b.sf2"])
+    }
+
+    @Test @MainActor func invalidBackendFallsBackToAutomatic() {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        store.backendRaw = "bogus-backend"
+        #expect(store.backendSelection == .automatic)
+    }
+
+    @Test @MainActor func migratesAndFiltersMovedDisabledAndMissingFonts() throws {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = directory.appendingPathComponent("first.sf2")
+        let moved = directory.appendingPathComponent("moved.sf2")
+        let disabled = directory.appendingPathComponent("disabled.sf2")
+        try Data([1]).write(to: first)
+        try Data([2]).write(to: disabled)
+        ephemeral.defaults.set([first.path, disabled.path, directory.appendingPathComponent("missing.sf2").path], forKey: "soundFontStack")
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        var entries = store.soundFontEntries
+        #expect(entries.count == 3)
+        entries[1].isEnabled = false
+        store.soundFontEntries = entries
+        #expect(store.isLastUsableSoundFont(entries[0].id, in: entries))
+        #expect(!store.isLastUsableSoundFont(entries[1].id, in: entries))
+        try FileManager.default.moveItem(at: first, to: moved)
+        let paths = store.soundFontProfile().defaultStack
+        #expect(paths.count == 1)
+        #expect(paths.first.map { URL(fileURLWithPath: $0).lastPathComponent } == "moved.sf2")
+        #expect(paths.first.map { FileManager.default.fileExists(atPath: $0) } == true)
+        let reloaded = SettingsStore(defaults: ephemeral.defaults)
+        #expect(reloaded.soundFontEntries[0].fallbackPath == paths.first)
+        #expect(reloaded.soundFontEntries.count == 3)
+        #expect(!reloaded.soundFontEntries[1].isEnabled)
+    }
+
+    @Test @MainActor func drawerStateIsNeverPersisted() {
+        // The drawer key must not even exist: startup always begins closed.
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        _ = SettingsStore(defaults: ephemeral.defaults)
+        let keys = ephemeral.defaults.dictionaryRepresentation().keys
+        #expect(!keys.contains(where: { $0.localizedCaseInsensitiveContains("drawer") }))
+        #expect(!keys.contains(where: { $0.localizedCaseInsensitiveContains("playlist") }))
+    }
+}

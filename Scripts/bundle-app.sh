@@ -1,0 +1,181 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# U12: bundle a standalone MIDIPlayer.app + .dmg (zero Homebrew deps).
+# Order (v1.8 B4): release build -> render-icon -> optional actool Assets.car
+# -> Info.plist -> copy resources/dylibs -> install_name_tool @rpath fix
+# -> zero-external-dep + zero-ROM audit -> codesign -> plutil/codesign verify
+# -> hdiutil .dmg. Idempotent; safe to re-run.
+set -eu
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+DIST="$REPO/dist"
+APP="$DIST/MIDIPlayer.app"
+CONTENTS="$APP/Contents"
+MACOS="$CONTENTS/MacOS"
+RES="$CONTENTS/Resources"
+FW="$CONTENTS/Frameworks"
+DMG="$DIST/MIDIPlayer.dmg"
+BUNDLE_ID="${MIDI_PLAYER_BUNDLE_ID:-org.midiplayer.app}"
+VERSION="${MIDI_PLAYER_VERSION:-1.0}"
+
+echo "==> U12 bundle: $APP (id=$BUNDLE_ID v=$VERSION)"
+mkdir -p "$DIST" "$MACOS" "$RES" "$FW"
+
+# 1. Release build.
+swift build -c release --product MidiPlayerApp 2>&1 | tail -3
+BIN="$REPO/.build/release/MidiPlayerApp"
+test -x "$BIN" || { echo "release binary missing: $BIN"; exit 1; }
+
+# 2. Icons (always via iconutil; actool only if a .icon master exists).
+sh "$REPO/Scripts/render-icon.sh" "$REPO/Design/AppIcon"
+cp "$REPO/Design/AppIcon/AppIcon.icns" "$RES/AppIcon.icns"
+cp "$REPO/Design/AppIcon/MidiDocument.icns" "$RES/MidiDocument.icns"
+ACTOOL_NOTE="pure-.icns fallback (no Design/AppIcon/AppIcon.icon master)"
+if [ -f "$REPO/Design/AppIcon/AppIcon.icon" ] && command -v actool >/dev/null 2>&1; then
+    echo "==> actool: attempting Assets.car from AppIcon.icon"
+    if xcrun actool --output-format human-readable --compile "$RES" \
+        --platform macosx --minimum-deployment-target 27.0 \
+        "$REPO/Design/AppIcon/AppIcon.icon" 2>&1 | tail -5; then
+        ACTOOL_NOTE="Assets.car compiled from AppIcon.icon via actool"
+    else
+        echo "actool compile failed; continuing with pure .icns (spec allows fallback)"
+    fi
+else
+    echo "==> actool: $ACTOOL_NOTE"
+fi
+echo "$ACTOOL_NOTE" > "$DIST/actool-note.txt"
+
+# 3. Info.plist (CFBundleIconFile + CFBundleIconName + document types, no .m3u8).
+cat > "$CONTENTS/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
+    <key>CFBundleName</key><string>MIDIPlayer</string>
+    <key>CFBundleDisplayName</key><string>MIDIPlayer</string>
+    <key>CFBundleExecutable</key><string>MIDIPlayer</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleSignature</key><string>????</string>
+    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIconName</key><string>AppIcon</string>
+    <key>LSMinimumSystemVersion</key><string>27.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>MIDI Audio</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>public.midi-audio</string></array>
+            <key>CFBundleTypeExtensions</key><array><string>mid</string><string>midi</string></array>
+            <key>CFBundleTypeIconFile</key><string>MidiDocument</string>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Standard MIDI File</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>org.midiplayer.smf</string></array>
+            <key>CFBundleTypeExtensions</key><array><string>smf</string></array>
+            <key>CFBundleTypeIconFile</key><string>MidiDocument</string>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>RIFF MIDI</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>org.midiplayer.rmi</string></array>
+            <key>CFBundleTypeExtensions</key><array><string>rmi</string></array>
+            <key>CFBundleTypeIconFile</key><string>MidiDocument</string>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Karaoke MIDI</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>org.midiplayer.kar</string></array>
+            <key>CFBundleTypeExtensions</key><array><string>kar</string></array>
+            <key>CFBundleTypeIconFile</key><string>MidiDocument</string>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.midiplayer.smf</string>
+            <key>UTTypeDescription</key><string>Standard MIDI File</string>
+            <key>UTTypeConformsTo</key><array><string>public.midi-audio</string><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>smf</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.midiplayer.rmi</string>
+            <key>UTTypeDescription</key><string>RIFF MIDI</string>
+            <key>UTTypeConformsTo</key><array><string>public.midi-audio</string><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>rmi</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.midiplayer.kar</string>
+            <key>UTTypeDescription</key><string>Karaoke MIDI</string>
+            <key>UTTypeConformsTo</key><array><string>public.midi-audio</string><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>kar</string></array></dict>
+        </dict>
+    </array>
+</dict>
+</plist>
+PLIST
+
+# 4. Executable + resources + frameworks.
+cp "$BIN" "$MACOS/MIDIPlayer"
+chmod +x "$MACOS/MIDIPlayer"
+cp "$REPO/Vendor/SoundFonts/GeneralUser-GS.sf2" "$RES/GeneralUser-GS.sf2"
+cp "$REPO/THIRD_PARTY_LICENSES.md" "$RES/THIRD_PARTY_LICENSES.md"
+cp "$REPO/LICENSE" "$RES/LICENSE.txt"
+for f in "$REPO"/Vendor/Frameworks/*.xcframework/macos-arm64/*.dylib; do
+    cp "$f" "$FW/"
+done
+# install_name_tool: point the executable + dylibs at the bundled Frameworks.
+for d in "$FW"/*.dylib; do
+    name="$(basename "$d")"
+    install_name_tool -id "@executable_path/../Frameworks/$name" "$d"
+done
+for d in "$FW"/*.dylib; do
+    name="$(basename "$d")"
+    install_name_tool -change "@rpath/$name" "@executable_path/../Frameworks/$name" "$MACOS/MIDIPlayer" || true
+done
+# Add an rpath fallback as well (harmless if already present).
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS/MIDIPlayer" 2>/dev/null || true
+
+# 5. Audits (fail the bundle on violation).
+echo "==> otool audit (must show zero /opt/homebrew, /usr/local, absolute repo paths)"
+if otool -L "$MACOS/MIDIPlayer" | tail -n +2 | grep -E "/opt/homebrew|/usr/local|/Users/" ; then
+    echo "FAIL: external/absolute dylib path in executable"; exit 1
+fi
+for d in "$FW"/*.dylib; do
+    if otool -L "$d" | tail -n +2 | grep -E "/opt/homebrew|/usr/local|/Users/"; then
+        echo "FAIL: external path in $d"; exit 1
+    fi
+done
+echo "otool audit: clean"
+echo "==> ROM audit (zero .rom/.ROM inside .app)"
+if find "$APP" -iname "*.rom" -o -iname "*.ROM" | grep -q .; then
+    find "$APP" -iname "*.rom" -o -iname "*.ROM"
+    echo "FAIL: ROM file inside .app"; exit 1
+fi
+echo "ROM audit: clean"
+
+# 6. Ad-hoc sign inside-out, then verify.
+find "$FW" -name "*.dylib" -exec codesign --force --sign - {} \;
+codesign --force --sign - "$APP"
+plutil -lint "$CONTENTS/Info.plist"
+codesign --verify --deep --strict "$APP" && echo "codesign verify: ok"
+
+# 7. .dmg (drag-install layout via a temp folder).
+STAGE="$DIST/dmg-stage"
+rm -rf "$STAGE" "$DMG"
+mkdir -p "$STAGE"
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications" || true
+hdiutil create -volname MIDIPlayer -srcfolder "$STAGE" -ov -format UDZO "$DMG" | tail -2
+echo "==> done: $APP"
+echo "==> done: $DMG"

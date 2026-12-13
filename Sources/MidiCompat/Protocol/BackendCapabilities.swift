@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E06: backend capability flags (ENGINE_SPEC §7.1, verbatim).
+
+/// What a backend can do. `CompatEngine` consults these to pick delivery
+/// paths or degrade, never assuming full support.
+public struct BackendCapabilities: OptionSet, Sendable {
+    public let rawValue: UInt32
+
+    public init(rawValue: UInt32) {
+        self.rawValue = rawValue
+    }
+
+    /// 可直接指定 (bank, program)
+    public static let presetSelection = BackendCapabilities(rawValue: 1 << 0)
+    public static let masterVolume = BackendCapabilities(rawValue: 1 << 1)
+    public static let reverb = BackendCapabilities(rawValue: 1 << 2)
+    public static let chorus = BackendCapabilities(rawValue: 1 << 3)
+    /// GS Delay / XG Variation
+    public static let variationEffect = BackendCapabilities(rawValue: 1 << 4)
+    /// GS/XG Scale Tuning
+    public static let octaveTuning = BackendCapabilities(rawValue: 1 << 5)
+    public static let mtsTuning = BackendCapabilities(rawValue: 1 << 6)
+    /// 濾波 / 包絡 / 顫音 (CC71–78, NRPN)
+    public static let voiceShaping = BackendCapabilities(rawValue: 1 << 7)
+    /// 原生理解 SysEx（如 MT-32）
+    public static let rawSysEx = BackendCapabilities(rawValue: 1 << 8)
+    public static let sampleAccurate = BackendCapabilities(rawValue: 1 << 9)
+    public static let masterTuning = BackendCapabilities(rawValue: 1 << 10)
+    public static let drumKeyParameters = BackendCapabilities(rawValue: 1 << 11)
+
+    /// Every capability (test doubles; extend when adding flags).
+    public static let all: BackendCapabilities = [
+        .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
+        .octaveTuning, .mtsTuning, .voiceShaping, .rawSysEx, .sampleAccurate,
+        .masterTuning, .drumKeyParameters,
+    ]
+}

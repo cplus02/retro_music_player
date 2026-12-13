@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// S04: non-fatal diagnostic model (ENGINE_SPEC §2.3 item 4).
+
+/// Non-fatal note recorded while loading or playing; processing continues.
+public struct Diagnostic: Sendable, Equatable {
+    /// Severity of a diagnostic note.
+    public enum Severity: String, Sendable, Equatable {
+        case info
+        case warning
+    }
+
+    public var severity: Severity
+    public var code: DiagnosticCode
+    public var location: DiagnosticLocation?
+    public var message: String
+
+    public init(
+        severity: Severity,
+        code: DiagnosticCode,
+        location: DiagnosticLocation? = nil,
+        message: String
+    ) {
+        self.severity = severity
+        self.code = code
+        self.location = location
+        self.message = message
+    }
+}
+
+/// Stable codes for test assertions (see §9.2).
+public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
+    case truncatedTrack
+    case missingEndOfTrack
+    case trailingGarbage
+    case malformedVLQ
+    case runningStatusRecovered
+    case unterminatedSysEx
+    case unsupportedEscape
+    case rolandChecksumFixed
+    case encodingDetected
+    case standardConflict
+    case missingDrumPreset
+    case missingMelodicPreset
+    case presetFallback
+    case gsMapSelectNoted
+    case octaveTuningUnsupported
+    case mtsTuningUnsupported
+    case masterTuningUnsupported
+    case unsupportedEffect
+    case unsupportedDrumKeyParameter
+    case portFolded
+    case portDropped
+    case orphanNoteOff
+    case unclosedNoteAtEnd
+    case invalidLoopMarker
+    case embeddedDLSIgnored
+    case notificationOverflow
+    case prescanVerdict
+    /// MT-32 setup pacing exceeded the silent-drive budget at load; the song
+    /// plays while the remainder drains (notes may briefly predate setup).
+    case mt32SetupDeferred
+    /// A SoundFont stack path did not resolve to a loadable file; E19
+    /// dropped it (falling back to the default stack for that port when one
+    /// resolves, else failing the load with `noSoundFont`).
+    case soundFontMissing
+    /// System sleep (or device loss) interrupted rendering; E19 mirrors to
+    /// paused/failed and records it (wake stays paused, never auto-sounds).
+    case audioSessionInterrupted
+    /// A UI-issued control call failed (U04 logs the engine error text here
+    /// so FileSheet diagnostics keep it; the toast is transient).
+    case controlError
+    /// An MT-32 song fell back to FluidSynth mapping because the selected
+    /// ROM set is missing (v1.8 A4 bug 3; `.automatic` only).
+    case mt32ROMFallback
+}
+
+/// Optional source location of a diagnostic.
+public struct DiagnosticLocation: Sendable, Equatable {
+    public var track: Int?
+    public var byteOffset: Int?
+    public var tick: Int64?
+
+    public init(track: Int? = nil, byteOffset: Int? = nil, tick: Int64? = nil) {
+        self.track = track
+        self.byteOffset = byteOffset
+        self.tick = tick
+    }
+}

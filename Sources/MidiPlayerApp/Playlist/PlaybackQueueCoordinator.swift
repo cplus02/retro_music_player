@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// U10: queue vs saved-list coordination. Loading a list copies into the
+// queue; queue edits set dirty (●) until ⌘S writes back. Shuffle uses a
+// no-repeat bag; Repeat is independent from in-song Loop.
+
+import Foundation
+
+/// Load gate outcome (dirty queue must confirm before being replaced).
+public enum QueueLoadGate: Sendable, Equatable {
+    case loaded
+    case needsConfirm
+}
+
+@MainActor
+@Observable
+public final class PlaybackQueueCoordinator {
+    public private(set) var queue: [PlaylistItem] = []
+    public private(set) var currentIndex: Int?
+    public var shuffleEnabled = false
+    public var repeatMode: RepeatMode = .off
+    /// ● — queue differs from its source list.
+    public private(set) var isDirty = false
+    public private(set) var sourceListID: UUID?
+    public private(set) var sourceListName: String?
+
+    private var bag: [Int] = []
+    private var undoStack: [(item: PlaylistItem, index: Int)] = []
+    private var clearBackup: (
+        items: [PlaylistItem], index: Int?, shuffle: Bool, repeatMode: RepeatMode,
+        dirty: Bool, sourceID: UUID?, sourceName: String?
+    )?
+
+    public init() {}
+
+    public var count: Int { queue.count }
+    public var currentItem: PlaylistItem? {
+        guard let i = currentIndex, queue.indices.contains(i) else { return nil }
+        return queue[i]
+    }
+
+    /// Restores a saved session; the source list's name is not part of the
+    /// session file, so the caller passes it when the list still exists.
+    public func restore(session: QueueSession, sourceListName: String? = nil) {
+        self.sourceListName = sourceListName
+        queue = session.items
+        currentIndex = session.currentIndex.flatMap { queue.indices.contains($0) ? $0 : nil }
+        shuffleEnabled = session.shuffleEnabled
+        repeatMode = session.repeatMode
+        sourceListID = session.sourceListID
+        isDirty = false
+        bag = []
+    }
+
+    public func snapshot(sourceListID: UUID? = nil) -> QueueSession {
+        QueueSession(
+            items: queue, currentIndex: currentIndex,
+            shuffleEnabled: shuffleEnabled, repeatMode: repeatMode,
+            sourceListID: sourceListID ?? self.sourceListID)
+    }
+
+    // MARK: - Loading
+
+    @discardableResult
+    public func loadListCopy(_ doc: PlaylistDocument) -> QueueLoadGate {
+        if isDirty, doc.id != sourceListID { return .needsConfirm }
+        forceLoad(doc)
+        return .loaded
+    }
+
+    public func forceLoad(_ doc: PlaylistDocument) {
+        queue = doc.items
+        currentIndex = queue.isEmpty ? nil : 0
+        sourceListID = doc.id
+        sourceListName = doc.name
+        isDirty = false
+        bag = []
+    }
+
+    public func loadSingle(_ item: PlaylistItem) {
+        queue = [item]
+        currentIndex = 0
+        sourceListID = nil
+        sourceListName = nil
+        isDirty = false
+        bag = []
+    }
+
+    // MARK: - Editing (all set dirty)
+
+    public func appendItems(_ items: [PlaylistItem]) {
+        queue.append(contentsOf: items)
+        if currentIndex == nil, !queue.isEmpty { currentIndex = 0 }
+        if !items.isEmpty { isDirty = true }
+    }
+
+    public func remove(at offsets: IndexSet) {
+        let sorted = offsets.sorted(by: >)
+        for i in sorted where queue.indices.contains(i) {
+            undoStack.append((queue[i], i))
+            queue.remove(at: i)
+            if let cur = currentIndex {
+                if i == cur { currentIndex = queue.isEmpty ? nil : min(cur, queue.count - 1) }
+                else if i < cur { currentIndex = cur - 1 }
+            }
+        }
+        if !sorted.isEmpty { isDirty = true }
+        bag = bag.filter { queue.indices.contains($0) }
+    }
+
+    public func removeMissing(resolver: (PlaylistItem) -> Bool) {
+        let condemned = queue.indices.filter { resolver(queue[$0]) }
+        for i in condemned.reversed() {
+            undoStack.append((queue[i], i))
+            queue.remove(at: i)
+        }
+        if !condemned.isEmpty { isDirty = true }
+        if let cur = currentIndex {
+            currentIndex = queue.isEmpty ? nil : min(cur, queue.count - 1)
+        }
+        bag = []
+    }
+
+    public func undoRemove() {
+        if let backup = clearBackup {
+            clearBackup = nil
+            queue = backup.items
+            currentIndex = backup.index
+            shuffleEnabled = backup.shuffle
+            repeatMode = backup.repeatMode
+            isDirty = backup.dirty
+            sourceListID = backup.sourceID
+            sourceListName = backup.sourceName
+            bag = []
+            return
+        }
+        guard let last = undoStack.popLast() else { return }
+        let idx = min(last.index, queue.count)
+        queue.insert(last.item, at: idx)
+        if let cur = currentIndex, idx <= cur { currentIndex = cur + 1 }
+        if currentIndex == nil { currentIndex = idx }
+        isDirty = true
+    }
+
+    public var canUndo: Bool { !undoStack.isEmpty || clearBackup != nil }
+
+    /// Clears the whole queue (keeps a restore snapshot so `undoRemove()`
+    /// brings everything back). Resets the current index and shuffle bag.
+    public func clear() {
+        guard !queue.isEmpty || currentIndex != nil || shuffleEnabled else { return }
+        clearBackup = (
+            items: queue, index: currentIndex, shuffle: shuffleEnabled,
+            repeatMode: repeatMode, dirty: isDirty,
+            sourceID: sourceListID, sourceName: sourceListName
+        )
+        queue = []
+        currentIndex = nil
+        shuffleEnabled = false
+        bag = []
+        sourceListID = nil
+        sourceListName = nil
+        isDirty = true
+    }
+
+    public func move(from source: IndexSet, to destination: Int) {
+        var dest = destination
+        let moving = source.sorted().map { queue[$0] }
+        for i in source.sorted(by: >) {
+            queue.remove(at: i)
+            if i < dest { dest -= 1 }
+            if let cur = currentIndex {
+                if i == cur {
+                    // Current item moves with the drag; re-find after.
+                } else if i < cur, dest >= cur {
+                    currentIndex = cur - 1
+                }
+            }
+        }
+        let insertAt = min(max(dest, 0), queue.count)
+        queue.insert(contentsOf: moving, at: insertAt)
+        // Re-point current at the same item identity.
+        if let cur = currentItem {
+            currentIndex = queue.firstIndex(where: { $0.id == cur.id })
+        }
+        if !moving.isEmpty { isDirty = true }
+        bag = []
+    }
+
+    /// "下一首播放": moves one item right after the current one, keeping the
+    /// source list identity and the current item (marks dirty).
+    public func moveToPlayNext(from index: Int) {
+        guard queue.indices.contains(index), index != currentIndex else { return }
+        let target = (currentIndex ?? -1) + 1
+        guard index != target else { return }
+        move(from: IndexSet(integer: index), to: target)
+    }
+
+    /// Swaps one item in place (relink). Marks dirty unless the caller has
+    /// already written the same change back to the source list.
+    public func replaceItem(at index: Int, with item: PlaylistItem, markDirty: Bool = true) {
+        guard queue.indices.contains(index) else { return }
+        queue[index] = item
+        if markDirty { isDirty = true }
+    }
+
+    /// Next index without consuming the shuffle bag (display only).
+    public var upcomingIndex: Int? {
+        guard !queue.isEmpty else { return nil }
+        if shuffleEnabled { return bag.last }
+        if repeatMode == .one { return currentIndex }
+        let nxt = (currentIndex ?? -1) + 1
+        if queue.indices.contains(nxt) { return nxt }
+        return repeatMode == .all ? queue.startIndex : nil
+    }
+
+    public func play(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        currentIndex = index
+    }
+
+    public func markSaved(sourceID: UUID?, name: String?) {
+        isDirty = false
+        sourceListID = sourceID
+        sourceListName = name
+    }
+
+    // MARK: - Shuffle / repeat
+
+    public func setShuffle(_ on: Bool) {
+        shuffleEnabled = on
+        bag = []
+    }
+
+    public func cycleRepeat() {
+        repeatMode = switch repeatMode {
+        case .off: .all
+        case .all: .one
+        case .one: .off
+        }
+    }
+
+    /// Next index for manual (button) or auto (ended) advance. Auto skips
+    /// nothing by itself; the caller skips missing files and toasts once.
+    public func nextIndex(auto: Bool) -> Int? {
+        guard !queue.isEmpty else { return nil }
+        if repeatMode == .one, auto, let cur = currentIndex { return cur }
+        if shuffleEnabled {
+            if bag.isEmpty {
+                var pool = queue.indices.filter({ $0 != currentIndex })
+                if pool.isEmpty, repeatMode == .all { pool = Array(queue.indices) }
+                guard !pool.isEmpty else {
+                    // Single-item queue with shuffle: repeat-one semantics
+                    // only when repeat is on.
+                    return repeatMode == .all ? currentIndex : nil
+                }
+                bag = pool.shuffled()
+            }
+            return bag.popLast()
+        }
+        let cur = currentIndex ?? -1
+        let nxt = cur + 1
+        if queue.indices.contains(nxt) { return nxt }
+        if repeatMode == .all { return queue.startIndex }
+        return nil
+    }
+
+    public func previousIndex() -> Int? {
+        guard !queue.isEmpty else { return nil }
+        let cur = currentIndex ?? queue.count
+        let prev = cur - 1
+        if queue.indices.contains(prev) { return prev }
+        if repeatMode == .all { return queue.index(before: queue.endIndex) }
+        return nil
+    }
+}

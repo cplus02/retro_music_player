@@ -1,0 +1,86 @@
+# Scripts/deps.lock — S01 pinned native dependency versions + checksums.
+# Sourced by Scripts/fetch-deps.sh. Single source of truth for vendored deps.
+# Hash provenance: "official" = published by upstream; "measured-YYYYMMDD" = our download.
+# GitHub tag tarballs carry no upstream hash; they are additionally commit-anchored
+# (verify with: git ls-remote <repo> refs/tags/<tag>).
+
+# --- FluidSynth (LGPL-2.1-or-later): main SoundFont synth ---
+FLUIDSYNTH_VERSION="2.6.3"
+FLUIDSYNTH_GIT_TAG="v2.6.3"
+FLUIDSYNTH_GIT_COMMIT="cd8b576ae6d33b805378356e5b33ec9f9c5b2e1b"
+FLUIDSYNTH_URL="https://github.com/FluidSynth/fluidsynth/archive/refs/tags/v2.6.3.tar.gz"
+FLUIDSYNTH_SHA256="c51ebe04c8a445f4a7dd5a86e09a27b5c5af547756574edc52fc61c88ebe8427"
+# ^ measured-20261211 (GitHub publishes no source hash; commit-anchored)
+
+# --- libsndfile (LGPL-2.1): SF2/SF3/DLS sample I/O for FluidSynth ---
+SNDFILE_VERSION="1.2.2"
+SNDFILE_GIT_TAG="1.2.2"
+SNDFILE_GIT_COMMIT="2bb834e1920c55325309d374e70bf1583d8f8321"
+SNDFILE_URL="https://github.com/libsndfile/libsndfile/releases/download/1.2.2/libsndfile-1.2.2.tar.xz"
+SNDFILE_SHA256="3799ca9924d3125038880367bf1468e53a1b7e3686a934f098b7e1d286cdb80e"
+# ^ measured-20261211 (release attachment; stable bytes; .asc sig on release page)
+
+# --- libogg (BSD-3-Clause) ---
+OGG_VERSION="1.3.6"
+OGG_URL="https://downloads.xiph.org/releases/ogg/libogg-1.3.6.tar.gz"
+OGG_SHA256="83e6704730683d004d20e21b8f7f55dcb3383cdf84c0daedf30bde175f774638"
+# ^ official (xiph.org/downloads)
+
+# --- libvorbis (BSD-3-Clause): required for SF3 (Ogg-compressed samples) ---
+VORBIS_VERSION="1.3.7"
+VORBIS_URL="https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.xz"
+VORBIS_SHA256="b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b"
+# ^ official (xiph.org/downloads)
+
+# NOTE: FLAC + Opus are required by libsndfile 1.2.2's build: it has a single
+# HAVE_EXTERNAL_XIPH_LIBS gate with no per-codec switch, so Vorbis support
+# implies providing FLAC and Opus too. Both are BSD-licensed, statically linked
+# into libfluidsynth (dead-stripped), and add no GPL risk. MP3 stays OFF.
+# --- FLAC libraries (BSD-3-Clause; CLI tools are GPL but never built) ---
+FLAC_VERSION="1.5.0"
+FLAC_URL="https://downloads.xiph.org/releases/flac/flac-1.5.0.tar.xz"
+FLAC_SHA256="f2c1c76592a82ffff8413ba3c4a1299b6c7ab06c734dee03fd88630485c2b920"
+# ^ official (SHA256SUMS.txt on downloads.xiph.org)
+
+# --- Opus (BSD-3-Clause) ---
+OPUS_VERSION="1.6.1"
+OPUS_URL="https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz"
+OPUS_SHA256="6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
+# ^ official (opus-codec.org/downloads)
+
+# --- libmt32emu (LGPL-2.1-or-later): MT-32/CM-32L emulator (BYOR) ---
+MT32EMU_VERSION="2.8.6"
+MT32EMU_GIT_TAG="libmt32emu_2_8_6"
+MT32EMU_GIT_COMMIT="965213b0859ae11c970965f6ecb5b8e055ea9e40"
+MT32EMU_URL="https://github.com/munt/munt/archive/refs/tags/libmt32emu_2_8_6.tar.gz"
+MT32EMU_SHA256="9d351ccc4671027bdaf62ddc08aafdec8971ecb61835d9324bce949916cb0775"
+# ^ measured-20261211 (tag tarball; commit-anchored; vcpkg cross-ref SHA512:
+#   46c47438488613f9208de379bcba3becaf315dbc2248bd0f6db93f738c95a8d6d351f6c6e1857df2b2bf353b0f40752ab301fe3669d3a888a61408766618dda8)
+
+# --- libsoxr (LGPL-2.1-or-later): resampler for mt32emu 32kHz -> 48kHz ---
+SOXR_VERSION="0.1.3"
+SOXR_URL="https://downloads.sourceforge.net/project/soxr/soxr-0.1.3-Source.tar.xz"
+SOXR_SHA256="b111c15fdc8c029989330ff559184198c161100a59312f5dc19ddeb9b5a15889"
+# ^ via Homebrew formula (canonical -Source tarball)
+SOXR_PATCH="patches/soxr-arm64.patch"
+# ^ upstream predates Apple Silicon; needs __arm64__ SIMD guards (Homebrew patch, vendored)
+
+# --- libADLMIDI (GPL-3.0-or-later core) — ALLOWED: app is GPL-3.0-or-later ---
+# (user decision 2026-12-12; see LICENSE + THIRD_PARTY_LICENSES.md)
+# Emulator set stays minimal (Nuked/Opal/Java/ESFMu/YMFM) for binary size;
+# E22 uses Nuked OPL3 only.
+ADLMIDI_STATUS="GPL-ALLOWED"
+ADLMIDI_VERSION="1.6.2.1"
+ADLMIDI_GIT_TAG="v1.6.2.1"
+ADLMIDI_GIT_COMMIT="99c5e03a5cf9b4fdf35b53efddb853c96320d50f"
+ADLMIDI_URL="https://github.com/Wohlstand/libADLMIDI/archive/refs/tags/v1.6.2.1.tar.gz"
+ADLMIDI_SHA256="e01aec7b2bc284476eedab77a8b6e177c5beda2bc2f4545166339badfc0464c5"
+# ^ measured-20261211 (GitHub publishes no source hash; commit-anchored)
+
+# --- GeneralUser GS 2.0.3 rev.6 (custom permissive license; redistribution allowed) ---
+GENERALUSER_GS_VERSION="2.0.3-rev6"
+GENERALUSER_GS_DRIVE_ID="12ZzM70Nxnr4vqyUF0bbRKE_HXQgLRNid"
+GENERALUSER_GS_ZIP_SHA256="afc96a8f1cda270db376f0e70d43ca8f1aad4b337185ba017fc58ce9d3ff61b4"
+GENERALUSER_GS_SF2_SHA256="9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe"
+GENERALUSER_GS_LICENSE_SHA256="7b32efefdf95ce38a043799f0659853ddc00fbaa14d8c50f0aca16b9b8b405be"
+# ^ measured-20261211 (upstream publishes no hashes; official site: schristiancollins.com)

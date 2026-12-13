@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E29 library index: remembers where songs live (bookmark + path only,
+// never copies files) and fills duration/format/standards in the background
+// via the static inspectSong preflight (no engine, no audio, playback-safe).
+
+import Foundation
+import MidiEngineKit
+
+/// One indexed song (the PlaylistItem stays the queue-compatible reference).
+public struct LibraryEntry: Sendable, Codable, Equatable, Identifiable {
+    public var id: UUID
+    public var item: PlaylistItem
+    public var folderName: String
+    public var formatDescription: String?
+    public var durationSeconds: Double?
+    /// Detected standards as raw values (`mt32`, `gs`, `xg`, `gm2`, `gm1`).
+    public var standards: [String]
+    public var addedAt: Date
+    public var inspected: Bool
+
+    public init(
+        id: UUID = UUID(), item: PlaylistItem, folderName: String,
+        formatDescription: String? = nil, durationSeconds: Double? = nil,
+        standards: [String] = [], addedAt: Date = Date(), inspected: Bool = false
+    ) {
+        self.id = id
+        self.item = item
+        self.folderName = folderName
+        self.formatDescription = formatDescription
+        self.durationSeconds = durationSeconds
+        self.standards = standards
+        self.addedAt = addedAt
+        self.inspected = inspected
+    }
+
+    /// Badge + grouping label for the primary detected standard.
+    public var primaryStandardLabel: String {
+        Self.displayName(for: standards.first)
+    }
+
+    public static func displayName(for raw: String?) -> String {
+        switch raw {
+        case "mt32": "MT-32"
+        case "gs": "GS"
+        case "xg": "XG"
+        case "gm2": "GM2"
+        case "gm1", "gm": "GM"
+        default: "待辨識"
+        }
+    }
+}
+
+/// Background song inspector (defaults to the E29 static preflight, which
+/// parses + prescans exactly like a load but creates no synth and never
+/// touches engine state). Injectable for tests.
+public typealias SongInspector = @Sendable (URL) async throws -> SongMetadata
+
+private struct LibraryFile: Codable {
+    var schemaVersion: Int = 1
+    var entries: [LibraryEntry] = []
+}
+
+/// Atomic tmp+rename write (same crash-safe pattern as the playlist store).
+func atomicWriteLibrary(_ data: Data, to url: URL) throws {
+    let tmp = url.appendingPathExtension("tmp-\(UUID().uuidString)")
+    try data.write(to: tmp, options: .atomic)
+    if FileManager.default.fileExists(atPath: url.path) {
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+    } else {
+        try FileManager.default.moveItem(at: tmp, to: url)
+    }
+}
+
+@MainActor
+@Observable
+public final class LibraryStore {
+    public private(set) var entries: [LibraryEntry] = []
+
+    public let directory: URL
+    private var fileURL: URL { directory.appendingPathComponent("library.json") }
+    private let inspector: SongInspector
+    private var inspectTask: Task<Void, Never>?
+
+    public static func defaultDirectory() -> URL {
+        let fm = FileManager.default
+        if let app = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            return app.appendingPathComponent("MIDIPlayer", isDirectory: true)
+        }
+        return URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("MIDIPlayer", isDirectory: true)
+    }
+
+    public init(directory: URL? = nil, inspector: SongInspector? = nil) {
+        self.directory = directory ?? Self.defaultDirectory()
+        self.inspector = inspector ?? { url in try await MIDIPlayerEngine.inspectSong(url: url) }
+        try? FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
+        load()
+    }
+
+    // MARK: - Indexing (paths + bookmarks only; files are never copied)
+
+    /// Registers MIDI files (folders expand recursively). Existing paths are
+    /// skipped. Returns the number of newly indexed songs.
+    @discardableResult
+    public func add(urls: [URL]) -> Int {
+        let files = MIDIFileIntake.midiFiles(in: urls)
+        guard !files.isEmpty else { return 0 }
+        var keys = knownPaths()
+        var added = 0
+        for url in files {
+            let key = Self.normalizedKey(url.path)
+            guard !keys.contains(key) else { continue }
+            keys.insert(key)
+            let bookmark = (try? BookmarkResolver.makeBookmark(for: url)) ?? Data()
+            let item = PlaylistItem(
+                title: url.deletingPathExtension().lastPathComponent,
+                bookmark: bookmark, fallbackPath: url.path)
+            let folder = url.deletingLastPathComponent().lastPathComponent
+            entries.append(LibraryEntry(
+                item: item, folderName: folder.isEmpty ? "未分類" : folder))
+            added += 1
+        }
+        if added > 0 {
+            save()
+            scheduleInspect()
+        }
+        return added
+    }
+
+    /// Drops index rows only; the audio files on disk are never touched.
+    public func remove(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        let before = entries.count
+        entries.removeAll { ids.contains($0.id) }
+        if entries.count != before { save() }
+    }
+
+    public func entry(forItemID id: UUID) -> LibraryEntry? {
+        entries.first { $0.item.id == id }
+    }
+
+    public func isMissing(_ entry: LibraryEntry) -> Bool {
+        BookmarkResolver.resolve(entry.item).isMissing
+    }
+
+    // MARK: - Background E29 preflight (playback-safe)
+
+    /// Fills duration/format/standards for uninspected rows, one song at a
+    /// time at background priority. The static preflight builds no synth and
+    /// holds no engine reference, so a playing song is never disturbed.
+    public func scheduleInspect() {
+        inspectTask?.cancel()
+        inspectTask = Task.detached(priority: .background) { [weak self] in
+            guard let self else { return }
+            await self.runInspect()
+        }
+    }
+
+    private func runInspect() async {
+        let inspector = self.inspector
+        let pending: [LibraryEntry] = entries.filter { !$0.inspected }
+        for var entry in pending {
+            if Task.isCancelled { return }
+            let url = BookmarkResolver.resolve(entry.item).url
+                ?? URL(fileURLWithPath: entry.item.fallbackPath)
+            guard let meta = try? await inspector(url) else { continue }
+            if Task.isCancelled { return }
+            entry.formatDescription = meta.formatDescription
+            entry.durationSeconds = meta.durationSeconds
+            entry.standards = meta.standards.map(\.rawValue)
+            var item = entry.item
+            item.durationSec = meta.durationSeconds
+            let primary = LibraryEntry.displayName(for: entry.standards.first)
+            item.standard = primary == "待辨識" ? nil : primary
+            entry.item = item
+            entry.inspected = true
+            if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+                entries[idx] = entry
+            }
+        }
+        save()
+    }
+
+    /// Test hook: waits until every indexed row is inspected (or times out).
+    public func waitForInspection(timeout: TimeInterval = 30) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if entries.allSatisfy(\.inspected) { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return entries.allSatisfy(\.inspected)
+    }
+
+    // MARK: - Persistence
+
+    private func load() {
+        guard let data = try? Data(contentsOf: fileURL),
+              let file = try? JSONDecoder().decode(LibraryFile.self, from: data),
+              file.schemaVersion <= 1
+        else { return }
+        entries = file.entries
+    }
+
+    private func save() {
+        let file = LibraryFile(entries: entries)
+        guard let data = try? JSONEncoder().encode(file) else { return }
+        try? atomicWriteLibrary(data, to: fileURL)
+    }
+
+    private func knownPaths() -> Set<String> {
+        var out = Set<String>()
+        for e in entries {
+            out.insert(Self.normalizedKey(e.item.fallbackPath))
+            if let url = BookmarkResolver.resolve(e.item).url {
+                out.insert(Self.normalizedKey(url.path))
+            }
+        }
+        return out
+    }
+
+    static func normalizedKey(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.path
+    }
+}

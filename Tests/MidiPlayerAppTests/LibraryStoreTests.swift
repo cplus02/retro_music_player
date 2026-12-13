@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Library index: paths-only registration, dedupe, background E29 preflight,
+// index-only removal, and JSON persistence — without touching any engine.
+
+import Foundation
+import MidiEngineKit
+import MidiEngineCore
+import Testing
+
+@testable import MidiPlayerAppKit
+
+@Suite @MainActor struct LibraryStoreTests {
+    private func minimalMIDI() -> Data {
+        let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
+        return Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                     0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+    }
+
+    private func makeMusicDir() throws -> URL {
+        let music = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let album = music.appendingPathComponent("AlbumA")
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+        try minimalMIDI().write(to: music.appendingPathComponent("one.mid"))
+        try minimalMIDI().write(to: album.appendingPathComponent("two.midi"))
+        try Data("not music".utf8).write(to: music.appendingPathComponent("note.txt"))
+        return music
+    }
+
+    private func makeLibraryDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func musicFileCount(_ music: URL) -> Int {
+        (try? FileManager.default.contentsOfDirectory(at: music, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]))?.count ?? -1
+    }
+
+    @Test func addsOnlyPathsNeverCopies() throws {
+        let music = try makeMusicDir()
+        let store = LibraryStore(directory: try makeLibraryDir())
+        #expect(store.add(urls: [music]) == 2)
+        #expect(store.entries.count == 2)
+        // The music folder is untouched: no copies, no sidecars.
+        let sub = music.appendingPathComponent("AlbumA")
+        #expect(musicFileCount(music) == 3)  // one.mid + note.txt + AlbumA
+        #expect(musicFileCount(sub) == 1)   // two.midi only
+        // The index itself lives in the library directory.
+        #expect(FileManager.default.fileExists(
+            atPath: store.directory.appendingPathComponent("library.json").path))
+        // Folder names are captured for the 資料夾 page.
+        #expect(Set(store.entries.map(\.folderName)) == Set([music.lastPathComponent, "AlbumA"]))
+    }
+
+    @Test func deduplicatesByNormalizedPath() throws {
+        let music = try makeMusicDir()
+        let store = LibraryStore(directory: try makeLibraryDir())
+        #expect(store.add(urls: [music]) == 2)
+        #expect(store.add(urls: [music]) == 0)
+        #expect(store.entries.count == 2)
+        let single = music.appendingPathComponent("one.mid")
+        #expect(store.add(urls: [single]) == 0)
+        #expect(store.entries.count == 2)
+    }
+
+    @Test func backgroundInspectFillsDurationAndStandards() async throws {
+        let music = try makeMusicDir()
+        let store = LibraryStore(directory: try makeLibraryDir())
+        store.add(urls: [music])
+        #expect(await store.waitForInspection())
+        #expect(store.entries.allSatisfy { $0.inspected })
+        for entry in store.entries {
+            #expect((entry.durationSeconds ?? 0) > 0)
+            #expect(!(entry.formatDescription?.isEmpty ?? true))
+            #expect(!entry.standards.isEmpty)
+        }
+    }
+
+    @Test func inspectLeavesEngineAlone() async throws {
+        let music = try makeMusicDir()
+        let store = LibraryStore(directory: try makeLibraryDir())
+        let suite = "midi-library-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let player = PlayerViewModel(
+            engine: engine, settings: settings,
+            playlistStore: PlaylistStore(
+                baseDirectory: store.directory.appendingPathComponent("lists")),
+            romLibrary: MT32ROMLibrary(
+                directory: store.directory.appendingPathComponent("roms")),
+            library: store)
+        store.add(urls: [music])
+        #expect(await store.waitForInspection())
+        // The static preflight parsed the files; no engine ever loaded them.
+        #expect(player.playbackState == .idle)
+        #expect(player.songMetadata == nil)
+        #expect(player.displaySeconds == 0)
+        #expect(player.library.entries.count == 2)
+    }
+
+    @Test func removeKeepsFilesOnDisk() async throws {
+        let music = try makeMusicDir()
+        let one = music.appendingPathComponent("one.mid")
+        let store = LibraryStore(directory: try makeLibraryDir())
+        store.add(urls: [music])
+        #expect(await store.waitForInspection(timeout: 5))
+        store.remove(ids: Set(store.entries.map(\.id)))
+        #expect(store.entries.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: one.path))
+        #expect(FileManager.default.fileExists(
+            atPath: music.appendingPathComponent("AlbumA/two.midi").path))
+        // Removal persists.
+        let reloaded = LibraryStore(directory: store.directory)
+        #expect(reloaded.entries.isEmpty)
+    }
+
+    @Test func persistsAcrossLaunches() async throws {
+        let music = try makeMusicDir()
+        let dir = try makeLibraryDir()
+        let store = LibraryStore(directory: dir)
+        store.add(urls: [music])
+        #expect(await store.waitForInspection())
+        let reloaded = LibraryStore(directory: dir)
+        #expect(reloaded.entries.count == 2)
+        #expect(Set(reloaded.entries.map(\.id)) == Set(store.entries.map(\.id)))
+        #expect(reloaded.entries.allSatisfy { $0.inspected })
+        #expect(reloaded.entries.allSatisfy { ($0.durationSeconds ?? 0) > 0 })
+        #expect(reloaded.entries.allSatisfy { !$0.standards.isEmpty })
+    }
+}

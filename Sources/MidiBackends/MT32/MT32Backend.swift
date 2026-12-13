@@ -1,0 +1,730 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E23: MT-32 backend — libmt32emu (BYOR) behind the MT32Emulator seam with
+// sample-count SysEx pacing (E14) and shadow-diff state restore (§6.3/§6.4).
+//
+// Design notes (all verified against the vendored munt sources):
+// - Short messages bypass the pacer (play_msg_now, immediate): the pacer
+//   models the 31,250 bps SysEx wire only. Paced shorts exist solely inside
+//   reset(), where CC defaults must land AFTER the reset DT1 in wire order.
+//   Ordering guard: send() pops already-due SysEx before every event, so a
+//   short can never overtake a setup that matured in the same flush.
+// - reset() also restores §5.5 controller levels (CC7=100/CC10=64/CC11=127/
+//   pitch-center) as paced shorts: the All-Parameters-Reset revives ROM
+//   patch levels, which would otherwise diverge from E09's tracked state
+//   and make seeks sound different from linear play. Bend range is NOT
+//   forced: it lives in timbre data (song-owned), and RPN would clobber it.
+// - Only CCs the library honors are ever sent in reset (1/7/10/11/64/121/
+//   123/124-127 per Synth.cpp); CC91/93/94, RPN and CC120 are ignored by
+//   the device, so sending them would only burn wire time.
+// - allNotesOff uses the library's native CC123; allSoundOff adds tracked
+//   per-note offs (state-preserving; one-shot partials decay naturally).
+// - render() order per block: diff-step (enqueue from block-start clock) →
+//   advance clock → pop due + deliver + record shadow → synth render →
+//   5 ms port gain + pre-gain peak.
+
+import CMT32Emu
+import MidiCompat
+import MidiEngineCore
+import Synchronization
+
+// MARK: - DAC mode (ticket: Clean / Accurate)
+
+/// DAC input mode: clean (double-volume NICE, no bit tricks) or accurate
+/// (generation-matched bit reordering for the loaded ROM family).
+public enum MT32DACMode: Sendable, Equatable {
+    case clean
+    case accurate
+}
+
+// MARK: - Emulator seam (real lib + test fake)
+
+/// The synth behind MT32Backend: the real libmt32emu engine or a test fake.
+/// Lets unit tests verify pacing frames, shadow diffs, gating and ready
+/// seeks end to end with zero copyrighted bytes anywhere.
+public protocol MT32Emulator: AnyObject, Sendable {
+    var isOpen: Bool { get }
+    var actualSampleRate: Double { get }
+    func loadROMs(_ set: MT32ROMSet) throws
+    func open(sampleRate: Double, partials: Int, dacGeneration: Int) throws
+    func close()
+    func playMessage(_ packed: UInt32)
+    func playSysexNow(_ bytes: UnsafeBufferPointer<UInt8>)
+    func renderFloat(
+        interleavedInto: UnsafeMutablePointer<Float>, frameCount: Int
+    )
+}
+
+/// Real libmt32emu engine (48 kHz Float32 stereo via the bundled resampler).
+public final class LibMT32EmuEngine: MT32Emulator, @unchecked Sendable {
+    private var context: MT32EmulatorContext?
+
+    public init() {}
+
+    deinit {
+        if let context {
+            mt32emu_close_synth(context)
+            mt32emu_free_context(context)
+        }
+    }
+
+    public var isOpen: Bool {
+        guard let context else { return false }
+        return mt32emu_is_open(context).rawValue != MT32EMU_BOOL_FALSE.rawValue
+    }
+
+    public var actualSampleRate: Double {
+        guard let context else { return 0 }
+        return Double(mt32emu_get_actual_stereo_output_samplerate(context))
+    }
+
+    public func loadROMs(_ set: MT32ROMSet) throws {
+        let context = try ensureContext()
+        guard MT32ROMManager.load(set: set, into: context) else {
+            throw EngineError.romUnavailable
+        }
+    }
+
+    public func open(sampleRate: Double, partials: Int, dacGeneration: Int) throws {
+        let context = try ensureContext()
+        mt32emu_set_partial_count(context, UInt32(clamping: partials))
+        mt32emu_set_dac_input_mode(context, dacConstant(generation: dacGeneration))
+        mt32emu_set_analog_output_mode(
+            context, mt32emu_get_best_analog_output_mode(sampleRate)
+        )
+        mt32emu_set_stereo_output_samplerate(context, sampleRate)
+        mt32emu_set_midi_delay_mode(context, MT32EMU_MDM_IMMEDIATE)
+        _ = mt32emu_set_midi_event_queue_size(context, 1024)
+        mt32emu_configure_midi_event_queue_sysex_storage(context, 4096)
+        mt32emu_preallocate_reverb_memory(context, MT32EMU_BOOL_TRUE)
+        let rc = mt32emu_open_synth(context).rawValue
+        if rc == MT32EMU_RC_MISSING_ROMS.rawValue {
+            throw EngineError.romUnavailable
+        }
+        guard rc == MT32EMU_RC_OK.rawValue else {
+            throw EngineError.backendInitFailed("mt32emu_open_synth failed (rc=\(rc))")
+        }
+        let actual = mt32emu_get_actual_stereo_output_samplerate(context)
+        guard Double(actual) == sampleRate else {
+            mt32emu_close_synth(context)
+            throw EngineError.backendInitFailed(
+                "MT-32 actual rate \(actual) != requested \(sampleRate)"
+            )
+        }
+    }
+
+    public func close() {
+        if let context {
+            mt32emu_close_synth(context)
+        }
+    }
+
+    public func playMessage(_ packed: UInt32) {
+        guard let context, isOpen else { return }
+        mt32emu_play_msg_now(context, packed)
+    }
+
+    public func playSysexNow(_ bytes: UnsafeBufferPointer<UInt8>) {
+        guard let context, isOpen, let base = bytes.baseAddress else { return }
+        mt32emu_play_sysex_now(context, base, UInt32(clamping: bytes.count))
+    }
+
+    public func renderFloat(
+        interleavedInto stream: UnsafeMutablePointer<Float>, frameCount: Int
+    ) {
+        guard let context, isOpen, frameCount > 0 else { return }
+        mt32emu_render_float(context, stream, UInt32(clamping: frameCount))
+    }
+
+    private func ensureContext() throws -> MT32EmulatorContext {
+        if let context { return context }
+        guard
+            let created = mt32emu_create_context(
+                MT32ROMManager.nullReportHandler(), nil
+            )
+        else {
+            throw EngineError.backendInitFailed("mt32emu_create_context failed")
+        }
+        context = created
+        return created
+    }
+
+    private func dacConstant(generation: Int) -> mt32emu_dac_input_mode {
+        switch generation {
+        case 1: return MT32EMU_DAC_GENERATION1
+        case 2: return MT32EMU_DAC_GENERATION2
+        default: return MT32EMU_DAC_NICE
+        }
+    }
+}
+
+// MARK: - Backend
+
+/// MT-32 backend: single 16-channel port, native MIDI in, paced SysEx.
+/// Control-side: init/loadROMs/configure/setActiveArena/beginMT32Diff are
+/// called pre-adopt or through RT commands (never raced). RT: send/render/
+/// reset/allNotesOff/allSoundOff/setMasterVolume are zero-alloc, lock-free.
+public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
+    ArenaConsumingBackend, @unchecked Sendable
+{
+    public static let portCount = 1
+    public static let channelCount = 16
+    public static let engineSampleRate = 48_000.0
+    public static let maxRenderFrames = 4096
+    /// Ready-state silent-drive budget (load + ready seeks share it): 8M
+    /// frames ≈ 167 s of audio — any sane diff drains far inside it.
+    public static let maxSilentDriveFrames: Int64 = 8_000_000
+    /// Chase-short hold buffer (a full 16-channel native chase is ~2K).
+    public static let maxChaseShorts = 4096
+    /// Chase shorts released per pacer feed (feeds run at block start and
+    /// after every sub-block drain, so a full hold buffer clears within a
+    /// render or two while each feed stays cheap).
+    public static let chaseReleasePerFeed = 64
+    /// Pop-loop spins per sub-block chunk (each pops up to
+    /// `MT32SysExPacer.maxPopPerBlock` due messages; 8 × 64 far exceeds
+    /// any reachable single-chunk backlog — see the render loop comment).
+    private static let maxPopSpins = 8
+
+    public let id = "mt32"
+    public let displayName = "MT-32"
+    public let supportedPortCount = 1
+    public let capabilities: BackendCapabilities = [.masterVolume, .rawSysEx]
+    public private(set) var sampleRate = 0.0
+
+    private let emulator: any MT32Emulator
+    private let partialCount: Int
+    private let dacMode: MT32DACMode
+    private var romFamily = MT32ROMFamily.unknown
+
+    private var arena: PayloadArena?
+    private var shadow = MT32ShadowMemory()
+    private var pacer = MT32SysExPacer()
+    private var differ = MT32ShadowDiffer()
+    private var chaseShorts: [MT32ChaseShort] = []
+    private var chaseIndex = 0
+    /// Per-channel RPN-select scratch for chase pruning (reused, never grows).
+    private var pruneRPNMSB = [UInt8](repeating: 0xFF, count: 16)
+    private var pruneRPNLSB = [UInt8](repeating: 0xFF, count: 16)
+    private var pruneNRPNMask: UInt16 = 0
+    /// Chase shorts dropped (buffer full — control-readable, pathological).
+    public private(set) var droppedChaseShortCount = 0
+    private let pacingRemaining = Atomic<Int64>(0)
+    private let pacingPending = Atomic<Int>(0)
+    /// RT-written diff flag mirror (control-side polling must not touch the
+    /// RT-owned differ — a formal data race with benign-but-real risk).
+    private let diffActiveFlag = Atomic<Bool>(false)
+
+    private var masterVol = LinearSmoothedGain(value: 1.0, sampleRate: 48_000)
+    private var mixPeak: (l: Float, r: Float) = (0, 0)
+    private var activeCounts = [UInt8](repeating: 0, count: 16)
+    private var sounding = [UInt64](repeating: 0, count: 128)
+    /// All-Parameters-Reset DT1 (checksum 0x00; read-only, shared, RT-safe).
+    private static let resetDT1: [UInt8] = [
+        0xF0, 0x41, 0x10, 0x16, 0x12, 0x7F, 0x00, 0x00, 0x01, 0x00, 0xF7,
+    ]
+    private var interleaved: [Float] = []
+
+    /// §5.2 lenient checksum fixes applied to live SysEx (control-readable).
+    public private(set) var checksumFixCount = 0
+    /// Live SysEx dropped (no arena, or pacer full — control-readable).
+    public private(set) var droppedLiveSysExCount = 0
+
+    public init(
+        emulator: (any MT32Emulator)? = nil,
+        partialCount: Int = 32,
+        dacMode: MT32DACMode = .accurate
+    ) {
+        self.emulator = emulator ?? LibMT32EmuEngine()
+        self.partialCount = min(256, max(1, partialCount))
+        self.dacMode = dacMode
+        interleaved.reserveCapacity(Self.maxRenderFrames * 2)
+        interleaved = [Float](repeating: 0, count: Self.maxRenderFrames * 2)
+        chaseShorts.reserveCapacity(Self.maxChaseShorts)
+    }
+
+    // MARK: - Control-side setup
+
+    public func loadROMs(_ set: MT32ROMSet) throws {
+        try emulator.loadROMs(set)
+        romFamily = set.family
+    }
+
+    public func configure(sampleRate: Double) throws {
+        guard sampleRate == Self.engineSampleRate else {
+            throw EngineError.backendInitFailed(
+                "MT32Backend requires 48000 Hz (got \(sampleRate))"
+            )
+        }
+        try emulator.open(
+            sampleRate: sampleRate, partials: partialCount,
+            dacGeneration: dacGeneration()
+        )
+        masterVol = LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
+        self.sampleRate = sampleRate
+    }
+
+    public func setActiveArena(_ arena: PayloadArena?) {
+        self.arena = arena
+    }
+
+    // MARK: - MT32PacingBackend
+
+    public var pacingFramesRemaining: Int64 {
+        pacingRemaining.load(ordering: .relaxed)
+    }
+
+    public var pacingPendingCount: Int {
+        pacingPending.load(ordering: .relaxed)
+    }
+    public var isMT32DiffActive: Bool { diffActiveFlag.load(ordering: .relaxed) }
+
+    public func beginMT32Diff(
+        writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]
+    ) {
+        pacer.invalidate()
+        differ.begin(writes: writes)
+        fillChase(chaseShorts)
+        diffActiveFlag.store(true, ordering: .relaxed)
+        pacingPending.store(0, ordering: .relaxed)
+        pacingRemaining.store(0, ordering: .relaxed)
+    }
+
+    public func beginMT32Fold(
+        writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]
+    ) -> Bool {
+        pacer.invalidate()
+        fillChase(chaseShorts)
+        let shadow = shadow
+        differ.beginFold(writes: writes, live: shadow) { [self] bytes in
+            pacer.enqueue(bytes)
+        }
+        // Verdict: work remains (streaming, queued, or held chase) or the
+        // fold is a proven no-op. (Invalidation safety: dropped packets are
+        // either abandoned-timeline data or shadowed dups — both correct.)
+        let pending =
+            differ.isActive || pacer.pendingCount > 0
+            || chaseIndex < chaseShorts.count
+        publishPacingState()
+        return pending
+    }
+
+    /// Holds (pruned) chase shorts for post-diff release. Prune rules mirror
+    /// the library's MIDI switch exactly (Synth.cpp: honored are 1/6/7/10/
+    /// 11/64/98-101/121/123-127): keep honored-and-constructive, drop the
+    /// ignored — plus three judgment calls: 121/123-127 dropped despite
+    /// honored (they would wipe chased state / kill notes the chase must
+    /// not touch), bend-RPN DataEntry dropped at value 12 (the E09 default;
+    /// timbre-owned ranges win — explicit-12 RPN is the documented edge),
+    /// DataEntry with no RPN selected dropped (would misroute on stale
+    /// selection). Selectors (98-101) always kept (device must track E09).
+    private func fillChase(_ shorts: [MT32ChaseShort]) {
+        chaseShorts.removeAll(keepingCapacity: true)
+        chaseIndex = 0
+        for i in pruneRPNMSB.indices {
+            pruneRPNMSB[i] = 0xFF
+            pruneRPNLSB[i] = 0xFF
+        }
+        pruneNRPNMask = 0
+        for short in shorts {
+            guard chaseShorts.count < Self.maxChaseShorts else {
+                droppedChaseShortCount += 1
+                continue
+            }
+            if keepChase(short) {
+                chaseShorts.append(short)
+            }
+        }
+    }
+
+    private func keepChase(_ short: MT32ChaseShort) -> Bool {
+        let kind = short.status & 0xF0
+        guard kind == 0xB0 else { return true }  // PC/bend/pressure honored
+        let channel = Int(short.status & 0x0F)
+        switch short.data1 {
+        case 98, 99:
+            pruneNRPNMask |= 1 << channel
+            return true
+        case 100:
+            pruneNRPNMask &= ~(1 << channel)
+            pruneRPNLSB[channel] = short.data2
+            return true
+        case 101:
+            pruneNRPNMask &= ~(1 << channel)
+            pruneRPNMSB[channel] = short.data2
+            return true
+        case 6:
+            if pruneNRPNMask & (1 << channel) != 0 { return false }
+            if pruneRPNMSB[channel] == 0, pruneRPNLSB[channel] == 0 {
+                return short.data2 != 12  // timbre-owned default wins
+            }
+            return false  // RPN 1/2/5/none: unsupported by the device
+        case 1, 7, 10, 11, 64:
+            return true
+        default:
+            return false  // banks/shaping/unsupported/mode CCs: ignored
+        }
+    }
+
+    // MARK: - MIDISinkBackend (RT)
+
+    public func reset(port: UInt8, standard: MIDIStandard) {
+        guard port == 0 else { return }
+        // Wire-order restore: the All-Parameters-Reset first, then §5.5
+        // controller levels as paced shorts behind it (immediate shorts
+        // would race ahead of the paced reset).
+        Self.resetDT1.withUnsafeBufferPointer { _ = pacer.enqueue($0) }
+        for channel in 0..<16 {
+            let status = UInt8(0xB0 | channel)
+            withShort(status: status, data1: 7, data2: 100) { pacer.enqueue($0) }
+            withShort(status: status, data1: 10, data2: 64) { pacer.enqueue($0) }
+            withShort(status: status, data1: 11, data2: 127) { pacer.enqueue($0) }
+            withShort(status: UInt8(0xE0 | channel), data1: 0, data2: 64) {
+                pacer.enqueue($0)
+            }
+        }
+        for i in activeCounts.indices { activeCounts[i] = 0 }
+        for i in sounding.indices { sounding[i] = 0 }
+        masterVol.snapTo(1.0)  // mirrors E09's tracked masterVolume = 1.0
+        publishPacingState()
+    }
+
+    public func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) {
+        for timed in events {
+            guard timed.port == 0, timed.channel < 16 else { continue }
+            // Same-tick SysEx → short ordering (K2TEST10_10): a SysEx queued
+            // earlier in this same flush is already due (idle chain resolves
+            // to now), so pop due messages before every event — otherwise a
+            // PC/Note arriving right behind its setup would overtake it onto
+            // the emulator. Bounded, zero-alloc; a no-op when nothing is due
+            // (the common case is a single branch).
+            drainDuePaced()
+            let ch = timed.channel
+            switch timed.event {
+            case .noteOn(let note, let velocity):
+                if velocity == 0 {
+                    noteOff(ch, note)
+                } else {
+                    emulator.playMessage(pack(0x90 | ch, note, velocity))
+                    markOn(ch, note)
+                }
+            case .noteOff(let note, let velocity):
+                // Forwarded verbatim (velocity included); the device
+                // ignores off velocity, the wire stays honest.
+                emulator.playMessage(pack(0x80 | ch, note, velocity))
+                noteOff(ch, note)
+            case .controlChange(let controller, let value):
+                // Native path: every CC passes through raw for the
+                // library to interpret (unknown CCs are ignored there).
+                emulator.playMessage(pack(0xB0 | ch, controller, value))
+            case .programChange(let program):
+                emulator.playMessage(pack(0xC0 | ch, program, 0))
+            case .pitchBend(let value):
+                emulator.playMessage(
+                    pack(0xE0 | ch, UInt8(value & 0x7F), UInt8((value >> 7) & 0x7F))
+                )
+            case .channelPressure(let pressure):
+                emulator.playMessage(pack(0xD0 | ch, pressure, 0))
+            case .polyPressure(let note, let pressure):
+                emulator.playMessage(pack(0xA0 | ch, note, pressure))
+            case .sysEx(let handle):
+                deliverLiveSysEx(handle: handle)
+            case .setDrumChannel:
+                break  // Rhythm routing lives in the device's channel map.
+            case .selectPreset, .pitchBendRange, .channelFineTuning,
+                .channelCoarseTuning, .modDepthRange, .voiceShaping,
+                .drumKeyParameter:
+                break  // Unreachable: caps exclude catalog/MTS paths.
+            }
+        }
+        publishPacingState()
+    }
+
+    public func setMasterVolume(port: UInt8, _ linearGain: Float) {
+        guard port == 0 else { return }
+        masterVol.setTarget(linearGain)
+    }
+
+    public func setMasterTuning(port: UInt8, coarseSemitones: Int8, fineCents: Float) {
+        // Unreachable (no .masterTuning cap): silent no-op.
+    }
+
+    public func setEffectParameters(port: UInt8, _ params: EffectParameters) {
+        // Unreachable (no .reverb/.chorus cap): silent no-op.
+    }
+
+    public func setOctaveTuning(port: UInt8, channel: UInt8, _ tuning: OctaveTuning) {
+        // Unreachable (no .octaveTuning cap): silent no-op.
+    }
+
+    public func allNotesOff(port: UInt8?) {
+        guard port == nil || port == 0 else { return }
+        for channel in 0..<16 {
+            emulator.playMessage(pack(UInt8(0xB0 | channel), 123, 0))
+        }
+        clearVoices()
+    }
+
+    public func allSoundOff(port: UInt8?) {
+        guard port == nil || port == 0 else { return }
+        // Maximally quiet, state-preserving: tracked offs + native CC123.
+        for channel in 0..<16 {
+            for slot in 0..<8 {
+                var bits = sounding[channel * 8 + slot]
+                while bits != 0 {
+                    let key = bits.trailingZeroBitCount
+                    emulator.playMessage(
+                        pack(UInt8(0x80 | channel), UInt8(slot * 16 + key), 64)
+                    )
+                    bits &= bits &- 1
+                }
+            }
+            emulator.playMessage(pack(UInt8(0xB0 | channel), 123, 0))
+        }
+        clearVoices()
+    }
+
+    // MARK: - AudioSynthBackend (RT)
+
+    /// Feeds the pacer from the differ, then the held chase once the differ
+    /// idles — same call, so the handoff never waits a block boundary and
+    /// Reset → DT1 → Chase stays strictly FIFO. Bounded per call (one differ
+    /// step + a capped chase burst), zero-alloc; pacer-full simply pauses
+    /// the cursors for the next feed.
+    private func feedPacer() {
+        if differ.isActive {
+            // O(1) COW share (step never mutates live).
+            let shadow = shadow
+            _ = differ.step(live: shadow) { [self] bytes in
+                pacer.enqueue(bytes)
+            }
+        }
+        if !differ.isActive, chaseIndex < chaseShorts.count {
+            var budget = Self.chaseReleasePerFeed
+            while chaseIndex < chaseShorts.count, budget > 0 {
+                let short = chaseShorts[chaseIndex]
+                withShort(status: short.status, data1: short.data1, data2: short.data2) {
+                    pacer.enqueue($0)
+                }
+                chaseIndex += 1
+                budget -= 1
+            }
+        }
+    }
+
+    public func render(
+        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+        frameCount: Int
+    ) {
+        guard frameCount > 0 else { return }
+        // Feed first (block-start clock): anything the differ or hold can
+        // emit lands in the pacer before the clock moves, so its readyTime
+        // chains exactly — never pushed by an already-advanced clock.
+        feedPacer()
+        // Sub-block loop (§6.3 sample-exact delivery): pop what is due at the
+        // current clock, refill what drained, render exactly to the next due
+        // frame, advance, and repeat. Delivery frames equal readyTimes
+        // exactly — independent of the outer block size (512 realtime vs
+        // 4096 offline identical) — while audio/gain/peak sequencing stays
+        // bit-identical to unchunked. Bounded (spin-capped pops, capped
+        // feeds, strictly-progressing chunks), zero-alloc.
+        let frames = min(frameCount, Self.maxRenderFrames)
+        var peakL: Float = 0
+        var peakR: Float = 0
+        var offset = 0
+        while offset < frames {
+            var spins = 0
+            while pacer.hasDue, spins < Self.maxPopSpins {
+                pacer.popDue { [self] bytes in
+                    deliverPaced(bytes)
+                }
+                spins += 1
+            }
+            feedPacer()  // drained room → refill before advancing
+            let remaining = frames - offset
+            let chunk: Int
+            if let next = pacer.framesUntilNextDue(), next < Int64(remaining) {
+                // Break exactly at the due frame (0 only if spun out, which
+                // per-render enqueue caps make unreachable — still advances).
+                chunk = max(1, Int(next))
+            } else {
+                chunk = remaining
+            }
+            interleaved.withUnsafeMutableBufferPointer { buf in
+                emulator.renderFloat(
+                    interleavedInto: buf.baseAddress! + offset * 2,
+                    frameCount: chunk
+                )
+            }
+            for i in offset..<(offset + chunk) {
+                let l = interleaved[i * 2]
+                let r = interleaved[i * 2 + 1]
+                peakL = max(peakL, abs(l))
+                peakR = max(peakR, abs(r))
+                let gain = masterVol.next()
+                left[i] = l * gain
+                right[i] = r * gain
+            }
+            pacer.advance(frames: chunk)
+            offset += chunk
+        }
+        if frames < frameCount {
+            (left + frames).initialize(repeating: 0, count: frameCount - frames)
+            (right + frames).initialize(repeating: 0, count: frameCount - frames)
+        }
+        mixPeak = (peakL, peakR)
+        publishPacingState()
+    }
+
+    /// Publishes pacing atomics for control-side polling (cheap relaxed
+    /// stores; called wherever the pacer/differ move: send/reset/render).
+    /// Unreleased chase counts as active (the gate must outwait it too).
+    private func publishPacingState() {
+        pacingRemaining.store(pacer.framesRemaining(), ordering: .relaxed)
+        pacingPending.store(pacer.pendingCount, ordering: .relaxed)
+        diffActiveFlag.store(
+            differ.isActive || chaseIndex < chaseShorts.count, ordering: .relaxed
+        )
+    }
+
+    // MARK: - PeakReportingBackend
+
+    /// Pre-gain mix peak, gated by channel activity (same convention as
+    /// ADLMIDIBackend: an idle channel reports silence, not the mix).
+    public func peak(port: UInt8, channel: UInt8) -> (l: Float, r: Float) {
+        guard port == 0, channel < Self.channelCount else { return (0, 0) }
+        return activeCounts[Int(channel)] > 0 ? mixPeak : (0, 0)
+    }
+
+    // MARK: - Private RT helpers (all zero-alloc)
+
+    private func dacGeneration() -> Int {
+        switch dacMode {
+        case .clean:
+            return 0
+        case .accurate:
+            switch romFamily {
+            case .mt32Old: return 1
+            case .cm32l, .mt32New, .unknown: return 2
+            }
+        }
+    }
+
+    private func pack(_ status: UInt8, _ data1: UInt8, _ data2: UInt8) -> UInt32 {
+        UInt32(status) | UInt32(data1) << 8 | UInt32(data2) << 16
+    }
+
+    private func markOn(_ channel: UInt8, _ note: UInt8) {
+        let count = Int(activeCounts[Int(channel)])
+        activeCounts[Int(channel)] = UInt8(min(255, count + 1))
+        let slot = Int(channel) * 8 + Int(note) / 16
+        sounding[slot] |= 1 << (Int(note) % 16)
+    }
+
+    private func noteOff(_ channel: UInt8, _ note: UInt8) {
+        let count = Int(activeCounts[Int(channel)])
+        activeCounts[Int(channel)] = UInt8(max(0, count - 1))
+        let slot = Int(channel) * 8 + Int(note) / 16
+        sounding[slot] &= ~(1 << (Int(note) % 16))
+    }
+
+    private func clearVoices() {
+        for i in activeCounts.indices { activeCounts[i] = 0 }
+        for i in sounding.indices { sounding[i] = 0 }
+    }
+
+    /// Runs body over a 3-byte short message on the stack (no allocation).
+    private func withShort(
+        status: UInt8, data1: UInt8, data2: UInt8,
+        body: (UnsafeBufferPointer<UInt8>) -> Bool
+    ) {
+        var bytes = (status, data1, data2)
+        withUnsafeBytes(of: &bytes) { raw in
+            raw.withMemoryRebound(to: UInt8.self) { _ = body($0) }
+        }
+    }
+
+    private func deliverLiveSysEx(handle: SysExHandle) {
+        guard let arena else {
+            droppedLiveSysExCount += 1
+            return
+        }
+        let bytes = arena[handle.slice]
+        guard !bytes.isEmpty else { return }
+        if isFixableDT1(bytes), !checksumValid(bytes) {
+            // §5.2 lenient fix on a stack copy (arena stays pristine).
+            let count = bytes.count
+            withUnsafeTemporaryAllocation(of: UInt8.self, capacity: count) { tmp in
+                bytes.withUnsafeBufferPointer { src in
+                    tmp.baseAddress!.initialize(from: src.baseAddress!, count: count)
+                }
+                tmp[count - 2] = rolandChecksum(tmp[5..<(count - 2)])
+                let fixed = UnsafeBufferPointer(
+                    start: tmp.baseAddress!, count: count
+                )
+                if !pacer.enqueue(fixed) { droppedLiveSysExCount += 1 }
+                checksumFixCount += 1
+            }
+            return
+        }
+        bytes.withUnsafeBufferPointer {
+            if !pacer.enqueue($0) { droppedLiveSysExCount += 1 }
+        }
+    }
+
+    private func isFixableDT1(_ bytes: ArraySlice<UInt8>) -> Bool {
+        bytes.count >= 11 && bytes[bytes.startIndex] == 0xF0
+            && bytes[bytes.startIndex + 1] == 0x41
+            && bytes[bytes.startIndex + 3] == 0x16
+            && bytes[bytes.startIndex + 4] == 0x12
+            && bytes[bytes.startIndex + bytes.count - 1] == 0xF7
+    }
+
+    private func checksumValid(_ bytes: ArraySlice<UInt8>) -> Bool {
+        SysExDecoder.rolandChecksum(of: bytes[(bytes.startIndex + 5)..<(bytes.endIndex - 2)])
+            == bytes[bytes.endIndex - 2]
+    }
+
+    private func rolandChecksum(_ payload: Slice<UnsafeMutableBufferPointer<UInt8>>) -> UInt8 {
+        var sum = 0
+        for byte in payload { sum = (sum + Int(byte)) & 0x7F }
+        return UInt8((128 - sum) & 0x7F)
+    }
+
+    /// Pops already-due paced messages to the emulator (same-thread, same
+    /// clock as the render sub-block loop — sample-exact by construction).
+    /// Bounded (`maxPopSpins` × `maxPopPerBlock` far exceeds any reachable
+    /// single-flush backlog); zero-alloc, no added latency.
+    private func drainDuePaced() {
+        var spins = 0
+        while pacer.hasDue, spins < Self.maxPopSpins {
+            pacer.popDue { [self] bytes in
+                deliverPaced(bytes)
+            }
+            spins += 1
+        }
+    }
+
+    /// Delivers one paced byte string: F0-led goes to the SysEx parser
+    /// (with shadow recording for DT1), anything else plays as a short.
+    private func deliverPaced(_ bytes: UnsafeBufferPointer<UInt8>) {
+        guard !bytes.isEmpty else { return }
+        if bytes[0] == 0xF0 {
+            emulator.playSysexNow(bytes)
+            recordShadow(bytes)
+        } else if bytes.count >= 2 {
+            let d2: UInt8 = bytes.count >= 3 ? bytes[2] : 0
+            emulator.playMessage(pack(bytes[0], bytes[1], d2))
+        }
+    }
+
+    private func recordShadow(_ bytes: UnsafeBufferPointer<UInt8>) {
+        guard bytes.count >= 11, bytes[1] == 0x41, bytes[3] == 0x16,
+            bytes[4] == 0x12, bytes[bytes.count - 1] == 0xF7
+        else { return }
+        let address =
+            UInt32(bytes[5]) << 16 | UInt32(bytes[6]) << 8 | UInt32(bytes[7])
+        shadow.noteSent(
+            address: address, device: bytes[2],
+            bytes: bytes[8..<(bytes.count - 2)]
+        )
+    }
+}

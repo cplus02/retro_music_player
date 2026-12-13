@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SoundFont stack (grouped Form; keeps E26 bookmark / hot-swap / drag / guard).
+
+import MidiEngineCore
+import MidiEngineKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct SoundFontStackView: View {
+    @Environment(PlayerViewModel.self) private var player
+    @State private var target = "default"
+    @State private var dropTargeted = false
+    @State private var dropBatch = UUID()
+    @State private var dropPending = 0
+    @State private var dropURLs: [Int: URL] = [:]
+    private let standards: [(String, String)] = [("gm1", "GM"), ("gm2", "GM2"), ("gs", "GS"), ("xg", "XG"), ("mt32", "MT-32 降級")]
+    private var isCustom: Bool { target == "default" || player.soundFontOverrides[target] != nil }
+    private var entries: [SoundFontEntry] { target == "default" ? player.soundFontDefault : player.soundFontOverrides[target] ?? player.soundFontDefault }
+    var body: some View {
+        Form {
+            Section("適用範圍") {
+                Picker("適用對象", selection: $target) {
+                    Text("預設（全部標準）").tag("default")
+                    ForEach(standards, id: \.0) { key, name in Text(name).tag(key) }
+                }
+                HStack {
+                    Button("加入音色庫…") { chooseFiles() }
+                    Button("恢復內建 GeneralUser GS") {
+                        let path = SettingsStore.bundledGUPath()
+                        guard !path.isEmpty else { player.toasts.enqueue("找不到內建音色庫"); return }
+                        var list = player.soundFontDefault
+                        if let index = list.firstIndex(where: \.isBundled) {
+                            list[index].isEnabled = true
+                        } else {
+                            list.append(SoundFontEntry(url: URL(fileURLWithPath: path), isBundled: true))
+                        }
+                        player.editSoundFonts(defaultStack: list, overrides: player.soundFontOverrides)
+                    }
+                    if target != "default" {
+                        Button(isCustom ? "恢復沿用預設" : "自訂") {
+                            var overrides = player.soundFontOverrides
+                            overrides[target] = isCustom ? nil : player.soundFontDefault
+                            player.editSoundFonts(defaultStack: player.soundFontDefault, overrides: overrides)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if player.soundFontApplying { ProgressView().controlSize(.small) }
+                }
+                if player.soundFontReport?.embeddedDLSOnTop == true {
+                    Text("曲目內嵌 DLS（僅本曲）").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                    row(entry, index: index)
+                        .focusable()
+                        .onMoveCommand { direction in
+                            if direction == .up, index > 0 { move(index, by: -1) }
+                            if direction == .down, index + 1 < entries.count { move(index, by: 1) }
+                        }
+                        .onDrag { NSItemProvider(object: entry.id.uuidString as NSString) }
+                        .onDrop(of: [.plainText], isTargeted: nil) { providers in
+                            guard let provider = providers.first else { return false }
+                            _ = provider.loadObject(ofClass: NSString.self) { value, _ in
+                                guard let value = value as? NSString, let id = UUID(uuidString: value as String) else { return }
+                                Task { @MainActor in
+                                    var list = entries
+                                    guard let from = list.firstIndex(where: { $0.id == id }),
+                                          let to = list.firstIndex(where: { $0.id == entry.id }), from != to else { return }
+                                    let item = list.remove(at: from)
+                                    list.insert(item, at: to)
+                                    apply(list)
+                                }
+                            }
+                            return true
+                        }
+                }
+                .disabled(!isCustom)
+                if entries.isEmpty { Text("載入 SoundFont…").foregroundStyle(.secondary) }
+            } header: {
+                Text("音色庫優先順序")
+            } footer: {
+                Text("由上往下套用，支援拖放 .sf2／.sf3／.dls 匯入與排序。")
+                    .font(.caption)
+            }
+            if let report = player.soundFontReport {
+                Section("目前生效") {
+                    ForEach(report.perPort, id: \.destinationPort) { port in
+                        LabeledContent("Port \(port.destinationPort + 1)") {
+                            Text(port.loadedPaths.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: ", "))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .overlay(alignment: .topTrailing) {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            let batch = UUID()
+            dropBatch = batch
+            dropPending = providers.count
+            dropURLs = [:]
+            for (index, provider) in providers.enumerated() {
+                _ = provider.loadDataRepresentation(for: .fileURL) { data, _ in
+                    let url = data.flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                    Task { @MainActor in
+                        guard dropBatch == batch else { return }
+                        if let url { dropURLs[index] = url }
+                        dropPending -= 1
+                        if dropPending == 0, !dropURLs.isEmpty { await add(dropURLs.sorted { $0.key < $1.key }.map(\.value)) }
+                    }
+                }
+            }
+            return true
+        }
+    }
+    private func row(_ entry: SoundFontEntry, index: Int) -> some View {
+        var resolved = entry
+        let url = player.settings.resolveSoundFont(&resolved)
+        let protected = target == "default" && player.settings.isLastUsableSoundFont(entry.id, in: entries)
+        return HStack(spacing: 8) {
+            Toggle("", isOn: Binding(get: { entry.isEnabled }, set: { enabled in
+                var list = entries; list[index].isEnabled = enabled; apply(list)
+            })).labelsHidden().disabled(protected)
+            VStack(alignment: .leading, spacing: 2) {
+                Text((url == nil ? "⚠ " : "") + entry.displayName).lineLimit(1)
+                    .foregroundStyle(url == nil ? .secondary : .primary)
+                    .help(url?.path ?? entry.fallbackPath)
+                Text(entry.isBundled ? "內建" : URL(fileURLWithPath: entry.fallbackPath).pathExtension.uppercased())
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if let url, let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                    .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+            }
+            if url != nil { SoundFontInfoButton(url: url!, bundled: entry.isBundled) }
+            Button { move(index, by: -1) } label: { Image(systemName: "arrow.up") }
+                .buttonStyle(.plain).disabled(index == 0)
+            Button { move(index, by: 1) } label: { Image(systemName: "arrow.down") }
+                .buttonStyle(.plain).disabled(index == entries.count - 1)
+            Menu {
+                if url == nil { Button("重新連結…") { relink(index) } }
+                Button("在 Finder 顯示") { NSWorkspace.shared.activateFileViewerSelecting([url ?? URL(fileURLWithPath: entry.fallbackPath)]) }
+                Button("移除", role: .destructive) { var list = entries; list.remove(at: index); apply(list) }.disabled(protected)
+            } label: { Image(systemName: "ellipsis.circle") }
+        }.help(protected ? "預設清單至少需保留一個有效且啟用的音色庫" : entry.fallbackPath)
+    }
+    private func move(_ index: Int, by offset: Int) { var list = entries; list.swapAt(index, index + offset); apply(list) }
+    private func apply(_ list: [SoundFontEntry]) {
+        var defaults = player.soundFontDefault
+        var overrides = player.soundFontOverrides
+        if target == "default" { defaults = list } else { overrides[target] = list.isEmpty ? nil : list }
+        player.editSoundFonts(defaultStack: defaults, overrides: overrides)
+    }
+    private func chooseFiles() {
+        let panel = NSOpenPanel(); panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = ["sf2", "sf3", "dls"].compactMap { UTType(filenameExtension: $0) }
+        if panel.runModal() == .OK { Task { await add(panel.urls) } }
+    }
+    private func add(_ urls: [URL]) async {
+        let destination = target
+        await player.importSoundFonts(urls, target: destination)
+    }
+    private func relink(_ index: Int) {
+        let original = entries[index]
+        let destination = target
+        let panel = NSOpenPanel(); panel.allowedContentTypes = ["sf2", "sf3", "dls"].compactMap { UTType(filenameExtension: $0) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            do {
+                _ = try await MIDIPlayerEngine.inspectSoundFont(at: url)
+                var defaults = player.soundFontDefault
+                var overrides = player.soundFontOverrides
+                var list = destination == "default" ? defaults : overrides[destination] ?? defaults
+                guard let found = list.firstIndex(where: { $0.id == original.id }) else { return }
+                list[found] = SoundFontEntry(id: original.id, url: url, isEnabled: original.isEnabled)
+                if destination == "default" { defaults = list } else { overrides[destination] = list }
+                player.editSoundFonts(defaultStack: defaults, overrides: overrides)
+            } catch { player.toasts.enqueue("音色庫無效：\(error.localizedDescription)") }
+        }
+    }
+}
+
+private struct SoundFontInfoButton: View {
+    let url: URL
+    let bundled: Bool
+    @State private var showing = false
+    @State private var info: SoundFontInfo?
+    var body: some View {
+        Button { showing.toggle() } label: { Image(systemName: "info.circle") }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showing) {
+                VStack(alignment: .leading) {
+                    if let info {
+                        Text("\(info.format.rawValue.uppercased()) · \(ByteCountFormatter.string(fromByteCount: info.fileSize, countStyle: .file))\(bundled ? " · 內建" : "")")
+                        Text("音色數：\(info.presetCount)")
+                        if let copyright = info.copyright { Text(copyright).textSelection(.enabled) }
+                    } else { ProgressView() }
+                }.padding().task { info = try? await MIDIPlayerEngine.inspectSoundFont(at: url) }
+            }
+    }
+}

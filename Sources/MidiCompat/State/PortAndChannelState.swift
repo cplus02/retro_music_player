@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E09: port + channel state (ENGINE_SPEC §5.5, §5.6). Value types, Equatable,
+// fixed-size storage only: safe to mutate on the audio thread (no allocation).
+
+import MidiEngineCore
+
+/// RPN/NRPN selector mode (single active selector per channel, §5.5).
+public enum SelectorMode: UInt8, Sendable, Equatable {
+    case none
+    case rpn
+    case nrpn
+}
+
+/// Voice selection state: native active (bank snapshot at last PC) vs catalog
+/// applied selection (replayed verbatim by Chase).
+public enum VoiceSelection: Sendable, Equatable {
+    case none
+    case native(bankMSB: UInt8?, bankLSB: UInt8?, program: UInt8)
+    case catalog(source: PresetSourceID, bank: UInt16, program: UInt8)
+}
+
+/// Stable shaping-parameter storage index (declaration order, never reorder).
+public func shapingIndex(_ parameter: VoiceShapingParameter) -> Int {
+    switch parameter {
+    case .filterResonance: 0
+    case .releaseTime: 1
+    case .attackTime: 2
+    case .filterCutoff: 3
+    case .decayTime: 4
+    case .vibratoRate: 5
+    case .vibratoDepth: 6
+    case .vibratoDelay: 7
+    }
+}
+
+public func shapingParameter(index: Int) -> VoiceShapingParameter {
+    switch index {
+    case 0: .filterResonance
+    case 1: .releaseTime
+    case 2: .attackTime
+    case 3: .filterCutoff
+    case 4: .decayTime
+    case 5: .vibratoRate
+    case 6: .vibratoDepth
+    default: .vibratoDelay
+    }
+}
+
+/// Drum-table slot (key x parameter), packed `key * 4 + parameter`.
+public func drumSlot(key: UInt8, parameter: DrumKeyParameter) -> Int {
+    let p: Int =
+        switch parameter {
+        case .pitchCoarse: 0
+        case .pitchFine: 1
+        case .level: 2
+        case .pan: 3
+        }
+    return Int(key) * 4 + p
+}
+
+public func drumSlotKey(_ slot: Int) -> (key: UInt8, parameter: DrumKeyParameter) {
+    let parameter: DrumKeyParameter =
+        switch slot % 4 {
+        case 0: .pitchCoarse
+        case 1: .pitchFine
+        case 2: .level
+        default: .pan
+        }
+    return (UInt8(slot / 4), parameter)
+}
+
+/// One destination channel's full compatibility state.
+public struct ChannelState: Sendable, Equatable {
+    /// Last received bank bytes (nil = never received).
+    public var bankMSB: UInt8?
+    public var bankLSB: UInt8?
+    /// Last received program (nil = never received).
+    public var program: UInt8?
+    public var selection: VoiceSelection
+    /// Catalog path: unresolved channels suppress Note On (§5.4 item 4).
+    public var unresolved: Bool
+    public var isDrum: Bool
+    /// GS Drum Map (0 = melodic/unknown, 1-2 = map).
+    public var gsDrumMap: UInt8
+    public var xgPartMode: XGPartMode
+    /// Last received value of every CC (concrete; reset fills §5.5 defaults).
+    public var controllers: InlineArray<128, UInt8>
+    /// 0...16383, center 8192.
+    public var pitchBend: UInt16
+    public var selectorMode: SelectorMode
+    public var rpnMSB: UInt8
+    public var rpnLSB: UInt8
+    public var nrpnMSB: UInt8
+    public var nrpnLSB: UInt8
+    /// RPN 00 00 (default ±2; MT-32 degraded ±12).
+    public var bendRangeSemitones: UInt8
+    public var bendRangeCents: UInt8
+    /// RPN 00 01 as 14-bit value (center 8192).
+    public var fineTuning14: UInt16
+    /// RPN 00 02 in semitones.
+    public var coarseTuning: Int8
+    /// RPN 00 05.
+    public var modDepthSemitones: UInt8
+    public var modDepthCents: UInt8
+    /// Last-written shaping raws (64 = neutral), indexed by `shapingIndex`.
+    public var shapingRaw: InlineArray<8, UInt8>
+    /// Per-key override values by `drumSlot` (meaningful where `drumSet`).
+    public var drumValues: InlineArray<512, UInt8>
+    /// Last catalog-PC fallback trace (nil = direct hit); E19 surfaces it
+    /// on the UI float bar. Cleared by System Reset and native PCs.
+    public var lastFallback: PresetFallbackInfo?
+    /// Presence bits for `drumValues` (slot s = word s/64, bit s%64).
+    public var drumSet: InlineArray<8, UInt64>
+    /// GS/XG scale tuning (zeros = equal temperament).
+    public var octaveTuning: OctaveTuning
+
+    public init() {
+        bankMSB = nil
+        bankLSB = nil
+        program = nil
+        selection = .none
+        unresolved = false
+        isDrum = false
+        gsDrumMap = 0
+        xgPartMode = .normal
+        controllers = InlineArray(repeating: 0)
+        pitchBend = 8192
+        selectorMode = .none
+        rpnMSB = 0x7F
+        rpnLSB = 0x7F
+        nrpnMSB = 0x7F
+        nrpnLSB = 0x7F
+        bendRangeSemitones = 2
+        bendRangeCents = 0
+        fineTuning14 = 8192
+        coarseTuning = 0
+        modDepthSemitones = 0
+        modDepthCents = 0
+        shapingRaw = InlineArray(repeating: 64)
+        drumValues = InlineArray(repeating: 64)
+        drumSet = InlineArray(repeating: 0)
+        octaveTuning = OctaveTuning()
+        controllers[7] = 100
+        controllers[11] = 127
+        controllers[10] = 64
+        controllers[91] = 40
+        for cc in 71...78 { controllers[cc] = 64 }
+        lastFallback = nil
+    }
+
+    /// System Reset to the §5.5 initial table.
+    public mutating func systemReset(pbRangeSemitones: UInt8, isDrum: Bool) {
+        self = ChannelState()
+        bendRangeSemitones = pbRangeSemitones
+        self.isDrum = isDrum
+    }
+
+    /// RP-015 Reset All Controllers: narrow reset, broad preserve (§5.5).
+    public mutating func resetControllersRP015() {
+        controllers[1] = 0
+        controllers[11] = 127
+        controllers[64] = 0
+        controllers[66] = 0
+        controllers[67] = 0
+        controllers[69] = 0
+        controllers[65] = 0
+        pitchBend = 8192
+        selectorMode = .none
+        // Preserved: program/bank, CC7/10/91/93/94, CC70-79 + shapingRaw,
+        // RPN values, drum assignment + drum table, octave tuning.
+    }
+
+    public func drumValue(key: UInt8, parameter: DrumKeyParameter) -> UInt8? {
+        let slot = drumSlot(key: key, parameter: parameter)
+        guard drumSet[slot / 64] & (1 << (slot % 64)) != 0 else { return nil }
+        return drumValues[slot]
+    }
+
+    public mutating func setDrumValue(key: UInt8, parameter: DrumKeyParameter, value: UInt8) {
+        let slot = drumSlot(key: key, parameter: parameter)
+        drumValues[slot] = value
+        drumSet[slot / 64] |= 1 << (slot % 64)
+    }
+
+    public mutating func clearDrums() {
+        drumSet = InlineArray(repeating: 0)
+    }
+
+    /// Set entries for Chase restoration (control-side allocation OK).
+    public var drumEntries: [(key: UInt8, parameter: DrumKeyParameter, value: UInt8)] {
+        var out: [(UInt8, DrumKeyParameter, UInt8)] = []
+        for word in 0..<8 {
+            var bits = drumSet[word]
+            while bits != 0 {
+                let slot = word * 64 + bits.trailingZeroBitCount
+                let (key, parameter) = drumSlotKey(slot)
+                out.append((key, parameter, drumValues[slot]))
+                bits &= bits - 1
+            }
+        }
+        return out
+    }
+
+    public static func == (lhs: ChannelState, rhs: ChannelState) -> Bool {
+        guard lhs.bankMSB == rhs.bankMSB, lhs.bankLSB == rhs.bankLSB,
+            lhs.program == rhs.program, lhs.selection == rhs.selection,
+            lhs.unresolved == rhs.unresolved, lhs.isDrum == rhs.isDrum,
+            lhs.gsDrumMap == rhs.gsDrumMap, lhs.xgPartMode == rhs.xgPartMode,
+            lhs.pitchBend == rhs.pitchBend, lhs.selectorMode == rhs.selectorMode,
+            lhs.rpnMSB == rhs.rpnMSB, lhs.rpnLSB == rhs.rpnLSB,
+            lhs.nrpnMSB == rhs.nrpnMSB, lhs.nrpnLSB == rhs.nrpnLSB,
+            lhs.bendRangeSemitones == rhs.bendRangeSemitones,
+            lhs.bendRangeCents == rhs.bendRangeCents,
+            lhs.fineTuning14 == rhs.fineTuning14,
+            lhs.coarseTuning == rhs.coarseTuning,
+            lhs.modDepthSemitones == rhs.modDepthSemitones,
+            lhs.modDepthCents == rhs.modDepthCents,
+            lhs.octaveTuning == rhs.octaveTuning, lhs.lastFallback == rhs.lastFallback
+        else { return false }
+        for i in 0..<128 {
+            if lhs.controllers[i] != rhs.controllers[i] { return false }
+        }
+        for i in 0..<8 {
+            if lhs.shapingRaw[i] != rhs.shapingRaw[i] { return false }
+        }
+        for i in 0..<512 {
+            if lhs.drumValues[i] != rhs.drumValues[i] { return false }
+        }
+        for i in 0..<8 {
+            if lhs.drumSet[i] != rhs.drumSet[i] { return false }
+        }
+        return true
+    }
+}
+
+/// One destination port's state (16 channels + port-scoped controls).
+public struct PortState: Sendable, Equatable {
+    public var channels: [ChannelState]
+    public var activeStandard: MIDIStandard
+    /// User override (E19): event-stream resets keep this profile (§9.2).
+    public var lockedStandard: MIDIStandard?
+    public var masterVolume: Float
+    public var masterFineCents: Float
+    public var masterCoarseSemitones: Int8
+    public var effectParams: EffectParameters
+    /// XG variation connection (false = insertion = Phase 1 degrade).
+    public var variationSystem: Bool
+    public var mt32Assignment: MT32ChannelAssignment
+    /// Inverted assignment: part 0-8 per channel, -1 = unassigned.
+    public var mt32PartForChannel: InlineArray<16, Int8>
+    /// Song-scoped "already diagnosed" bits (reverb/chorus/variation/octave/
+    /// mts/tuning/drum = bits 0-6); cleared only by backend swap, never reset.
+    public var diagnosedCaps: UInt8
+
+    public init(standard: MIDIStandard) {
+        channels = (0..<16).map { _ in ChannelState() }
+        activeStandard = standard
+        lockedStandard = nil
+        masterVolume = 1.0
+        masterFineCents = 0
+        masterCoarseSemitones = 0
+        effectParams = EffectParameters.powerOnDefault
+        variationSystem = false
+        mt32Assignment = MT32FallbackMapper.factoryAssignment
+        mt32PartForChannel = InlineArray(repeating: -1)
+        diagnosedCaps = 0
+        systemReset(standard: standard)
+    }
+
+    /// System Reset (event-stream or load): state to §5.5 defaults under the
+    /// effective standard. Never clears locks or song-scoped dedup bits.
+    public mutating func systemReset(standard: MIDIStandard) {
+        activeStandard = standard
+        masterVolume = 1.0
+        masterFineCents = 0
+        masterCoarseSemitones = 0
+        effectParams = EffectParameters.powerOnDefault
+        variationSystem = false
+        if standard == .mt32 {
+            mt32Assignment = MT32FallbackMapper.factoryAssignment
+        }
+        mt32PartForChannel = MT32FallbackMapper().partMap(assignment: mt32Assignment)
+        let pbRange: UInt8 = standard == .mt32 ? 12 : 2
+        for c in 0..<16 {
+            let drum: Bool =
+                if standard == .mt32 {
+                    mt32PartForChannel[c] == 8
+                } else {
+                    c == 9
+                }
+            channels[c].systemReset(pbRangeSemitones: pbRange, isDrum: drum)
+        }
+    }
+
+    public static func == (lhs: PortState, rhs: PortState) -> Bool {
+        guard lhs.channels == rhs.channels,
+            lhs.activeStandard == rhs.activeStandard,
+            lhs.lockedStandard == rhs.lockedStandard,
+            lhs.masterVolume == rhs.masterVolume,
+            lhs.masterFineCents == rhs.masterFineCents,
+            lhs.masterCoarseSemitones == rhs.masterCoarseSemitones,
+            lhs.effectParams == rhs.effectParams,
+            lhs.variationSystem == rhs.variationSystem,
+            lhs.mt32Assignment == rhs.mt32Assignment,
+            lhs.diagnosedCaps == rhs.diagnosedCaps
+        else { return false }
+        for i in 0..<16 {
+            if lhs.mt32PartForChannel[i] != rhs.mt32PartForChannel[i] { return false }
+        }
+        return true
+    }
+}

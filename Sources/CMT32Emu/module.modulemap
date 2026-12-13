@@ -1,0 +1,4 @@
+module CMT32Emu {
+    umbrella header "shim.h"
+    export *
+}

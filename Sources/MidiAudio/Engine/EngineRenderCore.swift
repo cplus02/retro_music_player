@@ -1,0 +1,849 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// E17: real-time render core — commands, SequencerEngine driver, backend mix,
+// master gain, limiter, PCM tap, telemetry (§7.3, §7.4, design p.8).
+//
+// Architecture: E17 OWNS the RT side (this core runs on the render callback:
+// E13 + backends + mix + gain + limiter + tap + telemetry snapshots). E19 is
+// the control-side facade: it prepares everything (songs, engines, trackers,
+// backends) and drives this core exclusively through `AudioCommand`s; results
+// return via completions (§7.4: control waits, RT never waits, never locks).
+//
+// E19 contracts (documented once, honored forever):
+// - Payload retention: E19 retains committed payloads (songs/engines/backends)
+//   until their completion arrives — nothing deallocates on RT.
+// - Backend indices: E19 aligns every backend list it sends (E13 engines,
+//   E17 slots, routing); E17 preconditions on mismatch (fail fast, no crash).
+// - One release at a time per core (second overlapping release fails code 2).
+// - Segments ≤ 64 (E13 fixed cursors); backends ≤ 4 (fixed slots).
+// - Initial state: E19's first load calls `loadSongStopped` (control side),
+//   then commands; every later song arrives via `.commitSong` at a boundary.
+import Foundation
+import MidiBackends
+import MidiCompat
+import MidiEngineCore
+import MidiSequencer
+import Synchronization
+
+// MARK: - Commands & completions (E19 speaks this vocabulary)
+
+/// One channel mute/solo address (E19 resolves dest; E13 executes).
+public struct ChannelMute: Sendable, Equatable {
+    public var sourcePort: UInt8
+    public var sourceChannel: UInt8
+    public var destBackend: Int
+    public var destPort: UInt8
+    public var destChannel: UInt8
+    /// Mute state (or solo state when used with `.solo`).
+    public var enabled: Bool
+
+    public init(
+        sourcePort: UInt8, sourceChannel: UInt8, destBackend: Int, destPort: UInt8,
+        destChannel: UInt8, enabled: Bool
+    ) {
+        self.sourcePort = sourcePort
+        self.sourceChannel = sourceChannel
+        self.destBackend = destBackend
+        self.destPort = destPort
+        self.destChannel = destChannel
+        self.enabled = enabled
+    }
+}
+
+/// Block-boundary song commit payload (E19 prepares control-side; E17 adopts
+/// allocation-free via E13's adoptSongRT).
+public struct CommitSongPayload: Sendable {
+    public var song: SequencerSong
+    public var midiBackends: [any MIDISinkBackend]
+    public var engines: [CompatEngine]
+    public var tracker: ActiveNoteTracker
+    public var router: PortRouting
+
+    public init(
+        song: SequencerSong, midiBackends: [any MIDISinkBackend], engines: [CompatEngine],
+        tracker: ActiveNoteTracker, router: PortRouting
+    ) {
+        self.song = song
+        self.midiBackends = midiBackends
+        self.engines = engines
+        self.tracker = tracker
+        self.router = router
+    }
+}
+
+/// RT commands (every one carries sequence + generation via the envelope).
+public enum AudioCommand: Sendable {
+    case play
+    case pause
+    /// Seek (engines adopted wholesale). `expectPacing` (E19 knows statically
+    /// from the chase target): when true E17 mutes + freezes the cursor until
+    /// `resumeFromPacing`, and defers the completion (§6.3 + §7.4 await).
+    case seek(package: SeekPackage, expectPacing: Bool)
+    /// Pacing gate release (E19 sends when E14 drained): unfreezes seeks and
+    /// performs deferred foldbacks. Stale-safe (E13 guards).
+    case resumeFromPacing
+    /// Unload (E19): releases notes, stops advancing, clears the tap to the
+    /// p.8 baseline flatline (pause freezes; unload goes flat — distinct).
+    case unload
+    case transpose(Int8)
+    case mute(ChannelMute)
+    case solo(ChannelMute)
+    case tempoScale(Double)
+    case loopMode(LoopMode)
+    /// Linear gain (E19 converts dB); 5 ms smoothed.
+    case setMasterGain(Float)
+    case setRouting(PortRouting)
+    /// Route/table change (E19 re-routed): E13 drains, then adopts the
+    /// rescanned tracker (E14 1:1 completion when applied).
+    case adoptTracker(ActiveNoteTracker)
+    /// Loop-data change (E19 rebuilt loop-start applies): E13 adopts them
+    /// for subsequent folds (E14 1:1 completion when applied). Also carries
+    /// the MT-32 setup-preloaded flag (post-handoff the device holds setup).
+    case adoptLoopData(
+        applies: [[LoopApply]], needsPacing: [Bool], mt32SetupPreloaded: Bool
+    )
+    /// §7.4 handoff step 1: E17 fades 5 ms, stops calling the backend, then
+    /// completes (E19 holds exclusivity only after the completion).
+    case releaseBackend(Int)
+    /// §7.4 handoff step 3: E19 returns the backend; E17 resumes immediately.
+    case acquireBackend(Int, backend: any MIDISinkBackend)
+    case commitSong(CommitSongPayload)
+    /// Retirement barrier: completes when reached (FIFO ⟹ every prior command
+    /// executed — E19 recycles the generation's payloads on receipt).
+    case retireGeneration(UInt64)
+}
+
+/// RT completions (sequence + generation echo the command).
+public enum AudioCompletion: Sendable, Equatable {
+    case done
+    case backendReleased(Int)
+    case backendAcquired(Int)
+    case songCommitted
+    case generationRetired(UInt64)
+    /// RT-side refusal (never crashes): 1 = unknown backend index,
+    /// 2 = release already pending.
+    case failed(UInt8)
+}
+
+// MARK: - Telemetry payloads (E19's publisher reads these)
+
+/// Per-channel peak (E17 fills post-render; backends without peak reporting
+/// leave zeros — E22 may add a PeakReporting protocol).
+public struct PeakEntry: Sendable, Equatable {
+    public var peakL: Float
+    public var peakR: Float
+
+    public init(peakL: Float = 0, peakR: Float = 0) {
+        self.peakL = peakL
+        self.peakR = peakR
+    }
+}
+
+public struct LyricEvent: Sendable, Equatable {
+    public var songSeconds: Double
+    public var text: String
+
+    public init(songSeconds: Double, text: String) {
+        self.songSeconds = songSeconds
+        self.text = text
+    }
+}
+
+public struct DiagnosticEvent: Sendable, Equatable {
+    public var code: DiagnosticCode
+    public var tick: Int64?
+
+    public init(code: DiagnosticCode, tick: Int64? = nil) {
+        self.code = code
+        self.tick = tick
+    }
+}
+
+/// Silent backend placeholder (E17's release/acquire null-swaps). One shared
+/// immortal instance (E17 holds it forever — adopting it can never dealloc).
+public final class NullBackend: MIDISinkBackend, @unchecked Sendable {
+    public static let shared = NullBackend()
+
+    public let id = "null"
+    public let displayName = "Null"
+    public let supportedPortCount = 4
+    public let capabilities: BackendCapabilities = []
+
+    private init() {}
+
+    public func reset(port: UInt8, standard: MIDIStandard) {}
+    public func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) {}
+    public func setMasterVolume(port: UInt8, _ linearGain: Float) {}
+    public func setMasterTuning(port: UInt8, coarseSemitones: Int8, fineCents: Float) {}
+    public func setEffectParameters(port: UInt8, _ params: EffectParameters) {}
+    public func setOctaveTuning(port: UInt8, channel: UInt8, _ tuning: OctaveTuning) {}
+    public func allNotesOff(port: UInt8?) {}
+    public func allSoundOff(port: UInt8?) {}
+}
+
+// MARK: - Render core (RT-owned; E19 drives via commands only)
+
+public final class EngineRenderCore: @unchecked Sendable {
+    public static let maxBackends = 4
+    public static let maxBlockFrames = 4096
+    private static let bucketChannels = 4 * 16 * 16
+
+    // E13 sinks need one shared flag (self-free closures); Atomic itself is
+    // move-only, so it rides in a box (references copy, the Atomic doesn't).
+    private final class TelemetryDirtyBox: @unchecked Sendable {
+        let flag = Atomic(false)
+    }
+
+    private let sequencer: SequencerEngine
+    private let clock: AudioRenderClock
+    private let limiter: SoftLimiter
+    private let tap: RealtimePCMTap
+    private var masterGain = LinearSmoothedGain(value: 1.0, sampleRate: 48_000)
+
+    private let telemetry: AtomicSnapshot<ChannelTelemetry>
+    private let peaks: AtomicSnapshot<PeakEntry>
+    private let transport: AtomicSnapshot<TransportUpdate>
+    private let lyrics: NotificationRing<LyricEvent>
+    private let diagnostics: NotificationRing<DiagnosticEvent>
+    private let displays: NotificationRing<HardwareDisplayEvent>
+    private var slots: [any AudioSynthBackend?] = [nil, nil, nil, nil]
+    private var adoptedCount = 0
+    private var released: [Bool] = [false, false, false, false]
+    private var releaseFades: [LinearSmoothedGain] = []
+    private var pendingRelease: (index: Int, sequence: UInt64, generation: UInt64)?
+    /// Deferred seek completion (pacing gate) + output mute/freeze (RT).
+    private var pendingSeek: (sequence: UInt64, generation: UInt64)?
+    private var seekMuted = false
+    private var router: PortRouting
+    private var playing = false
+    private var songLoaded = false
+    /// First-song prime pending (control sets, RT commit consumes).
+    private var stoppedPrimed = false
+    private var lastFadeGain: Float = 1
+    /// Telemetry-dirty flag (see `TelemetryDirtyBox`).
+    private let telemetryDirtyBox: TelemetryDirtyBox
+    private var backendTemps: [UnsafeMutablePointer<Float>] = []
+    private var zeroBuf: UnsafeMutablePointer<Float>
+
+    /// E19's command channel (E19 posts, RT drains; completions flow back).
+    public let commands: CommandQueue<AudioCommand, AudioCompletion>
+
+    public init(sampleRate: Double = 48_000) {
+        let tap = RealtimePCMTap()
+        let telemetry = AtomicSnapshot<ChannelTelemetry>(
+            count: Self.bucketChannels,
+            repeating: ChannelTelemetry(
+                backend: 0, port: 0, channel: 0, program: 0, bankMSB: 0, bankLSB: 0,
+                isDrum: false, activeMaskLo: 0, activeMaskHi: 0
+            )
+        )
+        let lyrics = NotificationRing<LyricEvent>(capacity: 64)
+        let diagnostics = NotificationRing<DiagnosticEvent>(capacity: 64)
+        let displays = NotificationRing<HardwareDisplayEvent>(capacity: 16)
+        self.tap = tap
+        self.telemetry = telemetry
+        self.peaks = AtomicSnapshot<PeakEntry>(count: Self.bucketChannels, repeating: PeakEntry())
+        self.transport = AtomicSnapshot<TransportUpdate>(
+            count: 1,
+            repeating: TransportUpdate(
+                position: SongPosition(segment: 0, tick: 0, songSeconds: 0),
+                reachedEnd: false, didLoop: false, awaitingPacing: false
+            )
+        )
+        self.lyrics = lyrics
+        self.diagnostics = diagnostics
+        self.displays = displays
+        self.clock = AudioRenderClock(sampleRate: sampleRate)
+        self.limiter = SoftLimiter(sampleRate: sampleRate)
+        self.masterGain = LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
+        self.commands = CommandQueue<AudioCommand, AudioCompletion>(
+            commandCapacity: 64, completionCapacity: 64
+        )
+        self.releaseFades = (0..<Self.maxBackends).map { _ in
+            LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
+        }
+        self.backendTemps = (0..<(Self.maxBackends * 2)).map { _ in
+            let p = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxBlockFrames)
+            p.initialize(repeating: 0, count: Self.maxBlockFrames)
+            return p
+        }
+        let zero = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxBlockFrames)
+        zero.initialize(repeating: 0, count: Self.maxBlockFrames)
+        self.zeroBuf = zero
+        self.router = PortRouting.build(
+            sourcePortCount: 1, sourceStandards: [.gm1], backends: [4], policy: .fold
+        )
+        // E13 sinks (all RT-safe: rings + snapshot back-buffer writes; every
+        // closure captures only locals — never self, so no init cycle).
+        let dirtyBox = TelemetryDirtyBox()
+        self.telemetryDirtyBox = dirtyBox
+        self.sequencer = SequencerEngine(
+            onLyric: { [lyrics] seconds, text in
+                _ = lyrics.post(LyricEvent(songSeconds: seconds, text: text))
+            },
+            onDisplay: { [displays] event in
+                _ = displays.post(event)
+            },
+            onDiagnostic: { [diagnostics] code, location in
+                _ = diagnostics.post(DiagnosticEvent(code: code, tick: location?.tick))
+            },
+            onTelemetry: { [telemetry, dirtyBox] event in
+                guard
+                    let index = Self.bucketIndex(
+                        backend: Int(event.backend), port: event.port, channel: event.channel
+                    )
+                else { return }
+                telemetry.backBuffer()[index] = event
+                dirtyBox.flag.store(true, ordering: .relaxed)
+            }
+        )
+    }
+
+    deinit {
+        for p in backendTemps {
+            p.deinitialize(count: Self.maxBlockFrames)
+            p.deallocate()
+        }
+        zeroBuf.deinitialize(count: Self.maxBlockFrames)
+        zeroBuf.deallocate()
+    }
+
+    // MARK: - Control side (E19; never RT except where noted)
+
+    public var sampleRate: Double { clock.sampleRate }
+    public var realtimePCMTap: RealtimePCMTap { tap }
+    public var limiterLatencyFrames: Int { limiter.latencyFrames }
+
+    /// Output latency (device + limiter; E17's AudioEngine sets from hardware).
+    public func setOutputLatency(seconds: Double) {
+        clock.setOutputLatency(seconds: seconds)
+    }
+
+    /// First song (stopped, no callback yet — plain E13.loadSong; later songs
+    /// arrive via `.commitSong` at block boundaries).
+    public func loadSongStopped(
+        _ payload: SequencerSong,
+        backends: [any AudioSynthBackend],
+        engines: [CompatEngine],
+        tracker: ActiveNoteTracker,
+        router: PortRouting
+    ) {
+        precondition(backends.count <= Self.maxBackends, "E17 supports ≤ 4 backends")
+        sequencer.loadSong(
+            payload,
+            backends: backends.map { $0 as any MIDISinkBackend },
+            engines: engines,
+            tracker: tracker
+        )
+        adoptSlots(backends)
+        self.router = router
+        songLoaded = true
+        playing = false
+        resetTransport(position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
+    }
+
+    public var isPlaying: Bool { playing }
+    public var hasSong: Bool { songLoaded }
+
+    // Telemetry readers (E19's publisher, control side).
+    public func readTelemetry(into dst: UnsafeMutableBufferPointer<ChannelTelemetry>) {
+        telemetry.read(into: dst)
+    }
+
+    public func readPeaks(into dst: UnsafeMutableBufferPointer<PeakEntry>) {
+        peaks.read(into: dst)
+    }
+
+    /// Latest transport update (position + pacing/loop/end flags; E19 polls
+    /// for pacing gates and end detection — the update snapshot subsumes a
+    /// position-only snapshot).
+    public func currentTransportUpdate() -> TransportUpdate {
+        var out = [
+            TransportUpdate(
+                position: SongPosition(segment: 0, tick: 0, songSeconds: 0),
+                reachedEnd: false, didLoop: false, awaitingPacing: false
+            )
+        ]
+        return out.withUnsafeMutableBufferPointer {
+            transport.read(into: $0)
+            return $0[0]
+        }
+    }
+
+    public func currentPosition() -> SongPosition {
+        currentTransportUpdate().position
+    }
+
+    public func drainLyrics(max: Int = Int.max) -> [LyricEvent] {
+        lyrics.drain(max: max)
+    }
+
+    public func drainDiagnostics(max: Int = Int.max) -> [DiagnosticEvent] {
+        diagnostics.drain(max: max)
+    }
+
+    public func drainDisplays(max: Int = Int.max) -> [HardwareDisplayEvent] {
+        displays.drain(max: max)
+    }
+
+    public var lyricOverflowCount: Int { lyrics.droppedCount }
+    public var diagnosticOverflowCount: Int { diagnostics.droppedCount }
+
+    // MARK: - RT render (render callback or test driver; zero-alloc)
+
+    /// Renders one block into caller buffers (callback or test owned).
+    /// Commands drain first (block-start applies), then E13 advances (or tails
+    /// ring when paused/idle), then mix → master gain → limiter → tap.
+    /// Returns the transport update when advanced (nil when paused/idle).
+    @discardableResult
+    public func render(
+        intoLeft outL: UnsafeMutablePointer<Float>,
+        intoRight outR: UnsafeMutablePointer<Float>,
+        frameCount: Int
+    ) -> TransportUpdate? {
+        precondition(frameCount <= Self.maxBlockFrames, "block exceeds 4096 (E17 contract)")
+        guard frameCount > 0 else { return nil }
+        drainCommands()
+        settleRelease()
+        outL.initialize(repeating: 0, count: frameCount)
+        outR.initialize(repeating: 0, count: frameCount)
+        var update: TransportUpdate?
+        if playing, songLoaded, !seekMuted {
+            var subOffset = 0
+            update = sequencer.advance(
+                frameCount: frameCount, clock: clock, router: router
+            ) { [self] frames, fadeStart, fadeEnd in
+                renderBackends(
+                    frames: frames, at: subOffset, outL: outL, outR: outR,
+                    fadeStart: fadeStart, fadeEnd: fadeEnd
+                )
+                lastFadeGain = fadeEnd
+                let rms = measureRMS(outL + subOffset, outR + subOffset, frames: frames)
+                subOffset += frames
+                return rms
+            }
+            if let update {
+                // Fold pacing freeze (§6.4): the sequencer rings backends
+                // through (digest progresses) but frozen frames stay muted
+                // until E19 resumes — frames before the freeze offset hold
+                // valid pre-fold audio and are kept.
+                if let muteAt = update.muteFromFrame {
+                    let muted = max(0, frameCount - muteAt)
+                    (outL + muteAt).initialize(repeating: 0, count: muted)
+                    (outR + muteAt).initialize(repeating: 0, count: muted)
+                }
+                writeUpdate(update)
+                if update.reachedEnd {
+                    // Sticky end (P0): halt here — later blocks take the
+                    // paused/idle path (tails ring, tap holds), so the
+                    // snapshot keeps reachedEnd until an explicit state
+                    // change clears it. Halting BEFORE the tap gate below
+                    // also keeps clearTap() from being overwritten by this
+                    // block's tail write (p.8 baseline flatline holds).
+                    playing = false
+                    clearTap()
+                }
+            }
+            publishTelemetryIfDirty()
+        } else if seekMuted {
+            // Pacing gate (§6.3): backends keep rendering (E14 digests on
+            // rendered samples — stopping would deadlock the gate), cursor
+            // frozen, mix zeroed (silent output, flatlined tap via post).
+            renderBackendsDirect(
+                frames: frameCount, outL: outL, outR: outR, frozenGain: lastFadeGain
+            )
+            outL.initialize(repeating: 0, count: frameCount)
+            outR.initialize(repeating: 0, count: frameCount)
+        } else {
+            // Paused/idle: tails ring at the frozen fade gain; the tap holds
+            // (p.8: pause freezes the last frame — it must NOT track tails).
+            renderBackendsDirect(
+                frames: frameCount, outL: outL, outR: outR, frozenGain: lastFadeGain
+            )
+        }
+        for i in 0..<frameCount {
+            let gain = masterGain.next()
+            outL[i] *= gain
+            outR[i] *= gain
+        }
+        limiter.process(left: outL, right: outR, count: frameCount)
+        if playing, songLoaded {
+            tap.writeMono(left: outL, right: outR, count: frameCount)
+        }
+        copyPeaks()
+        return update
+    }
+
+    // MARK: - Command execution (RT, block starts)
+
+    private func drainCommands() {
+        while let cmd = commands.tryReceive() {
+            switch cmd.payload {
+            case .play:
+                playing = true
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .pause:
+                sequencer.pausePlayback()
+                playing = false
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .unload:
+                sequencer.pausePlayback()
+                playing = false
+                songLoaded = false
+                clearTap()
+                resetTransport(
+                    position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .seek(let package, let expectPacing):
+                sequencer.applySeek(package)
+                // Clear BEFORE the completion posts (the completion is E19's
+                // barrier: once it lands, no stale ended can surface).
+                resetTransport(
+                    position: SongPosition(
+                        segment: package.segment, tick: Int64(package.tick),
+                        songSeconds: package.songSeconds
+                    ))
+                if expectPacing {
+                    // §6.3: mute + freeze until E19 releases the pacing gate;
+                    // the completion lands on resume (full await semantics).
+                    seekMuted = true
+                    pendingSeek = (cmd.sequence, cmd.generation)
+                } else {
+                    complete(.done, seq: cmd.sequence, gen: cmd.generation)
+                }
+            case .resumeFromPacing:
+                sequencer.resumeFromPacing()
+                seekMuted = false
+                if let pending = pendingSeek {
+                    pendingSeek = nil
+                    complete(.done, seq: pending.0, gen: pending.1)
+                }
+                // E14 1:1 protocol: the resume itself always completes too
+                // (E19 consumes both; the seek's lands first, FIFO).
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .transpose(let semitones):
+                sequencer.applyTranspose(semitones)
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .mute(let mute):
+                sequencer.applyMute(
+                    sourcePort: mute.sourcePort, sourceChannel: mute.sourceChannel,
+                    destBackend: mute.destBackend, destPort: mute.destPort,
+                    destChannel: mute.destChannel, muted: mute.enabled
+                )
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .solo(let solo):
+                sequencer.applySolo(
+                    sourcePort: solo.sourcePort, sourceChannel: solo.sourceChannel,
+                    destBackend: solo.destBackend, destPort: solo.destPort,
+                    destChannel: solo.destChannel, soloed: solo.enabled
+                )
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .tempoScale(let scale):
+                sequencer.applyTempoScale(scale)
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .loopMode(let mode):
+                sequencer.applyLoopMode(mode)
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .setMasterGain(let gain):
+                masterGain.setTarget(gain)
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .setRouting(let routing):
+                router = routing
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .adoptTracker(let tracker):
+                sequencer.adoptTracker(tracker)
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .adoptLoopData(let applies, let needsPacing, let preloaded):
+                sequencer.adoptLoopData(
+                    applies: applies, needsPacing: needsPacing,
+                    mt32SetupPreloaded: preloaded
+                )
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .releaseBackend(let index):
+                startRelease(index: index, seq: cmd.sequence, gen: cmd.generation)
+            case .acquireBackend(let index, let backend):
+                finishAcquire(
+                    index: index, backend: backend, seq: cmd.sequence, gen: cmd.generation)
+            case .commitSong(let payload):
+                commitSong(payload)
+                complete(.songCommitted, seq: cmd.sequence, gen: cmd.generation)
+            case .retireGeneration(let generation):
+                complete(.generationRetired(generation), seq: cmd.sequence, gen: cmd.generation)
+            }
+        }
+    }
+
+    private func complete(_ completion: AudioCompletion, seq: UInt64, gen: UInt64) {
+        commands.postCompletion(completion, sequence: seq, generation: gen)
+    }
+
+    /// §7.4 handoff step 1: E13 swaps the backend for null (drains first —
+    /// Offs land before the fade), E17 fades 5 ms; the completion lands when
+    /// the fade settles (E19 holds exclusivity only then).
+    private func startRelease(index: Int, seq: UInt64, gen: UInt64) {
+        guard index < adoptedCount else {
+            complete(.failed(1), seq: seq, gen: gen)
+            return
+        }
+        guard pendingRelease == nil else {
+            complete(.failed(2), seq: seq, gen: gen)
+            return
+        }
+        midiMirror[index] = NullBackend.shared
+        sequencer.adoptBackends(midiMirror)
+        releaseFades[index].setTarget(0)
+        pendingRelease = (index, seq, gen)
+    }
+
+    /// Settles a release once its fade completes (checked per block).
+    private func settleRelease() {
+        guard let pending = pendingRelease, releaseFades[pending.index].isSettled else {
+            return
+        }
+        released[pending.index] = true
+        pendingRelease = nil
+        complete(
+            .backendReleased(pending.index), seq: pending.sequence, gen: pending.generation
+        )
+    }
+
+    private func finishAcquire(
+        index: Int, backend: any MIDISinkBackend, seq: UInt64, gen: UInt64
+    ) {
+        guard index < adoptedCount else {
+            complete(.failed(1), seq: seq, gen: gen)
+            return
+        }
+        midiMirror[index] = backend
+        sequencer.adoptBackends(midiMirror)
+        if let audio = backend as? any AudioSynthBackend {
+            slots[index] = audio
+        } else {
+            preconditionFailure("E17 renders AudioSynthBackends (E19 guarantees)")
+        }
+        released[index] = false
+        releaseFades[index].snapTo(1.0)  // fresh start (no fade-in — new attacks)
+        complete(.backendAcquired(index), seq: seq, gen: gen)
+    }
+
+    /// Stopped-side first-song prime (E19 calls control-side before posting
+    /// the first `.commitSong` — `loadSong` allocates, so it must never run in
+    /// render; the RT commit then skips its adopt, buffers already primed).
+    /// Happens-before the commit post (queue release/acquire), so the
+    /// `stoppedPrimed` handoff is race-free.
+    public func primeStoppedSong(_ payload: CommitSongPayload) {
+        sequencer.loadSong(
+            payload.song, backends: payload.midiBackends, engines: payload.engines,
+            tracker: payload.tracker
+        )
+        adoptSlotsForPrime(payload.midiBackends)
+        rebuildMirror(from: payload.midiBackends)
+        router = payload.router
+        songLoaded = true
+        clearTap()
+        stoppedPrimed = true
+        resetTransport(position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
+    }
+
+    private func adoptSlotsForPrime(_ backends: [any MIDISinkBackend]) {
+        precondition(backends.count <= Self.maxBackends, "E17 supports ≤ 4 backends")
+        adoptedCount = backends.count
+        for i in 0..<adoptedCount {
+            guard let audio = backends[i] as? any AudioSynthBackend else {
+                preconditionFailure("E17 renders AudioSynthBackends (E19 guarantees)")
+            }
+            slots[i] = audio
+            released[i] = false
+            releaseFades[i].snapTo(1.0)
+        }
+        for i in adoptedCount..<Self.maxBackends {
+            slots[i] = nil
+        }
+    }
+    private func commitSong(_ payload: CommitSongPayload) {
+        if stoppedPrimed {
+            stoppedPrimed = false  // prime already loaded; buffers are primed
+        } else {
+            sequencer.adoptSongRT(
+                payload.song, backends: payload.midiBackends, engines: payload.engines,
+                tracker: payload.tracker
+            )
+        }
+        precondition(
+            payload.midiBackends.count <= Self.maxBackends, "E17 supports ≤ 4 backends"
+        )
+        adoptedCount = payload.midiBackends.count
+        for i in 0..<adoptedCount {
+            guard let audio = payload.midiBackends[i] as? any AudioSynthBackend else {
+                preconditionFailure("E17 renders AudioSynthBackends (E19 guarantees)")
+            }
+            slots[i] = audio
+            released[i] = false
+            releaseFades[i].snapTo(1.0)
+        }
+        for i in adoptedCount..<Self.maxBackends {
+            slots[i] = nil
+        }
+        rebuildMirror(from: payload.midiBackends)
+        router = payload.router
+        songLoaded = true
+        clearTap()  // p.8: song swaps return to the baseline (no residue)
+        resetTransport(
+            position: SongPosition(
+                segment: payload.song.prepared.segments.first?.index ?? 0,
+                tick: 0, songSeconds: 0
+            ))
+    }
+
+    /// MIDI mirror for E13 adopts (reserved once at init; RT only assigns
+    /// within capacity — audited allocation-free. E13 reads it (never stores),
+    /// so in-place index swaps never trigger COW).
+    private var midiMirror: [any MIDISinkBackend] = {
+        var mirror: [any MIDISinkBackend] = []
+        mirror.reserveCapacity(4)
+        return mirror
+    }()
+
+    private func rebuildMirror(from list: [any MIDISinkBackend]) {
+        midiMirror.removeAll(keepingCapacity: true)
+        for backend in list.prefix(Self.maxBackends) {
+            midiMirror.append(backend)
+        }
+    }
+
+    private func adoptSlots(_ backends: [any AudioSynthBackend]) {
+        adoptedCount = backends.count
+        for i in 0..<adoptedCount {
+            slots[i] = backends[i]
+            released[i] = false
+            releaseFades[i].snapTo(1.0)
+        }
+        for i in adoptedCount..<Self.maxBackends {
+            slots[i] = nil
+        }
+        midiMirror.removeAll(keepingCapacity: true)
+        for i in 0..<adoptedCount {
+            midiMirror.append(slots[i]! as any MIDISinkBackend)
+        }
+    }
+
+    // MARK: - Backend rendering (RT)
+
+    /// Renders one E13 sub-block (faded mix appended at `at`).
+    private func renderBackends(
+        frames: Int, at offset: Int, outL: UnsafeMutablePointer<Float>,
+        outR: UnsafeMutablePointer<Float>, fadeStart: Float, fadeEnd: Float
+    ) {
+        for b in 0..<adoptedCount {
+            guard !released[b], let backend = slots[b] else { continue }
+            let tempL = backendTemps[b * 2]
+            let tempR = backendTemps[b * 2 + 1]
+            backend.render(left: tempL, right: tempR, frameCount: frames)
+            let fading = !releaseFades[b].isSettled
+            for i in 0..<frames {
+                let t = frames <= 1 ? 1 : Float(i) / Float(frames - 1)
+                var gain = fadeStart + (fadeEnd - fadeStart) * t
+                if fading {
+                    gain *= releaseFades[b].next()
+                }
+                outL[offset + i] += tempL[i] * gain
+                outR[offset + i] += tempR[i] * gain
+            }
+        }
+    }
+
+    /// Paused/idle tails (no E13): backends render at the frozen fade gain.
+    private func renderBackendsDirect(
+        frames: Int, outL: UnsafeMutablePointer<Float>, outR: UnsafeMutablePointer<Float>,
+        frozenGain: Float
+    ) {
+        for b in 0..<adoptedCount {
+            guard !released[b], let backend = slots[b] else { continue }
+            let tempL = backendTemps[b * 2]
+            let tempR = backendTemps[b * 2 + 1]
+            backend.render(left: tempL, right: tempR, frameCount: frames)
+            let fading = !releaseFades[b].isSettled
+            for i in 0..<frames {
+                var gain = frozenGain
+                if fading {
+                    gain *= releaseFades[b].next()
+                }
+                outL[i] += tempL[i] * gain
+                outR[i] += tempR[i] * gain
+            }
+        }
+    }
+
+    /// Post-fade, pre-master-gain RMS in dBFS (tail detection is song-content
+    /// based — mute/master-independent; silence floors at -120, never NaN).
+    private func measureRMS(
+        _ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>, frames: Int
+    ) -> Float {
+        guard frames > 0 else { return -120 }
+        var sum: Float = 0
+        for i in 0..<frames {
+            sum += left[i] * left[i] + right[i] * right[i]
+        }
+        let rms = (sum / Float(frames * 2)).squareRoot()
+        guard rms > 0 else { return -120 }
+        return 20 * log10(rms)
+    }
+
+    // MARK: - Telemetry (RT writes, E19's publisher reads)
+
+    private static func bucketIndex(backend: Int, port: UInt8, channel: UInt8) -> Int? {
+        let p = Int(port)
+        guard backend >= 0, backend < Self.maxBackends, p < 16 else { return nil }
+        return ((backend * 16) + p) * 16 + Int(channel & 0x0F)
+    }
+
+    private func publishTelemetryIfDirty() {
+        if telemetryDirtyBox.flag.load(ordering: .relaxed) {
+            telemetry.publish()
+            telemetryDirtyBox.flag.store(false, ordering: .relaxed)
+        }
+    }
+
+    private func writeUpdate(_ update: TransportUpdate) {
+        let back = transport.backBuffer()
+        back[0] = update
+        transport.publish()
+    }
+
+    /// Clears a sticky ended snapshot on explicit state changes (P0: replay,
+    /// seek, song swap, unload must never inherit the old flag). RT-writer
+    /// from command handlers; the stopped entry points below call it with
+    /// exclusive ownership (no render in flight — same single-writer rule).
+    private func resetTransport(position: SongPosition) {
+        writeUpdate(
+            TransportUpdate(
+                position: position, reachedEnd: false, didLoop: false,
+                awaitingPacing: false
+            ))
+    }
+
+    private func copyPeaks() {
+        let back = peaks.backBuffer()
+        for b in 0..<adoptedCount {
+            // Peak-reporting backends fill per-destination-channel peaks;
+            // the rest leave zeros.
+            guard let reporter = slots[b] as? any PeakReportingBackend else { continue }
+            for p in 0..<reporter.supportedPortCount {
+                for c in 0..<16 {
+                    guard
+                        let index = Self.bucketIndex(
+                            backend: b, port: UInt8(p), channel: UInt8(c)
+                        )
+                    else { continue }
+                    let peak = reporter.peak(port: UInt8(p), channel: UInt8(c))
+                    back[index] = PeakEntry(peakL: peak.l, peakR: peak.r)
+                }
+            }
+        }
+        peaks.publish()
+    }
+
+    private func clearTap() {
+        // p.8 stop/swap/end flatline: overwrite the newest history with zeros.
+        tap.writeMono(left: zeroBuf, right: zeroBuf, count: Self.maxBlockFrames)
+    }
+}

@@ -1,0 +1,5 @@
+# S01: vendored build outputs — reproducible via `bash Scripts/fetch-deps.sh`.
+# Only Scripts/deps.lock (+ patches) is tracked; everything under Vendor/ is derived.
+/Vendor/
+.DS_Store
+.build/
