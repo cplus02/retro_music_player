@@ -122,9 +122,10 @@ public struct AppleMusicWindow: View {
                 set: { if !$0 { shell.pendingPlayDoc = nil } }
             ),
             presenting: shell.pendingPlayDoc
-        ) { _ in
+        ) { doc in
             Button("清空並播放", role: .destructive) {
-                Task { await shell.confirmPlayPendingPlaylist() }
+                selection = .nowPlaying
+                Task { await shell.confirmPlayPlaylist(doc) }
             }
             Button("取消", role: .cancel) {}
         } message: { doc in
@@ -583,7 +584,7 @@ public struct AppleMusicWindow: View {
             }
             .help("新增曲目…")
             .accessibilityLabel("新增曲目")
-            Button { shell.playPlaylist(id: doc.id) } label: {
+            Button { playPlaylistAndShowNowPlaying(id: doc.id) } label: {
                 Image(systemName: "play.fill")
             }
             .disabled(doc.items.isEmpty)
@@ -749,12 +750,14 @@ public struct AppleMusicWindow: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let durationOf = shell.library.durationLookup()
                 List(selection: $queueSelectedIDs) {
                     ForEach(Array(shell.queue.queue.enumerated()), id: \.element.id) { index, item in
                         QueueRow(
                             item: item, index: index,
                             isCurrent: shell.queue.currentIndex == index,
-                            isMissing: shell.playlistStore.isMissing(item)
+                            isMissing: shell.playlistStore.isMissing(item),
+                            scannedDuration: durationOf(item)
                         )
                         .tag(item.id)
                         .contentShape(Rectangle())
@@ -1135,6 +1138,11 @@ private struct CapsuleVolumeControl: View {
 // MARK: - Playlist management (sidebar, dialogs, drop)
 
 extension AppleMusicWindow {
+    /// 播放此清單：直接開始播就切到「正在播放」；要確認時等使用者同意後才切。
+    private func playPlaylistAndShowNowPlaying(id: UUID) {
+        if shell.playPlaylist(id: id) { selection = .nowPlaying }
+    }
+
     private func playlistSidebarRow(_ summary: PlaylistSummary) -> some View {
         // Everything lives INSIDE the link's label (see synthSidebarRow).
         NavigationLink(value: AppleMusicSelection.playlist(summary.id)) {
@@ -1144,7 +1152,7 @@ extension AppleMusicWindow {
                     handlePlaylistDrop(providers, listID: summary.id)
                 }
                 .contextMenu {
-                    Button("播放此清單") { shell.playPlaylist(id: summary.id) }
+                    Button("播放此清單") { playPlaylistAndShowNowPlaying(id: summary.id) }
                     Button("加入待播清單") { shell.appendListToQueue(id: summary.id) }
                     Divider()
                     playlistManageItems(id: summary.id, name: summary.name)

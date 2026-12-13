@@ -443,6 +443,13 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         }
     }
 
+    public var supportsSongReverbScale: Bool { true }
+
+    /// Scales every port's reverb return (chorus / delay untouched).
+    public func setSongReverbScale(_ scale: Float) {
+        for unit in units { unit.setReverbReturnScale(scale) }
+    }
+
     public func setMasterVolume(port: UInt8, _ linearGain: Float) {
         guard port < Self.portCount else { return }
         masterVols[Int(port)].setTarget(linearGain)

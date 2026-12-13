@@ -3,3 +3,6 @@
 /Vendor/
 .DS_Store
 .build/
+
+# Copyrighted fan MIDI transcriptions (FFVII): local-only, never commit (see docs/TEST_DATA_LICENSES.md)
+/TestData/FFVII/

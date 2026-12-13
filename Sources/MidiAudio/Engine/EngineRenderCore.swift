@@ -107,6 +107,9 @@ public enum AudioCommand: Sendable {
     /// §7.4 handoff step 3: E19 returns the backend; E17 resumes immediately.
     case acquireBackend(Int, backend: any MIDISinkBackend)
     case commitSong(CommitSongPayload)
+    /// P2-06b: sound-stage (EQ / space / width) snapshot, already validated
+    /// control-side (`SoundStageSettings.resolved`). Fixed-size POD.
+    case setSoundStage(SoundStageRT)
     /// Retirement barrier: completes when reached (FIFO ⟹ every prior command
     /// executed — E19 recycles the generation's payloads on receipt).
     case retireGeneration(UInt64)
@@ -196,6 +199,10 @@ public final class EngineRenderCore: @unchecked Sendable {
     private let sequencer: SequencerEngine
     private let clock: AudioRenderClock
     private let limiter: SoftLimiter
+    /// P2-06b master effect chain (EQ → space → width), RT-owned.
+    private let fx: MasterFXChain
+    private var fxBoundarySeen: UInt64 = 0
+    private var songReverbScale: Float = 1
     private let tap: RealtimePCMTap
     private var masterGain = LinearSmoothedGain(value: 1.0, sampleRate: 48_000)
 
@@ -265,6 +272,7 @@ public final class EngineRenderCore: @unchecked Sendable {
         self.displays = displays
         self.clock = AudioRenderClock(sampleRate: sampleRate)
         self.limiter = SoftLimiter(sampleRate: sampleRate)
+        self.fx = MasterFXChain(sampleRate: sampleRate, maxBlockFrames: Self.maxBlockFrames)
         self.masterGain = LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
         self.commands = CommandQueue<AudioCommand, AudioCompletion>(
             commandCapacity: 64, completionCapacity: 64
@@ -346,6 +354,7 @@ public final class EngineRenderCore: @unchecked Sendable {
             tracker: tracker
         )
         adoptSlots(backends)
+        applySongReverbScale(songReverbScale)
         self.router = router
         songLoaded = true
         playing = false
@@ -428,6 +437,9 @@ public final class EngineRenderCore: @unchecked Sendable {
                     fadeStart: fadeStart, fadeEnd: fadeEnd
                 )
                 lastFadeGain = fadeEnd
+                runSoundStage(
+                    outL + subOffset, outR + subOffset, frames: frames,
+                    tailElapsed: sequencer.tailElapsedFrames)
                 let rms = measureRMS(outL + subOffset, outR + subOffset, frames: frames)
                 subOffset += frames
                 return rms
@@ -470,6 +482,12 @@ public final class EngineRenderCore: @unchecked Sendable {
             renderBackendsDirect(
                 frames: frameCount, outL: outL, outR: outR, frozenGain: lastFadeGain
             )
+            // Natural end can leave the DSP running here while the engine
+            // waits for the next command. Never undo the wet fade at the cap.
+            let tailElapsed = sequencer.tailElapsedFrames
+            let reachedTailCap = Double(tailElapsed) >= MasterFXChain.tailCapSeconds * sampleRate
+            runSoundStage(
+                outL, outR, frames: frameCount, tailElapsed: reachedTailCap ? tailElapsed : -1)
         }
         for i in 0..<frameCount {
             let gain = masterGain.next()
@@ -497,6 +515,7 @@ public final class EngineRenderCore: @unchecked Sendable {
                 playing = false
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .unload:
+                fx.hardClear(fadeOldTail: true)
                 sequencer.pausePlayback()
                 playing = false
                 songLoaded = false
@@ -505,6 +524,9 @@ public final class EngineRenderCore: @unchecked Sendable {
                     position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .seek(let package, let expectPacing):
+                // The destination may play in this same block. Drop the old
+                // tail before it, including on seeks without a pacing gate.
+                fx.hardClear(fadeOldTail: false)
                 sequencer.applySeek(package)
                 // Clear BEFORE the completion posts (the completion is E19's
                 // barrier: once it lands, no stale ended can surface).
@@ -575,7 +597,13 @@ public final class EngineRenderCore: @unchecked Sendable {
             case .acquireBackend(let index, let backend):
                 finishAcquire(
                     index: index, backend: backend, seq: cmd.sequence, gen: cmd.generation)
+            case .setSoundStage(let rt):
+                fx.apply(rt)
+                applySongReverbScale(rt.songReverbScale)
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .commitSong(let payload):
+                // Commit can continue rendering inside the current block.
+                fx.hardClear(fadeOldTail: false)
                 commitSong(payload)
                 complete(.songCommitted, seq: cmd.sequence, gen: cmd.generation)
             case .retireGeneration(let generation):
@@ -583,6 +611,40 @@ public final class EngineRenderCore: @unchecked Sendable {
             }
         }
     }
+
+    /// Chain insert (sub-block callback / paused path): content boundaries
+    /// seen by the sequencer (Type 2 switch, fade end) cut the old tails
+    /// first, then the chain processes in place.
+    @inline(__always)
+    private func runSoundStage(
+        _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, frames: Int,
+        tailElapsed: Int64
+    ) {
+        let boundary = sequencer.hardBoundaryCount
+        if boundary != fxBoundarySeen {
+            fxBoundarySeen = boundary
+            fx.hardClear(fadeOldTail: false)
+        }
+        if sequencer.isAwaitingPacing { return }
+        fx.process(left: l, right: r, frames: frames, tailElapsedFrames: tailElapsed)
+    }
+
+    private func applySongReverbScale(_ scale: Float) {
+        songReverbScale = scale
+        for i in 0..<adoptedCount { slots[i]?.setSongReverbScale(scale) }
+    }
+
+    /// Control side, BEFORE the first render only (export / tests / launch):
+    /// installs the snapshot with no engage fade and applies the in-song
+    /// reverb scale to the adopted backends.
+    public func setSoundStageStopped(_ rt: SoundStageRT) {
+        fx.apply(rt)
+        fx.snapEngage()
+        applySongReverbScale(rt.songReverbScale)
+    }
+
+    /// True while the effect chain leaves the audio untouched.
+    public var soundStageBypassed: Bool { fx.isBypassed }
 
     private func complete(_ completion: AudioCompletion, seq: UInt64, gen: UInt64) {
         commands.postCompletion(completion, sequence: seq, generation: gen)
@@ -633,6 +695,7 @@ public final class EngineRenderCore: @unchecked Sendable {
             preconditionFailure("E17 renders AudioSynthBackends (E19 guarantees)")
         }
         released[index] = false
+        slots[index]?.setSongReverbScale(songReverbScale)
         releaseFades[index].snapTo(1.0)  // fresh start (no fade-in — new attacks)
         complete(.backendAcquired(index), seq: seq, gen: gen)
     }
@@ -648,6 +711,7 @@ public final class EngineRenderCore: @unchecked Sendable {
             tracker: payload.tracker
         )
         adoptSlotsForPrime(payload.midiBackends)
+        applySongReverbScale(songReverbScale)
         rebuildMirror(from: payload.midiBackends)
         router = payload.router
         songLoaded = true
@@ -695,6 +759,7 @@ public final class EngineRenderCore: @unchecked Sendable {
         for i in adoptedCount..<Self.maxBackends {
             slots[i] = nil
         }
+        applySongReverbScale(songReverbScale)
         rebuildMirror(from: payload.midiBackends)
         router = payload.router
         songLoaded = true

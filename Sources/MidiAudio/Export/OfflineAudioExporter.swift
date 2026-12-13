@@ -33,6 +33,12 @@ public struct ExportOptions: Sendable {
     public var mutedSources: Set<UInt16>
     /// Soloed source channels, same packing (any entry solos its channel).
     public var soloedSources: Set<UInt16>
+    /// P2-06b: run the EQ / space / width chain on the export (default on).
+    /// Takes effect only with a `soundStage` snapshot that is `enabled`.
+    public var applySoundStage: Bool
+    /// Settings snapshot taken at export start (nil = Phase 1 output).
+    /// A/B loudness match is real-time only and ignored here.
+    public var soundStage: SoundStageSettings?
     /// Progress 0...1 on the export thread (exact fraction when capped,
     /// song-time fraction otherwise; E19 hops to Main).
     public var progress: (@Sendable (Double) -> Void)?
@@ -46,6 +52,8 @@ public struct ExportOptions: Sendable {
         transpose: Int8 = 0,
         mutedSources: Set<UInt16> = [],
         soloedSources: Set<UInt16> = [],
+        applySoundStage: Bool = true,
+        soundStage: SoundStageSettings? = nil,
         progress: (@Sendable (Double) -> Void)? = nil
     ) {
         self.format = format
@@ -56,6 +64,8 @@ public struct ExportOptions: Sendable {
         self.transpose = transpose
         self.mutedSources = mutedSources
         self.soloedSources = soloedSources
+        self.applySoundStage = applySoundStage
+        self.soundStage = soundStage
         self.progress = progress
     }
 }
@@ -124,6 +134,11 @@ public enum OfflineAudioExporter {
             payload.song, backends: audioBackends, engines: payload.engines,
             tracker: payload.tracker, router: payload.router
         )
+        if options.applySoundStage, var stage = options.soundStage, stage.enabled {
+            // Independent chain on the export core, engaged from frame 0.
+            stage.loudnessMatch = false
+            core.setSoundStageStopped(stage.resolved(sampleRate: sampleRate))
+        }
         _ = core.commands.post(.loopMode(options.loopMode), generation: 0, timeout: 5)
         // E28 live-state application (independent core, same command
         // vocabulary as the live path; everything drains at the first render

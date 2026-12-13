@@ -114,7 +114,10 @@ private final class Harness {
         #expect(p.pendingPlayDoc?.id == doc.id)  // 先詢問，尚未動佇列
         #expect(p.queue.queue.map(\.title) == ["old"])
 
-        await p.confirmPlayPendingPlaylist()
+        // 模擬 SwiftUI：按鈕觸發前先把 pending 清成 nil，清單由視窗傳入。
+        let pending = try #require(p.pendingPlayDoc)
+        p.pendingPlayDoc = nil
+        await p.confirmPlayPlaylist(pending)
         #expect(p.pendingPlayDoc == nil)
         #expect(p.queue.queue.map(\.title) == ["a", "b"])
         #expect(p.queue.currentIndex == 0)
@@ -129,8 +132,7 @@ private final class Harness {
         let doc = p.createPlaylist(named: "New", items: [try h.item("a.mid")])
 
         p.playPlaylist(id: doc.id)
-        p.pendingPlayDoc = nil  // 使用者按取消
-        await p.confirmPlayPendingPlaylist()
+        p.pendingPlayDoc = nil  // 使用者按取消：不呼叫 confirm
         #expect(p.queue.queue.map(\.title) == ["old"])
     }
 

@@ -39,6 +39,7 @@ public struct SettingsInspector: View {
                         Toggle("曲首修剪", isOn: Binding(get: { player.settings.trimLeadingSilence }, set: { player.settings.trimLeadingSilence = $0 }))
                             .help("略過曲子開頭的空白，按下播放立刻出聲")
                     }
+                    SettingsGroup("音色與音場") { SoundStageSettingsView() }.id("soundstage")
                     SettingsGroup(nil) { SoundFontStackView() }.id("soundfonts")
                     SettingsGroup(nil) { MT32ROMSettingsView() }.id("mt32")
                     SettingsGroup("顯示") {

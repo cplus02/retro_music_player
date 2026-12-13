@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // E17: lookahead peak limiter (§7.3 output protection).
 //
-// Stereo-linked (one mono gain preserves the image): exact windowed peak over
-// the lookahead buffer, instant attack (the transient is still in the delay —
-// no click), 50 ms release (smooth recovery, no pumping), plus a 5 ms bypass
+// Stereo-linked (one mono gain preserves the image): the required gain is the
+// exact windowed minimum over the lookahead, then smoothed by a moving average
+// of the same length — a linear 5 ms ramp that reaches the target exactly when
+// the peak leaves the delay (a stepped gain would itself click on a loud
+// waveform). 50 ms release (smooth recovery, no pumping), plus a 5 ms bypass
 // crossfade (A/B without clicks). Signals ≤ 0 dBFS pass bit-transparent
 // (gain exactly 1.0); the ceiling is strict while engaged (|out| ≤ 1.0,
 // ulp-guarded on the wet path). Bypass lifts the ceiling by definition
 // (settled bypass passes the original bit-exactly; the 5 ms transition may
 // transiently overshoot).
 //
-// Ceiling proof: gain[i] = 1/peak[i] with peak[i] = max over [i-N, i]; the
-// emitted sample d = in[i-N] is inside that window, so |d|×gain ≤ 1 exactly
-// (attack is instant; release only lowers gain further — the safe direction).
+// Ceiling proof: req[j] = min(1, 1/|in[j]|); hold[j] = min req over the W =
+// N+1 samples ending at j; smooth[i] = mean of hold over the W samples ending
+// at i. The emitted sample d = in[i-N] lies inside every one of those windows
+// (j ∈ [i-N, i] ⇒ [j-N, j] ∋ i-N), so every hold ≤ req[i-N] and the mean is
+// too: |d|×gain ≤ 1 (release only lowers gain further — the safe direction).
 import Foundation
 import MidiBackends
 import Synchronization
@@ -22,9 +26,12 @@ import Synchronization
 public final class SoftLimiter: @unchecked Sendable {
     private let delayL: UnsafeMutablePointer<Float>
     private let delayR: UnsafeMutablePointer<Float>
-    private let magnitudes: UnsafeMutablePointer<Float>
+    private let required: UnsafeMutablePointer<Float>  // per-sample required gain
+    private let holds: UnsafeMutablePointer<Float>  // windowed min of `required`
+    private let window: Int  // lookahead + 1
     private let lookahead: Int
     private var cursor: Int = 0
+    private var wcursor: Int = 0
     private var gain: Float = 1
     private let releaseCoef: Float
     private var bypassMix = LinearSmoothedGain(sampleRate: 48_000)
@@ -40,10 +47,13 @@ public final class SoftLimiter: @unchecked Sendable {
         self.lookahead = max(1, Int((lookaheadSeconds * sampleRate).rounded()))
         self.delayL = UnsafeMutablePointer<Float>.allocate(capacity: lookahead)
         self.delayR = UnsafeMutablePointer<Float>.allocate(capacity: lookahead)
-        self.magnitudes = UnsafeMutablePointer<Float>.allocate(capacity: lookahead)
+        self.window = lookahead + 1
+        self.required = UnsafeMutablePointer<Float>.allocate(capacity: window)
+        self.holds = UnsafeMutablePointer<Float>.allocate(capacity: window)
         delayL.initialize(repeating: 0, count: lookahead)
         delayR.initialize(repeating: 0, count: lookahead)
-        magnitudes.initialize(repeating: 0, count: lookahead)
+        required.initialize(repeating: 1, count: window)
+        holds.initialize(repeating: 1, count: window)
         self.releaseCoef = Float(exp(-1 / max(1e-6, releaseSeconds * sampleRate)))
         self.bypassMix = LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
     }
@@ -53,8 +63,10 @@ public final class SoftLimiter: @unchecked Sendable {
         delayL.deallocate()
         delayR.deinitialize(count: lookahead)
         delayR.deallocate()
-        magnitudes.deinitialize(count: lookahead)
-        magnitudes.deallocate()
+        required.deinitialize(count: window)
+        required.deallocate()
+        holds.deinitialize(count: window)
+        holds.deallocate()
     }
 
     /// Render latency in frames (E17 feeds the playback clock).
@@ -71,8 +83,10 @@ public final class SoftLimiter: @unchecked Sendable {
     public func reset() {
         delayL.initialize(repeating: 0, count: lookahead)
         delayR.initialize(repeating: 0, count: lookahead)
-        magnitudes.initialize(repeating: 0, count: lookahead)
+        required.initialize(repeating: 1, count: window)
+        holds.initialize(repeating: 1, count: window)
         cursor = 0
+        wcursor = 0
         gain = 1
     }
 
@@ -90,21 +104,31 @@ public final class SoftLimiter: @unchecked Sendable {
         for i in 0..<count {
             let l = left[i]
             let r = right[i]
-            magnitudes[cursor] = max(abs(l), abs(r))
+            let mag = max(abs(l), abs(r))
+            required[wcursor] = mag > 1 ? 1 / mag : 1
             let delayedL = delayL[cursor]
             let delayedR = delayR[cursor]
             delayL[cursor] = l
             delayR[cursor] = r
             cursor += 1
             if cursor >= lookahead { cursor = 0 }
-            // Exact windowed peak (brute force: 240 taps — trivial CPU).
-            var peak: Float = 0
-            for k in 0..<lookahead {
-                peak = max(peak, magnitudes[k])
+            // Exact windowed minimum (brute force: 241 taps — trivial CPU).
+            var hold: Float = 1
+            for k in 0..<window {
+                hold = min(hold, required[k])
             }
-            let target: Float = peak > 1 ? 1 / peak : 1
+            holds[wcursor] = hold
+            wcursor += 1
+            if wcursor >= window { wcursor = 0 }
+            // Moving average of the holds = linear ramp (all-ones sums exactly,
+            // so signals ≤ 0 dBFS keep gain == 1.0 bit-exactly).
+            var sum: Float = 0
+            for k in 0..<window {
+                sum += holds[k]
+            }
+            let target = sum / Float(window)
             if target < gain {
-                gain = target  // instant attack (transient still delayed — safe)
+                gain = target  // smooth ramp by construction — follows it down
             } else {
                 gain += (target - gain) * (1 - releaseCoef)
                 if gain > target { gain = target }

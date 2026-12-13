@@ -217,13 +217,15 @@ public struct PlaylistDrawerView: View {
     private var queueList: some View {
         let searching = !queueSearch.trimmingCharacters(in: .whitespaces).isEmpty
         let indices = filteredQueueIndices
+        let durationOf = shell.library.durationLookup()
         return List {
             ForEach(indices, id: \.self) { idx in
                 let item = shell.queue.queue[idx]
                 QueueRow(
                     item: item, index: idx,
                     isCurrent: idx == shell.queue.currentIndex,
-                    isMissing: shell.playlistStore.isMissing(item)
+                    isMissing: shell.playlistStore.isMissing(item),
+                    scannedDuration: durationOf(item)
                 )
                 .onTapGesture(count: 2) {
                     Task { await shell.playQueueItem(at: idx) }

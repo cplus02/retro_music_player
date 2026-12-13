@@ -228,6 +228,10 @@ public final class PlayerViewModel {
     public var lcdDisplaySource: DisplaySource?
     /// Backend that currently owns the live channels (nil until resolved).
     public private(set) var activeBackendID: BackendID?
+    /// P2-06c: 「音色與音場」 state shown by the Inspector (persisted write-through
+    /// by `updateSoundStage`; engine gets the latest value, debounced).
+    public internal(set) var soundStage = SoundStageSettings()
+    var soundStageTask: Task<Void, Never>?
     public var channels: [DestinationKey: ChannelTelemetrySnapshot] = [:]
     public var channelOrder: [DestinationKey] = []
     public var currentLyric: LyricLine?
@@ -367,6 +371,7 @@ public final class PlayerViewModel {
         self.backendSelection = settings.backendSelection
         self.standardOverride = MIDIStandard(rawValue: settings.standardRaw)
         self.analyzer = SpectrumAnalyzer()
+        self.soundStage = settings.soundStage
         self.romSetupTask = Task { [weak self] in
             await self?.prepareROMLibrary()
         }
@@ -391,6 +396,7 @@ public final class PlayerViewModel {
             let tap = await self.engine.realtimePCMTap()
             self.analyzer.attach(tap: tap)
         }
+        restoreSoundStage()
     }
 
     // Lifetime: app-scoped (owned by the Scene). Stream tasks hold weak self
@@ -1424,7 +1430,7 @@ public final class PlayerViewModel {
         syncQueueState()
     }
 
-    private func report(_ error: Error) {
+    func report(_ error: Error) {
         let message: String
         if let engineError = error as? EngineError {
             message = String(describing: engineError)

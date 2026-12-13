@@ -40,6 +40,17 @@ public protocol AudioSynthBackend: MIDISinkBackend {
         left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
         frameCount: Int
     )
+    /// P2-06b: whether `setSongReverbScale` really scales the synth's own
+    /// reverb return (sound-stage cooperation). Default: unsupported.
+    var supportsSongReverbScale: Bool { get }
+    /// In-song reverb return scale (0 ... 1.5). Called by the RT owner;
+    /// unsupported backends ignore it (default no-op).
+    func setSongReverbScale(_ scale: Float)
+}
+
+extension AudioSynthBackend {
+    public var supportsSongReverbScale: Bool { false }
+    public func setSongReverbScale(_ scale: Float) {}
 }
 
 /// 實體硬體 / 虛擬埠後端（Phase 1 僅定義介面，實作於 Phase 2）

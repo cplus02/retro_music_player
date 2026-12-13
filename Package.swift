@@ -83,7 +83,7 @@ let package = Package(
         // only the App entry + commands. Layout stays Sources/MidiPlayerApp/.
         .target(
             name: "MidiPlayerAppKit",
-            dependencies: ["MidiEngineKit"],
+            dependencies: ["MidiEngineKit", "MidiAudio"],
             path: "Sources/MidiPlayerApp",
             exclude: ["App"]
         ),

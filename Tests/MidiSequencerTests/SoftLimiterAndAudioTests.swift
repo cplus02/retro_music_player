@@ -202,6 +202,33 @@ func tapLatest(_ core: EngineRenderCore, count: Int = 2048) -> [Float] {
         }
     }
 
+    /// 回歸：增益必須在 5 ms 前瞻內線性漸降，不可在大振幅波形上瞬間跳階（會變成喀聲）。
+    @Test func limiterAttackIsSmoothNotStepped() {
+        let limiter = SoftLimiter(sampleRate: 48_000)
+        let n = 4096
+        // 0.5 的 440 Hz 正弦，第 2000 個取樣起升為 2.0（超載 6 dB）。
+        var l = (0..<n).map { i -> Float in
+            let amp: Float = i < 2000 ? 0.5 : 2.0
+            return amp * sin(2 * .pi * 440 * Float(i) / 48_000)
+        }
+        var r = l
+        let dry = l
+        l.withUnsafeMutableBufferPointer { lp in
+            r.withUnsafeMutableBufferPointer { rp in
+                limiter.process(left: lp.baseAddress!, right: rp.baseAddress!, count: n)
+            }
+        }
+        #expect(l.allSatisfy { abs($0) <= 1.0 })
+        // 輸出 = 延遲後的輸入 × 增益；逐點推回增益，相鄰差不可有突階。
+        var maxStep: Float = 0
+        for i in 242..<n where abs(dry[i - 240]) > 0.3 && abs(dry[i - 241]) > 0.3 {
+            let g = l[i] / dry[i - 240]
+            let p = l[i - 1] / dry[i - 241]
+            maxStep = max(maxStep, abs(g - p))
+        }
+        #expect(maxStep < 0.01)  // 線性斜坡每點約 0.002；舊版瞬間跳階約 0.5
+    }
+
     @Test func limiterIsTransparentUnderThreshold() {
         let limiter = SoftLimiter(sampleRate: 48_000)
         #expect(limiter.latencyFrames == 240)  // 5 ms @48k (E19 feeds the clock)

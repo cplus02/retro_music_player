@@ -4,6 +4,7 @@
 // the Playlist drawer state (pinned by test).
 
 import Foundation
+import MidiAudio
 import MidiEngineCore
 import MidiEngineKit
 
@@ -58,6 +59,7 @@ public final class SettingsStore {
         static let encodingRegion = "encodingRegion"
         static let scoreZoom = "scoreZoom"
         static let queueAutoSort = "queueAutoSort"
+        static let soundStage = "soundStageSettingsV1"
     }
 
     /// Production uses `.standard`; tests inject an ephemeral suite.
@@ -284,6 +286,23 @@ public final class SettingsStore {
     public var standardRaw: String {
         get { defaults.string(forKey: "standardOverride") ?? "auto" }
         set { defaults.set(newValue, forKey: "standardOverride") }
+    }
+
+    /// P2-06c: whole 「音色與音場」 state as one JSON blob (tolerant decoding:
+    /// a missing / damaged / newer value falls back to the default, which is
+    /// the bit-exact 原音 bypass). Write-through like every other setting.
+    public var soundStage: SoundStageSettings {
+        get {
+            guard let data = defaults.data(forKey: Key.soundStage),
+                let value = try? JSONDecoder().decode(SoundStageSettings.self, from: data)
+            else { return SoundStageSettings() }
+            return value
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Key.soundStage)
+            }
+        }
     }
 
     public var masterGainDB: Double {

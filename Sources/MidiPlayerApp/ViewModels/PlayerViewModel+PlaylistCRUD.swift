@@ -159,25 +159,29 @@ extension PlayerViewModel {
 
     /// 播放此清單: 待播清單有曲目時先請使用者確認清空（見 `pendingPlayDoc`），
     /// 同意後以此清單取代並從第一首開始播；待播清單為空則直接加入並播放。
-    public func playPlaylist(id: UUID) {
+    /// 回傳 true 代表已直接開始播放（視窗據此切到「正在播放」）；
+    /// false 代表在等使用者確認，或清單讀不到／沒有曲目。
+    @discardableResult
+    public func playPlaylist(id: UUID) -> Bool {
         guard let doc = playlistStore.loadDocument(id: id) else {
             toasts.enqueue(DesignTokens.Copy.listUnreadable)
-            return
+            return false
         }
         guard !doc.items.isEmpty else {
             toasts.enqueue("這張播放清單還沒有曲目")
-            return
+            return false
         }
         if queue.queue.isEmpty {
             Task { await startPlaylist(doc) }
-        } else {
-            pendingPlayDoc = doc
+            return true
         }
+        pendingPlayDoc = doc
+        return false
     }
 
-    /// 使用者在確認視窗按「清空並播放」。
-    public func confirmPlayPendingPlaylist() async {
-        guard let doc = pendingPlayDoc else { return }
+    /// 使用者在確認視窗按「清空並播放」。清單由視窗的 `presenting` 傳入：
+    /// 按鈕觸發時 SwiftUI 會先把 `pendingPlayDoc` 設回 nil，不能再從它讀。
+    public func confirmPlayPlaylist(_ doc: PlaylistDocument) async {
         pendingPlayDoc = nil
         await startPlaylist(doc)
     }

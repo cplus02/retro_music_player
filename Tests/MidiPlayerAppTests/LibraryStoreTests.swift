@@ -52,6 +52,24 @@ import Testing
         #expect(Set(store.entries.map(\.folderName)) == Set([music.lastPathComponent, "AlbumA"]))
     }
 
+    /// 待播清單項目建立時沒有時長；背景掃描完成後，durationLookup 要能依路徑補上。
+    @Test func durationLookupFillsQueueItemsAfterInspection() async throws {
+        let music = try makeMusicDir()
+        let store = LibraryStore(directory: try makeLibraryDir(), inspector: { url in
+            SongMetadata(
+                title: url.lastPathComponent, url: url, formatDescription: "SMF Type 0",
+                durationSeconds: 83, segmentCount: 1, trackCount: 1, standards: [.gm1])
+        })
+        let file = music.appendingPathComponent("one.mid")
+        let queueItem = PlaylistItem(title: "one", bookmark: Data(), fallbackPath: file.path)
+        #expect(queueItem.durationSec == nil)
+        store.add(urls: [music])
+        #expect(await store.waitForInspection())
+        #expect(store.durationLookup()(queueItem) == 83)
+        let stranger = PlaylistItem(title: "x", bookmark: Data(), fallbackPath: "/no/such.mid")
+        #expect(store.durationLookup()(stranger) == nil)
+    }
+
     @Test func deduplicatesByNormalizedPath() throws {
         let music = try makeMusicDir()
         let store = LibraryStore(directory: try makeLibraryDir())

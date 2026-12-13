@@ -74,6 +74,10 @@ struct StaffRow: View {
     return Int((StaffState.meter(peak) * 10).rounded())
   }
 
+  /// 靜音／未獨奏時只淡化名稱與音量表。不可對整列（含 M/S 按鈕）套用透明度：
+  /// macOS 上低透明度的視圖收不到點擊，會導致靜音後無法再按 M 取消。
+  private var dim: Double { state.quiet ? S.quiet : 1 }
+
   private var lampFill: Color {
     guard state.isSounding else { return Color.primary.opacity(S.quiet) }
     return contrast == .increased ? Color.blue : S.voiceLampActive
@@ -110,6 +114,7 @@ struct StaffRow: View {
               .foregroundStyle(contrast == .increased ? Color.primary : .secondary)
           }.frame(maxWidth: .infinity, alignment: .leading)
         }.padding(.trailing, 6).frame(width: S.nameWidth, alignment: .leading)
+          .opacity(dim)
           .contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel(state.label).help(state.name)
       Spacer(minLength: 0)
@@ -124,6 +129,7 @@ struct StaffRow: View {
           }
         }
         .frame(width: S.meterWidth)
+        .opacity(dim)
         .accessibilityHidden(true)
         .onChange(of: level) { _, v in
           if v >= peakHold || peakExpiry <= Date() {
@@ -134,7 +140,7 @@ struct StaffRow: View {
         toggle(true)
         toggle(false)
       }.frame(width: S.controls)
-    }.padding(.leading, S.groupWidth).opacity(state.quiet ? S.quiet : 1)
+    }.padding(.leading, S.groupWidth)
   }
 
   /// Mixer-style M/S keys (item 14): 20x16 rounded rects, amber/green fills.

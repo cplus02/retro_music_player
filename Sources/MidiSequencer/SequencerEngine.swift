@@ -325,6 +325,18 @@ public final class SequencerEngine: @unchecked Sendable {
     private var awaitingPacing = false
     private var pendingFold = false
 
+    /// P2-06b: bumps at every content boundary the render callback cannot see
+    /// from the outside (Type 2 segment switch, fade-to-zero end, fold pacing
+    /// mute/resume). The master effect chain compares it before each sub-block
+    /// and drops its tails.
+    public private(set) var hardBoundaryCount: UInt64 = 0
+
+    /// True while a loop fold is frozen waiting for hardware/MT-32 pacing.
+    public var isAwaitingPacing: Bool { awaitingPacing }
+
+    /// Frames already spent in the natural-end tail (`-1` outside a tail).
+    public var tailElapsedFrames: Int64 { tailActive ? tailTotalFrames : -1 }
+
     // MARK: - Cached per-segment derivations
 
     private var cachedLoopUsable = false
@@ -695,6 +707,7 @@ public final class SequencerEngine: @unchecked Sendable {
         guard awaitingPacing, pendingFold else { return }
         awaitingPacing = false
         pendingFold = false
+        hardBoundaryCount &+= 1
         performFold()
         flushApplySends()
     }
@@ -924,6 +937,7 @@ public final class SequencerEngine: @unchecked Sendable {
                 // Fade completion ends the song immediately (both postlude and
                 // postlude-less fades truncate; E19 silences backends on ended).
                 songEnded = true
+                hardBoundaryCount &+= 1
                 reachedEnd = true
                 break walk
             } else if kind == 1 {
@@ -1098,6 +1112,7 @@ public final class SequencerEngine: @unchecked Sendable {
             if needsPacing, beginFoldDiffs(song: song) {
                 awaitingPacing = true
                 pendingFold = true
+                hardBoundaryCount &+= 1
                 return false
             }
             performFold()
@@ -1108,6 +1123,7 @@ public final class SequencerEngine: @unchecked Sendable {
                 if needsPacing, beginFoldDiffs(song: song) {
                     awaitingPacing = true
                     pendingFold = true
+                    hardBoundaryCount &+= 1
                     return false
                 }
                 performFold()
@@ -1117,6 +1133,7 @@ public final class SequencerEngine: @unchecked Sendable {
                 if needsPacing, beginFoldDiffs(song: song) {
                     awaitingPacing = true
                     pendingFold = true
+                    hardBoundaryCount &+= 1
                     return false
                 }
                 performFold()
@@ -1162,6 +1179,7 @@ public final class SequencerEngine: @unchecked Sendable {
             tailLowFrames = 0
             tailTotalFrames = 0
         } else {
+            hardBoundaryCount &+= 1
             segPos += 1
             eventIndex = 0
             loopRound = 0

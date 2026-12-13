@@ -135,6 +135,10 @@ public final class PortEffectsUnit: @unchecked Sendable {
 
     private var sendSmoothers: [LinearSmoothedGain] = []  // 16 channels × (rev, cho, dly)
     private var wetReverb = LinearSmoothedGain(sampleRate: 48_000)
+    /// P2-06b: global in-song reverb-return scale (sound-stage cooperation).
+    /// 1.0 is an exact identity (x * 1 == x); chorus / delay are untouched.
+    private var reverbReturn = LinearSmoothedGain(
+        value: 1, sampleRate: 48_000, smoothSeconds: 0.020)
     private var wetChorus = LinearSmoothedGain(sampleRate: 48_000)
     private var wetDelay = LinearSmoothedGain(sampleRate: 48_000)
     private var chorusRate = LinearSmoothedGain(sampleRate: 48_000)
@@ -222,6 +226,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
             LinearSmoothedGain(sampleRate: sampleRate)
         }
         wetReverb = LinearSmoothedGain(sampleRate: sampleRate)
+        reverbReturn = LinearSmoothedGain(value: 1, sampleRate: sampleRate, smoothSeconds: 0.020)
         wetChorus = LinearSmoothedGain(sampleRate: sampleRate)
         wetDelay = LinearSmoothedGain(sampleRate: sampleRate)
         chorusRate = LinearSmoothedGain(value: 0.9, sampleRate: sampleRate)
@@ -329,6 +334,12 @@ public final class PortEffectsUnit: @unchecked Sendable {
         delayFeedback.snapTo(min(0.95, max(0, params.delayFeedback)))
     }
 
+    /// In-song reverb return scale (0 ... 1.5, 20 ms ramp). RT-safe; the RT
+    /// owner calls it. Non-finite / out-of-range values are clamped.
+    public func setReverbReturnScale(_ scale: Float) {
+        reverbReturn.setTarget(scale.isFinite ? min(max(scale, 0), 1.5) : 1)
+    }
+
     /// Per-channel send levels, 0...1 (E16 passes CC91/93/94 ÷ 127, linear —
     /// §7.2). Channels ≥ 16 are ignored (defensive). RT-safe.
     public func setChannelSend(channel: UInt8, reverb: Float, chorus: Float, delay: Float) {
@@ -431,7 +442,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         accumulating = false
         let rate = Float(sampleRateValue)
         for i in 0..<count {
-            let wetR = wetReverb.next()
+            let wetR = wetReverb.next() * reverbReturn.next()
             let wetC = wetChorus.next()
             let wetD = wetDelay.next()
             let cRate = chorusRate.next()

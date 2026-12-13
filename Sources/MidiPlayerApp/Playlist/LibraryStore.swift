@@ -149,6 +149,18 @@ public final class LibraryStore {
         return out
     }
 
+    /// 以檔案路徑查「已掃描出的時長」的查表函式（建一次、每列 O(1)）。
+    /// 待播清單的項目建立時沒有時長，背景掃描完成後由這裡補上顯示。
+    public func durationLookup() -> (PlaylistItem) -> Double? {
+        var table: [String: Double] = [:]
+        for entry in entries {
+            if let sec = entry.durationSeconds, sec > 0 {
+                table[Self.normalizedKey(entry.item.fallbackPath)] = sec
+            }
+        }
+        return { item in table[Self.normalizedKey(item.fallbackPath)] }
+    }
+
     /// Forces a fresh background scan of these files: known rows are marked
     /// unscanned, unknown files are added (and scanned). Files are never touched.
     public func reinspect(urls: [URL]) {

@@ -10,8 +10,14 @@ public struct QueueRow: View {
     let index: Int
     let isCurrent: Bool
     let isMissing: Bool
+    /// 曲庫背景掃描得到的時長；項目本身沒有時長時用它顯示。
+    let scannedDuration: Double?
 
-    public init(item: PlaylistItem, index: Int, isCurrent: Bool, isMissing: Bool = false) {
+    public init(
+        item: PlaylistItem, index: Int, isCurrent: Bool, isMissing: Bool = false,
+        scannedDuration: Double? = nil
+    ) {
+        self.scannedDuration = scannedDuration
         self.item = item
         self.index = index
         self.isCurrent = isCurrent
@@ -50,10 +56,11 @@ public struct QueueRow: View {
                 }
             }
             Spacer(minLength: DesignTokens.space4)
-            Text(item.durationSec.flatMap { $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil } ?? "--:--")
+            Text((item.durationSec ?? scannedDuration).flatMap { $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil } ?? "--:--")
                 .font(DesignTokens.auxFont)
                 .monospacedDigit()
                 .foregroundStyle(Color.secondary)
+                .frame(width: 44, alignment: .trailing)
         }
         .padding(.vertical, DesignTokens.space4)
         .padding(.trailing, DesignTokens.space4)

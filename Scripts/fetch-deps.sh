@@ -322,7 +322,11 @@ build_adlmidi() {
     -DBUILD_TESTING=OFF -DWITH_UNIT_TESTS=OFF \
     -DUSE_DOSBOX_EMULATOR=OFF -DUSE_MAME_EMULATOR=OFF \
     -DUSE_NUKED_OPL2_LLE_EMULATOR=OFF -DUSE_NUKED_OPL3_LLE_EMULATOR=OFF \
-    -DWITH_MIDI_SEQUENCER=OFF -DWITH_EMBEDDED_BANKS=ON -DWITH_HQ_RESAMPLER=OFF
+    -DWITH_MIDI_SEQUENCER=OFF -DWITH_EMBEDDED_BANKS=ON -DWITH_HQ_RESAMPLER=OFF \
+    -DBUILD_NO_GREY_BANKS=ON
+  # BUILD_NO_GREY_BANKS=ON: upstream "greyzone" banks (fm_banks_new/greyzone/README.txt:
+  # picked up without explicit author permission, legal status unclear) are replaced
+  # by upstream's MIT-licensed placeholders (same bank slots/indices). Do not remove.
   cmake --build "$BUILD/adlmidi" -j "$JOBS"
   cmake --install "$BUILD/adlmidi" --prefix "$stage"
   local dylib

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Native macOS Settings (TabView + grouped Forms, Apple HIG).
-// Five even tabs; no hand-made tab bar or fixed-width rows.
+// Use the system tab bar and form layout.
 
 import MidiEngineCore
 import MidiEngineKit
@@ -16,6 +16,14 @@ public struct SafariSettingsView: View {
             }
             Tab("音源", systemImage: "cable.connector") {
                 SourceSettingsPage()
+            }
+            Tab("音色與音場", systemImage: "slider.horizontal.3") {
+                Form {
+                    Section {
+                        SoundStageSettingsView()
+                    }
+                }
+                .formStyle(.grouped)
             }
             Tab("音色庫", systemImage: "music.note") {
                 SoundFontStackView()

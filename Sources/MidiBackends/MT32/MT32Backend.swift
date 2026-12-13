@@ -59,6 +59,10 @@ public protocol MT32Emulator: AnyObject, Sendable {
 public final class LibMT32EmuEngine: MT32Emulator, @unchecked Sendable {
     private var context: MT32EmulatorContext?
 
+    /// Emulator-side attenuation (−6 dB) applied before the DAC clip; undone
+    /// exactly (×2, a power of two) in `renderFloat`.
+    private static let headroomGain: Float = 0.5
+
     public init() {}
 
     deinit {
@@ -88,6 +92,14 @@ public final class LibMT32EmuEngine: MT32Emulator, @unchecked Sendable {
     public func open(sampleRate: Double, partials: Int, dacGeneration: Int) throws {
         let context = try ensureContext()
         mt32emu_set_partial_count(context, UInt32(clamping: partials))
+        // Headroom: the 16-bit renderer hard-clips at the DAC (±32767), which
+        // crackles on loud passages (runs of rail-pinned samples). Run the
+        // emulator `headroomGain` quieter and restore the level in float
+        // (`renderFloat`), so overs reach the output limiter unclipped.
+        mt32emu_set_output_gain(context, mt32emu_get_output_gain(context) * Self.headroomGain)
+        mt32emu_set_reverb_output_gain(
+            context, mt32emu_get_reverb_output_gain(context) * Self.headroomGain
+        )
         mt32emu_set_dac_input_mode(context, dacConstant(generation: dacGeneration))
         mt32emu_set_analog_output_mode(
             context, mt32emu_get_best_analog_output_mode(sampleRate)
@@ -149,6 +161,8 @@ public final class LibMT32EmuEngine: MT32Emulator, @unchecked Sendable {
     ) {
         guard let context, isOpen, frameCount > 0 else { return }
         mt32emu_render_float(context, stream, UInt32(clamping: frameCount))
+        let makeup = 1 / Self.headroomGain
+        for i in 0..<(frameCount * 2) { stream[i] *= makeup }
     }
 
     private func ensureContext() throws -> MT32EmulatorContext {

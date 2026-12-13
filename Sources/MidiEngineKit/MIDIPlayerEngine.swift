@@ -198,6 +198,11 @@ public actor MIDIPlayerEngine {
     /// Master gain set while the render shell was not running (applied by
     /// `ensureAudio` once it starts; see `setMasterGainDB`).
     private var pendingMasterGain: Float?
+    /// P2-06b: latest committed sound-stage settings (song loads and exports
+    /// use these) and the RT snapshot waiting for the render shell to start.
+    private var latestSoundStage = SoundStageSettings()
+    private var pendingSoundStage: SoundStageRT?
+    private var soundStageGeneration: UInt32 = 0
     /// Orphan completions skipped by `awaitCompletion` (test visibility).
     private var staleCompletionsDiscarded = 0
     private var mutedKeys: Set<MuteKey> = []
@@ -391,8 +396,13 @@ public actor MIDIPlayerEngine {
     /// Generation 0: export never commits.
     public func renderOffline(
         url: URL, loadOptions: LoadOptions, to outputURL: URL,
-        exportOptions: ExportOptions
+        exportOptions optionsIn: ExportOptions
     ) async throws {
+        var stagedOptions = optionsIn
+        if stagedOptions.applySoundStage, stagedOptions.soundStage == nil {
+            stagedOptions.soundStage = latestSoundStage  // snapshot at export start
+        }
+        let exportOptions = stagedOptions
         let selection = loadOptions.backend ?? savedSelection
         let locked = loadOptions.standardOverride ?? savedStandardOverride
         let song = try await Self.prepare(
@@ -463,6 +473,10 @@ public actor MIDIPlayerEngine {
             // First song: stopped-side prime (E13's buffers presize off-RT;
             // the RT commit then skips its adopt — E17 contract).
             audio.core.primeStoppedSong(payload)
+        }
+        if let stage = pendingSoundStage {
+            pendingSoundStage = nil
+            try runCommand(.setSoundStage(stage))
         }
         try runCommand(.commitSong(payload), timeout: 10)
         await publisher.adoptSong(
@@ -661,6 +675,10 @@ public actor MIDIPlayerEngine {
         if let gain = pendingMasterGain {
             pendingMasterGain = nil
             _ = try? runCommand(.setMasterGain(gain), timeout: 2)
+        }
+        if let stage = pendingSoundStage {
+            pendingSoundStage = nil
+            _ = try? runCommand(.setSoundStage(stage), timeout: 2)
         }
     }
 
@@ -1573,6 +1591,29 @@ public actor MIDIPlayerEngine {
         }
         pendingMasterGain = nil
         try runCommand(.setMasterGain(linear))
+    }
+
+    /// Latest committed sound-stage settings (as given; not re-validated).
+    public var soundStageSettings: SoundStageSettings { latestSoundStage }
+
+    /// P2-06b: EQ / space / width. Valid in idle / playing / paused and
+    /// independent of `load()` (parameters only). Everything is validated
+    /// here (finite, in range) before the fixed-size snapshot reaches RT.
+    public func setSoundStage(_ settings: SoundStageSettings) async throws {
+        soundStageGeneration &+= 1
+        let rt = settings.resolved(
+            sampleRate: audio.core.sampleRate, generation: soundStageGeneration)
+        latestSoundStage = settings
+        if !audio.isRunning {
+            // No render callback yet (launch restore) or a headless engine:
+            // posting would wait the full timeout for a completion nobody
+            // renders. `ensureAudio` applies it on start; offline export reads
+            // `latestSoundStage` directly.
+            pendingSoundStage = rt
+            return
+        }
+        pendingSoundStage = nil
+        try runCommand(.setSoundStage(rt))
     }
 
     /// MT-32 ROM directory for future loads (BYOR; saved only — the current
