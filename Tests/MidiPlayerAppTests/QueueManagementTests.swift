@@ -22,7 +22,7 @@ private final class Harness {
     private let suite: String
     private let pump: Task<Void, Never>
 
-    init() throws {
+    init(library: LibraryStore? = nil) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         suite = "midi-queue-mgmt-\(UUID().uuidString)"
@@ -37,7 +37,8 @@ private final class Harness {
         }
         player = PlayerViewModel(engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
-            romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
+            romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")),
+            library: library)
     }
 
     func song(_ name: String, in dir: URL? = nil) throws -> URL {
@@ -191,6 +192,38 @@ private final class Harness {
         p.appendListToQueue(id: UUID())  // unknown list
         #expect(p.queue.queue.count == 3)
         #expect(p.toasts.toasts.contains { $0.text == DesignTokens.Copy.listUnreadable })
+    }
+
+    /// 載入播放清單時，它的曲目要送進曲庫背景掃描：清單文件本身沒存時長
+    /// （舊清單／匯入情境），掃描完成後佇列與清單明細經由 durationLookup 補上。
+    @Test @MainActor func openListSendsListFilesToBackgroundDurationScan() async throws {
+        let libDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: libDir, withIntermediateDirectories: true)
+        let library = LibraryStore(directory: libDir, inspector: { url in
+            SongMetadata(
+                title: url.lastPathComponent, url: url, formatDescription: "SMF Type 0",
+                durationSeconds: 83, segmentCount: 1, trackCount: 1, standards: [.gm1])
+        })
+        let h = try Harness(library: library)
+        defer {
+            h.tearDown()
+            try? FileManager.default.removeItem(at: libDir)
+        }
+        let p = h.player
+        let urls = try ["d1.mid", "d2.mid"].map { try h.song($0) }
+        let items = urls.map { p.playlistStore.makeItem(for: $0) }
+        #expect(items.allSatisfy { $0.durationSec == nil })
+        let doc = p.playlistStore.createPlaylist(named: "D", items: items)
+        #expect(library.entries.isEmpty)
+
+        p.openList(doc)
+        #expect(p.queue.queue.count == 2)
+        #expect(library.entries.count == 2)
+        #expect(await library.waitForInspection())
+        let lookup = p.library.durationLookup()
+        for item in p.queue.queue {
+            #expect(lookup(item) == 83)
+        }
     }
 
     @Test @MainActor func deleteListThenRestore() throws {

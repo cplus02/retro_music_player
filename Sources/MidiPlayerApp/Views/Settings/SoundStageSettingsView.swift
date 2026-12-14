@@ -268,6 +268,81 @@ public struct SoundStageSettingsView: View {
     }
 }
 
+/// 主播放介面的「音場」快速面板：只放最常調的項目（開關、EQ 預設與低中高音、
+/// 空間與強度）。進階項目（十段、自訂空間、曲內殘響、輸出）留在設定視窗。
+/// 版面規則同設定頁：標題與數值固定寬度槽位，沒有會出現／消失的列。
+public struct SoundStageQuickView: View {
+    @Environment(PlayerViewModel.self) private var player
+    @Environment(\.openSettings) private var openSettings
+
+    public init() {}
+
+    private var stage: SoundStageSettings { player.soundStage }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.space8) {
+            Toggle(
+                "啟用音色與音場",
+                isOn: Binding(
+                    get: { stage.enabled },
+                    set: { value in player.updateSoundStage { $0.enabled = value } })
+            )
+            .help("關閉就是原音：聲音完全不經過任何處理，你的設定都會保留")
+            Divider()
+            LabeledContent("音色") {
+                Picker(
+                    "",
+                    selection: Binding(
+                        get: { stage.eq.preset },
+                        set: { value in player.updateSoundStage { $0.selectEQPreset(value) } })
+                ) {
+                    ForEach(EQPreset.allCases, id: \.self) { Text(SoundStageVocab.name(of: $0)).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: StageLayout.picker)
+            }
+            let simple = stage.simpleEQ
+            quickGain("低音", value: simple.low) { v in player.updateSoundStage { $0.setSimpleEQ(low: v) } }
+            quickGain("中音", value: simple.mid) { v in player.updateSoundStage { $0.setSimpleEQ(mid: v) } }
+            quickGain("高音", value: simple.high) { v in player.updateSoundStage { $0.setSimpleEQ(high: v) } }
+            Divider()
+            LabeledContent("空間") {
+                Picker(
+                    "",
+                    selection: Binding(
+                        get: { stage.currentSpace },
+                        set: { value in player.updateSoundStage { $0.selectSpace(value) } })
+                ) {
+                    ForEach(SpaceChoice.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: StageLayout.picker)
+            }
+            SliderRow(
+                title: "強度", valueText: "\(Int((stage.spaceAmount * 100).rounded())) %",
+                value: Binding(
+                    get: { Double(stage.spaceAmount) },
+                    set: { v in player.updateSoundStage { $0.spaceAmount = Float(v) } }),
+                range: 0...1, step: 0.01)
+            Divider()
+            Button("更多設定…") {
+                openSettings()
+            }
+            .buttonStyle(.link)
+            .font(DesignTokens.auxFont)
+        }
+        .padding(DesignTokens.space12)
+        .frame(width: StageLayout.title + StageLayout.picker + StageLayout.value + DesignTokens.space12 * 2)
+    }
+
+    private func quickGain(_ title: String, value: Float, set: @escaping (Float) -> Void) -> some View {
+        SliderRow(
+            title: title, valueText: String(format: "%+.1f dB", value),
+            value: Binding(get: { Double(value) }, set: { set(Float($0)) }),
+            range: -12...12, step: 0.5)
+    }
+}
+
 /// Title (fixed slot, left) · slider · value (fixed slot, monospaced digits).
 private struct SliderRow: View {
     let title: String

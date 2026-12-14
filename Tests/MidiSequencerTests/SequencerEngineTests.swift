@@ -649,6 +649,44 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
         #expect(clear < events)
     }
 
+    /// Solo 0→1 必須切斷新靜音聲部的發聲：否則它們的晚到 Off 被 consume
+    /// 吞掉、後端永遠收不到 NoteOff，取消 solo 也救不回來（需整首重啟）。
+    @Test func soloFirstOnCutsNewlyMutedSounding() throws {
+        let rig = Rig()
+        let song = makeSong([makeSegment(index: 0, endTick: 1000)])
+        try rig.load(
+            song: song,
+            streams: [
+                scheduled([
+                    voice(.noteOn, tick: 0, channel: 0, data1: 60, data2: 90),
+                    voice(.noteOn, tick: 0, channel: 1, data1: 64, data2: 90),
+                    voice(.noteOff, tick: 200, channel: 0, data1: 60),
+                    voice(.noteOff, tick: 200, channel: 1, data1: 64),
+                ])
+            ]
+        )
+        _ = rig.advance(50)  // 兩聲部都在響
+        #expect(countOns(rig.backend.calls) == 2)
+        let soloFrom = sendEntries(rig.log).count
+        rig.engine.applySolo(
+            sourcePort: 0, sourceChannel: 0, destBackend: 0, destPort: 0, destChannel: 0,
+            soloed: true, router: rig.routing
+        )
+        // ch1（新靜音）必須立刻收到 NoteOff；solo 的 ch0 不切。
+        let cut = sendEntries(rig.log).suffix(from: soloFrom).joined()
+        #expect(cut.contains("p0c1") && cut.contains("noteOff(note: 64"))
+        #expect(!cut.contains("noteOff(note: 60"))
+        _ = rig.advance(200)  // 播過 tick-200 的 Off：ch1 不再重送，ch0 正常收尾
+        #expect(countOffs(rig.backend.calls, pitch: 64) == 1)
+        #expect(countOffs(rig.backend.calls, pitch: 60) == 1)
+        // 取消 solo：不再有殘留卡音，後續音符照常發聲。
+        rig.engine.applySolo(
+            sourcePort: 0, sourceChannel: 0, destBackend: 0, destPort: 0, destChannel: 0,
+            soloed: false, router: rig.routing
+        )
+        #expect(countOffs(rig.backend.calls, pitch: 64) == 1)
+    }
+
     /// Telemetry sweeps every 1024 output frames with un-transposed masks.
     @Test func telemetrySweepsAtFrameCadence() throws {
         let rig = Rig()

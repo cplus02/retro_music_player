@@ -11,6 +11,7 @@ import SwiftUI
 struct NowPlayingStage: View {
     @Environment(PlayerViewModel.self) private var shell
     @State private var nav = ScoreNavigation()
+    @State private var showSoundStage = false
 
     var body: some View {
         VStack(spacing: DesignTokens.blockGap) {
@@ -52,7 +53,7 @@ struct NowPlayingStage: View {
     /// Compact in-song controls wired to the existing VM methods.
     /// Three separate groups (whitespace only, no divider lines): loop, tempo (icon, value, stepper) | transpose (icon, value, stepper).
     private var transportStrip: some View {
-        HStack(spacing: 40) {
+        HStack(spacing: 28) {
             Button {
                 Task { await shell.toggleLoop() }
             } label: {
@@ -119,9 +120,31 @@ struct NowPlayingStage: View {
                 }
                 .font(DesignTokens.auxFont)
             }
+            soundStageButton
             Spacer(minLength: 0)
         }
         .foregroundStyle(Color.secondary)
         .padding(.horizontal, DesignTokens.space4)
+    }
+
+    /// 音場／EQ 快速面板（點開 popover；完整設定在設定視窗）。啟用時圖示與文字用琥珀色。
+    private var soundStageButton: some View {
+        let on = shell.soundStage.enabled
+        return Button {
+            showSoundStage.toggle()
+        } label: {
+            HStack(spacing: DesignTokens.space8) {
+                stripIcon("slider.horizontal.3")
+                Text(on ? "音場：開" : "音場：關")
+                    .frame(width: 52, alignment: .leading)
+            }
+            .font(DesignTokens.auxFont)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(on ? DesignTokens.accentAmber : Color.secondary)
+        .help("音色（EQ）與音場快速設定")
+        .popover(isPresented: $showSoundStage, arrowEdge: .bottom) {
+            SoundStageQuickView()
+        }
     }
 }

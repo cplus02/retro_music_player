@@ -469,6 +469,7 @@ public struct AppleMusicWindow: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollViewReader { proxy in
+                    let durationOf = shell.library.durationLookup()
                     List(selection: $selectedIDs) {
                         ForEach(items, id: \.element.id) { offset, item in
                             let isHighlighted =
@@ -483,6 +484,11 @@ public struct AppleMusicWindow: View {
                                     .foregroundStyle(Color.secondary)
                                     .labelStyle(.titleAndIcon)
                                     .help(category.detail)
+                                Text((item.durationSec ?? durationOf(item)).flatMap { $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil } ?? "--:--")
+                                    .font(DesignTokens.auxFont)
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color.secondary)
+                                    .frame(width: 44, alignment: .trailing)
                             }
                             .tag(item.id)
                             .contentShape(Rectangle())

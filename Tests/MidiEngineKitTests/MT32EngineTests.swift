@@ -183,6 +183,74 @@ private func mt32CleanLoopSongURL() throws -> URL {
     return try writeTemp(E23SMF.file(tracks: [E23SMF.track(events)]), name: "mt32cleanloop")
 }
 
+// MARK: - Loop fold classification fixtures (offline export, deterministic)
+
+private func cc(_ controller: UInt8, _ value: UInt8, channel: UInt8 = 0) -> [UInt8] {
+    [0xB0 | channel, controller, value]
+}
+
+/// Loop 480..1440 with tick-0 setup + CC11=100 before the loop. `body` adds
+/// events inside the loop body (ticks 480..1440).
+private func mt32DriftLoopSongURL(
+    body: [(tick: UInt32, bytes: [UInt8])], name: String
+) throws -> URL {
+    var events: [(tick: UInt32, bytes: [UInt8])] = [
+        (
+            0,
+            E23SMF.sysEx(
+                E23SMF.dt1(device: 0x10, address: 0x030000, data: [UInt8](repeating: 3, count: 16)))
+        ),
+        (0, [0xC0, 0x05]),
+        (0, cc(11, 100)),
+        (0, E23SMF.note(60, 90)),
+        (480, E23SMF.marker("LoopStart")),
+        (480, E23SMF.off(60)),
+        (480, E23SMF.note(64, 90)),
+        (1440, E23SMF.marker("LoopEnd")),
+        (1440, E23SMF.off(64)),
+        (1440, E23SMF.note(67, 90)),
+        (2400, E23SMF.off(67)),
+    ]
+    events += body
+    return try writeTemp(E23SMF.file(tracks: [E23SMF.track(events)]), name: name)
+}
+
+private struct FoldTrace {
+    var resets: Int
+    var shorts: [(status: UInt8, data1: UInt8, data2: UInt8)]
+}
+
+/// Offline export (3 rounds → 2 folds) through the fake emulator.
+private func exportFoldTrace(_ url: URL) async throws -> FoldTrace {
+    let fake = MT32FakeEmulator()
+    let engine = MIDIPlayerEngine(
+        soundFontProfile: SoundFontProfile(defaultStack: []),
+        mt32EmulatorForTesting: fake, startAudio: false
+    )
+    var options = LoadOptions()
+    options.backend = .fixed(.mt32)
+    let out = FileManager.default.temporaryDirectory
+        .appendingPathComponent("e23-foldtrace-\(UInt64.random(in: 0...UInt64.max)).wav")
+    defer { try? FileManager.default.removeItem(at: out) }
+    try await engine.renderOffline(
+        url: url, loadOptions: options, to: out,
+        exportOptions: ExportOptions(
+            format: .pcm16, loopMode: .count(3, fadeOutSeconds: 0), overwrite: true
+        )
+    )
+    let resets = fake.sysex.filter {
+        $0.bytes.count >= 8 && $0.bytes[5] == 0x7F && $0.bytes[6] == 0x00
+            && $0.bytes[7] == 0x00
+    }.count
+    let shorts = fake.messages.map {
+        (
+            status: UInt8($0.packed & 0xFF), data1: UInt8(($0.packed >> 8) & 0xFF),
+            data2: UInt8(($0.packed >> 16) & 0xFF)
+        )
+    }
+    return FoldTrace(resets: resets, shorts: shorts)
+}
+
 /// Plain GM fixture (notes only, 20 s): must never select MT-32. Long on
 /// purpose — the release pump outruns short songs, and post-P0 ended
 /// detection is reliable, so liveness asserts need a genuinely live song.
@@ -703,6 +771,60 @@ private func wavRMS16(_ url: URL) throws -> Float {
         }.count
         #expect(resets == 0)  // no synthetic, no fold resets
         print("E23 clean-fold tick=\(position.tick) resets=\(resets)")
+    }
+
+    @Test func cleanFoldWithControllerDriftSendsShortsOnly() async throws {
+        // Loop body only drifts CC11 (100 -> 50): proven clean at load time.
+        // The fold restores CC11=100 as an ordinary short — no reset DT1
+        // (which would silence the device and force the pacing freeze).
+        let url = try mt32DriftLoopSongURL(
+            body: [(720, cc(11, 50))], name: "mt32drift")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let trace = try await exportFoldTrace(url)
+        #expect(trace.resets == 0)
+        // Once from the song start + once per fold (2 folds).
+        let restores = trace.shorts.filter {
+            $0.status == 0xB0 && $0.data1 == 11 && $0.data2 == 100
+        }.count
+        #expect(restores == 3)
+    }
+
+    @Test func foldWithProgramChangeInBodyKeepsFullRestore() async throws {
+        // A body program change ends on a different timbre than the loop
+        // entry: that reloads timbre-temp, so the original diff + full chase
+        // path must still run (this is what keeps timbres correct).
+        let url = try mt32DriftLoopSongURL(
+            body: [(720, [0xC0, 0x09])], name: "mt32pcbody")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let trace = try await exportFoldTrace(url)
+        // Each fold must put the loop-entry program (5) back before the
+        // body changes it to 9 again: 5, 9 | 5, 9 | 5, 9.
+        let programs = trace.shorts.filter { $0.status == 0xC0 }.map { $0.data1 }
+        #expect(programs == [5, 9, 5, 9, 5, 9])
+    }
+
+    @Test func foldWithDT1InBodyKeepsFullRestore() async throws {
+        let url = try mt32DriftLoopSongURL(
+            body: [
+                (
+                    720,
+                    E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x040000, data: [9, 9]))
+                )
+            ], name: "mt32dt1body")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let trace = try await exportFoldTrace(url)
+        #expect(trace.resets >= 2)
+    }
+
+    @Test func foldWithIdenticalEndStateSendsNothingExtra() async throws {
+        // Notes only in the body: end state == entry state, so the fold
+        // sends no reset and no restore shorts at all.
+        let url = try mt32DriftLoopSongURL(body: [], name: "mt32identical")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let trace = try await exportFoldTrace(url)
+        #expect(trace.resets == 0)
+        let cc11 = trace.shorts.filter { $0.status == 0xB0 && $0.data1 == 11 }.count
+        #expect(cc11 == 1)  // only the song's own CC11
     }
 
     @Test func exportWithLoopCompletes() async throws {

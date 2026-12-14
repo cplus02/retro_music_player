@@ -54,16 +54,28 @@ public struct KeyframeIndex: Sendable, Equatable {
 
     public var keyframes: [Keyframe]
     public var loopStartState: ChaseTargetState?
+    /// State at the loop-end instant (events with tick < endTick applied).
+    /// Optional: nil when the loop cannot fold or the budget had no room;
+    /// consumers must then treat the fold as "unknown" (full chase).
+    public var loopEndState: ChaseTargetState?
+    /// State right AFTER the loop-start tick's own events (tick <= startTick).
+    /// Those events replay on every pass, so this is the state a fold must
+    /// leave behind for the replay to reproduce pass 1 exactly. Computed
+    /// together with `loopEndState` (both or neither).
+    public var loopEntryState: ChaseTargetState?
     /// Segment-global MT-32 DT1 log, tick-ascending (E14 folds it into its
     /// shadow image and diffs at seek/foldback; targets slice tick < T).
     public var mt32Log: [MT32LogEntry]
 
     public init(
         keyframes: [Keyframe], loopStartState: ChaseTargetState?,
-        mt32Log: [MT32LogEntry] = []
+        mt32Log: [MT32LogEntry] = [], loopEndState: ChaseTargetState? = nil,
+        loopEntryState: ChaseTargetState? = nil
     ) {
         self.keyframes = keyframes
         self.loopStartState = loopStartState
+        self.loopEndState = loopEndState
+        self.loopEntryState = loopEntryState
         self.mt32Log = mt32Log
     }
 
@@ -144,7 +156,29 @@ public struct KeyframeIndex: Sendable, Equatable {
             )
             loopStartState = target
         }
-        return KeyframeIndex(keyframes: keyframes, loopStartState: loopStartState, mt32Log: mt32Log)
+        // Loop-entry/loop-end states (optional: let MT-32 folds prove
+        // "end == entry" at load time). A failed reservation leaves both nil
+        // (= unknown, full chase).
+        var loopEndState: ChaseTargetState? = nil
+        var loopEntryState: ChaseTargetState? = nil
+        if loop.enabled, loopStartState != nil, loop.startTick < loop.endTick {
+            let partial = KeyframeIndex(keyframes: keyframes, loopStartState: nil, mt32Log: mt32Log)
+            let endTarget = StateChaser.computeTargetState(
+                atTick: loop.endTick, events: events, keyframes: partial,
+                routing: routing, arena: arena, baseEngine: baseEngine
+            )
+            let entryTarget = StateChaser.computeTargetState(
+                atTick: loop.startTick + 1, events: events, keyframes: partial,
+                routing: routing, arena: arena, baseEngine: baseEngine
+            )
+            if (try? budget.reserve(snapshotBytes * 2, context: "KeyframeIndex.loopEnd")) != nil {
+                loopEndState = endTarget
+                loopEntryState = entryTarget
+            }
+        }
+        return KeyframeIndex(
+            keyframes: keyframes, loopStartState: loopStartState, mt32Log: mt32Log,
+            loopEndState: loopEndState, loopEntryState: loopEntryState)
     }
 
     /// Last keyframe whose cursor has not passed T's first event (binary

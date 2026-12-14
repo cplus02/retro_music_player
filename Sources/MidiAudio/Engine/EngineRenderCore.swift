@@ -568,7 +568,8 @@ public final class EngineRenderCore: @unchecked Sendable {
                 sequencer.applySolo(
                     sourcePort: solo.sourcePort, sourceChannel: solo.sourceChannel,
                     destBackend: solo.destBackend, destPort: solo.destPort,
-                    destChannel: solo.destChannel, soloed: solo.enabled
+                    destChannel: solo.destChannel, soloed: solo.enabled,
+                    router: router
                 )
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .tempoScale(let scale):

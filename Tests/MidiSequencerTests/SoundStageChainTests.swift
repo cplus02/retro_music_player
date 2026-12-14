@@ -215,7 +215,7 @@ struct SoundStageSettingsTests {
         #expect(empty == SoundStageSettings())
         let partial = try JSONDecoder().decode(
             SoundStageSettings.self, from: Data(#"{"enabled":true,"future":1}"#.utf8))
-        #expect(partial.enabled && partial.spaceAmount == 0.7)
+        #expect(partial.enabled && partial.spaceAmount == 1.0)
         // Garbage numbers in a file never reach the engine unvalidated.
         let wild = try JSONDecoder().decode(
             SoundStageSettings.self,

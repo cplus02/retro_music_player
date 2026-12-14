@@ -81,34 +81,36 @@ public enum SoundStageTuning {
         case .off:
             return nil
         case .studio:
+            // 2026-12-14 聽感：預設殘響太重，使用者以強度 70% 為基準；
+            // 五組預設濕聲統一 −3.1 dB（= ×0.7），強度 100% 即舊 70% 聽感。
             return SpaceTuning(
                 preDelayMs: 2, rt60Mid: 0.35, hfRatio: 0.25, delayScale: 0.55,
-                erTapCount: 6, erMinMs: 3, erMaxMs: 18, erLevelDB: -10, lateLevelDB: -20,
-                wetHPFHz: 150, wetLPFHz: 9000, wetShelfDB: 0, wetLoudnessDB: 0.7,
+                erTapCount: 6, erMinMs: 3, erMaxMs: 18, erLevelDB: -13.1, lateLevelDB: -23.1,
+                wetHPFHz: 150, wetLPFHz: 9000, wetShelfDB: 0, wetLoudnessDB: 0.5,
                 roomFactor: 0.25)
         case .jazzClub:
             return SpaceTuning(
                 preDelayMs: 8, rt60Mid: 0.80, hfRatio: 0.20, delayScale: 0.70,
-                erTapCount: 8, erMinMs: 6, erMaxMs: 35, erLevelDB: -9, lateLevelDB: -16,
-                wetHPFHz: 120, wetLPFHz: 7000, wetShelfDB: 1, wetLoudnessDB: 1.5,
+                erTapCount: 8, erMinMs: 6, erMaxMs: 35, erLevelDB: -12.1, lateLevelDB: -19.1,
+                wetHPFHz: 120, wetLPFHz: 7000, wetShelfDB: 1, wetLoudnessDB: 1.05,
                 roomFactor: 0.40)
         case .chamber:
             return SpaceTuning(
                 preDelayMs: 15, rt60Mid: 1.25, hfRatio: 0.20, delayScale: 0.90,
-                erTapCount: 10, erMinMs: 10, erMaxMs: 55, erLevelDB: -9, lateLevelDB: -14,
-                wetHPFHz: 100, wetLPFHz: 8000, wetShelfDB: 1.5, wetLoudnessDB: 2.0,
+                erTapCount: 10, erMinMs: 10, erMaxMs: 55, erLevelDB: -12.1, lateLevelDB: -17.1,
+                wetHPFHz: 100, wetLPFHz: 8000, wetShelfDB: 1.5, wetLoudnessDB: 1.4,
                 roomFactor: 0.60)
         case .concertHall:
             return SpaceTuning(
                 preDelayMs: 28, rt60Mid: 2.10, hfRatio: 0.15, delayScale: 1.00,
-                erTapCount: 12, erMinMs: 15, erMaxMs: 90, erLevelDB: -11, lateLevelDB: -12,
-                wetHPFHz: 90, wetLPFHz: 7500, wetShelfDB: 2, wetLoudnessDB: 2.5,
+                erTapCount: 12, erMinMs: 15, erMaxMs: 90, erLevelDB: -14.1, lateLevelDB: -15.1,
+                wetHPFHz: 90, wetLPFHz: 7500, wetShelfDB: 2, wetLoudnessDB: 1.75,
                 roomFactor: 0.80)
         case .cathedral:
             return SpaceTuning(
                 preDelayMs: 40, rt60Mid: 4.20, hfRatio: 0.12, delayScale: 1.35,
-                erTapCount: 12, erMinMs: 25, erMaxMs: 140, erLevelDB: -12, lateLevelDB: -9,
-                wetHPFHz: 80, wetLPFHz: 6000, wetShelfDB: 1, wetLoudnessDB: 3.5,
+                erTapCount: 12, erMinMs: 25, erMaxMs: 140, erLevelDB: -15.1, lateLevelDB: -12.1,
+                wetHPFHz: 80, wetLPFHz: 6000, wetShelfDB: 1, wetLoudnessDB: 2.45,
                 roomFactor: 1.00)
         }
     }

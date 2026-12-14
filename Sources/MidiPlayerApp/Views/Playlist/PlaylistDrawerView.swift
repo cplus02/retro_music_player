@@ -313,7 +313,8 @@ public struct PlaylistDrawerView: View {
                             isExpanded: expandedListID == sum.id,
                             preview: expandedListID == sum.id ? expandedDoc : nil,
                             onLoad: { loadList(sum.id) },
-                            onAppend: { shell.appendListToQueue(id: sum.id) }
+                            onAppend: { shell.appendListToQueue(id: sum.id) },
+                            durationFor: shell.library.durationLookup()
                         )
                         .onTapGesture(count: 2) { loadList(sum.id) }
                         .onTapGesture { toggleExpanded(sum) }

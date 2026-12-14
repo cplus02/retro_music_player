@@ -160,7 +160,7 @@ struct SoundStagePersistenceTests {
         #expect(SettingsStore(defaults: defaults).soundStage == SoundStageSettings())
         defaults.set(Data(#"{"enabled":true,"newerField":[1,2]}"#.utf8), forKey: "soundStageSettingsV1")
         let loaded = SettingsStore(defaults: defaults).soundStage
-        #expect(loaded.enabled && loaded.spaceAmount == 0.7)
+        #expect(loaded.enabled && loaded.spaceAmount == 1.0)
     }
 
     @MainActor @Test("restart restores the state into the view model and the engine")

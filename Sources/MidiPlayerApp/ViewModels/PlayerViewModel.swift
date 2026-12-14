@@ -1112,6 +1112,7 @@ public final class PlayerViewModel {
     }
 
     public func openList(_ doc: PlaylistDocument, force: Bool = false) {
+        indexDocumentFilesForDurationScan(doc)
         if force {
             queue.forceLoad(doc)
         } else if queue.loadListCopy(doc) == .needsConfirm {
@@ -1129,6 +1130,14 @@ public final class PlayerViewModel {
         }
         queue.forceLoad(doc)
         syncQueueState()
+    }
+
+    /// 載入播放清單時，把它的曲目送進曲庫背景掃描：沒掃過的檔案不會有時長，
+    /// 掃描完成後佇列與清單明細都經由 durationLookup 補上顯示。
+    private func indexDocumentFilesForDurationScan(_ doc: PlaylistDocument) {
+        let urls = doc.items.compactMap { BookmarkResolver.resolve($0).url }
+        guard !urls.isEmpty else { return }
+        library.add(urls: urls)
     }
 
     public func playQueueItem(at index: Int) async {

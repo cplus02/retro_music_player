@@ -2865,6 +2865,123 @@ extension MIDIPlayerEngine {
         return found
     }
 
+    /// Controllers the MT-32 ignores (the old chase pruned them too): their
+    /// loop-end value may differ without affecting the device.
+    private static let mt32IgnoredControllers: Set<Int> = {
+        var set: Set<Int> = [66, 67, 69, 91, 93, 94]
+        for cc in 71...78 { set.insert(cc) }
+        return set
+    }()
+
+    /// Mirrors `isPreloadedSetupDT1` for a logged DT1 (device + padded address).
+    private static func isPreloadedSetupLogEntry(device: UInt8, address: UInt32) -> Bool {
+        let high = UInt8(truncatingIfNeeded: address >> 16)
+        switch high {
+        case 0x20: return false  // display: handled (cosmetic) by the caller
+        case 0x03, 0x04, 0x05, 0x08, 0x10, 0x7F: return true
+        case 0x00, 0x01, 0x02: return device < 0x10
+        default: return false
+        }
+    }
+
+    /// Load-time proof that an MT-32 loop folds without any memory work.
+    /// Returns nil (= keep the full reset + diff + chase + freeze path,
+    /// untouched) unless EVERYTHING holds:
+    /// - one port, and loop-start/loop-end states both known;
+    /// - no SysEx in the loop body except LCD text and the tick-0 setup that
+    ///   rides the preload (those bytes persist on the device across folds);
+    /// - every program/selection, bank, RPN/bend-range, port-level state and
+    ///   all non-listed controllers identical at loop ENTRY (state after the
+    ///   start tick's own events, which replay every pass) and loop end —
+    ///   a different program would reload timbre-temp, so it stays on the
+    ///   full path;
+    /// - sustain/sostenuto up at both ends (pedals are parked by the fold);
+    /// - CC7/CC10 that differ were set explicitly by the loop entry (the
+    ///   untouched GM default is deliberately never invented on MT-32).
+    /// What may differ — CC1/7/10/11 and pitch bend — is returned as the
+    /// loop-entry values to send as ordinary shorts.
+    fileprivate static func mt32CleanFoldPlan(
+        entry start: ChaseTargetState?, end: ChaseTargetState?, segment: PreparedSegment,
+        segmentPosition: Int, mt32Log: [KeyframeIndex.MT32LogEntry]
+    ) -> (needsPreload: Bool, events: [CompatEvent])? {
+        guard let start, let end, start.ports.count == 1, end.ports.count == 1 else {
+            return nil
+        }
+        let loop = segment.loop
+        guard loop.enabled else { return nil }
+        // 1. SysEx in the loop body.
+        var firstNoteTick = UInt32.max
+        for merged in segment.events where merged.event.kind == .noteOn {
+            firstNoteTick = merged.event.tick
+            break
+        }
+        var bodySysEx = 0
+        for merged in segment.events {
+            let tick = merged.event.tick
+            if tick >= loop.endTick { break }
+            if tick >= loop.startTick, merged.event.kind == .sysEx { bodySysEx += 1 }
+        }
+        var accounted = 0
+        var needsPreload = false
+        for entry in mt32Log where entry.tick >= loop.startTick && entry.tick < loop.endTick {
+            accounted += 1
+            if MT32ShadowMemory.isDisplayAddress(entry.address) { continue }
+            guard segmentPosition == 0, entry.tick <= firstNoteTick,
+                isPreloadedSetupLogEntry(device: entry.device, address: entry.address)
+            else { return nil }
+            needsPreload = true
+        }
+        guard accounted == bodySysEx else { return nil }  // unlogged SysEx in body
+        // 2. Port-level state (assignment, master volume, effects, ...).
+        var startPort = start.ports[0]
+        var endPort = end.ports[0]
+        startPort.channels = []
+        endPort.channels = []
+        endPort.diagnosedCaps = startPort.diagnosedCaps
+        guard startPort == endPort else { return nil }
+        // 3. Per channel.
+        let explicitLevels = explicitMT32LevelControllers(
+            events: segment.events, beforeTick: loop.startTick + 1
+        )
+        var events: [CompatEvent] = []
+        for channel in 0..<16 {
+            let a = start.ports[0].channels[channel]
+            var b = end.ports[0].channels[channel]
+            for pedal in [64, 66, 69] {
+                guard a.controllers[pedal] < 64, b.controllers[pedal] < 64 else { return nil }
+                b.controllers[pedal] = a.controllers[pedal]
+            }
+            for cc in mt32IgnoredControllers { b.controllers[cc] = a.controllers[cc] }
+            var changed: [(controller: UInt8, value: UInt8)] = []
+            for cc in [1, 7, 10, 11] where a.controllers[cc] != b.controllers[cc] {
+                if cc == 7 || cc == 10 {
+                    let key = UInt16(channel) << 8 | UInt16(cc)
+                    guard explicitLevels.contains(key) else { return nil }
+                }
+                changed.append((UInt8(cc), a.controllers[cc]))
+                b.controllers[cc] = a.controllers[cc]
+            }
+            let bendChanged = a.pitchBend != b.pitchBend
+            b.pitchBend = a.pitchBend
+            b.lastFallback = a.lastFallback
+            guard a == b else { return nil }
+            for item in changed {
+                events.append(
+                    CompatEvent(
+                        port: 0, channel: UInt8(channel),
+                        event: .controlChange(controller: item.controller, value: item.value)
+                    ))
+            }
+            if bendChanged {
+                events.append(
+                    CompatEvent(
+                        port: 0, channel: UInt8(channel), event: .pitchBend(value: a.pitchBend)
+                    ))
+            }
+        }
+        return (needsPreload, events)
+    }
+
     fileprivate static func splitMT32Chase(
         _ events: [CompatEvent], explicitLevels: Set<UInt16>
     ) -> (immediate: [CompatEvent], chase: [MT32ChaseShort]) {
@@ -2938,7 +3055,14 @@ extension MIDIPlayerEngine {
                     var foldWrites: [MT32TargetWrite] = []
                     var foldChase: [MT32ChaseShort] = []
                     var foldEvents = applied.events
+                    var cleanPlan: (needsPreload: Bool, events: [CompatEvent])? = nil
                     if isMT32 {
+                        cleanPlan = Self.mt32CleanFoldPlan(
+                            entry: keyframes[position][backendIndex].loopEntryState,
+                            end: keyframes[position][backendIndex].loopEndState,
+                            segment: segment, segmentPosition: position,
+                            mt32Log: keyframes[position][backendIndex].mt32Log
+                        )
                         // Setup union (folds reset toward loop-start: without
                         // setup the device would lose its timbres for good).
                         let foldSetup = Self.mt32SetupWrites(
@@ -2964,7 +3088,10 @@ extension MIDIPlayerEngine {
                     perEngine.append(
                         LoopApply(
                             events: foldEvents, calls: applied.calls,
-                            mt32Writes: foldWrites, mt32ChaseShorts: foldChase
+                            mt32Writes: foldWrites, mt32ChaseShorts: foldChase,
+                            mt32CleanFold: cleanPlan != nil,
+                            mt32CleanNeedsPreload: cleanPlan?.needsPreload ?? false,
+                            mt32CleanEvents: cleanPlan?.events ?? []
                         ))
                 } else {
                     perEngine.append(LoopApply(events: [], calls: []))

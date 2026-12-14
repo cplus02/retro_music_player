@@ -143,15 +143,34 @@ public struct LoopApply: Sendable, Equatable {
     /// Per-fold MT-32 chase shorts (packed); the backend paces them after
     /// its diff (never under a reset).
     public var mt32ChaseShorts: [MT32ChaseShort]
+    /// Load-time proof that this MT-32 loop folds without touching memory:
+    /// no live DT1 in the loop body and every program/selection identical at
+    /// loop entry and loop end (only CC 1/7/10/11 and bend may differ). Such
+    /// a fold needs neither the reset/diff nor the freeze — just
+    /// `mt32CleanEvents` as ordinary shorts. False keeps the full
+    /// reset + diff + chase path untouched.
+    public var mt32CleanFold: Bool
+    /// The proof holds only while the tick-0 setup DT1s inside the loop body
+    /// stay preloaded on the device (they are withheld from the live stream
+    /// then); with `mt32SetupPreloaded == false` the full path runs instead.
+    public var mt32CleanNeedsPreload: Bool
+    /// Loop-entry values of the controllers whose end-of-loop value differs
+    /// (CC 1/7/10/11, pitch bend); sent as plain events on a clean fold.
+    public var mt32CleanEvents: [CompatEvent]
 
     public init(
         events: [CompatEvent], calls: [CompatBackendCall],
-        mt32Writes: [MT32TargetWrite] = [], mt32ChaseShorts: [MT32ChaseShort] = []
+        mt32Writes: [MT32TargetWrite] = [], mt32ChaseShorts: [MT32ChaseShort] = [],
+        mt32CleanFold: Bool = false, mt32CleanNeedsPreload: Bool = false,
+        mt32CleanEvents: [CompatEvent] = []
     ) {
         self.events = events
         self.calls = calls
         self.mt32Writes = mt32Writes
         self.mt32ChaseShorts = mt32ChaseShorts
+        self.mt32CleanFold = mt32CleanFold
+        self.mt32CleanNeedsPreload = mt32CleanNeedsPreload
+        self.mt32CleanEvents = mt32CleanEvents
     }
 }
 
@@ -618,37 +637,111 @@ public final class SequencerEngine: @unchecked Sendable {
     }
 
     /// Solo (same mechanics as mute; effective mute = solo-aware).
+    /// Solo flips affect every channel: 0→1 newly mutes all non-soloed
+    /// sources (their sounding notes must cut, or their late Offs consume
+    /// silently and stick forever), 1→0 newly unmutes them (pedals restore).
+    /// Only the 0↔1 transitions fan out; add/remove while soloed only flips
+    /// the toggled channel itself. `router` is E19's current table (E17 owns
+    /// it at command time); the toggled channel uses its resolved `dest*`
+    /// directly, others resolve via `router`.
     public func applySolo(
         sourcePort: UInt8, sourceChannel: UInt8,
         destBackend: Int, destPort: UInt8, destChannel: UInt8,
-        soloed: Bool
+        soloed: Bool,
+        router: PortRouting
     ) {
-        let before = isMuted(sourcePort: sourcePort, sourceChannel: sourceChannel)
-        let was = testBit(soloBits, sourcePort: sourcePort, sourceChannel: sourceChannel)
+        guard sourcePort < 128 else { return }
+        let oldCount = soloCount
+        let oldSoloBit = testBit(soloBits, sourcePort: sourcePort, sourceChannel: sourceChannel)
         setBit(&soloBits, sourcePort: sourcePort, sourceChannel: sourceChannel, muted: soloed)
-        if soloed && !was {
+        if soloed && !oldSoloBit {
             soloCount += 1
-        } else if !soloed && was {
+        } else if !soloed && oldSoloBit {
             soloCount -= 1
         }
-        let after = isMuted(sourcePort: sourcePort, sourceChannel: sourceChannel)
-        guard before != after else { return }
-        guard tracker != nil, destBackend < backends.count, destBackend < engines.count else {
+        let newCount = soloCount
+        guard tracker != nil else { return }
+        let toggledCh = sourceChannel & 0x0F
+        // Fast path: membership change while solo stays active only flips
+        // the toggled channel; keep the original single-dest behavior.
+        if oldCount > 0 && newCount > 0 {
+            let soloNew = testBit(
+                soloBits, sourcePort: sourcePort, sourceChannel: sourceChannel)
+            let oldMuted = !oldSoloBit
+            let newMuted = !soloNew
+            guard oldMuted != newMuted else { return }
+            guard destBackend < backends.count, destBackend < engines.count else { return }
+            if newMuted {
+                parkPedals(backend: destBackend, port: destPort, channel: destChannel)
+                let prefix =
+                    UInt32(destBackend) << 24 | UInt32(destPort) << 16
+                    | UInt32(destChannel) << 8
+                drainTracker(prefix: prefix, mask: 0xFFFF_FF00)
+                flushHeldWhere { $0 & 0xFFFF_FF00 == prefix }
+                clearSostWhere { $0 & 0xFFFF_FF00 == prefix }
+                flushApplySends()
+            } else {
+                restorePedals(backend: destBackend, port: destPort, channel: destChannel)
+                flushApplySends()
+            }
             return
         }
-        if after {
-            parkPedals(backend: destBackend, port: destPort, channel: destChannel)
-            let prefix =
-                UInt32(destBackend) << 24 | UInt32(destPort) << 16
-                | UInt32(destChannel) << 8
-            drainTracker(prefix: prefix, mask: 0xFFFF_FF00)
-            flushHeldWhere { $0 & 0xFFFF_FF00 == prefix }
-            clearSostWhere { $0 & 0xFFFF_FF00 == prefix }
-            flushApplySends()
-        } else {
-            restorePedals(backend: destBackend, port: destPort, channel: destChannel)
-            flushApplySends()
+        // 0↔1 transition: every source channel may flip. The toggled
+        // channel uses its resolved dest; all others resolve via router.
+        for sp in 0..<128 {
+            let sport = UInt8(sp)
+            for ch in 0..<16 {
+                let sch = UInt8(ch)
+                let isToggled = sport == sourcePort && ch == Int(toggledCh)
+                let soloOld: Bool
+                let soloNew: Bool
+                if isToggled {
+                    soloOld = oldSoloBit
+                    soloNew = testBit(
+                        soloBits, sourcePort: sport, sourceChannel: sch)
+                } else {
+                    let b = testBit(soloBits, sourcePort: sport, sourceChannel: sch)
+                    soloOld = b
+                    soloNew = b
+                }
+                let mute = testBit(muteBits, sourcePort: sport, sourceChannel: sch)
+                let oldMuted = oldCount > 0 ? !soloOld : mute
+                let newMuted = newCount > 0 ? !soloNew : mute
+                if oldMuted == newMuted { continue }
+                if isToggled {
+                    guard destBackend < backends.count, destBackend < engines.count else {
+                        continue
+                    }
+                    if newMuted {
+                        parkPedals(backend: destBackend, port: destPort, channel: destChannel)
+                        let prefix =
+                            UInt32(destBackend) << 24 | UInt32(destPort) << 16
+                            | UInt32(destChannel) << 8
+                        drainTracker(prefix: prefix, mask: 0xFFFF_FF00)
+                        flushHeldWhere { $0 & 0xFFFF_FF00 == prefix }
+                        clearSostWhere { $0 & 0xFFFF_FF00 == prefix }
+                    } else {
+                        restorePedals(backend: destBackend, port: destPort, channel: destChannel)
+                    }
+                } else {
+                    guard let dest = router[sport, sch] else { continue }
+                    let b = Int(dest.backend)
+                    guard b < backends.count, b < engines.count else { continue }
+                    if newMuted {
+                        parkPedals(backend: b, port: dest.port, channel: dest.channel)
+                        let prefix =
+                            UInt32(b) << 24 | UInt32(dest.port) << 16
+                            | UInt32(dest.channel) << 8
+                        drainTracker(prefix: prefix, mask: 0xFFFF_FF00)
+                        flushHeldWhere { $0 & 0xFFFF_FF00 == prefix }
+                        clearSostWhere { $0 & 0xFFFF_FF00 == prefix }
+                    } else {
+                        restorePedals(backend: b, port: dest.port, channel: dest.channel)
+                    }
+                }
+            }
         }
+        flushApplySends()
     }
 
     /// Tempo scale (continuous; takes effect next block, no cuts). Non-finite
@@ -708,7 +801,7 @@ public final class SequencerEngine: @unchecked Sendable {
         awaitingPacing = false
         pendingFold = false
         hardBoundaryCount &+= 1
-        performFold()
+        performFold(clean: false)
         flushApplySends()
     }
 
@@ -1104,7 +1197,9 @@ public final class SequencerEngine: @unchecked Sendable {
     /// n-1 folds; the last round's end fades or passes through, never folds).
     /// Returns true when a fold was performed now.
     private func doLoopEnd(song: SequencerSong, w0: Int64, o: Int, rate: Double) -> Bool {
-        let needsPacing = segPos < song.loopNeedsPacing.count && song.loopNeedsPacing[segPos]
+        let cleanFold = isProvenCleanMT32Fold(song: song)
+        let needsPacing =
+            !cleanFold && segPos < song.loopNeedsPacing.count && song.loopNeedsPacing[segPos]
         switch loopMode {
         case .off:
             return false  // unreachable (unarmed), defensive
@@ -1115,7 +1210,7 @@ public final class SequencerEngine: @unchecked Sendable {
                 hardBoundaryCount &+= 1
                 return false
             }
-            performFold()
+            performFold(clean: cleanFold)
             return true
         case .count(let nn, let fade):
             // Already fading (candidacy guarantees postlude-less): refold.
@@ -1126,7 +1221,7 @@ public final class SequencerEngine: @unchecked Sendable {
                     hardBoundaryCount &+= 1
                     return false
                 }
-                performFold()
+                performFold(clean: cleanFold)
                 return true
             }
             if loopRound + 1 < nn {
@@ -1136,7 +1231,7 @@ public final class SequencerEngine: @unchecked Sendable {
                     hardBoundaryCount &+= 1
                     return false
                 }
-                performFold()
+                performFold(clean: cleanFold)
                 return true
             }
             if fade > 0 {
@@ -1147,6 +1242,28 @@ public final class SequencerEngine: @unchecked Sendable {
             // fade == 0: straight through (cursor passes; position disarms).
             return false
         }
+    }
+
+    /// True when this segment's MT-32 fold was proven clean at load time and
+    /// the live device agrees: every MT-32 backend carries the proof, its
+    /// pacer/diff are idle (nothing in flight for the plain shorts to race),
+    /// and the tick-0 setup bytes the proof relies on are still preloaded.
+    /// Any doubt returns false, which runs the original reset + diff + chase
+    /// + freeze path unchanged. RT-safe (reads only).
+    private func isProvenCleanMT32Fold(song: SequencerSong) -> Bool {
+        guard segPos < song.loopApplies.count else { return false }
+        let applies = song.loopApplies[segPos]
+        var sawMT32 = false
+        for b in 0..<min(backends.count, applies.count) {
+            guard let mt32 = backends[b] as? MT32PacingBackend else { continue }
+            sawMT32 = true
+            let apply = applies[b]
+            guard apply.mt32CleanFold,
+                !apply.mt32CleanNeedsPreload || song.mt32SetupPreloaded,
+                !mt32.isMT32DiffActive, mt32.pacingPendingCount == 0
+            else { return false }
+        }
+        return sawMT32
     }
 
     /// Begins the loop-start MT-32 diff on every MT-32 backend (RT, at the
@@ -1362,7 +1479,7 @@ public final class SequencerEngine: @unchecked Sendable {
     /// round's accounting (no All Sound Off, effect tails ring), restore the
     /// loop-start state, jump the cursor. Loop-start notes re-trigger from the
     /// stream; the application itself is state only.
-    private func performFold() {
+    private func performFold(clean: Bool) {
         releaseAllSounding()
         loopRound += 1
         if let song, segPos < song.loopApplies.count {
@@ -1378,6 +1495,18 @@ public final class SequencerEngine: @unchecked Sendable {
                             event: cev.event
                         )
                     )
+                }
+                // Proven-clean MT-32 fold: restore the few controllers whose
+                // loop-end value differs, as ordinary shorts (no reset/diff).
+                if clean {
+                    for cev in applies[b].mt32CleanEvents {
+                        sendBuffers[b].append(
+                            TimedBackendEvent(
+                                sampleOffset: 0, port: cev.port, channel: cev.channel,
+                                event: cev.event
+                            )
+                        )
+                    }
                 }
             }
         }

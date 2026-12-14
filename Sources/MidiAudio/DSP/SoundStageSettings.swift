@@ -151,7 +151,7 @@ public struct SoundStageSettings: Codable, Equatable, Sendable {
     public var loudnessMatch: Bool
 
     public init(
-        enabled: Bool = false, space: SoundStageSpace = .off, spaceAmount: Float = 0.7,
+        enabled: Bool = false, space: SoundStageSpace = .off, spaceAmount: Float = 1.0,
         seat: ListeningSeat = .middle, autoAttenuateSongReverb: Bool = false,
         songReverbScale: Float? = nil, eq: EQSettings = EQSettings(),
         stereoWidth: Float = 1.0, headphoneCrossfeed: Bool = false,

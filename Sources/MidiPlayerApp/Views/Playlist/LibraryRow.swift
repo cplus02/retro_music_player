@@ -11,11 +11,13 @@ public struct LibraryRow: View {
     let preview: PlaylistDocument?
     let onLoad: () -> Void
     let onAppend: () -> Void
+    /// 曲庫背景掃描出的時長；清單文件本身沒有存時長時用它顯示。
+    let durationFor: ((PlaylistItem) -> Double?)?
 
     public init(
         summary: PlaylistSummary, isSelected: Bool = false, isExpanded: Bool = false,
         preview: PlaylistDocument? = nil, onLoad: @escaping () -> Void = {},
-        onAppend: @escaping () -> Void = {}
+        onAppend: @escaping () -> Void = {}, durationFor: ((PlaylistItem) -> Double?)? = nil
     ) {
         self.summary = summary
         self.isSelected = isSelected
@@ -23,6 +25,7 @@ public struct LibraryRow: View {
         self.preview = preview
         self.onLoad = onLoad
         self.onAppend = onAppend
+        self.durationFor = durationFor
     }
 
     public var body: some View {
@@ -90,8 +93,9 @@ public struct LibraryRow: View {
                         .frame(width: DesignTokens.space16, alignment: .trailing)
                     Text(item.title).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
-                    Text(item.durationSec.map(DesignTokens.Copy.formatClock) ?? "--:--")
+                    Text((item.durationSec ?? durationFor?(item)).flatMap { $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil } ?? "--:--")
                         .monospacedDigit()
+                        .frame(width: 44, alignment: .trailing)
                 }
                 .font(DesignTokens.auxFont)
                 .foregroundStyle(Color.secondary)

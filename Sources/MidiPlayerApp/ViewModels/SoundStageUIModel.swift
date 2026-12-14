@@ -87,7 +87,8 @@ public enum SongReverbMode: Hashable, CaseIterable, Sendable {
 
 extension SoundStageSettings {
     /// Default intensity used when a space is first chosen from 「無」.
-    public static let defaultSpaceAmount: Float = 0.7
+    /// 2026-12-14 起為 100%：預設濕聲已烘焙舊 70% 聽感（見 SoundStageTuning）。
+    public static let defaultSpaceAmount: Float = 1.0
 
     /// Current picker row.
     public var currentSpace: SpaceChoice {
@@ -107,7 +108,7 @@ extension SoundStageSettings {
 
     /// Switching space updates the space values only: EQ, seat, width, bypass
     /// and in-song reverb choices stay. Intensity is kept, except that picking
-    /// a space while the intensity is 0 would be silent, so it restarts at 70%.
+    /// a space while the intensity is 0 would be silent, so it restarts at 100%.
     public mutating func selectSpace(_ row: SpaceChoice) {
         if let preset = row.preset {
             space = .preset(preset)
