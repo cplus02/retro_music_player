@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // U12 v2: canonical icon rasterizer (zero Homebrew deps, CoreGraphics only).
-// Composition follows the macOS music-app icon convention (full-bleed
+// AppIcon: downscaled from the PNG master Design/AppIcon/AppIcon-1024.png.
+// MidiDocument: drawn in code below. Its composition follows the macOS music-app icon convention (full-bleed
 // squircle, one big beamed double-eighth note, nothing else) in this app's
 // own palette: brushed metallic-black face + green LED dot matrix. The note
 // is a vector shape sampled onto the LED grid, so every size gets whole
@@ -280,42 +281,25 @@ func drawMetal(_ ctx: CGContext, rect: CGRect, path: CGPath, size: Int) {
 
 // MARK: - App icon
 
+/// The app icon is no longer drawn in code: Design/AppIcon/AppIcon-1024.png
+/// (from macOS-icons-transparent.zip, transparent corners) is the canonical
+/// master, and every iconset size is a high-quality downscale of it.
+/// The master is read once at startup, before any output is written, so the
+/// script may safely overwrite AppIcon-1024.png in the same folder.
+let appIconMaster: CGImage? = {
+    let repoMaster = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Design/AppIcon/AppIcon-1024.png")
+    guard let src = CGImageSourceCreateWithURL(repoMaster as CFURL, nil) else { return nil }
+    return CGImageSourceCreateImageAtIndex(src, 0, nil)
+}()
+
 func drawAppIcon(size: Int) -> CGContext? {
-    guard let ctx = makeContext(size: size) else { return nil }
+    guard let master = appIconMaster, let ctx = makeContext(size: size) else { return nil }
     let S = CGFloat(size)
     ctx.clear(CGRect(x: 0, y: 0, width: S, height: S))
-    // macOS icon grid: 824/1024 tile, centered, room for the drop shadow.
-    let m = S * 100 / 1024
-    let tile = CGRect(x: m, y: m + S * 0.006, width: S - 2 * m, height: S - 2 * m)
-    let path = squirclePath(tile)
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -S * 0.012), blur: S * 0.03, color: CGColor(gray: 0, alpha: 0.45))
-    ctx.addPath(path)
-    ctx.setFillColor(metalMid)
-    ctx.fillPath()
-    ctx.restoreGState()
-    drawMetal(ctx, rect: tile, path: path, size: size)
-    let face = tile.insetBy(dx: tile.width * 0.075, dy: tile.height * 0.075)
-    let faceClip = squirclePath(tile.insetBy(dx: tile.width * 0.055, dy: tile.height * 0.055))
-    drawLEDField(ctx, face: face, clip: faceClip, size: size)
-    // Faint glass reflection across the upper half.
-    if size >= 64 {
-        ctx.saveGState()
-        ctx.addPath(path)
-        ctx.clip()
-        let gloss = CGMutablePath()
-        gloss.move(to: CGPoint(x: tile.minX, y: tile.maxY))
-        gloss.addLine(to: CGPoint(x: tile.maxX, y: tile.maxY))
-        gloss.addLine(to: CGPoint(x: tile.maxX, y: tile.midY + tile.height * 0.18))
-        gloss.addQuadCurve(to: CGPoint(x: tile.minX, y: tile.midY + tile.height * 0.02),
-            control: CGPoint(x: tile.midX, y: tile.midY + tile.height * 0.02))
-        gloss.closeSubpath()
-        ctx.addPath(gloss)
-        ctx.clip()
-        linear(ctx, [CGColor(gray: 1, alpha: 0.07), CGColor(gray: 1, alpha: 0.0)], [0, 1],
-            from: CGPoint(x: tile.midX, y: tile.maxY), to: CGPoint(x: tile.midX, y: tile.midY))
-        ctx.restoreGState()
-    }
+    ctx.interpolationQuality = .high
+    ctx.draw(master, in: CGRect(x: 0, y: 0, width: S, height: S))
     return ctx
 }
 
