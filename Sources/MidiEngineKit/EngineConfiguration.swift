@@ -19,6 +19,9 @@ import MidiSequencer
 public enum BackendID: String, Sendable, Equatable, Hashable, CaseIterable {
     case fluidsynth
     case adlmidi
+    /// In-house OPL3. The sound-source menu still shows one OPL3 row;
+    /// this id is the second FM engine behind that row.
+    case opl3
     case mt32
     case audiounit
     /// Phase 2 (A1): selectable nowhere in Phase 1; E19 errors honestly.

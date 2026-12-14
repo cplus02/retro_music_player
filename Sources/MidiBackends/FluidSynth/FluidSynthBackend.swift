@@ -13,6 +13,37 @@ import CFluidSynth
 import Foundation
 import MidiCompat
 import MidiEngineCore
+import Synchronization
+
+/// 動態載入用的 preset 識別（source 穩定，sfid 重建會變故不用 sfid）。
+public struct FluidPresetKey: Sendable, Hashable, Equatable {
+    public var sourceRaw: Int
+    public var bank: UInt16
+    public var program: UInt8
+
+    public init(source: PresetSourceID, bank: UInt16, program: UInt8) {
+        self.sourceRaw = source.rawValue
+        self.bank = bank
+        self.program = program
+    }
+
+    public init(sourceRaw: Int, bank: UInt16, program: UInt8) {
+        self.sourceRaw = sourceRaw
+        self.bank = bank
+        self.program = program
+    }
+}
+
+/// RT 未命中時排入控制端的待載入請求（含要套用的 fluid channel）。
+public struct FluidPendingPreset: Sendable, Equatable {
+    public var fluidChannel: Int32
+    public var key: FluidPresetKey
+
+    public init(fluidChannel: Int32, key: FluidPresetKey) {
+        self.fluidChannel = fluidChannel
+        self.key = key
+    }
+}
 
 public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBackend,
     @unchecked Sendable
@@ -73,6 +104,22 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private var memoryFont: (name: String, sfid: Int32, data: Data)?
     private var arena: PayloadArena?
 
+    // MARK: - 動態載入（§5優先項）
+
+    /// RT 是否走動態路徑（configure 設定；測試可關閉做靜態對照）。
+    private var dynamicLoading = false
+    /// 已 pin 的集合（控制端在 backend 上線前寫入，上線後唯讀；RT 只讀）。
+    private var pinnedKeys: [FluidPresetKey] = []
+    /// RT 未命中時的待載入請求（SPSC：RT 生產、控制端消費；零配置零鎖）。
+    private static let pendingCapacity = 128
+    private let pendingSlots: UnsafeMutablePointer<FluidPendingPreset>
+    private let pendingWrite = Atomic<Int>(0)
+    private let pendingRead = Atomic<Int>(0)
+    /// 滿了丟掉的次數（控制端看；RT 只加）。
+    private let pendingDropped = Atomic<Int>(0)
+    /// program_select 實際呼叫次數（測試用；證明 RT 未命中時沒碰磁碟）。
+    private let programSelectCalls = Atomic<Int>(0)
+
     public init() {
         dryBufs = (0..<128).map { _ in
             let p = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxBlockFrames)
@@ -99,10 +146,15 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             repeating: DrumKeyOverride(), count: Self.fluidChannels * 128
         )
         voiceBuf = [OpaquePointer?](repeating: nil, count: Self.voiceScratchSize)
+        pendingSlots = UnsafeMutablePointer<FluidPendingPreset>.allocate(
+            capacity: Self.pendingCapacity)
     }
 
     deinit {
         teardownSynth()
+        // 控制端才會進 deinit；先把還沒被讀走的丟掉再釋放。
+        while drainOnePending() != nil {}
+        pendingSlots.deallocate()
         for p in dryBufs {
             p.deinitialize(count: Self.maxBlockFrames)
             p.deallocate()
@@ -133,12 +185,20 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         return new_fluid_synth(settings)
     }
 
+    /// E19 持有所有權時的預設路徑（靜態載入；測試與既有呼叫端不變）。
+    public func configure(sampleRate: Double) throws {
+        try configure(sampleRate: sampleRate, dynamicSampleLoading: false)
+    }
+
     /// 建立（或重建）synth + 效果器並自動重載音色棧（sfont_id 會變，
     /// PresetSourceID 按載入順序保持穩定，E09 catalog 不受影響）。
     /// E19 只在持有所有權時呼叫（§7.4；實務上 48 kHz 建一次不再動）。
-    public func configure(sampleRate: Double) throws {
+    public func configure(sampleRate: Double, dynamicSampleLoading: Bool) throws {
         teardownSynth()
         currentSampleRate = sampleRate
+        dynamicLoading = dynamicSampleLoading
+        pinnedKeys = []
+        clearPending()
         guard let settings = new_fluid_settings() else {
             throw EngineError.backendInitFailed("fluid_settings")
         }
@@ -151,6 +211,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         fluid_settings_setint(settings, "synth.chorus.active", 0)
         fluid_settings_setint(settings, "synth.threadsafe-api", 0)
         fluid_settings_setint(settings, "synth.polyphony", Int32(Self.polyphony))
+        fluid_settings_setint(
+            settings, "synth.dynamic-sample-loading", dynamicSampleLoading ? 1 : 0)
         guard let synth = Self.newSynthSerialized(settings) else {
             throw EngineError.backendInitFailed("fluid_synth")
         }
@@ -200,6 +262,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         }
         stackIDs = []
         stackPaths = []
+        pinnedKeys = []
+        dynamicLoading = false
     }
 
     /// 載入音色棧（同檔只載一次；回傳各來源 catalog 供 E09）。
@@ -259,6 +323,88 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     /// 當前曲目 arena（MTS SysEx 解析用；E19 每曲設定，unload 清除）。
     public func setActiveArena(_ arena: PayloadArena?) {
         self.arena = arena
+    }
+
+    // MARK: - 動態載入控制端（上線前呼叫；上線中不得碰 synth）
+
+    /// 是否啟用動態取樣載入（configure 決定；測試對照用）。
+    public var isDynamicSampleLoading: Bool { dynamicLoading }
+
+    /// 已 pin 集合快照（控制端覆用判斷用；回傳拷貝）。
+    public func pinnedPresetKeys() -> [FluidPresetKey] { pinnedKeys }
+
+    /// 預載整首歌會用到的 preset（背景 buildBackend、尚未上線的新 backend 上呼叫）。
+    /// 逐一 `fluid_synth_pin_preset`；不存在的 preset 會 pin 失敗並跳過。
+    /// - Returns: 成功釘住的個數。
+    @discardableResult
+    public func pinPresets(_ keys: Set<FluidPresetKey>) -> Int {
+        guard let synth else { return 0 }
+        var pinned = 0
+        for key in keys where !hasPinnedKey(key) {
+            let source = PresetSourceID(rawValue: key.sourceRaw)
+            guard let sfid = sfontID(for: source) else { continue }
+            let ret = fluid_synth_pin_preset(
+                synth, sfid, Int32(key.bank), Int32(key.program))
+            guard ret == 0 else { continue }  // FLUID_OK；缺 preset 就跳過
+            pinnedKeys.append(key)
+            pinned += 1
+        }
+        return pinned
+    }
+
+    /// 待載入請求快照（控制端看；SPSC 消費端，一次倒光）。
+    /// 只可在 RT 不在碰 synth 時呼叫（release 後、上線前、deinit）。
+    public func drainPendingPresetRequests() -> [FluidPendingPreset] {
+        var out: [FluidPendingPreset] = []
+        out.reserveCapacity(pendingApproxCount)
+        while let request = drainOnePending() { out.append(request) }
+        return out
+    }
+
+    /// 控制端保底：把 RT 排進來的未 pin preset 先釘住，再逐頻道套用。
+    /// 呼叫端必須先確定 RT 已放開 synth（releaseBackend 完成），
+    /// 因此這裡可以安全做磁碟 I/O 與 `fluid_synth_program_select`。
+    /// - Returns: (新釘住數, 已套用數, 佇列滿丟棄數)。
+    @discardableResult
+    public func servicePendingPresetRequests() -> (
+        pinned: Int, applied: Int, dropped: Int
+    ) {
+        let requests = drainPendingPresetRequests()
+        let dropped = pendingDroppedCount
+        guard let synth, !requests.isEmpty else { return (0, 0, dropped) }
+        var keys = Set<FluidPresetKey>()
+        keys.reserveCapacity(requests.count)
+        for request in requests { keys.insert(request.key) }
+        let pinned = pinPresets(keys)
+        var applied = 0
+        for request in requests where hasPinnedKey(request.key) {
+            guard let sfid = sfontID(for: PresetSourceID(rawValue: request.key.sourceRaw))
+            else { continue }
+            programSelectCalls.wrappingAdd(1, ordering: .relaxed)
+            _ = fluid_synth_program_select(
+                synth, request.fluidChannel, sfid,
+                Int32(request.key.bank), Int32(request.key.program)
+            )
+            applied += 1
+        }
+        return (pinned, applied, dropped)
+    }
+
+    /// 待載入請求大約幾個（控制端看）。
+    public var pendingApproxCount: Int {
+        let tail = pendingWrite.load(ordering: .relaxed)
+        let head = pendingRead.load(ordering: .relaxed)
+        return tail &- head
+    }
+
+    /// 滿了丟掉的次數（控制端看）。
+    public var pendingDroppedCount: Int {
+        pendingDropped.load(ordering: .relaxed)
+    }
+
+    /// program_select 實際呼叫次數（測試斷言用；RT 唯讀路徑不碰計數）。
+    public var programSelectCallCount: Int {
+        programSelectCalls.load(ordering: .relaxed)
     }
 
     // MARK: - RT 端（E13/E19-RT；零配置、無鎖、永不阻塞）
@@ -374,6 +520,16 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                 _ = fluid_synth_program_change(synth, fchan, Int32(program))
             case .selectPreset(let source, let bank, let program):
                 guard let sfid = sfontID(for: source) else { continue }
+                let key = FluidPresetKey(source: source, bank: bank, program: program)
+                // 動態載入（§5）：RT 只准選已 pin 的 preset。未命中時
+                // 絕不呼叫 program_select（會在此執行緒讀取樣本檔），
+                // 改排進控制端佇列，等 release 窗口 pin 後再套用。
+                if dynamicLoading && !hasPinnedKey(key) {
+                    enqueuePending(
+                        FluidPendingPreset(fluidChannel: fchan, key: key))
+                    continue
+                }
+                programSelectCalls.wrappingAdd(1, ordering: .relaxed)
                 _ = fluid_synth_program_select(
                     synth, fchan, sfid, Int32(bank), Int32(program)
                 )
@@ -536,6 +692,12 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         for port in 0..<Self.portCount {
             for c in 0..<Self.channelsPerPort {
                 let fchan = port * 16 + c
+                // Fully silent channels add nothing to the dry sum or sends;
+                // `mix` still advances their send ramps by the whole block
+                // (exact chunk advance), so skipping keeps the output and the
+                // smoother state bit-identical.
+                let p = peaks[fchan]
+                if p.l == 0 && p.r == 0 { continue }
                 units[port].addChannelDry(
                     channel: UInt8(c), left: dryBufs[fchan * 2], right: dryBufs[fchan * 2 + 1],
                     count: frameCount
@@ -637,6 +799,49 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private func sfontID(for source: PresetSourceID) -> Int32? {
         if source == Self.memoryDLSSource { return memoryFont?.sfid }
         return stackIDs.first { $0.source == source }?.sfid
+    }
+
+    // MARK: - 動態載入 RT/控制共用（SPSC；RT 生產、控制端消費）
+
+    /// 控制端與 RT 共用：已 pin 集合是否含此 key（RT 端只讀、零配置）。
+    private func hasPinnedKey(_ key: FluidPresetKey) -> Bool {
+        for pinned in pinnedKeys {
+            if pinned.sourceRaw == key.sourceRaw && pinned.bank == key.bank
+                && pinned.program == key.program
+            { return true }
+        }
+        return false
+    }
+
+    /// RT 寫：未命中時記錄待載入（滿了就丟掉並計數；零配置零鎖）。
+    private func enqueuePending(_ request: FluidPendingPreset) {
+        let cap = Self.pendingCapacity
+        let tail = pendingWrite.load(ordering: .relaxed)
+        let head = pendingRead.load(ordering: .acquiring)
+        guard tail &- head < cap else {
+            let dropped = pendingDropped.load(ordering: .relaxed)
+            pendingDropped.store(dropped &+ 1, ordering: .relaxed)
+            return
+        }
+        (pendingSlots + (tail & (cap - 1))).initialize(to: request)
+        pendingWrite.store(tail &+ 1, ordering: .releasing)
+    }
+
+    /// SPSC 消費端取一顆（控制端／測試單執行緒用；deinit 共用）。
+    private func drainOnePending() -> FluidPendingPreset? {
+        let head = pendingRead.load(ordering: .relaxed)
+        let tail = pendingWrite.load(ordering: .acquiring)
+        guard head != tail else { return nil }
+        let cap = Self.pendingCapacity
+        let request = (pendingSlots + (head & (cap - 1))).move()
+        pendingRead.store(head &+ 1, ordering: .releasing)
+        return request
+    }
+
+    /// 控制端清空待載入（configure 重建時；要求呼叫時 RT 不在寫）。
+    private func clearPending() {
+        while drainOnePending() != nil {}
+        pendingDropped.store(0, ordering: .relaxed)
     }
 
     /// 鼓鍵覆蓋套用（S02 Spike 1 模式：voicelist 找聲 → gen_set →

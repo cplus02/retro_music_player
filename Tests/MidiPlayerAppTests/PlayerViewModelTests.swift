@@ -55,6 +55,7 @@ private func makeSnap(
     @Test func backendVocab() {
         #expect(displayName(for: BackendID.fluidsynth) == "FluidSynth")
         #expect(displayName(for: BackendID.adlmidi) == "OPL3")
+        #expect(displayName(for: BackendID.opl3) == "自製 OPL3")
         #expect(displayName(for: BackendID.mt32) == "MT-32")
         #expect(displayName(for: BackendID.audiounit) == "AU")
     }

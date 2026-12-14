@@ -149,6 +149,8 @@ public enum RetroLCDFormatting {
             return bank.isEmpty ? "FLUIDSYNTH" : "FLUIDSYNTH" + separator + bank
         case .adlmidi:
             return "ADLMIDI" + separator + "OPL3"
+        case .opl3:
+            return "自製 OPL3"
         case .audiounit:
             return "APPLE AUDIO UNIT"
         case .coremidi:

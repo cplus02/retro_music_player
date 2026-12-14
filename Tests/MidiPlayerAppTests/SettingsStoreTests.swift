@@ -67,6 +67,27 @@ private struct EphemeralDefaults {
         #expect(reloaded.soundFontEntries.map(\.fallbackPath) == ["/a.sf2", "/b.sf2"])
     }
 
+    @Test @MainActor func oplEngineSettingsRoundTrip() {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        #expect(store.fmEngine == .adlmidi)
+        #expect(store.oplSmartClarity == 0)
+        #expect(store.oplHonkyTrim)
+        #expect(store.oplModTremoloTrim)
+        store.fmEngine = .opl3
+        store.oplSmartClarity = 0.4
+        store.oplHonkyTrim = false
+        store.oplModTremoloTrim = false
+        let reloaded = SettingsStore(defaults: ephemeral.defaults)
+        #expect(reloaded.fmEngine == .opl3)
+        #expect(abs(reloaded.oplSmartClarity - 0.4) < 0.0001)
+        #expect(!reloaded.oplHonkyTrim)
+        #expect(!reloaded.oplModTremoloTrim)
+        reloaded.oplSmartClarity = 4
+        #expect(reloaded.oplSmartClarity == 1)
+    }
+
     @Test @MainActor func invalidBackendFallsBackToAutomatic() {
         let ephemeral = EphemeralDefaults()
         defer { ephemeral.scrub() }

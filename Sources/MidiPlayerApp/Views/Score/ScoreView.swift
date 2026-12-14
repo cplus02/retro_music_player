@@ -34,14 +34,25 @@ struct ScoreView: View {
   @Environment(\.accessibilityReduceMotion) private var reduced
   let nav: ScoreNavigation
   @State private var layout = ScoreLayoutModel()
+  /// Fan-in sources captured when the layout is rebuilt, so the per-body
+  /// StaffState construction never reads the 30 Hz telemetry dictionary.
+  @State private var rowSources: [DestinationKey: [(port: UInt8, channel: UInt8)]] = [:]
   @State private var scroll = ScrollPosition()
   @State private var visibleY: CGRect = .null
   @State private var pinchBase: CGFloat?
+  @State private var layoutVersion = 0
 
   private func rebuild() {
     layout = ScoreLayoutModel(
       segment: vm.scoreSnapshot?.segments.first { $0.index == vm.position.segment },
       channels: vm.staffChannels, showEmpty: vm.settings.showEmptyChannels)
+    var sources: [DestinationKey: [(port: UInt8, channel: UInt8)]] = [:]
+    for row in layout.rows {
+      guard let key = row.key else { continue }
+      sources[key] = vm.staffChannels[key]?.sourceChannels ?? []
+    }
+    rowSources = sources
+    layoutVersion &+= 1
     if let id = nav.selection, layout.lookup[id] == nil { nav.selection = nil }
   }
 
@@ -50,7 +61,15 @@ struct ScoreView: View {
   }
 
   var body: some View {
-    let states = vm.mode == .simple ? [] : layout.rows.map { StaffState($0, vm: vm) }
+    let states =
+      vm.mode == .simple
+      ? []
+      : layout.rows.map {
+        StaffState(
+          $0, playing: vm.isPlaying, mutedSources: vm.mutedSources,
+          soloedSources: vm.soloedSources,
+          sources: $0.key.flatMap { rowSources[$0] } ?? [])
+      }
     // No song (or nothing to show): no staff lines, no ruler, just the hint.
     let showsScore = vm.hasSong && !states.isEmpty
     // Only build native buttons for the viewport and one overscan row.
@@ -65,6 +84,12 @@ struct ScoreView: View {
         ScrollView {
           ZStack(alignment: .topLeading) {
             if vm.mode == .pro && showsScore {
+              NotationStatic(
+                layout: layout, states: states, selection: nav.selection, clip: visibleY,
+                version: layoutVersion
+              )
+              .equatable()
+              .allowsHitTesting(false)
               Notation(layout: layout, states: states, nav: nav, clip: visibleY)
                 .allowsHitTesting(false)
             }
@@ -126,7 +151,7 @@ struct ScoreView: View {
       scroll.scrollTo(y: 0)
       rebuild()
     }
-    .onChange(of: vm.position.segment) {
+    .onChange(of: vm.positionSegment) {
       nav.center = nil
       rebuild()
     }
@@ -210,6 +235,8 @@ private struct ScoreInput: NSViewRepresentable {
 private struct MeasureRuler: View {
   typealias S = DesignTokens.Score
   @Environment(PlayerViewModel.self) private var vm
+  @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.midiUIActive) private var uiActive
   @Environment(\.accessibilityReduceMotion) private var reduced
   let layout: ScoreLayoutModel
   let nav: ScoreNavigation
@@ -238,7 +265,9 @@ private struct MeasureRuler: View {
   var body: some View {
     TimelineView(
       .animation(
-        minimumInterval: 1 / S.frameRate, paused: !vm.isPlaying || reduced || nav.center != nil)
+        minimumInterval: 1 / S.frameRate,
+        paused: !vm.isPlaying || reduced || nav.center != nil || scenePhase != .active
+          || !uiActive)
     ) { time in
       let now = vm.scoreSeconds(at: time.date)
       let current = layout.measure(at: now)
@@ -380,9 +409,137 @@ private struct MeasureRuler: View {
   }
 }
 
+/// Time-independent part of the score (selection pill, staff lines, clefs,
+/// octave marks, port headings, group brackets and names). Drawn once per
+/// layout / selection / scroll / mute change instead of every frame, which
+/// removed the per-frame CoreText string drawing from the main thread.
+private struct NotationStatic: View, Equatable {
+  typealias S = DesignTokens.Score
+  @Environment(\.colorSchemeContrast) private var contrast
+  let layout: ScoreLayoutModel
+  let states: [StaffState]
+  let selection: StaffID?
+  let clip: CGRect
+  let version: Int
+  let quiet: [Bool]
+
+  init(
+    layout: ScoreLayoutModel, states: [StaffState], selection: StaffID?, clip: CGRect,
+    version: Int
+  ) {
+    self.layout = layout
+    self.states = states
+    self.selection = selection
+    self.clip = clip
+    self.version = version
+    self.quiet = states.map(\.quiet)
+  }
+
+  nonisolated static func == (a: NotationStatic, b: NotationStatic) -> Bool {
+    a.version == b.version && a.selection == b.selection && a.clip == b.clip
+      && a.quiet == b.quiet && a.states.count == b.states.count
+  }
+
+  var body: some View {
+    Canvas { ctx, size in draw(&ctx, size) }.accessibilityHidden(true)
+  }
+
+  private func draw(_ ctx: inout GraphicsContext, _ size: CGSize) {
+    guard layout.segment != nil, !states.isEmpty else { return }
+    let ink = Color.primary.opacity(contrast == .increased ? 1 : S.staffInk)
+    let end = size.width - S.controls
+    let half = layout.rowHeight / 2
+    let visible = clip.isNull ? CGRect(origin: .zero, size: size) : clip.insetBy(dx: 0, dy: -half)
+    var dividers = Path()
+    var brackets: [Color: Path] = [:]
+    var staff = Path()
+    var quietStaff = Path()
+    var labels: [(text: Text, at: CGPoint, anchor: UnitPoint, quiet: Bool)] = []
+    for state in states {
+      let row = state.row
+      let y = row.y
+      guard y + row.groupHeight >= visible.minY, y - S.portHeight <= visible.maxY else { continue }
+      if row.portHeading {
+        let hy = y - half - S.portHeight / 2
+        labels.append((
+          Text("Port \(Int(row.id.port)+1)").font(DesignTokens.auxFont.bold()),
+          CGPoint(x: DesignTokens.space8, y: hy), .leading, false))
+        dividers.move(to: CGPoint(x: S.groupWidth, y: hy))
+        dividers.addLine(to: CGPoint(x: size.width - DesignTokens.space8, y: hy))
+      }
+      if row.groupHeight > 0 {
+        let top = y - half + DesignTokens.space4
+        let bottom = y - half + row.groupHeight - DesignTokens.space4
+        let bx = S.groupWidth - DesignTokens.space8
+        let family = DesignTokens.color(hex: ScoreLayoutModel.familyHex(row.family))
+        var p = brackets[family] ?? Path()
+        p.move(to: CGPoint(x: bx, y: top))
+        p.addLine(to: CGPoint(x: bx, y: bottom))
+        for h in [top, bottom] {
+          p.move(to: CGPoint(x: bx, y: h))
+          p.addLine(to: CGPoint(x: bx + DesignTokens.space4, y: h))
+        }
+        brackets[family] = p
+        labels.append((
+          Text(row.groupName).font(DesignTokens.auxFont),
+          CGPoint(x: DesignTokens.space4, y: (top + bottom) / 2), .leading, false))
+      }
+      guard visible.minY <= y, y <= visible.maxY else { continue }
+      var c = ctx
+      if state.quiet { c.opacity = S.quiet }
+      if selection == row.id {
+        c.fill(
+          Path(
+            roundedRect: CGRect(
+              x: S.groupWidth, y: y - half, width: size.width - S.groupWidth,
+              height: layout.rowHeight), cornerRadius: DesignTokens.radiusWidget),
+          with: .color(DesignTokens.accentAmber.opacity(DesignTokens.selectedPillOpacity)))
+      }
+      for i in -2...2 {
+        let h = y + CGFloat(i) * S.staffGap
+        if state.quiet {
+          quietStaff.move(to: CGPoint(x: S.start, y: h))
+          quietStaff.addLine(to: CGPoint(x: end, y: h))
+        } else {
+          staff.move(to: CGPoint(x: S.start, y: h))
+          staff.addLine(to: CGPoint(x: end, y: h))
+        }
+      }
+      let glyph = row.clef == .treble ? "𝄞" : row.clef == .bass ? "𝄢" : "Ⅱ"
+      labels.append((
+        Text(glyph).font(.system(size: DesignTokens.timeSize)),
+        CGPoint(x: S.start - S.clefWidth / 2, y: y), .center, state.quiet))
+      if let part = row.part,
+        let mark = ScoreLayoutModel.octaveMark(
+          lowPitch: part.lowPitch, highPitch: part.highPitch, clef: row.clef,
+          isDrum: part.isDrum)
+      {
+        labels.append((
+          Text(mark).font(.system(size: 8, weight: .semibold))
+            .foregroundStyle(Color.secondary),
+          CGPoint(x: S.start - S.clefWidth / 2 + 14, y: y - 11), .center, state.quiet))
+      }
+    }
+    ctx.stroke(dividers, with: .color(Color.primary.opacity(0.18)), lineWidth: 1)
+    for (color, path) in brackets { ctx.stroke(path, with: .color(color), lineWidth: 2) }
+    ctx.stroke(staff, with: .color(ink), lineWidth: 1)
+    var q = ctx
+    q.opacity = S.quiet
+    q.stroke(quietStaff, with: .color(ink), lineWidth: 1)
+    for l in labels {
+      if l.quiet { q.draw(l.text, at: l.at, anchor: l.anchor) } else {
+        ctx.draw(l.text, at: l.at, anchor: l.anchor)
+      }
+    }
+  }
+}
+
+
 private struct Notation: View {
   typealias S = DesignTokens.Score
   @Environment(PlayerViewModel.self) private var vm
+  @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.midiUIActive) private var uiActive
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceMotion) private var reduced
   let layout: ScoreLayoutModel
@@ -394,7 +551,9 @@ private struct Notation: View {
   var body: some View {
     TimelineView(
       .animation(
-        minimumInterval: 1 / S.frameRate, paused: !vm.isPlaying || reduced || nav.center != nil)
+        minimumInterval: 1 / S.frameRate,
+        paused: !vm.isPlaying || reduced || nav.center != nil || scenePhase != .active
+          || !uiActive)
     ) { time in
       let now = vm.scoreSeconds(at: time.date)
       Canvas { context, size in
@@ -468,12 +627,6 @@ private struct Notation: View {
       p.addLine(to: CGPoint(x: x2, y: y2))
       c.stroke(p, with: .color(color), lineWidth: thickness)
     }
-    func staff(_ c: inout GraphicsContext, _ y: CGFloat) {
-      for i in -2...2 {
-        let h = y + CGFloat(i) * S.staffGap
-        line(&c, S.start, h, end, h, ink)
-      }
-    }
     // Nothing loaded: draw nothing (ScoreView shows a plain hint instead).
     guard let seg = layout.segment, !states.isEmpty else { return }
     let cursor = S.start + width * S.cursor
@@ -486,62 +639,32 @@ private struct Notation: View {
     let half = layout.rowHeight / 2
     let visible = clip.isNull ? CGRect(origin: .zero, size: size) : clip.insetBy(dx: 0, dy: -half)
     func x(_ t: Double) -> CGFloat { cursor + (t - center) * density }
+    // Static decoration (staff lines, clefs, labels, brackets, selection)
+    // lives in NotationStatic; only time-dependent measure lines are here,
+    // batched into two strokes (normal / quiet rows).
+    var barLines = Path()
+    var quietBarLines = Path()
     for state in states {
       let row = state.row
       let y = row.y
-      guard y + row.groupHeight >= visible.minY, y - S.portHeight <= visible.maxY else { continue }
-      if row.portHeading {
-        // Section-header style (item 18): bold small label + full-width divider.
-        ctx.draw(
-          Text("Port \(Int(row.id.port)+1)").font(DesignTokens.auxFont.bold()),
-          at: CGPoint(x: DesignTokens.space8, y: y - half - S.portHeight / 2), anchor: .leading)
-        line(
-          &ctx, S.groupWidth, y - half - S.portHeight / 2, size.width - DesignTokens.space8,
-          y - half - S.portHeight / 2, Color.primary.opacity(0.18))
-      }
-      if row.groupHeight > 0 {
-        let top = y - half + DesignTokens.space4
-        let bottom = y - half + row.groupHeight - DesignTokens.space4
-        let bx = S.groupWidth - DesignTokens.space8
-        let family = DesignTokens.color(hex: ScoreLayoutModel.familyHex(row.family))
-        line(&ctx, bx, top, bx, bottom, family, 2)
-        for h in [top, bottom] { line(&ctx, bx, h, bx + DesignTokens.space4, h, family, 2) }
-        ctx.draw(
-          Text(row.groupName).font(DesignTokens.auxFont),
-          at: CGPoint(x: DesignTokens.space4, y: (top + bottom) / 2), anchor: .leading)
-      }
       guard visible.minY <= y, y <= visible.maxY else { continue }
-      var c = ctx
-      if state.quiet { c.opacity = S.quiet }
-      if nav.selection == row.id {
-        c.fill(
-          Path(
-            roundedRect: CGRect(
-              x: S.groupWidth, y: y - half, width: size.width - S.groupWidth,
-              height: layout.rowHeight), cornerRadius: DesignTokens.radiusWidget),
-          with: .color(amber.opacity(DesignTokens.selectedPillOpacity)))
-      }
-      staff(&c, y)
-      let glyph = row.clef == .treble ? "𝄞" : row.clef == .bass ? "𝄢" : "Ⅱ"
-      c.draw(
-        Text(glyph).font(.system(size: DesignTokens.timeSize)),
-        at: CGPoint(x: S.start - S.clefWidth / 2, y: y))
-      // Octave marks beside the clef (item 3).
-      if let part = row.part,
-        let mark = ScoreLayoutModel.octaveMark(
-          lowPitch: part.lowPitch, highPitch: part.highPitch, clef: row.clef,
-          isDrum: part.isDrum)
-      {
-        c.draw(
-          Text(mark).font(.system(size: 8, weight: .semibold))
-            .foregroundStyle(Color.secondary),
-          at: CGPoint(x: S.start - S.clefWidth / 2 + 14, y: y - 11))
-      }
       for i in range where layout.drawMeasure(i, around: current) {
         let px = x(seg.measures[i].seconds)
         guard px >= S.start, px <= end else { continue }
-        line(&c, px, y - S.staffGap * 2, px, y + S.staffGap * 2, ink)
+        if state.quiet {
+          quietBarLines.move(to: CGPoint(x: px, y: y - S.staffGap * 2))
+          quietBarLines.addLine(to: CGPoint(x: px, y: y + S.staffGap * 2))
+        } else {
+          barLines.move(to: CGPoint(x: px, y: y - S.staffGap * 2))
+          barLines.addLine(to: CGPoint(x: px, y: y + S.staffGap * 2))
+        }
       }
+    }
+    ctx.stroke(barLines, with: .color(ink), lineWidth: 1)
+    do {
+      var c = ctx
+      c.opacity = S.quiet
+      c.stroke(quietBarLines, with: .color(ink), lineWidth: 1)
     }
     ctx.clip(to: Path(CGRect(x: S.start, y: 0, width: width, height: size.height)))
     // Current-measure wash (item 8): one fill across the full height.

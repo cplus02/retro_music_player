@@ -131,6 +131,12 @@ chmod +x "$MACOS/MIDIPlayer"
 cp "$REPO/Vendor/SoundFonts/GeneralUser-GS.sf2" "$RES/GeneralUser-GS.sf2"
 cp "$REPO/THIRD_PARTY_LICENSES.md" "$RES/THIRD_PARTY_LICENSES.md"
 cp "$REPO/LICENSE" "$RES/LICENSE.txt"
+# SwiftPM resource bundles (Bundle.module), e.g. OPL3 fatman.wopl.
+for b in "$REPO"/.build/release/*.bundle; do
+    [ -d "$b" ] || continue
+    rm -rf "$RES/$(basename "$b")"
+    cp -R "$b" "$RES/"
+done
 for f in "$REPO"/Vendor/Frameworks/*.xcframework/macos-arm64/*.dylib; do
     cp "$f" "$FW/"
 done

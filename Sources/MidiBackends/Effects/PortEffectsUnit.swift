@@ -77,8 +77,14 @@ public final class PortEffectsUnit: @unchecked Sendable {
             let base = floor(pos)
             let i0 = Int(base)
             let frac = pos - base
-            let a = buf[((i0 % len) + len) % len]
-            let b = buf[(((i0 + 1) % len) + len) % len]
+            // One modulo for the pair (i0, i0+1) instead of two double-`%`
+            // round trips; the resulting indices are identical.
+            var a0 = i0 % len
+            if a0 < 0 { a0 += len }
+            var a1 = a0 + 1
+            if a1 >= len { a1 = 0 }
+            let a = buf[a0]
+            let b = buf[a1]
             return a + (b - a) * frac
         }
     }
@@ -120,11 +126,17 @@ public final class PortEffectsUnit: @unchecked Sendable {
     // MARK: - State (buffers allocated in configure(), freed in deinit)
 
     private var slabs: [(base: UnsafeMutablePointer<Float>, count: Int)] = []
-    private var combs: [CombFilter] = []
-    private var allpassesL: [AllpassFilter] = []
-    private var allpassesR: [AllpassFilter] = []
-    private var chorusLines: [ModDelayLine] = []
-    private var delayLines: [ModDelayLine] = []
+    /// Preallocated fixed-size processor arrays. `UnsafeMutablePointer` (not
+    /// Swift arrays) keeps per-sample element mutation out of exclusivity /
+    /// COW checks (E13 hot path). Counts are fixed after configure().
+    private var combs: UnsafeMutablePointer<CombFilter>?
+    private var combCount = 0
+    private var allpassesL: UnsafeMutablePointer<AllpassFilter>?
+    private var allpassesR: UnsafeMutablePointer<AllpassFilter>?
+    private var allpassCount = 0
+    private var chorusLines: UnsafeMutablePointer<ModDelayLine>?
+    private var delayLines: UnsafeMutablePointer<ModDelayLine>?
+    private var modLineCount = 0
     private var dryL: UnsafeMutablePointer<Float>?
     private var dryR: UnsafeMutablePointer<Float>?
     private var revIn: UnsafeMutablePointer<Float>?
@@ -133,7 +145,8 @@ public final class PortEffectsUnit: @unchecked Sendable {
     private var dlyL: UnsafeMutablePointer<Float>?
     private var dlyR: UnsafeMutablePointer<Float>?
 
-    private var sendSmoothers: [LinearSmoothedGain] = []  // 16 channels × (rev, cho, dly)
+    /// 16 channels × (rev, cho, dly), preallocated pointer (RT hot path).
+    private var sendSmoothers: UnsafeMutablePointer<LinearSmoothedGain>?
     private var wetReverb = LinearSmoothedGain(sampleRate: 48_000)
     /// P2-06b: global in-song reverb-return scale (sound-stage cooperation).
     /// 1.0 is an exact identity (x * 1 == x); chorus / delay are untouched.
@@ -161,6 +174,30 @@ public final class PortEffectsUnit: @unchecked Sendable {
     private var fedMask: UInt16 = 0
     private var accumulating = false
     private var hasRendered = false
+    /// Idle-port skip: has this unit received any dry input since the last
+    /// reset? State of a never-fed unit is identically zero, so its effect
+    /// chain can be skipped immediately (single-port songs spend 3 of 4
+    /// ports here for their whole length).
+    private var everFed = false
+    /// Frames since the last block with input (only meaningful while
+    /// `everFed`). Skip/reset begins once the state bound has decayed below
+    /// the documented epsilon for this many frames.
+    private var quietFrames = 0
+    /// Largest |dry sample| seen since the last reset; the decay bound is
+    /// relative to this peak (conservative: every effect input is bounded by
+    /// the dry peak).
+    private var tailPeak: Float = 0
+    /// Frames of silence after which every effect state is provably below
+    /// `idleEpsilon`, recomputed from the current tail parameters.
+    private var idleHoldFrames = 0
+    /// Applied target values used by the idle decay bound (smoothers may be
+    /// mid-ramp, so the target, not the current value, is the safe bound).
+    private var boundDelayTimeMs: Float = 300
+    private var boundDelayFeedback: Float = 0.35
+    /// The skip threshold: state < 1e-8 of the input peak. Even with a 1.5×
+    /// reverb-return gain this is ≈ −156 dBFS, far below the −120 dBFS
+    /// acceptance bound for this item.
+    private static let idleEpsilon = 1e-8
 
     public init() {}
 
@@ -183,38 +220,52 @@ public final class PortEffectsUnit: @unchecked Sendable {
         func scaled(_ ref: Int) -> Int {
             max(16, Int((Double(ref) * scale).rounded()))
         }
-        combs = Self.combTunings.map {
-            var c = CombFilter()
-            c.len = scaled($0)
-            c.buf = alloc(count: c.len)
-            return c
-        }
-        allpassesL = Self.allpassTunings.map {
-            var a = AllpassFilter()
-            a.len = scaled($0)
-            a.buf = alloc(count: a.len)
-            return a
-        }
-        allpassesR = Self.allpassTunings.map {
-            var a = AllpassFilter()
-            a.len = scaled($0) + max(1, Int((Double(Self.stereoSpread) * scale).rounded()))
-            a.buf = alloc(count: a.len)
-            return a
-        }
+        combs = Self.allocateProcessors(
+            count: Self.combTunings.count,
+            make: { i in
+                var c = CombFilter()
+                c.len = scaled(Self.combTunings[i])
+                c.buf = alloc(count: c.len)
+                return c
+            })
+        combCount = Self.combTunings.count
+        allpassesL = Self.allocateProcessors(
+            count: Self.allpassTunings.count,
+            make: { i in
+                var a = AllpassFilter()
+                a.len = scaled(Self.allpassTunings[i])
+                a.buf = alloc(count: a.len)
+                return a
+            })
+        allpassesR = Self.allocateProcessors(
+            count: Self.allpassTunings.count,
+            make: { i in
+                var a = AllpassFilter()
+                a.len = scaled(Self.allpassTunings[i])
+                    + max(1, Int((Double(Self.stereoSpread) * scale).rounded()))
+                a.buf = alloc(count: a.len)
+                return a
+            })
+        allpassCount = Self.allpassTunings.count
         let chorusLen = max(64, Int((0.016 * sampleRate).rounded()))  // 7 ms base + 5 ms depth + margin
-        chorusLines = (0..<2).map { _ in
-            var l = ModDelayLine()
-            l.len = chorusLen
-            l.buf = alloc(count: l.len)
-            return l
-        }
+        chorusLines = Self.allocateProcessors(
+            count: 2,
+            make: { _ in
+                var l = ModDelayLine()
+                l.len = chorusLen
+                l.buf = alloc(count: l.len)
+                return l
+            })
         let delayLen = max(64, Int((1.0 * sampleRate).rounded())) + 64  // 1000 ms + margin
-        delayLines = (0..<2).map { _ in
-            var l = ModDelayLine()
-            l.len = delayLen
-            l.buf = alloc(count: l.len)
-            return l
-        }
+        delayLines = Self.allocateProcessors(
+            count: 2,
+            make: { _ in
+                var l = ModDelayLine()
+                l.len = delayLen
+                l.buf = alloc(count: l.len)
+                return l
+            })
+        modLineCount = 2
         dryL = alloc(count: maxBlockFrames)
         dryR = alloc(count: maxBlockFrames)
         revIn = alloc(count: maxBlockFrames)
@@ -222,9 +273,11 @@ public final class PortEffectsUnit: @unchecked Sendable {
         choR = alloc(count: maxBlockFrames)
         dlyL = alloc(count: maxBlockFrames)
         dlyR = alloc(count: maxBlockFrames)
-        sendSmoothers = (0..<48).map { _ in
-            LinearSmoothedGain(sampleRate: sampleRate)
+        let smoothers = UnsafeMutablePointer<LinearSmoothedGain>.allocate(capacity: 48)
+        for i in 0..<48 {
+            (smoothers + i).initialize(to: LinearSmoothedGain(sampleRate: sampleRate))
         }
+        sendSmoothers = smoothers
         wetReverb = LinearSmoothedGain(sampleRate: sampleRate)
         reverbReturn = LinearSmoothedGain(value: 1, sampleRate: sampleRate, smoothSeconds: 0.020)
         wetChorus = LinearSmoothedGain(sampleRate: sampleRate)
@@ -239,6 +292,12 @@ public final class PortEffectsUnit: @unchecked Sendable {
         fedMask = 0
         accumulating = false
         hasRendered = false
+        everFed = false
+        quietFrames = 0
+        tailPeak = 0
+        boundDelayTimeMs = 300
+        boundDelayFeedback = 0.35
+        recomputeIdleHoldFrames()
     }
 
     public var sampleRate: Double { sampleRateValue }
@@ -248,6 +307,16 @@ public final class PortEffectsUnit: @unchecked Sendable {
         let p = UnsafeMutablePointer<Float>.allocate(capacity: count)
         p.initialize(repeating: 0, count: count)
         slabs.append((p, count))
+        return p
+    }
+
+    private static func allocateProcessors<T>(
+        count: Int, make: (Int) -> T
+    ) -> UnsafeMutablePointer<T> {
+        let p = UnsafeMutablePointer<T>.allocate(capacity: count)
+        for i in 0..<count {
+            (p + i).initialize(to: make(i))
+        }
         return p
     }
 
@@ -264,11 +333,39 @@ public final class PortEffectsUnit: @unchecked Sendable {
         choR = nil
         dlyL = nil
         dlyR = nil
-        combs = []
-        allpassesL = []
-        allpassesR = []
-        chorusLines = []
-        delayLines = []
+        if let combs {
+            combs.deinitialize(count: combCount)
+            combs.deallocate()
+        }
+        combs = nil
+        combCount = 0
+        if let allpassesL {
+            allpassesL.deinitialize(count: allpassCount)
+            allpassesL.deallocate()
+        }
+        allpassesL = nil
+        if let allpassesR {
+            allpassesR.deinitialize(count: allpassCount)
+            allpassesR.deallocate()
+        }
+        allpassesR = nil
+        allpassCount = 0
+        if let chorusLines {
+            chorusLines.deinitialize(count: modLineCount)
+            chorusLines.deallocate()
+        }
+        chorusLines = nil
+        if let delayLines {
+            delayLines.deinitialize(count: modLineCount)
+            delayLines.deallocate()
+        }
+        delayLines = nil
+        modLineCount = 0
+        if let sendSmoothers {
+            sendSmoothers.deinitialize(count: 48)
+            sendSmoothers.deallocate()
+        }
+        sendSmoothers = nil
     }
 
     // MARK: - RT-safe control (may be called from the render thread)
@@ -280,23 +377,27 @@ public final class PortEffectsUnit: @unchecked Sendable {
         for slab in slabs {
             slab.base.initialize(repeating: 0, count: slab.count)
         }
-        for i in combs.indices {
-            combs[i].idx = 0
-            combs[i].filterStore = 0
+        for i in 0..<combCount {
+            combs![i].idx = 0
+            combs![i].filterStore = 0
         }
-        for i in allpassesL.indices {
-            allpassesL[i].idx = 0
-            allpassesR[i].idx = 0
+        for i in 0..<allpassCount {
+            allpassesL![i].idx = 0
+            allpassesR![i].idx = 0
         }
-        for i in chorusLines.indices {
-            chorusLines[i].idx = 0
-            delayLines[i].idx = 0
+        for i in 0..<modLineCount {
+            chorusLines![i].idx = 0
+            delayLines![i].idx = 0
         }
         lfoPhase = 0
         dampPrevL = 0
         dampPrevR = 0
         fedMask = 0
         accumulating = false
+        everFed = false
+        quietFrames = 0
+        tailPeak = 0
+        idleHoldFrames = 0
     }
 
     /// Port-level parameters (GS/XG macro translation). RT-safe: coefficient
@@ -315,6 +416,9 @@ public final class PortEffectsUnit: @unchecked Sendable {
         apply(clamp01(params.delayLevel), to: &wetDelay)
         apply(min(1000, max(1, params.delayTimeMs)), to: &delayTimeMs)
         apply(min(0.95, max(0, params.delayFeedback)), to: &delayFeedback)
+        boundDelayTimeMs = min(1000, max(1, params.delayTimeMs))
+        boundDelayFeedback = min(0.95, max(0, params.delayFeedback))
+        recomputeIdleHoldFrames()
     }
 
     /// Instant parameter set (System Reset discontinuity — E16 calls this
@@ -332,6 +436,9 @@ public final class PortEffectsUnit: @unchecked Sendable {
         wetDelay.snapTo(clamp01(params.delayLevel))
         delayTimeMs.snapTo(min(1000, max(1, params.delayTimeMs)))
         delayFeedback.snapTo(min(0.95, max(0, params.delayFeedback)))
+        boundDelayTimeMs = min(1000, max(1, params.delayTimeMs))
+        boundDelayFeedback = min(0.95, max(0, params.delayFeedback))
+        recomputeIdleHoldFrames()
     }
 
     /// In-song reverb return scale (0 ... 1.5, 20 ms ramp). RT-safe; the RT
@@ -343,7 +450,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
     /// Per-channel send levels, 0...1 (E16 passes CC91/93/94 ÷ 127, linear —
     /// §7.2). Channels ≥ 16 are ignored (defensive). RT-safe.
     public func setChannelSend(channel: UInt8, reverb: Float, chorus: Float, delay: Float) {
-        guard channel < 16, sendSmoothers.count == 48 else { return }
+        guard channel < 16, let sendSmoothers else { return }
         let base = Int(channel) * 3
         apply(clamp01(reverb), to: &sendSmoothers[base])
         apply(clamp01(chorus), to: &sendSmoothers[base + 1])
@@ -351,7 +458,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
     }
 
     public func snapChannelSend(channel: UInt8, reverb: Float, chorus: Float, delay: Float) {
-        guard channel < 16, sendSmoothers.count == 48 else { return }
+        guard channel < 16, let sendSmoothers else { return }
         let base = Int(channel) * 3
         sendSmoothers[base].snapTo(clamp01(reverb))
         sendSmoothers[base + 1].snapTo(clamp01(chorus))
@@ -370,6 +477,48 @@ public final class PortEffectsUnit: @unchecked Sendable {
         min(1, max(0, value))
     }
 
+    /// Conservative silence duration after which every recursive effect state
+    /// is below `idleEpsilon` relative to the loudest dry sample since the
+    /// last reset. Uses the slowest decay (longest comb / delay period) and
+    /// the applied parameter targets (smoothers may still be ramping).
+    private func recomputeIdleHoldFrames() {
+        let peak = Double(max(tailPeak, 1))
+        func framesToDecay(_ gain: Float, period: Double) -> Double {
+            guard period > 0 else { return 0 }
+            let g = min(Double(max(gain, 0)), 0.999)
+            if g <= 0 { return period }
+            let n = period * log(Self.idleEpsilon / peak) / log(g)
+            return max(period, n)
+        }
+        var combPeriod: Double = 1
+        if let combs {
+            for i in 0..<combCount {
+                if combs[i].len > Int(combPeriod) { combPeriod = Double(combs[i].len) }
+            }
+        }
+        let delayPeriod = Double(max(2, boundDelayTimeMs)) * sampleRateValue / 1000
+        let reverb = framesToDecay(reverbFeedback, period: combPeriod)
+        let delay = framesToDecay(boundDelayFeedback, period: delayPeriod)
+        idleHoldFrames = max(0, Int(max(reverb, delay).rounded(.up)))
+    }
+
+    /// Advances every block-smoothed control at the same rate as `mix` would
+    /// (the LFO phase needs its per-sample rate, so it is stepped explicitly).
+    /// Keeps skip and process paths bit-identical on resume.
+    private func advanceIdleSmoothers(by count: Int, rate: Float) {
+        wetReverb.advance(by: count)
+        reverbReturn.advance(by: count)
+        wetChorus.advance(by: count)
+        wetDelay.advance(by: count)
+        chorusDepth.advance(by: count)
+        delayTimeMs.advance(by: count)
+        delayFeedback.advance(by: count)
+        for _ in 0..<count {
+            lfoPhase += 2 * Float.pi * chorusRate.next() / rate
+            if lfoPhase > 2 * Float.pi { lfoPhase -= 2 * Float.pi }
+        }
+    }
+
     // MARK: - RT-safe audio (the render path)
 
     /// Accumulates one channel's dry signal and feeds the shared port sends
@@ -378,7 +527,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
     public func addChannelDry(
         channel: UInt8, left: UnsafePointer<Float>, right: UnsafePointer<Float>, count: Int
     ) {
-        guard channel < 16, sendSmoothers.count == 48 else { return }
+        guard channel < 16, let sendSmoothers else { return }
         precondition(count <= maxBlockValue, "block exceeds configure()d maxBlockFrames (E16 bug)")
         guard let dryL, let dryR, let revIn, let choL, let choR, let dlyL, let dlyR else {
             return  // unconfigured (E16 always configures; defensive)
@@ -394,11 +543,14 @@ public final class PortEffectsUnit: @unchecked Sendable {
             fedMask = 0
             accumulating = true
         }
+        everFed = true
         fedMask |= 1 << channel
         let base = Int(channel) * 3
+        var blockPeak: Float = 0
         for i in 0..<count {
             let l = left[i]
             let r = right[i]
+            blockPeak = max(blockPeak, abs(l), abs(r))
             dryL[i] += l
             dryR[i] += r
             revIn[i] += (l + r) * 0.5 * sendSmoothers[base].next()
@@ -409,6 +561,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
             dlyL[i] += l * ds
             dlyR[i] += r * ds
         }
+        if blockPeak > tailPeak { tailPeak = blockPeak }
     }
 
     /// Renders the port mix (dry + all three wet processors) into stereo out.
@@ -419,18 +572,13 @@ public final class PortEffectsUnit: @unchecked Sendable {
         count: Int
     ) {
         precondition(count <= maxBlockValue, "block exceeds configure()d maxBlockFrames (E16 bug)")
-        guard let dryL, let dryR, let revIn, let choL, let choR, let dlyL, let dlyR else {
+        guard let dryL, let dryR, let revIn, let choL, let choR, let dlyL, let dlyR,
+            let sendSmoothers, let combs, let allpassesL, let allpassesR,
+            let chorusLines, let delayLines
+        else {
             return  // unconfigured (E16 always configures; defensive)
         }
-        if !accumulating {
-            dryL.initialize(repeating: 0, count: count)
-            dryR.initialize(repeating: 0, count: count)
-            revIn.initialize(repeating: 0, count: count)
-            choL.initialize(repeating: 0, count: count)
-            choR.initialize(repeating: 0, count: count)
-            dlyL.initialize(repeating: 0, count: count)
-            dlyR.initialize(repeating: 0, count: count)
-        }
+        let rate = Float(sampleRateValue)
         // Silent channels' send ramps still complete in wall time (exact chunk
         // advance — no signal, so no zipper either way).
         for ch in 0..<16 where fedMask & (1 << ch) == 0 {
@@ -438,9 +586,43 @@ public final class PortEffectsUnit: @unchecked Sendable {
             sendSmoothers[ch * 3 + 1].advance(by: count)
             sendSmoothers[ch * 3 + 2].advance(by: count)
         }
+        let hadInput = fedMask != 0
         fedMask = 0
         accumulating = false
-        let rate = Float(sampleRateValue)
+        if !hadInput {
+            // Wall-time control ramps must progress exactly as the process
+            // path would advance them, or the first block after resume would
+            // see stale gains / LFO phase.
+            advanceIdleSmoothers(by: count, rate: rate)
+            if !everFed {
+                // Identically zero state (fresh unit / never fed): full skip.
+                hasRendered = true
+                outL.initialize(repeating: 0, count: count)
+                outR.initialize(repeating: 0, count: count)
+                return
+            }
+            if quietFrames == 0 { recomputeIdleHoldFrames() }
+            if quietFrames >= idleHoldFrames {
+                // The decay bound proves every recursive state is below the
+                // -156 dBFS epsilon after this much silence. Drop the
+                // inaudible residual (exact zero state) and stop processing.
+                reset()
+                hasRendered = true
+                outL.initialize(repeating: 0, count: count)
+                outR.initialize(repeating: 0, count: count)
+                return
+            }
+            quietFrames += count
+            dryL.initialize(repeating: 0, count: count)
+            dryR.initialize(repeating: 0, count: count)
+            revIn.initialize(repeating: 0, count: count)
+            choL.initialize(repeating: 0, count: count)
+            choR.initialize(repeating: 0, count: count)
+            dlyL.initialize(repeating: 0, count: count)
+            dlyR.initialize(repeating: 0, count: count)
+        } else {
+            quietFrames = 0
+        }
         for i in 0..<count {
             let wetR = wetReverb.next() * reverbReturn.next()
             let wetC = wetChorus.next()
@@ -451,14 +633,14 @@ public final class PortEffectsUnit: @unchecked Sendable {
             let dFb = delayFeedback.next()
             // Reverb: 8 parallel combs → dual 4-stage allpass chains.
             var revSum: Float = 0
-            for c in 0..<combs.count {
+            for c in 0..<combCount {
                 revSum += combs[c].sample(
                     revIn[i], feedback: reverbFeedback, damp1: reverbDamp1, damp2: reverbDamp2)
             }
-            revSum *= 1.0 / Float(max(1, combs.count))
+            revSum *= 1.0 / Float(max(1, combCount))
             var revL = revSum
             var revR = revSum
-            for a in 0..<allpassesL.count {
+            for a in 0..<allpassCount {
                 revL = allpassesL[a].sample(revL)
                 revR = allpassesR[a].sample(revR)
             }

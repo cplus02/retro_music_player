@@ -4,6 +4,14 @@
 
 import PackageDescription
 
+/// Release-only codegen: drop runtime exclusivity checks on the render hot
+/// paths (Swift arrays / class properties). Not `-Ounchecked`; bounds and
+/// overflow checks stay in place. `unsafeFlags` means another package cannot
+/// depend on this package's products (fine for this app; report if it changes).
+let releaseExclusivity: [SwiftSetting] = [
+    .unsafeFlags(["-enforce-exclusivity=unchecked"], .when(configuration: .release))
+]
+
 let package = Package(
     name: "MidiEngineKit",
     platforms: [.macOS("27.0")],
@@ -26,6 +34,10 @@ let package = Package(
             name: "ADLMIDI",
             path: "Vendor/Frameworks/ADLMIDI.xcframework"
         ),
+        .binaryTarget(
+            name: "OPL3",
+            path: "Vendor/Frameworks/OPL3.xcframework"
+        ),
         // C interop wrappers (modulemap + shim over xcframework headers).
         .target(
             name: "CFluidSynth",
@@ -42,34 +54,46 @@ let package = Package(
             dependencies: ["ADLMIDI"],
             publicHeadersPath: "."
         ),
+        .target(
+            name: "COPL3",
+            dependencies: ["OPL3"],
+            publicHeadersPath: "."
+        ),
         // Swift modules (single-direction DAG, no cycles).
-        .target(name: "MidiEngineCore"),
+        .target(name: "MidiEngineCore", swiftSettings: releaseExclusivity),
         // E21: malloc interpose hook for the RT zero-alloc test (test-only dep).
         .target(name: "CRTAllocHook"),
-        .target(name: "MidiCompat", dependencies: ["MidiEngineCore"]),
+        .target(name: "MidiCompat", dependencies: ["MidiEngineCore"], swiftSettings: releaseExclusivity),
         .target(
             name: "MidiSequencer",
-            dependencies: ["MidiEngineCore", "MidiCompat"]
+            dependencies: ["MidiEngineCore", "MidiCompat"],
+            swiftSettings: releaseExclusivity
         ),
         .target(
             name: "MidiBackends",
             dependencies: [
                 "MidiEngineCore", "MidiCompat",
-                "CFluidSynth", "CMT32Emu", "CADLMIDI",
-            ]
+                "CFluidSynth", "CMT32Emu", "CADLMIDI", "COPL3",
+            ],
+            resources: [
+                .copy("OPL3/fatman.wopl"),
+            ],
+            swiftSettings: releaseExclusivity
         ),
         .target(
             name: "MidiAudio",
             dependencies: [
                 "MidiEngineCore", "MidiCompat", "MidiSequencer", "MidiBackends",
-            ]
+            ],
+            swiftSettings: releaseExclusivity
         ),
         .target(
             name: "MidiEngineKit",
             dependencies: [
                 "MidiEngineCore", "MidiCompat", "MidiSequencer", "MidiBackends",
                 "MidiAudio",
-            ]
+            ],
+            swiftSettings: releaseExclusivity
         ),
         .executableTarget(
             name: "midi-cli",
@@ -101,7 +125,7 @@ let package = Package(
             name: "MidiCompatTests",
             dependencies: [
                 "MidiCompat", "MidiEngineCore", "MidiBackends", "CFluidSynth", "CMT32Emu",
-                "CADLMIDI",
+                "CADLMIDI", "COPL3",
             ],
             // Binary blobs are read source-relative (#filePath); not resources.
             exclude: ["Fixtures/adlmidi-test.wopl"]

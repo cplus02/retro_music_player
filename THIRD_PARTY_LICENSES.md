@@ -126,3 +126,15 @@ Thank you!
   keeping Nuked/Opal/Java/ESFMu/YMFM) for binary size, `WITH_MIDI_SEQUENCER=OFF`
   (own engine sequences), `WITH_EMBEDDED_BANKS=ON`. Dynamic `.dylib` in
   `ADLMIDI.xcframework`.
+
+## In-house OPL3 (MIT) — optional second FM engine
+
+- Engine code: MIT, written for this project, no third-party code. Source:
+  `synth_engine_making/crates/opl3`. Linked as a static library
+  (`Vendor/Frameworks/OPL3.xcframework`, built by `Scripts/build-opl3.sh`).
+  rustc 1.97.1, `cargo build --offline --release`, opt-level 3,
+  panic = unwind, no LTO.
+- The bundled timbre file `fatman.wopl` is the AIL Fat Man bank already
+  embedded in libADLMIDI (GPL-3.0-or-later). It is not part of the MIT
+  engine. Shipping it does not change the app's GPL-3.0-or-later license.
+- Default FM engine remains libADLMIDI. The in-house engine is opt-in.

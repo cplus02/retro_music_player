@@ -715,6 +715,170 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         #expect(mt32.acquire == 0)
         #expect(mt32.adopt == 0)
     }
+
+    // §5 dynamic SoundFont fallback: an unpinned selectPreset must queue on
+    // the control side without touching program_select (no disk I/O, no
+    // allocation) on the RT thread. Run twice for a stable zero.
+    @Test func dynamicUnpinnedPresetQueuesZeroAlloc() throws {
+        func measure() throws -> UInt64 {
+            let backend = FluidSynthBackend()
+            try backend.configure(
+                sampleRate: 48_000, dynamicSampleLoading: true)
+            _ = try backend.loadSoundFontStack([e21GUPath])
+            var scratch = [
+                TimedBackendEvent(
+                    sampleOffset: 0, port: 0, channel: 0,
+                    event: .selectPreset(
+                        source: PresetSourceID(rawValue: 1), bank: 0, program: 40
+                    )
+                )
+            ]
+            RTAllocHook_begin()
+            scratch.withUnsafeBufferPointer { backend.send($0) }
+            let count = RTAllocHook_end()
+            #expect(backend.pendingApproxCount == 1)
+            _ = backend.drainPendingPresetRequests()
+            return count
+        }
+        let first = try measure()
+        let second = try measure()
+        print("E21(RT) dynamic unpinned preset queue: first=\(first) second=\(second)")
+        #expect(first == 0 && second == 0)
+    }
+
+    // §5 pinned path: selectPreset must stay allocation-free (pin already
+    // loaded the samples off the RT thread).
+    @Test func dynamicPinnedSelectRendersZeroAlloc() throws {
+        let backend = FluidSynthBackend()
+        try backend.configure(sampleRate: 48_000, dynamicSampleLoading: true)
+        _ = try backend.loadSoundFontStack([e21GUPath])
+        let source = PresetSourceID(rawValue: 1)
+        let keys: Set<FluidPresetKey> = [
+            FluidPresetKey(source: source, bank: 0, program: 0),
+            FluidPresetKey(source: source, bank: 0, program: 40),
+        ]
+        #expect(backend.pinPresets(keys) == 2)
+        var scratch = [
+            TimedBackendEvent(
+                sampleOffset: 0, port: 0, channel: 0,
+                event: .selectPreset(source: source, bank: 0, program: 40))
+        ]
+        var l = [Float](repeating: 0, count: 512)
+        var r = [Float](repeating: 0, count: 512)
+        func renderBlock() {
+            l.withUnsafeMutableBufferPointer { lp in
+                r.withUnsafeMutableBufferPointer { rp in
+                    backend.render(
+                        left: lp.baseAddress!, right: rp.baseAddress!,
+                        frameCount: 512)
+                }
+            }
+        }
+        // Warmup off-hook: voices/preset caches already used once.
+        scratch.withUnsafeBufferPointer { backend.send($0) }
+        renderBlock()
+        scratch[0] = TimedBackendEvent(
+            sampleOffset: 0, port: 0, channel: 0,
+            event: .selectPreset(source: source, bank: 0, program: 0))
+        RTAllocHook_begin()
+        scratch.withUnsafeBufferPointer { backend.send($0) }
+        renderBlock()
+        let count = RTAllocHook_end()
+        print("E21(RT) dynamic pinned select+render: allocs=\(count)")
+        #expect(count == 0)
+        #expect(backend.pendingApproxCount == 0)
+    }
+
+    // In-house OPL3, steady render. Warmup is off-hook: the first
+    // catch_unwind may initialize thread-local state.
+    @Test func opl3SteadyRenderMeasurement() throws {
+        func measure() throws -> UInt64 {
+            let backend = try #require(OPL3Backend.make().backend as? OPL3Backend)
+            [
+                TimedBackendEvent(
+                    sampleOffset: 0, port: 0, channel: 0,
+                    event: .noteOn(note: 60, velocity: 100)
+                )
+            ].withUnsafeBufferPointer { backend.send($0) }
+            var l = [Float](repeating: 0, count: 512)
+            var r = [Float](repeating: 0, count: 512)
+            for _ in 0..<50 {
+                l.withUnsafeMutableBufferPointer { lp in
+                    r.withUnsafeMutableBufferPointer { rp in
+                        backend.render(
+                            left: lp.baseAddress!, right: rp.baseAddress!,
+                            frameCount: 512
+                        )
+                    }
+                }
+            }
+            backend.setSmartClarity(0)
+            RTAllocHook_begin()
+            for _ in 0..<1000 {
+                l.withUnsafeMutableBufferPointer { lp in
+                    r.withUnsafeMutableBufferPointer { rp in
+                        backend.render(
+                            left: lp.baseAddress!, right: rp.baseAddress!,
+                            frameCount: 512
+                        )
+                    }
+                }
+            }
+            return RTAllocHook_end()
+        }
+        let first = try measure()
+        let second = try measure()
+        print("E21(RT) opl3 steady-render 1000 blocks: first=\(first) second=\(second)")
+        #expect(first == 0 && second == 0)
+    }
+
+    // In-house OPL3 event path, including the live knobs.
+    @Test func opl3EventPathMeasurement() throws {
+        func measure() throws -> UInt64 {
+            let backend = try #require(OPL3Backend.make().backend as? OPL3Backend)
+            var l = [Float](repeating: 0, count: 512)
+            var r = [Float](repeating: 0, count: 512)
+            var scratch: [TimedBackendEvent] = []
+            scratch.reserveCapacity(8)
+            var step = 0
+            for _ in 0..<50 {
+                e21OplTraffic(backend: backend, step: &step, scratch: &scratch)
+                l.withUnsafeMutableBufferPointer { lp in
+                    r.withUnsafeMutableBufferPointer { rp in
+                        backend.render(
+                            left: lp.baseAddress!, right: rp.baseAddress!,
+                            frameCount: 512
+                        )
+                    }
+                }
+            }
+            backend.setSmartClarity(0.25)
+            backend.setHonkyTrim(true)
+            backend.setModTremoloTrim(true)
+            RTAllocHook_begin()
+            for _ in 0..<1000 {
+                e21OplTraffic(backend: backend, step: &step, scratch: &scratch)
+                if step % 16 == 0 {
+                    backend.setSmartClarity(Float(step % 64) / 64)
+                    backend.setHonkyTrim(step % 32 < 16)
+                    backend.setModTremoloTrim(step % 32 >= 16)
+                }
+                l.withUnsafeMutableBufferPointer { lp in
+                    r.withUnsafeMutableBufferPointer { rp in
+                        backend.render(
+                            left: lp.baseAddress!, right: rp.baseAddress!,
+                            frameCount: 512
+                        )
+                    }
+                }
+            }
+            return RTAllocHook_end()
+        }
+        let first = try measure()
+        let second = try measure()
+        print("E21(RT) opl3 event-path 1000 blocks: first=\(first) second=\(second)")
+        #expect(first == 0 && second == 0)
+    }
 }
 
 // MARK: - Measurement-loop helpers (caller buffers; no allocation inside)
@@ -742,6 +906,43 @@ private func e21UnitBlock(
 }
 
 /// One block's worth of mixed synth traffic (notes + CCs + periodic PC).
+private func e21OplTraffic(
+    backend: OPL3Backend, step: inout Int, scratch: inout [TimedBackendEvent]
+) {
+    let ch = UInt8(step % 4)
+    let key = UInt8(48 + (step % 24))
+    scratch.removeAll(keepingCapacity: true)
+    scratch.append(
+        TimedBackendEvent(
+            sampleOffset: 0, port: 0, channel: ch,
+            event: .noteOn(note: key, velocity: 100)
+        ))
+    scratch.append(
+        TimedBackendEvent(
+            sampleOffset: 0, port: 0, channel: ch,
+            event: .noteOff(note: UInt8(48 + ((step + 23) % 24)), velocity: 0)
+        ))
+    scratch.append(
+        TimedBackendEvent(
+            sampleOffset: 0, port: 0, channel: ch,
+            event: .controlChange(controller: 11, value: UInt8(40 + (step % 80)))
+        ))
+    scratch.append(
+        TimedBackendEvent(
+            sampleOffset: 0, port: 0, channel: ch,
+            event: .pitchBend(value: UInt16(8192 + (step % 17) * 40))
+        ))
+    if step % 20 == 0 {
+        scratch.append(
+            TimedBackendEvent(
+                sampleOffset: 0, port: 0, channel: ch,
+                event: .programChange(UInt8((step * 3) % 128))
+            ))
+    }
+    scratch.withUnsafeBufferPointer { backend.send($0) }
+    step += 1
+}
+
 private func e21FluidTraffic(
     backend: FluidSynthBackend, step: inout Int, scratch: inout [TimedBackendEvent]
 ) {

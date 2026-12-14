@@ -80,6 +80,23 @@ extension PlayerViewModel {
     /// Hands every playlist / queue song the index does not know yet to the
     /// library's background scanner (static preflight: no synth, no audio, the
     /// playing song is never touched). Cheap when nothing is new.
+    /// Foreground refresh for the memory-only missing-file caches. Runs the
+    /// bookmark/file checks off-main inside the stores.
+    func refreshMissingCaches() {
+        var seen = Set<UUID>()
+        var items: [PlaylistItem] = []
+        for item in queue.queue where seen.insert(item.id).inserted {
+            items.append(item)
+        }
+        for doc in cachedSavedPlaylists() {
+            for item in doc.items where seen.insert(item.id).inserted {
+                items.append(item)
+            }
+        }
+        playlistStore.refreshMissingAsync(for: items)
+        library.refreshMissingAsync()
+    }
+
     public func syncPlaylistStandardsToInspector() {
         let urls = unindexedSynthURLs()
         guard !urls.isEmpty else { return }

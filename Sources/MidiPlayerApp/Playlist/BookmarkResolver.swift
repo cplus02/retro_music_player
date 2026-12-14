@@ -19,10 +19,10 @@ public struct ResolvedTrack: Sendable, Equatable {
 
 public enum BookmarkResolver: Sendable {
     /// True inside an app Sandbox (uses security scope); ad-hoc builds use
-    /// plain bookmarks per A5.
-    public static var isSandboxed: Bool {
+    /// plain bookmarks per A5. Computed once: `ProcessInfo.environment` builds
+    /// a dictionary on every access and used to run in every row render.
+    public static let isSandboxed: Bool =
         ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
-    }
 
     /// Creates bookmark data for a file URL (A5 behavior).
     public static func makeBookmark(for url: URL) throws -> Data {

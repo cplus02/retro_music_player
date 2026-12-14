@@ -27,6 +27,9 @@ public struct SettingsInspector: View {
                             ForEach(MIDIStandard.allCases, id: \.rawValue) { standard in Text(displayName(for: standard)).tag(standard.rawValue) }
                         }
                     }
+                    if FMEngineSettings.isVisible(player) {
+                        SettingsGroup("FM 引擎") { FMEngineSettings() }
+                    }
                     SettingsGroup("播放") {
                         LabeledContent("主音量") {
                             HStack(spacing: DesignTokens.space8) {

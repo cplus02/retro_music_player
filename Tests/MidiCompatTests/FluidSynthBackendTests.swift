@@ -763,4 +763,94 @@ private func minimalDLS() -> Data {
         print("MTS raw 0x10: plain=\(plain)Hz raw=\(raw)Hz")
         #expect(raw / plain > 1.02 && raw / plain < 1.04)
     }
+
+    // MARK: - §5 dynamic sample loading
+
+    @Test func dynamicUnpinnedSelectQueuesWithoutProgramSelect() throws {
+        let backend = FluidSynthBackend()
+        try backend.configure(sampleRate: 48_000, dynamicSampleLoading: true)
+        let catalog = try backend.loadSoundFontStack([guPath])
+        let gu = catalog.keys.first!
+        let before = backend.programSelectCallCount
+        select(backend, source: gu, bank: 0, program: 40, channel: 0)
+        // The RT path must NOT touch program_select (disk I/O on that thread).
+        #expect(backend.programSelectCallCount == before)
+        #expect(backend.pendingApproxCount == 1)
+        let requests = backend.drainPendingPresetRequests()
+        #expect(requests.count == 1)
+        #expect(requests.first?.fluidChannel == 0)
+        #expect(requests.first?.key == FluidPresetKey(source: gu, bank: 0, program: 40))
+    }
+
+    @Test func pinnedSelectCallsProgramSelectWithoutPending() throws {
+        let backend = FluidSynthBackend()
+        try backend.configure(sampleRate: 48_000, dynamicSampleLoading: true)
+        let catalog = try backend.loadSoundFontStack([guPath])
+        let gu = catalog.keys.first!
+        let key = FluidPresetKey(source: gu, bank: 0, program: 40)
+        #expect(backend.pinPresets([key]) == 1)
+        let before = backend.programSelectCallCount
+        select(backend, source: gu, bank: 0, program: 40, channel: 0)
+        #expect(backend.programSelectCallCount == before + 1)
+        #expect(backend.pendingApproxCount == 0)
+    }
+
+    @Test func servicePendingPinsThenApplies() throws {
+        let backend = FluidSynthBackend()
+        try backend.configure(sampleRate: 48_000, dynamicSampleLoading: true)
+        let catalog = try backend.loadSoundFontStack([guPath])
+        let gu = catalog.keys.first!
+        let key = FluidPresetKey(source: gu, bank: 0, program: 40)
+        select(backend, source: gu, bank: 0, program: 40, channel: 0)
+        #expect(backend.pendingApproxCount == 1)
+        let before = backend.programSelectCallCount
+        let result = backend.servicePendingPresetRequests()
+        #expect(result.pinned == 1)
+        #expect(result.applied == 1)
+        #expect(backend.programSelectCallCount == before + 1)
+        #expect(backend.pinnedPresetKeys().contains(key))
+        #expect(backend.pendingApproxCount == 0)
+    }
+
+    @Test func dynamicPinnedRenderingIsBitIdenticalToStatic() throws {
+        let staticBackend = FluidSynthBackend()
+        try staticBackend.configure(sampleRate: 48_000, dynamicSampleLoading: false)
+        let staticCatalog = try staticBackend.loadSoundFontStack([guPath])
+        let gu = staticCatalog.keys.first!
+        let dynamicBackend = FluidSynthBackend()
+        try dynamicBackend.configure(sampleRate: 48_000, dynamicSampleLoading: true)
+        _ = try dynamicBackend.loadSoundFontStack([guPath])
+        let keys: Set<FluidPresetKey> = [
+            FluidPresetKey(source: gu, bank: 0, program: 0),
+            FluidPresetKey(source: gu, bank: 0, program: 40),
+            FluidPresetKey(source: gu, bank: 128, program: 0),
+        ]
+        #expect(dynamicBackend.pinPresets(keys) == keys.count)
+
+        func drive(_ backend: FluidSynthBackend) {
+            backend.reset(port: 0, standard: .gm1)
+            select(backend, source: gu, bank: 0, program: 0, channel: 0)
+            select(backend, source: gu, bank: 0, program: 40, channel: 1)
+            select(backend, source: gu, bank: 128, program: 0, channel: 9)
+            send(
+                backend,
+                [
+                    timed(.noteOn(note: 60, velocity: 100), channel: 0),
+                    timed(.noteOn(note: 64, velocity: 100), channel: 1),
+                    timed(.noteOn(note: 36, velocity: 100), channel: 9),
+                ])
+            send(
+                backend,
+                [
+                    timed(.controlChange(controller: 7, value: 90), channel: 0),
+                    timed(.controlChange(controller: 10, value: 40), channel: 1),
+                ])
+        }
+        drive(staticBackend)
+        drive(dynamicBackend)
+        let a = render(staticBackend, seconds: 1.0)
+        let b = render(dynamicBackend, seconds: 1.0)
+        #expect(a.l == b.l)
+        #expect(a.r == b.r)
+    }
 }

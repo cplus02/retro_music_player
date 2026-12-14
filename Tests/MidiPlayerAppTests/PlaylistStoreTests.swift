@@ -58,6 +58,19 @@ private func makeItem(named name: String, in dir: URL, createFile: Bool = true) 
         #expect(store.loadDocument(id: id) == nil)
     }
 
+    @Test @MainActor func missingCacheOnlyChangesOnRefresh() throws {
+        let dir = tempDir()
+        let item = makeItem(named: "cache.mid", in: dir)
+        let store = PlaylistStore(baseDirectory: dir)
+        store.refreshMissing(for: [item])
+        #expect(!store.isMissing(item))
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("cache.mid"))
+        // isMissing is a pure memory read: the body path never stat()s.
+        #expect(!store.isMissing(item))
+        store.refreshMissing(for: [item])
+        #expect(store.isMissing(item))
+    }
+
     @Test func missingAndRelink() {
         let dir = tempDir()
         let missing = makeItem(named: "gone.mid", in: dir, createFile: false)

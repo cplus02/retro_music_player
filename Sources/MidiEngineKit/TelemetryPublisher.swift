@@ -12,6 +12,7 @@
 
 import Foundation
 import MidiAudio
+import MidiBackends
 import MidiCompat
 import MidiEngineCore
 import MidiSequencer
@@ -39,11 +40,31 @@ public struct TelemetryEnrichment: Sendable {
 
 public actor TelemetryPublisher {
     public static let pollHertz = 30.0
+    /// Hidden window / non-playing cadence (≤5 Hz; no audible or visible
+    /// regression because the surface is not on screen or nothing moves).
+    public static let idlePollHertz = 5.0
+
+    /// Effective poll cadence: full rate only while shown and playing.
+    public static func cadence(displayActive: Bool, isPlaying: Bool) -> Double {
+        displayActive && isPlaying ? pollHertz : idlePollHertz
+    }
     public static let boundedCapacity = 64
     private let core: EngineRenderCore
     private var enrichment: [TelemetryEnrichment] = []
     private var generation: UInt64 = 0
     private var started = false
+    /// Poll cadence inputs: window shown (E19/UI sets it) and transport state
+    /// (from publishState). Full 30 Hz only when both are active.
+    private var displayActive = true
+    private var isPlaying = false
+    /// Resolved preset names are cached per destination slot; rebuilt only when
+    /// the effective bank/program changes (or a new song adopts a catalog).
+    private var presetNameCache: [String] = []
+    private var presetKeyCache: [Int] = []
+    /// Fan-in lists decoded once per adoption (no per-poll arrays).
+    private var sourceCache: [[[[(port: UInt8, channel: UInt8)]]]] = []
+    /// Reused snapshot buffer (capacity fixed per song).
+    private var telemetrySnapshots: [ChannelTelemetrySnapshot] = []
     /// E19 sets this (ended transitions): called per poll with the raw update.
     /// The closure must hop (E19's Task) — publisher never awaits E19.
     public var onUpdate: (@Sendable (TransportUpdate) -> Void)?
@@ -132,11 +153,45 @@ public actor TelemetryPublisher {
     public func adoptSong(generation: UInt64, enrichment: [TelemetryEnrichment]) {
         self.generation = generation
         self.enrichment = enrichment
+        // Rebuild the per-song caches once; polling then reuses them.
+        let slots = 4 * 16 * 16
+        presetNameCache = [String](repeating: "", count: slots)
+        presetKeyCache = [Int](repeating: -1, count: slots)
+        sourceCache = enrichment.map { info in
+            var ports = [[[(port: UInt8, channel: UInt8)]]](
+                repeating: [[(port: UInt8, channel: UInt8)]](repeating: [], count: 16),
+                count: 16)
+            for port in 0..<16 {
+                guard port < info.sources.count else { continue }
+                for channel in 0..<min(16, info.sources[port].count) {
+                    ports[port][channel] = Self.decodeSources(info.sources[port][channel])
+                }
+            }
+            return ports
+        }
+        let total = enrichment.reduce(0) { $0 + $1.ports.count * 16 }
+        telemetrySnapshots = (0..<total).map { _ in
+            ChannelTelemetrySnapshot(
+                key: DestinationKey(backend: .fluidsynth, destPort: 0, destChannel: 0),
+                program: 0, bankMSB: 0, bankLSB: 0, isDrum: false,
+                activeMaskLo: 0, activeMaskHi: 0, volume: 0, pan: 64,
+                reverbSend: 0, chorusSend: 0, pitchBend: 8192,
+                lastFallback: nil, peakL: 0, peakR: 0, presetName: "",
+                sourceChannels: []
+            )
+        }
+    }
+
+    /// UI visibility hook: hidden app/window polls at ≤5 Hz; shown + playing
+    /// keeps the full 30 Hz header cadence.
+    public func setDisplayActive(_ active: Bool) {
+        displayActive = active
     }
 
     /// E19 calls on every state transition (rare + urgent: yielded immediately,
     /// bounded with loss counting like the polled streams).
     public func publishState(_ state: MIDIPlayerState) {
+        isPlaying = state == .playing
         let item = SequencedUpdate(
             generation: generation, sequence: stateSequence, payload: state
         )
@@ -160,9 +215,10 @@ public actor TelemetryPublisher {
     // MARK: - Poll loop (detached task, 30 Hz)
 
     private func pollLoop() async {
-        let interval = UInt64(1_000_000_000.0 / Self.pollHertz)
         while !Task.isCancelled {
             pollOnce()
+            let hertz = Self.cadence(displayActive: displayActive, isPlaying: isPlaying)
+            let interval = UInt64(1_000_000_000.0 / hertz)
             do {
                 try await Task.sleep(nanoseconds: interval)
             } catch {
@@ -199,7 +255,8 @@ public actor TelemetryPublisher {
                 Diagnostic(
                     severity: .warning, code: event.code,
                     location: event.tick.map { DiagnosticLocation(tick: $0) },
-                    message: event.code.rawValue
+                    message: event.code == .oplEngineFailed
+                        ? OPL3Backend.panicNotice : event.code.rawValue
                 )
             )
         }
@@ -212,56 +269,65 @@ public actor TelemetryPublisher {
     private func pollTelemetry() {
         telemetryBuffer.withUnsafeMutableBufferPointer { core.readTelemetry(into: $0) }
         peakBuffer.withUnsafeMutableBufferPointer { core.readPeaks(into: $0) }
-        var snapshots: [ChannelTelemetrySnapshot] = []
-        snapshots.reserveCapacity(enrichment.reduce(0) { $0 + $1.ports.count * 16 })
+        var slot = 0
         for (backendIndex, info) in enrichment.enumerated() {
             for port in info.ports {
                 for channel in 0..<16 {
                     let index = ((backendIndex * 16) + Int(port)) * 16 + channel
-                    guard index < telemetryBuffer.count else { continue }
+                    guard index < telemetryBuffer.count,
+                        slot < telemetrySnapshots.count
+                    else { continue }
                     let live = telemetryBuffer[index]
                     let peak = peakBuffer[index]
                     // Resolved truth: fallback-adjusted bank/program when the
                     // resolver fell back, else the last received bytes.
                     let bank = live.lastFallback?.appliedBank ?? live.bankMSB
                     let program = live.lastFallback?.appliedProgram ?? live.program
+                    let presetKey = Int(bank) << 8 | Int(program)
+                    if index < presetKeyCache.count,
+                        presetKeyCache[index] != presetKey
+                    {
+                        presetNameCache[index] =
+                            info.catalog.lookup(bank: bank, program: program)?.name
+                            ?? "Program \(Int(program) + 1)"
+                        presetKeyCache[index] = presetKey
+                    }
                     let presetName =
-                        info.catalog.lookup(bank: bank, program: program)?.name
-                        ?? "Program \(Int(program) + 1)"
-                    snapshots.append(
-                        ChannelTelemetrySnapshot(
-                            key: DestinationKey(
-                                backend: info.backendID, destPort: port,
-                                destChannel: UInt8(channel)
-                            ),
-                            program: live.program, bankMSB: live.bankMSB,
-                            bankLSB: live.bankLSB, isDrum: live.isDrum,
-                            activeMaskLo: live.activeMaskLo, activeMaskHi: live.activeMaskHi,
-                            volume: live.volume, pan: live.pan, reverbSend: live.reverbSend,
-                            chorusSend: live.chorusSend, pitchBend: live.pitchBend,
-                            lastFallback: live.lastFallback, peakL: peak.peakL,
-                            peakR: peak.peakR, presetName: presetName,
-                            sourceChannels: sourceChannels(
-                                info: info, port: port, channel: UInt8(channel)
-                            )
-                        )
+                        index < presetNameCache.count ? presetNameCache[index] : ""
+                    let sources: [(port: UInt8, channel: UInt8)]
+                    if backendIndex < sourceCache.count,
+                        Int(port) < sourceCache[backendIndex].count,
+                        channel < sourceCache[backendIndex][Int(port)].count
+                    {
+                        sources = sourceCache[backendIndex][Int(port)][channel]
+                    } else {
+                        sources = []
+                    }
+                    telemetrySnapshots[slot] = ChannelTelemetrySnapshot(
+                        key: DestinationKey(
+                            backend: info.backendID, destPort: port,
+                            destChannel: UInt8(channel)
+                        ),
+                        program: live.program, bankMSB: live.bankMSB,
+                        bankLSB: live.bankLSB, isDrum: live.isDrum,
+                        activeMaskLo: live.activeMaskLo, activeMaskHi: live.activeMaskHi,
+                        volume: live.volume, pan: live.pan, reverbSend: live.reverbSend,
+                        chorusSend: live.chorusSend, pitchBend: live.pitchBend,
+                        lastFallback: live.lastFallback, peakL: peak.peakL,
+                        peakR: peak.peakR, presetName: presetName,
+                        sourceChannels: sources
                     )
+                    slot += 1
                 }
             }
         }
         telemetrySequence += 1
         telemetryContinuation.yield(
-            SequencedUpdate(generation: generation, sequence: telemetrySequence, payload: snapshots)
+            SequencedUpdate(
+                generation: generation, sequence: telemetrySequence,
+                payload: telemetrySnapshots
+            )
         )
-    }
-
-    private func sourceChannels(
-        info: TelemetryEnrichment, port: UInt8, channel: UInt8
-    ) -> [(port: UInt8, channel: UInt8)] {
-        guard Int(port) < info.sources.count,
-            Int(channel) < info.sources[Int(port)].count
-        else { return [] }
-        return Self.decodeSources(info.sources[Int(port)][Int(channel)])
     }
 
     // Match MIDIPlayerEngine.enrichment. Source ports range through 127.

@@ -9,6 +9,7 @@
 
 import Foundation
 import MidiAudio
+import MidiBackends
 import MidiCompat
 import MidiEngineCore
 import MidiSequencer
@@ -1015,12 +1016,15 @@ private final class PumpDriver: Sendable {
         func gate(
             target: BackendID = .fluidsynth, liveIDs: [BackendID]? = [.fluidsynth],
             liveStacks: [String]? = ["a"], liveCatalogs: [PresetSourceID: PresetCatalog]? = cats,
-            liveDLS: Data? = nil, wanted: [String] = ["a"], candidateDLS: Data? = nil
+            liveDLS: Data? = nil, wanted: [String] = ["a"], candidateDLS: Data? = nil,
+            livePinned: Set<FluidPresetKey>? = nil,
+            required: Set<FluidPresetKey>? = nil
         ) -> Bool {
             MIDIPlayerEngine.shouldReuseFluid(
                 target: target, liveIDs: liveIDs, liveStacks: liveStacks,
                 liveCatalogs: liveCatalogs, liveDLS: liveDLS, wanted: wanted,
-                candidateDLS: candidateDLS
+                candidateDLS: candidateDLS, liveDynamicPinned: livePinned,
+                requiredPresets: required
             )
         }
         #expect(gate())  // exact match, no DLS either side
@@ -1032,6 +1036,14 @@ private final class PumpDriver: Sendable {
         #expect(!gate(liveIDs: [.adlmidi]))  // backend differs
         #expect(!gate(liveIDs: nil, liveStacks: nil, liveCatalogs: nil))  // no live song
         #expect(!gate(target: .adlmidi))  // non-fluid target
+        // §5 coverage gate: a dynamic live synth is reusable only when every
+        // preset the new song needs is already pinned.
+        let k = FluidPresetKey(sourceRaw: 1, bank: 0, program: 40)
+        #expect(!gate(livePinned: [], required: [k]))
+        #expect(gate(livePinned: [k], required: [k]))
+        #expect(gate(livePinned: [k], required: []))
+        #expect(!gate(livePinned: [k], required: nil))  // dynamic: proof required
+        #expect(gate(livePinned: nil, required: [k]))  // static: structural only
     }
     @Test func type2SegmentsKeepOwnStandards() async throws {
         // E11b: seg1 = MT32 verdict (DT1 data, NO reset) + note + full bend;

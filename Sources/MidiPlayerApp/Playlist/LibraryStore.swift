@@ -76,6 +76,15 @@ func atomicWriteLibrary(_ data: Data, to url: URL) throws {
 @MainActor
 @Observable
 public final class LibraryStore {
+    /// Cached path→duration table. Rebuilt only when `revision` changes;
+    /// previously every playlist row called `durationLookup()` and rebuilt a
+    /// dictionary for all entries (the measured transient heap spike).
+    private final class DurationTableCache {
+        var table: [String: Double]?
+        var revision = -1
+    }
+    private let durationCache = DurationTableCache()
+
     public private(set) var entries: [LibraryEntry] = []
     /// Bumps on every change of the index (add / remove / scan result), so a
     /// view can react without comparing whole entry arrays.
@@ -89,6 +98,10 @@ public final class LibraryStore {
     private var fileURL: URL { directory.appendingPathComponent("library.json") }
     private let inspector: SongInspector
     private var inspectTask: Task<Void, Never>?
+    /// Item id -> missing flag. View bodies only read this set; bookmark and
+    /// file-system checks run on load / add / remove / inspect / foreground.
+    public private(set) var missingIDs: Set<UUID> = []
+    private var missingTask: Task<Void, Never>?
 
     public static func defaultDirectory() -> URL {
         let fm = FileManager.default
@@ -106,6 +119,7 @@ public final class LibraryStore {
         // Rows left unscanned by an earlier session (or invalidated by a newer
         // detector generation) finish in the background right away.
         if entries.contains(where: { !$0.inspected }) { scheduleInspect() }
+        refreshMissingAsync()
     }
 
     // MARK: - Indexing (paths + bookmarks only; files are never copied)
@@ -118,6 +132,7 @@ public final class LibraryStore {
         guard !files.isEmpty else { return 0 }
         var keys = knownPaths()
         var added = 0
+        var addedItems: [PlaylistItem] = []
         for url in files {
             let key = Self.normalizedKey(url.path)
             guard !keys.contains(key) else { continue }
@@ -126,6 +141,7 @@ public final class LibraryStore {
             let item = PlaylistItem(
                 title: url.deletingPathExtension().lastPathComponent,
                 bookmark: bookmark, fallbackPath: url.path)
+            addedItems.append(item)
             let folder = url.deletingLastPathComponent().lastPathComponent
             entries.append(LibraryEntry(
                 item: item, folderName: folder.isEmpty ? "未分類" : folder))
@@ -135,6 +151,7 @@ public final class LibraryStore {
             revision += 1
             save()
             scheduleInspect()
+            refreshMissingAsync(for: addedItems)
         }
         return added
     }
@@ -152,12 +169,18 @@ public final class LibraryStore {
     /// 以檔案路徑查「已掃描出的時長」的查表函式（建一次、每列 O(1)）。
     /// 待播清單的項目建立時沒有時長，背景掃描完成後由這裡補上顯示。
     public func durationLookup() -> (PlaylistItem) -> Double? {
-        var table: [String: Double] = [:]
-        for entry in entries {
-            if let sec = entry.durationSeconds, sec > 0 {
-                table[Self.normalizedKey(entry.item.fallbackPath)] = sec
+        if durationCache.table == nil || durationCache.revision != revision {
+            var table: [String: Double] = [:]
+            table.reserveCapacity(entries.count)
+            for entry in entries {
+                if let sec = entry.durationSeconds, sec > 0 {
+                    table[Self.normalizedKey(entry.item.fallbackPath)] = sec
+                }
             }
+            durationCache.table = table
+            durationCache.revision = revision
         }
+        let table = durationCache.table ?? [:]
         return { item in table[Self.normalizedKey(item.fallbackPath)] }
     }
 
@@ -191,6 +214,7 @@ public final class LibraryStore {
         guard !ids.isEmpty else { return }
         let before = entries.count
         entries.removeAll { ids.contains($0.id) }
+        missingIDs.subtract(ids)
         if entries.count != before {
             revision += 1
             save()
@@ -201,8 +225,35 @@ public final class LibraryStore {
         entries.first { $0.item.id == id }
     }
 
+    /// Pure memory read: never resolves a bookmark or touches the file system
+    /// from a view body.
     public func isMissing(_ entry: LibraryEntry) -> Bool {
-        BookmarkResolver.resolve(entry.item).isMissing
+        missingIDs.contains(entry.item.id)
+    }
+
+    /// Whole-index foreground refresh; resolution runs off the main actor and
+    /// merges into `missingIDs`.
+    public func refreshMissingAsync() {
+        refreshMissingAsync(for: entries.map(\.item))
+    }
+
+    private func refreshMissingAsync(for items: [PlaylistItem]) {
+        guard !items.isEmpty else { return }
+        missingTask?.cancel()
+        let snapshot = items
+        missingTask = Task.detached(priority: .utility) { [weak self] in
+            var missing = Set<UUID>()
+            for item in snapshot where BookmarkResolver.resolve(item).isMissing {
+                missing.insert(item.id)
+            }
+            if Task.isCancelled { return }
+            await MainActor.run {
+                guard let self else { return }
+                let ids = Set(snapshot.map(\.id))
+                self.missingIDs.subtract(ids)
+                self.missingIDs.formUnion(missing)
+            }
+        }
     }
 
     // MARK: - Background E29 preflight (playback-safe)
@@ -223,8 +274,13 @@ public final class LibraryStore {
         let pending: [LibraryEntry] = entries.filter { !$0.inspected }
         for var entry in pending {
             if Task.isCancelled { return }
-            let url = BookmarkResolver.resolve(entry.item).url
-                ?? URL(fileURLWithPath: entry.item.fallbackPath)
+            let resolved = BookmarkResolver.resolve(entry.item)
+            if resolved.isMissing {
+                missingIDs.insert(entry.id)
+            } else {
+                missingIDs.remove(entry.id)
+            }
+            let url = resolved.url ?? URL(fileURLWithPath: entry.item.fallbackPath)
             guard let meta = try? await inspector(url) else { continue }
             if Task.isCancelled { return }
             entry.formatDescription = meta.formatDescription

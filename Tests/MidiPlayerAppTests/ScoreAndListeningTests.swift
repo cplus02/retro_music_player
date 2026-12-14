@@ -104,6 +104,13 @@ import Testing
     #expect(TelemetryPublisher.decodeSources([]).isEmpty)
   }
 
+  @Test func telemetryCadence() {
+    #expect(TelemetryPublisher.cadence(displayActive: true, isPlaying: true) == 30)
+    #expect(TelemetryPublisher.cadence(displayActive: false, isPlaying: true) == 5)
+    #expect(TelemetryPublisher.cadence(displayActive: true, isPlaying: false) == 5)
+    #expect(TelemetryPublisher.cadence(displayActive: false, isPlaying: false) == 5)
+  }
+
   @Test func mouseAndKeyboard() {
     var idle = ControlIdle()
     let t = Date()

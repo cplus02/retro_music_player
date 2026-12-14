@@ -77,6 +77,7 @@ public struct AppleMusicWindow: View {
                 queueColumn
             }
         }
+        .environment(\.midiUIActive, shell.uiActive)
         .navigationSplitViewColumnWidth(min: 200, ideal: AppleMusicTokens.sidebarWidth, max: 300)
         .toolbar { toolbar }
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
@@ -966,6 +967,29 @@ public struct AppleMusicWindow: View {
     /// "Reduce transparency" it falls back to a solid system fill.
     @ViewBuilder
     private var bottomCapsule: some View {
+        TransportCapsule { selection = .nowPlaying }
+    }
+
+    private var fileSheetBinding: Binding<Bool> {
+        Binding(
+            get: { shell.fileSheetShown },
+            set: { shell.fileSheetShown = $0 }
+        )
+    }
+}
+
+
+/// Transport capsule isolated from `AppleMusicWindow.body`: it alone reads the
+/// 30 Hz playhead / playing state, so the sidebar and queue are not invalidated
+/// on every tick.
+private struct TransportCapsule: View {
+    @Environment(PlayerViewModel.self) private var shell
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let showNowPlaying: () -> Void
+
+    var body: some View {
         let dark = colorScheme == .dark
         if reduceTransparency {
             capsuleContent
@@ -1038,7 +1062,7 @@ public struct AppleMusicWindow: View {
                 }
             }
             Button {
-                selection = .nowPlaying
+                showNowPlaying()
             } label: {
                 HStack(spacing: DesignTokens.space8) {
                     if shell.hasSong {
@@ -1111,13 +1135,6 @@ public struct AppleMusicWindow: View {
         .buttonStyle(.plain)
         .onHover { _ in }
         .accessibilityLabel(label)
-    }
-
-    private var fileSheetBinding: Binding<Bool> {
-        Binding(
-            get: { shell.fileSheetShown },
-            set: { shell.fileSheetShown = $0 }
-        )
     }
 }
 

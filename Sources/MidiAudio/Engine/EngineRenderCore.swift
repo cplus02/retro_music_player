@@ -91,6 +91,11 @@ public enum AudioCommand: Sendable {
     case loopMode(LoopMode)
     /// Linear gain (E19 converts dB); 5 ms smoothed.
     case setMasterGain(Float)
+    /// In-house OPL3 only. Fixed-size. The engine slews a sounding note
+    /// over about 30 ms. Other backends ignore these.
+    case setOplSmartClarity(Float)
+    case setOplHonkyTrim(Bool)
+    case setOplModTremoloTrim(Bool)
     case setRouting(PortRouting)
     /// Route/table change (E19 re-routed): E13 drains, then adopts the
     /// rescanned tracker (E14 1:1 completion when applied).
@@ -499,7 +504,47 @@ public final class EngineRenderCore: @unchecked Sendable {
             tap.writeMono(left: outL, right: outR, count: frameCount)
         }
         copyPeaks()
+        noteOplFailure()
         return update
+    }
+
+    /// Live OPL3 knobs. The cast runs only when a command arrives, not per sample.
+    private func applyOpl(_ body: (OPL3Backend) -> Void) {
+        for b in 0..<adoptedCount {
+            if let opl = slots[b] as? OPL3Backend {
+                body(opl)
+            }
+        }
+    }
+
+    /// Bit i is set when slots[i] is the in-house OPL3 backend. Refreshed only
+    /// when a slot is adopted. A zero mask makes the per-block check a
+    /// compare, so FluidSynth blocks never cast.
+    private var oplSlotMask: UInt8 = 0
+
+    private func refreshOplMask() {
+        var mask: UInt8 = 0
+        for i in 0..<adoptedCount {
+            if let slot = slots[i], slot is OPL3Backend {
+                mask |= UInt8(1) << i
+            }
+        }
+        oplSlotMask = mask
+    }
+
+    /// One diagnostic the first time the in-house engine has panicked.
+    /// Later renders are already silence. The view model switches engines.
+    private func noteOplFailure() {
+        if oplSlotMask == 0 { return }
+        var mask = oplSlotMask
+        var b = 0
+        while mask != 0 {
+            if mask & 1 != 0, let opl = slots[b] as? OPL3Backend, opl.consumeEngineFailure() {
+                _ = diagnostics.post(DiagnosticEvent(code: .oplEngineFailed, tick: nil))
+            }
+            mask >>= 1
+            b += 1
+        }
     }
 
     // MARK: - Command execution (RT, block starts)
@@ -580,6 +625,15 @@ public final class EngineRenderCore: @unchecked Sendable {
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .setMasterGain(let gain):
                 masterGain.setTarget(gain)
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .setOplSmartClarity(let amount):
+                applyOpl { $0.setSmartClarity(amount) }
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .setOplHonkyTrim(let enabled):
+                applyOpl { $0.setHonkyTrim(enabled) }
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .setOplModTremoloTrim(let enabled):
+                applyOpl { $0.setModTremoloTrim(enabled) }
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .setRouting(let routing):
                 router = routing
@@ -698,6 +752,7 @@ public final class EngineRenderCore: @unchecked Sendable {
         released[index] = false
         slots[index]?.setSongReverbScale(songReverbScale)
         releaseFades[index].snapTo(1.0)  // fresh start (no fade-in — new attacks)
+        refreshOplMask()
         complete(.backendAcquired(index), seq: seq, gen: gen)
     }
 
@@ -735,6 +790,7 @@ public final class EngineRenderCore: @unchecked Sendable {
         for i in adoptedCount..<Self.maxBackends {
             slots[i] = nil
         }
+        refreshOplMask()
     }
     private func commitSong(_ payload: CommitSongPayload) {
         if stoppedPrimed {
@@ -762,6 +818,7 @@ public final class EngineRenderCore: @unchecked Sendable {
         }
         applySongReverbScale(songReverbScale)
         rebuildMirror(from: payload.midiBackends)
+        refreshOplMask()
         router = payload.router
         songLoaded = true
         clearTap()  // p.8: song swaps return to the baseline (no residue)
@@ -802,6 +859,7 @@ public final class EngineRenderCore: @unchecked Sendable {
         for i in 0..<adoptedCount {
             midiMirror.append(slots[i]! as any MIDISinkBackend)
         }
+        refreshOplMask()
     }
 
     // MARK: - Backend rendering (RT)

@@ -19,10 +19,14 @@ enum RenderCommand {
             fputs("midi-cli: render needs -o out.wav\n", stderr)
             return 1
         }
-        let backendSelection = CLIFlags.backend(flags)
-        if flags["backend"] != nil, backendSelection == nil {
+        let parsedBackend = CLIFlags.backend(flags)
+        if flags["backend"] != nil, parsedBackend == nil {
             return 1  // bad value already reported
         }
+        if flags["fm-engine"] != nil, CLIFlags.fmEngine(flags) == nil {
+            return 1
+        }
+        let backendSelection = CLIFlags.applyingFMEngine(flags, to: parsedBackend)
         let needsStack = CLIFlags.needsSoundFontStack(backendSelection)
         let stack = needsStack ? DefaultSoundFont.resolve(explicit: flags["sf2"]) : []
         guard !needsStack || !stack.isEmpty else { return 1 }

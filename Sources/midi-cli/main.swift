@@ -41,15 +41,17 @@ import MidiSequencer
             midi-cli — MidiEngineKit acceptance tool
             Usage:
               midi-cli inspect <file.mid>
-              midi-cli play <file.mid> [--backend auto|fluidsynth|adlmidi|mt32|au]
-                [--sf2 <path>] [--standard auto|gm|gm2|gs|xg|mt32] [--au <name>]
+              midi-cli play <file.mid> [--backend auto|fluidsynth|adlmidi|opl3|mt32|au]
+                [--fm-engine adlmidi|opl3]
+                [--sf2 <path[|path...]>] [--standard auto|gm|gm2|gs|xg|mt32] [--au <name>]
                 [--mt32-rom <dir>] [--mt32-machine <id>]
                 [--sequence <index>|all] [--transpose N] [--tempo X]
                 [--loop-count N] [--fade-out S]
               midi-cli render <file.mid> -o out.wav [--format pcm16|pcm24|float32]
                 [--loop-count N] [--fade-out S] [--max-seconds S] [--sequence <index>|all]
-                [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|adlmidi|mt32|au]
-                [--sf2 <path>] [--au <name>] [--mt32-rom <dir>] [--mt32-machine <id>]
+                [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|adlmidi|opl3|mt32|au]
+                [--fm-engine adlmidi|opl3]
+                [--sf2 <path[|path...]>] [--au <name>] [--mt32-rom <dir>] [--mt32-machine <id>]
                 [--overwrite]
             """
         )
@@ -93,11 +95,40 @@ enum CLIFlags {
         case "auto": return .automatic
         case "fluidsynth": return .fixed(.fluidsynth)
         case "adlmidi": return .fixed(.adlmidi)
+        case "opl3": return .fixed(.opl3)
         case "mt32": return .fixed(.mt32)
         case "au": return .fixed(.audiounit)
         default:
             fputs("midi-cli: bad --backend '\(raw)'\n", stderr)
             return nil
+        }
+    }
+
+    /// `--fm-engine adlmidi|opl3`. Nil when the flag is absent.
+    /// A bad value prints and returns nil; callers detect that with
+    /// `flags["fm-engine"] != nil`.
+    static func fmEngine(_ flags: [String: String]) -> BackendID? {
+        guard let raw = flags["fm-engine"] else { return nil }
+        switch raw {
+        case "adlmidi": return .adlmidi
+        case "opl3": return .opl3
+        default:
+            fputs("midi-cli: bad --fm-engine '\(raw)' (adlmidi|opl3)\n", stderr)
+            return nil
+        }
+    }
+
+    /// `--fm-engine` wins when the backend is FM or unset. Other backends
+    /// (FluidSynth, MT-32, AU) keep their own selection.
+    static func applyingFMEngine(
+        _ flags: [String: String], to backend: BackendSelection?
+    ) -> BackendSelection? {
+        guard let fm = fmEngine(flags) else { return backend }
+        switch backend {
+        case nil, .fixed(.adlmidi), .fixed(.opl3):
+            return .fixed(fm)
+        default:
+            return backend
         }
     }
 
@@ -160,12 +191,14 @@ enum CLIFlags {
 // MARK: - Default SoundFont (dev layouts; --sf2 always wins)
 
 enum DefaultSoundFont {
+    /// `--sf2` / `MIDI_PLAYER_SF2` accepts a `|`-separated stack (top layer
+    /// first); a single path is the common case and is unchanged.
     static func resolve(explicit: String?) -> [String] {
         if let explicit {
-            return [explicit]
+            return splitStack(explicit)
         }
         if let env = ProcessInfo.processInfo.environment["MIDI_PLAYER_SF2"] {
-            return [env]
+            return splitStack(env)
         }
         let name = "GeneralUser-GS.sf2"
         let candidates = [
@@ -187,5 +220,9 @@ enum DefaultSoundFont {
         }
         fputs("midi-cli: no SoundFont (pass --sf2 or set MIDI_PLAYER_SF2)\n", stderr)
         return []
+    }
+
+    private static func splitStack(_ value: String) -> [String] {
+        value.split(separator: "|").map(String.init).filter { !$0.isEmpty }
     }
 }

@@ -7,6 +7,7 @@ import SwiftUI
 /// layout space instead of overlaying notes. Dismiss by re-tapping the row
 /// or Esc (handled by ScoreView).
 struct ChannelFloatBar: View {
+  @Environment(PlayerViewModel.self) private var vm
   let state: StaffState
   let close: () -> Void
   static func fallback(_ info: PresetFallbackInfo?) -> String? {
@@ -65,11 +66,12 @@ struct ChannelFloatBar: View {
   }
 
   var body: some View {
+    let live = state.row.key.flatMap { vm.staffChannels[$0] }
     HStack(spacing: DesignTokens.space16) {
       VStack(alignment: .leading, spacing: DesignTokens.space4) {
-        if let c = state.live {
+        if let c = live {
           Text(
-            "\(state.row.id.label)   \(state.name)   Bank \(c.bankMSB)/\(c.bankLSB)   Prog \(Int(c.program)+1)"
+            "\(state.row.id.label)   \(StaffState.displayName(row: state.row, live: c, playing: state.playing))   Bank \(c.bankMSB)/\(c.bankLSB)   Prog \(Int(c.program)+1)"
           ).bold()
           HStack(spacing: DesignTokens.space12) {
             HStack(spacing: 4) {
@@ -108,7 +110,7 @@ struct ChannelFloatBar: View {
           }
           if let hint = Self.fallback(c.lastFallback) { Text(hint).font(DesignTokens.auxFont) }
         } else {
-          Text("\(state.row.id.label)   \(state.name)")
+          Text("\(state.row.id.label)   \(state.nameFallback)")
         }
       }.font(DesignTokens.bodyFont)
       Spacer(minLength: 0)

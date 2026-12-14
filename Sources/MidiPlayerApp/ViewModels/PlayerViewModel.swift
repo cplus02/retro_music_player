@@ -30,6 +30,7 @@ public func displayName(for backend: BackendID) -> String {
     switch backend {
     case .fluidsynth: "FluidSynth"
     case .adlmidi: "OPL3"
+    case .opl3: "自製 OPL3"
     case .mt32: "MT-32"
     case .audiounit: "AU"
     case .coremidi: "CoreMIDI"
@@ -210,8 +211,12 @@ public final class PlayerViewModel {
     // MARK: Engine mirrors (event streams + call results only)
 
     public var playbackState: MIDIPlayerState = .idle
+    /// False while the app is hidden: per-frame UI timelines pause.
+    public var uiActive = true
     /// Last polled position (30 Hz corrections).
     public var position = SongPosition(segment: 0, tick: 0, songSeconds: 0)
+    /// Segment changes only (not the 30 Hz tick): ScoreView rebuilds off this.
+    public private(set) var positionSegment = 0
     /// Interpolated 1.0x song seconds for time/progress display.
     public var displaySeconds = 0.0
     public var durationSeconds: Double?
@@ -231,6 +236,8 @@ public final class PlayerViewModel {
     /// P2-06c: 「音色與音場」 state shown by the Inspector (persisted write-through
     /// by `updateSoundStage`; engine gets the latest value, debounced).
     public internal(set) var soundStage = SoundStageSettings()
+    /// One line after the in-house OPL3 engine falls back to libADLMIDI.
+    public var fmFallbackNotice: String?
     var soundStageTask: Task<Void, Never>?
     public var channels: [DestinationKey: ChannelTelemetrySnapshot] = [:]
     public var channelOrder: [DestinationKey] = []
@@ -319,8 +326,8 @@ public final class PlayerViewModel {
     }
     private var streamTasks: [Task<Void, Never>] = []
     private var interpTask: Task<Void, Never>?
-    private var pollBaseSeconds = 0.0
-    private var pollBaseDate = Date()
+    @ObservationIgnored private var pollBaseSeconds = 0.0
+    @ObservationIgnored private var pollBaseDate = Date()
     /// Drops in-flight telemetry after stop/seek/ended/load: sweeps only run
     /// while playing, so anything arriving later is stale and must not
     /// resurrect cleared voices. Released on the next `.playing`.
@@ -390,6 +397,33 @@ public final class PlayerViewModel {
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.flushPendingTempoSave() }
+        }
+        // Telemetry cadence: hidden app drops to 5 Hz (playing + visible stays
+        // 30 Hz; pause is handled by the transport state in the publisher).
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didHideNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.uiActive = false
+                Task { await self.engine.setTelemetryDisplayActive(false) }
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didUnhideNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.uiActive = true
+                Task { await self.engine.setTelemetryDisplayActive(true) }
+            }
+        }
+        // Missing-file caches are refreshed when the app comes back, never from
+        // a SwiftUI body. Resolution runs off-main inside the stores.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshMissingCaches() }
         }
         Task { [weak self] in
             guard let self else { return }
@@ -506,6 +540,7 @@ public final class PlayerViewModel {
 
     public func load(url: URL) async {
         await romSetupTask?.value
+        await pushOplControls()
         // A tempo change still waiting for its debounce belongs to the song
         // we are leaving: write it now, before the tempo is replaced.
         flushPendingTempoSave()
@@ -545,6 +580,7 @@ public final class PlayerViewModel {
             songTitle = songMetadata?.title
             durationSeconds = songMetadata?.durationSeconds
             refreshEngineLine()
+            await noteFMFallback()
         } catch {
             report(error)
         }
@@ -1054,16 +1090,75 @@ public final class PlayerViewModel {
         backendChanging = true
         defer { backendChanging = false }
         do {
+            await pushOplControls()
             try await engine.setBackend(selection)
             scoreSnapshot = await engine.currentScoreSnapshot()
             activeROMReport = await engine.activeMT32ROMReport()
             soundFontReport = await engine.activeSoundFontReport()
-            backendSelection = selection
-            settings.backendSelection = selection
+            if case .fixed = selection, let live = await engine.liveBackendID() {
+                backendSelection = .fixed(live)
+            } else {
+                backendSelection = selection
+            }
+            settings.backendSelection = backendSelection
             refreshEngineLine()
-            toasts.enqueue("後端已切換")
+            await noteFMFallback(fallbackToast: "後端已切換")
         } catch {
             report(error)
+        }
+    }
+
+    public func setFMEngine(_ choice: FMEngineChoice) async {
+        settings.fmEngine = choice
+        guard case .fixed(let id) = backendSelection, id == .adlmidi || id == .opl3 else {
+            await pushOplControls()
+            return
+        }
+        let target: BackendID = choice == .opl3 ? .opl3 : .adlmidi
+        guard id != target else { return }
+        await setBackend(.fixed(target))
+    }
+
+    public func setOplSmart(_ value: Double) async {
+        settings.oplSmartClarity = value
+        do { try await engine.setOplSmartClarity(Float(value)) } catch { report(error) }
+    }
+
+    public func setOplHonkyTrim(_ enabled: Bool) async {
+        settings.oplHonkyTrim = enabled
+        do { try await engine.setOplHonkyTrim(enabled) } catch { report(error) }
+    }
+
+    public func setOplModTremoloTrim(_ enabled: Bool) async {
+        settings.oplModTremoloTrim = enabled
+        do { try await engine.setOplModTremoloTrim(enabled) } catch { report(error) }
+    }
+
+    private func pushOplControls() async {
+        await engine.setOplControls(
+            smart: Float(settings.oplSmartClarity),
+            honky: settings.oplHonkyTrim,
+            modTremolo: settings.oplModTremoloTrim
+        )
+    }
+
+    /// Shows the fallback line once. `fallbackToast` is used when nothing failed.
+    private func noteFMFallback(fallbackToast: String? = nil) async {
+        let notice = await engine.fmFallbackNotice()
+        if let notice {
+            let changed = fmFallbackNotice != notice
+            fmFallbackNotice = notice
+            settings.fmEngine = .adlmidi
+            if case .fixed(.opl3) = backendSelection {
+                backendSelection = .fixed(.adlmidi)
+                settings.backendSelection = .fixed(.adlmidi)
+            }
+            if changed { toasts.enqueue(notice) }
+        } else if case .fixed(.opl3) = backendSelection {
+            fmFallbackNotice = nil
+            if let fallbackToast { toasts.enqueue(fallbackToast) }
+        } else if let fallbackToast {
+            toasts.enqueue(fallbackToast)
         }
     }
 
@@ -1507,6 +1602,13 @@ public final class PlayerViewModel {
                 let stream = await self.engine.diagnosticsStream()
                 for await item in stream {
                     self.diagnostics.append(item.payload)
+                    if item.payload.code == .oplEngineFailed {
+                        self.fmFallbackNotice = item.payload.message
+                        Task { [weak self] in
+                            await self?.setBackend(.fixed(.adlmidi))
+                            self?.settings.fmEngine = .adlmidi
+                        }
+                    }
                     if self.diagnostics.count > 200 {
                         self.diagnostics.removeFirst(
                             self.diagnostics.count - 200
@@ -1520,6 +1622,7 @@ public final class PlayerViewModel {
 
     private func notePosition(_ position: SongPosition) {
         self.position = position
+        if position.segment != positionSegment { positionSegment = position.segment }
         pollBaseSeconds = position.songSeconds
         pollBaseDate = Date()
         displaySeconds = position.songSeconds
@@ -1675,6 +1778,7 @@ public final class PlayerViewModel {
         pollBaseSeconds = 0
         pollBaseDate = Date()
         displaySeconds = 0
+        positionSegment = 0
         bar = nil
         meter = nil
         analyzer.toBaseline()

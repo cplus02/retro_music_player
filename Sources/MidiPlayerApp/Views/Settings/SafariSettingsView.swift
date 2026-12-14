@@ -17,6 +17,9 @@ public struct SafariSettingsView: View {
             Tab("音源", systemImage: "cable.connector") {
                 SourceSettingsPage()
             }
+            Tab("OPL3", systemImage: "waveform") {
+                OPL3SettingsPage()
+            }
             Tab("音色與音場", systemImage: "slider.horizontal.3") {
                 Form {
                     Section {
@@ -104,24 +107,8 @@ private struct SourceSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Picker("預設音源", selection: Binding(
-                    get: {
-                        switch player.backendSelection {
-                        case .automatic: "auto"
-                        case .fixed(let id): id.rawValue
-                        }
-                    },
-                    set: { raw in
-                        let selection: BackendSelection =
-                            raw == "auto" ? .automatic : .fixed(BackendID(rawValue: raw) ?? .fluidsynth)
-                        Task { await player.setBackend(selection) }
-                    }
-                )) {
-                    Text("自動").tag("auto")
-                    Text("FluidSynth").tag(BackendID.fluidsynth.rawValue)
-                    Text("OPL3").tag(BackendID.adlmidi.rawValue)
-                    Text(mt32Title).tag(BackendID.mt32.rawValue)
-                    Text("AU（DLS 備援）").tag(BackendID.audiounit.rawValue)
+                Picker("預設音源", selection: BackendChoices.binding(player)) {
+                    BackendChoices.options(player)
                 }
                 .disabled(player.backendChanging)
                 Picker("MIDI 標準", selection: Binding(
@@ -136,8 +123,11 @@ private struct SourceSettingsPage: View {
             } header: {
                 Text("合成引擎")
             } footer: {
-                Text("鎖定 MIDI 標準後，所有曲子都用這個標準判讀音色。")
+                Text("鎖定 MIDI 標準後，所有曲子都用這個標準判讀音色。FM 引擎的選擇與微調在「OPL3」分頁。")
                     .font(.caption)
+            }
+            if FMEngineSettings.isVisible(player) {
+                LabeledContent("FM 引擎", value: player.settings.fmEngine == .opl3 ? "自製 OPL3" : "libADLMIDI")
             }
             Section("引擎固定參數") {
                 LabeledContent("取樣率", value: "48 kHz")
@@ -148,11 +138,40 @@ private struct SourceSettingsPage: View {
         }
         .formStyle(.grouped)
     }
+}
 
-    private var mt32Title: String {
-        if case .active(let set) = player.activeROMReport { return "MT-32 · \(set.controlDescription)" }
-        if let first = player.romLibrary.inspection.complete.first { return "MT-32 · \(first.controlDescription)" }
-        return "MT-32 · 降級映射模式（無 ROM）"
+// MARK: - OPL3
+
+private struct OPL3SettingsPage: View {
+    @Environment(PlayerViewModel.self) private var player
+
+    var body: some View {
+        Form {
+            Section {
+                FMEngineSettings()
+            } header: {
+                Text("FM 引擎")
+            } footer: {
+                Text("音源選「OPL3」時才會用到這裡的設定。預設是 libADLMIDI；選了自製 OPL3 才會出現旋鈕與微調，播放中可以改。")
+                    .font(.caption)
+            }
+            Section("目前音源") {
+                LabeledContent("預設音源", value: currentSourceName)
+                if !FMEngineSettings.isVisible(player) {
+                    Text("這個音源不會用到 FM 引擎。到「音源」分頁把預設音源改成 OPL3，這裡的設定才會生效。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var currentSourceName: String {
+        switch player.backendSelection {
+        case .automatic: "自動"
+        case .fixed(let id): displayName(for: id == .opl3 ? .adlmidi : id)
+        }
     }
 }
 

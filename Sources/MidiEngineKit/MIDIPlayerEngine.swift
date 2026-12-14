@@ -189,6 +189,15 @@ public actor MIDIPlayerEngine {
     private var savedStandardOverride: MIDIStandard?
     private var savedMT32ROMDirectory: URL?
     private var savedMT32MachineID: String?
+    /// In-house OPL3 knobs. Applied when that engine is built. Defaults
+    /// match the ear-verified offline renders (smart off, both trims on, 4 chips).
+    private var savedOplSmart: Float = 0
+    private var savedOplHonky = true
+    private var savedOplModTrem = true
+    /// Fixed at 4 virtual chips (72 voices); no user setting.
+    private let savedOplChips = 4
+    /// One line after OPL3 load failure. Cleared by a successful OPL3 build.
+    private var fmFallbackNoticeStored: String?
     /// Last transport freeze flag (fold-resume rising edge, §6.4).
     private var lastAwaitingPacing = false
     /// Render callbacks unavailable (sleep/device loss; E17): commands fail
@@ -210,6 +219,8 @@ public actor MIDIPlayerEngine {
     /// E26/E27 hot-swap coordination (latest-wins + serialized handoff).
     private var soundFontEditGeneration: UInt64 = 0
     private var mt32EditGeneration: UInt64 = 0
+    /// §5 dynamic SoundFont fallback: one control-side pin/apply at a time.
+    private var servicingPendingPresets = false
     private let soundFontSwapLock = SoundFontSwapLock()
     private let mt32SwapLock = SoundFontSwapLock()
     private var soundFontSwapGateForTesting: (@Sendable () async -> Void)?
@@ -290,6 +301,10 @@ public actor MIDIPlayerEngine {
             options.mt32ROMDirectory != nil || options.mt32MachineID != nil
         let mt32ROMDirectory = options.mt32ROMDirectory ?? savedMT32ROMDirectory
         let mt32MachineID = options.mt32MachineID ?? savedMT32MachineID
+        let oplChips = savedOplChips
+        let oplSmart = savedOplSmart
+        let oplHonky = savedOplHonky
+        let oplTrem = savedOplModTrem
         let task = Task<ActiveSong, Error> {
             var song = try await Self.prepare(
                 url: url, options: options, selection: selection, lockedStandard: locked,
@@ -299,7 +314,9 @@ public actor MIDIPlayerEngine {
                 mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                 mt32ExplicitROMOverride: mt32ExplicitROMOverride,
                 mt32EmulatorForTesting: mt32EmulatorForTesting,
-                mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting
+                mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting,
+                oplChips: oplChips, oplSmart: oplSmart,
+                oplHonkyTrim: oplHonky, oplModTremoloTrim: oplTrem
             )
             song.generation = myGeneration
             return song
@@ -338,7 +355,9 @@ public actor MIDIPlayerEngine {
                     mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                     mt32ExplicitROMOverride: mt32ExplicitROMOverride,
                     mt32EmulatorForTesting: mt32EmulatorForTesting,
-                    mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting
+                    mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting,
+                    oplChips: oplChips, oplSmart: oplSmart,
+                    oplHonkyTrim: oplHonky, oplModTremoloTrim: oplTrem
                 )
                 song.generation = myGeneration
                 reattempts += 1
@@ -346,6 +365,14 @@ public actor MIDIPlayerEngine {
         }
         guard myGeneration == generation else {
             throw EngineError.cancelled  // revoked while preparing (never resurrect)
+        }
+        if case .fixed(.opl3) = selection, song.backendIDs.first != .opl3 {
+            fmFallbackNoticeStored =
+                song.diagnostics.last(where: { $0.code == .oplEngineFailed })?.message
+                ?? OPL3Backend.fallbackNotice
+            savedSelection = .fixed(.adlmidi)
+        } else if song.backendIDs.first == .opl3 {
+            fmFallbackNoticeStored = nil
         }
         // Commit awaits completions, which flow from render — the engine must
         // be running first (boots paused: silence until play(); headless tests
@@ -414,8 +441,15 @@ public actor MIDIPlayerEngine {
             mt32ExplicitROMOverride:
                 loadOptions.mt32ROMDirectory != nil || loadOptions.mt32MachineID != nil,
             mt32EmulatorForTesting: mt32EmulatorForTesting,
-            mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting
+            mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting,
+            oplChips: savedOplChips, oplSmart: savedOplSmart,
+            oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem
         )
+        if case .fixed(.opl3) = selection, song.backendIDs.first != .opl3 {
+            let notice = song.diagnostics.last(where: { $0.code == .oplEngineFailed })?.message
+                ?? OPL3Backend.fallbackNotice
+            throw EngineError.backendInitFailed(notice)
+        }
         let payload = CommitSongPayload(
             song: SequencerSong(
                 prepared: song.prepared, streams: song.streams,
@@ -758,6 +792,8 @@ public actor MIDIPlayerEngine {
         case .playing:
             try runCommand(.pause)
             transition(to: .paused)
+            // §5: queued unpinned presets are safe to pin only once stopped.
+            servicePendingFluidPresetsIfNeeded()
         case .paused:
             return  // no-op success
         case .ready where current == nil:
@@ -1130,7 +1166,7 @@ public actor MIDIPlayerEngine {
         )
     }
 
-    public func setBackend(_ selection: BackendSelection) async throws {
+    public func setBackend(_ selection: BackendSelection, force: Bool = false) async throws {
         savedSelection = selection
         guard let song = current else { return }  // idle/loading: saved for next load
         // Bug 2 (v1.8): explicit per-song LoadOptions override wins; otherwise
@@ -1141,7 +1177,7 @@ public actor MIDIPlayerEngine {
             selection, standards: song.perSegmentSource.flatMap { $0 },
             mt32ROMDirectory: romDirectory, mt32MachineID: romMachine
         )
-        if song.backendIDs.count == 1, song.backendIDs.first == target {
+        if !force, song.backendIDs.count == 1, song.backendIDs.first == target {
             if target != .mt32 { return }  // same backend: no churn
             // setBackend may switch machines on a live MT-32 (A6.6); skip
             // only when the effective set is identical.
@@ -1188,8 +1224,17 @@ public actor MIDIPlayerEngine {
             auUnit: song.auUnit,
             mt32ROMDirectory: romDirectory, mt32MachineID: romMachine,
             mt32EmulatorForTesting: mt32EmulatorForTesting,
-            mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting
+            mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting,
+            oplChips: savedOplChips, oplSmart: savedOplSmart,
+            oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem
         )
+        let resolvedID = built.resolvedID
+        if resolvedID != target {
+            savedSelection = .fixed(resolvedID)
+            fmFallbackNoticeStored = built.fmNotice ?? OPL3Backend.fallbackNotice
+        } else if resolvedID == .opl3 {
+            fmFallbackNoticeStored = nil
+        }
         // Re-route for the new port capacity (E10a): fresh routing + tracker
         // rescan + per-segment engines/keyframes/chase. Source standards come
         // from the song's per-segment tables (seg0 shapes the shared mapping).
@@ -1239,9 +1284,23 @@ public actor MIDIPlayerEngine {
             }
             return Rebuilt(baseEngines: bases, keyframes: keyframes)
         }.value
+        // §5: pin the new song's presets on the still-offline candidate.
+        if let fluid = built.backend as? FluidSynthBackend,
+            fluid.isDynamicSampleLoading
+        {
+            let required = Self.collectFluidPresetKeys(
+                prepared: song.prepared, routing: newRouting,
+                backends: [built.backend], baseEngines: rebuilt.baseEngines,
+                keyframes: rebuilt.keyframes, arena: song.arena)
+            fluid.pinPresets(required)
+        }
         var live = song
         live.backends = [built.backend]
-        live.backendIDs = [target]
+        live.backendIDs = [resolvedID]
+        if let notice = built.fmNotice {
+            live.diagnostics.append(
+                Diagnostic(severity: .warning, code: .oplEngineFailed, message: notice))
+        }
         live.catalogs = built.catalogs
         live.stackPaths = wantedStack
         live.soundFontProfileUsed = soundFontProfile
@@ -1561,6 +1620,16 @@ public actor MIDIPlayerEngine {
             }
             keyframes.append(perEngine)
         }
+        // §5: a font-swap candidate is still offline; pin its song presets.
+        if let fluid = built.backend as? FluidSynthBackend,
+            fluid.isDynamicSampleLoading
+        {
+            let required = Self.collectFluidPresetKeys(
+                prepared: song.prepared, routing: song.routing,
+                backends: [built.backend], baseEngines: bases,
+                keyframes: keyframes, arena: song.arena)
+            fluid.pinPresets(required)
+        }
         let loopData = Self.buildLoopData(
             prepared: song.prepared, keyframes: keyframes, baseEngines: bases,
             backends: [built.backend], isMT32: false
@@ -1591,6 +1660,41 @@ public actor MIDIPlayerEngine {
         }
         pendingMasterGain = nil
         try runCommand(.setMasterGain(linear))
+    }
+
+    /// One-line reason the in-house OPL3 engine was replaced by libADLMIDI.
+    public func fmFallbackNotice() -> String? { fmFallbackNoticeStored }
+
+    /// Backend actually sounding, after a load or a switch.
+    public func liveBackendID() -> BackendID? { current?.backendIDs.first }
+
+    /// Stores the OPL3 knobs for the next build. Does not touch the render thread.
+    public func setOplControls(
+        smart: Float, honky: Bool, modTremolo: Bool
+    ) {
+        savedOplSmart = min(1, max(0, smart.isFinite ? smart : 0))
+        savedOplHonky = honky
+        savedOplModTrem = modTremolo
+    }
+
+    /// Live during playback. The engine slews a sounding note over about 30 ms.
+    public func setOplSmartClarity(_ amount: Float) throws {
+        let clamped = min(1, max(0, amount.isFinite ? amount : 0))
+        savedOplSmart = clamped
+        guard current?.backendIDs.contains(.opl3) == true, audio.isRunning else { return }
+        try runCommand(.setOplSmartClarity(clamped))
+    }
+
+    public func setOplHonkyTrim(_ enabled: Bool) throws {
+        savedOplHonky = enabled
+        guard current?.backendIDs.contains(.opl3) == true, audio.isRunning else { return }
+        try runCommand(.setOplHonkyTrim(enabled))
+    }
+
+    public func setOplModTremoloTrim(_ enabled: Bool) throws {
+        savedOplModTrem = enabled
+        guard current?.backendIDs.contains(.opl3) == true, audio.isRunning else { return }
+        try runCommand(.setOplModTremoloTrim(enabled))
     }
 
     /// Latest committed sound-stage settings (as given; not re-validated).
@@ -1846,6 +1950,11 @@ public actor MIDIPlayerEngine {
         await publisher.overflowCounts()
     }
 
+    /// UI visibility hook for the 30 Hz telemetry poll (hidden → ≤5 Hz).
+    public func setTelemetryDisplayActive(_ active: Bool) async {
+        await publisher.setDisplayActive(active)
+    }
+
     // MARK: - Streams (publisher passthrough)
 
     public func playbackPositionStream() async -> AsyncStream<SequencedUpdate<SongPosition>> {
@@ -2040,6 +2149,59 @@ public actor MIDIPlayerEngine {
         }
     }
 
+    /// Kicks one control-side pin/apply pass when RT reported unpinned
+    /// preset selections. Safe point: transport just paused (no events in
+    /// flight) and no candidate build is running (it reads pinned sets).
+    private func servicePendingFluidPresetsIfNeeded() {
+        guard !servicingPendingPresets, candidateTask == nil, let song = current,
+            song.backendIDs == [.fluidsynth],
+            let fluid = song.backends.first as? FluidSynthBackend,
+            fluid.pendingApproxCount > 0
+        else { return }
+        servicingPendingPresets = true
+        let songGeneration = song.generation
+        Task { [weak self] in
+            await self?.servicePendingFluidPresets(
+                fluid: fluid, songGeneration: songGeneration)
+        }
+    }
+
+    /// Explicit control-side hook (UI/tests): pin + apply queued presets.
+    /// The caller must guarantee transport is not playing.
+    public func applyPendingPresetRequests() async throws {
+        guard !servicingPendingPresets, candidateTask == nil,
+            let song = current, song.backendIDs == [.fluidsynth],
+            let fluid = song.backends.first as? FluidSynthBackend
+        else { return }
+        guard fluid.pendingApproxCount > 0 else { return }
+        servicingPendingPresets = true
+        defer { servicingPendingPresets = false }
+        try await performPendingPresetService(
+            fluid: fluid, songGeneration: song.generation)
+    }
+
+    private func servicePendingFluidPresets(
+        fluid: FluidSynthBackend, songGeneration: UInt64
+    ) async {
+        defer { servicingPendingPresets = false }
+        guard current?.generation == songGeneration,
+            let live = current?.backends.first, live === fluid
+        else { return }
+        try? await performPendingPresetService(
+            fluid: fluid, songGeneration: songGeneration)
+    }
+
+    private func performPendingPresetService(
+        fluid: FluidSynthBackend, songGeneration: UInt64
+    ) async throws {
+        guard current?.generation == songGeneration,
+            let live = current?.backends.first, live === fluid
+        else { return }
+        try runCommand(.releaseBackend(0))
+        fluid.servicePendingPresetRequests()
+        try runCommand(.acquireBackend(0, backend: fluid))
+    }
+
     /// Releases one pacing freeze once its drain completes (fold resumes).
     private func fireFoldResume() {
         Task { [weak self] in
@@ -2187,6 +2349,10 @@ extension MIDIPlayerEngine {
         var catalogs: [PresetSourceID: PresetCatalog]
         /// The ROM set an MT32Backend actually loaded (nil for other backends).
         var mt32ROMSet: MT32ROMSet?
+        /// The backend that was actually built. OPL3 load failure resolves
+        /// to libADLMIDI and sets `fmNotice`.
+        var resolvedID: BackendID
+        var fmNotice: String?
     }
 
     /// Builds + configures one backend (control-side; throws before anything
@@ -2197,19 +2363,28 @@ extension MIDIPlayerEngine {
         mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil,
         mt32ROMSetOverride: MT32ROMSet? = nil,
         mt32EmulatorForTesting: (any MT32Emulator)? = nil,
-        mt32EmulatorFactoryForTesting: (@Sendable () -> any MT32Emulator)? = nil
+        mt32EmulatorFactoryForTesting: (@Sendable () -> any MT32Emulator)? = nil,
+        oplChips: Int = 4, oplSmart: Float = 0,
+        oplHonkyTrim: Bool = true, oplModTremoloTrim: Bool = true
     ) throws -> BuiltBackend {
         switch target {
         case .fluidsynth:
             let backend = FluidSynthBackend()
-            try backend.configure(sampleRate: 48_000)
+            // §5：App 一律走動態取樣載入（載歌時先 pin 歌用到的 preset）。
+            // 環境變數僅供離線位元比對／診斷強制回靜態，預設為動態。
+            let dynamic =
+                ProcessInfo.processInfo.environment["MIDI_PLAYER_DYNAMIC_SF"] != "0"
+            try backend.configure(
+                sampleRate: 48_000, dynamicSampleLoading: dynamic)
             var catalogs = try backend.loadSoundFontStack(stackPaths)
             if let dls, !dls.isEmpty {
                 if let loaded = try backend.loadMemoryDLS(dls) {
                     catalogs[loaded.source] = loaded.catalog
                 }
             }
-            return BuiltBackend(backend: backend, catalogs: catalogs, mt32ROMSet: nil)
+            return BuiltBackend(
+                backend: backend, catalogs: catalogs, mt32ROMSet: nil,
+                resolvedID: .fluidsynth, fmNotice: nil)
         case .mt32:
             let emulator =
                 mt32EmulatorFactoryForTesting?() ?? mt32EmulatorForTesting
@@ -2234,15 +2409,29 @@ extension MIDIPlayerEngine {
             }
             try backend.loadROMs(set)
             try backend.configure(sampleRate: 48_000)
-            return BuiltBackend(backend: backend, catalogs: [:], mt32ROMSet: set)
+            return BuiltBackend(
+                backend: backend, catalogs: [:], mt32ROMSet: set,
+                resolvedID: .mt32, fmNotice: nil)
         case .adlmidi:
             let backend = ADLMIDIBackend()
             try backend.configure(sampleRate: 48_000)
-            return BuiltBackend(backend: backend, catalogs: [:], mt32ROMSet: nil)
+            return BuiltBackend(
+                backend: backend, catalogs: [:], mt32ROMSet: nil,
+                resolvedID: .adlmidi, fmNotice: nil)
+        case .opl3:
+            let made = OPL3Backend.make(
+                sampleRate: 48_000, chips: oplChips, smart: oplSmart,
+                honky: oplHonkyTrim, modTremolo: oplModTremoloTrim)
+            return BuiltBackend(
+                backend: made.backend, catalogs: [:], mt32ROMSet: nil,
+                resolvedID: made.fellBack ? .adlmidi : .opl3,
+                fmNotice: made.fellBack ? OPL3Backend.fallbackNotice : nil)
         case .audiounit:
             let backend = AudioUnitBackend(selection: auUnit)
             try backend.configure(sampleRate: 48_000)
-            return BuiltBackend(backend: backend, catalogs: [:], mt32ROMSet: nil)
+            return BuiltBackend(
+                backend: backend, catalogs: [:], mt32ROMSet: nil,
+                resolvedID: .audiounit, fmNotice: nil)
         case .coremidi:
             throw EngineError.backendInitFailed("CoreMIDI backend is Phase 2 (P2-01)")
         }
@@ -2289,15 +2478,141 @@ extension MIDIPlayerEngine {
     /// exact backend/stack/DLS match. Any DLS difference (presence or
     /// bytes) forces a fresh candidate — a stale memory soundfont must
     /// never leak across songs. Extracted for direct unit tests.
+    ///
+    /// Dynamic sample loading (§5) adds a coverage gate: a live synth may
+    /// only be reused when every preset the new song needs is already
+    /// pinned on it. Callers pass both sets once the song's selectPreset
+    /// dry-run is known; the structural match alone is not enough.
     static func shouldReuseFluid(
         target: BackendID, liveIDs: [BackendID]?, liveStacks: [String]?,
         liveCatalogs: [PresetSourceID: PresetCatalog]?, liveDLS: Data?,
-        wanted: [String], candidateDLS: Data?
+        wanted: [String], candidateDLS: Data?,
+        liveDynamicPinned: Set<FluidPresetKey>? = nil,
+        requiredPresets: Set<FluidPresetKey>? = nil
     ) -> Bool {
-        target == .fluidsynth
+        let structural =
+            target == .fluidsynth
             && liveIDs?.count == 1 && liveIDs?.first == .fluidsynth
             && liveStacks == wanted && liveCatalogs != nil
             && liveDLS == candidateDLS
+        guard structural else { return false }
+        guard let liveDynamicPinned else { return true }  // static live synth
+        guard let requiredPresets else { return false }  // dynamic: require proof
+        return requiredPresets.isSubset(of: liveDynamicPinned)
+    }
+
+    /// Dry-run the exact playback parser (CompatEngine via StateChaser.feed)
+    /// and collect every preset selection the song can emit:
+    /// linear play (all program changes, drum kits, reset defaults) plus the
+    /// seek/fold default fallback (`defaultCatalogSelection`, same closure
+    /// production seeks use). No second rule set: these are the same calls
+    /// that produce .selectPreset on the render path.
+    static func collectFluidPresetKeys(
+        prepared: PreparedSong, routing: PortRouting,
+        backends: [any AudioSynthBackend],
+        baseEngines: [[CompatEngine]], keyframes: [[KeyframeIndex]],
+        arena: PayloadArena
+    ) -> Set<FluidPresetKey> {
+        var keys = Set<FluidPresetKey>()
+        var scratchArena = PayloadArena()
+        let dummyHandle = SysExHandle(
+            slice: scratchArena.append([0xF0, 0xF7] as [UInt8]))
+        for (position, segment) in prepared.segments.enumerated() {
+            guard position < baseEngines.count else { continue }
+            for (backendIndex, base) in baseEngines[position].enumerated() {
+                guard backendIndex < backends.count else { continue }
+                let caps = backends[backendIndex].capabilities
+                guard caps.contains(.presetSelection) else { continue }
+                func absorb(_ output: inout CompatOutput) {
+                    for i in 0..<output.eventCount {
+                        guard let event = output.events[i],
+                            case .selectPreset(let source, let bank, let program) =
+                                event.event
+                        else { continue }
+                        keys.insert(
+                            FluidPresetKey(
+                                source: source, bank: bank, program: program))
+                    }
+                    output.clear()
+                }
+                // 1) Linear play: every state event through the live parser.
+                var engine = base
+                var output = CompatOutput()
+                for merged in segment.events {
+                    StateChaser.feed(
+                        merged, routing: routing, arena: arena, engine: &engine,
+                        dummyHandle: dummyHandle, output: &output
+                    )
+                    absorb(&output)
+                }
+                // 2) Reset-specific defaults: a seek right after a GM/GS/XG
+                // reset replays Program 0 of THAT standard (and its drum
+                // kit), even if the song never sends a PC there. Same
+                // `defaultCatalogSelection` the production chase uses.
+                var standards = Set<MIDIStandard>()
+                for port in 0..<base.portCount {
+                    guard let state = base.portState(port: UInt8(port)) else { continue }
+                    standards.insert(state.activeStandard)
+                    if let locked = state.lockedStandard { standards.insert(locked) }
+                }
+                for merged in segment.events where merged.event.kind == .sysEx {
+                    guard let slice = merged.event.payloadSlice,
+                        let marker = ResetMarker.classify(arena[slice])
+                    else { continue }
+                    standards.insert(marker.standard)
+                }
+                for standard in standards {
+                    var scratch = base
+                    for port in 0..<base.portCount {
+                        var discard = CompatOutput()
+                        scratch.reset(
+                            port: UInt8(port), standard: standard, into: &discard)
+                        for channel in 0..<16 {
+                            guard
+                                let channelState = scratch.channelState(
+                                    port: UInt8(port), channel: UInt8(channel)),
+                                let selection = scratch.defaultCatalogSelection(
+                                    port: UInt8(port), isDrum: channelState.isDrum)
+                            else { continue }
+                            keys.insert(
+                                FluidPresetKey(
+                                    source: selection.source, bank: selection.bank,
+                                    program: selection.program))
+                        }
+                    }
+                }
+                // 3) Seek/fold fallback: never-selected channels replay the
+                // catalog default on a backward seek. Tick 0 makes every
+                // channel "never selected", which is the full default set.
+                guard position < keyframes.count,
+                    backendIndex < keyframes[position].count
+                else { continue }
+                let target = StateChaser.computeTargetState(
+                    atTick: 0, events: segment.events,
+                    keyframes: keyframes[position][backendIndex],
+                    routing: routing, arena: arena, baseEngine: base
+                )
+                let applied = StateChaser.applyEvents(
+                    target: target,
+                    caps: [BackendCapabilities](
+                        repeating: caps, count: target.ports.count),
+                    defaultSelection: { port, isDrum in
+                        base.defaultCatalogSelection(
+                            port: UInt8(port), isDrum: isDrum)
+                    }
+                )
+                for event in applied.events {
+                    if case .selectPreset(let source, let bank, let program) =
+                        event.event
+                    {
+                        keys.insert(
+                            FluidPresetKey(
+                                source: source, bank: bank, program: program))
+                    }
+                }
+            }
+        }
+        return keys
     }
 
     // MARK: - E26 SoundFont stack resolution (shared by load/swap/setBackend)
@@ -2475,6 +2790,8 @@ extension MIDIPlayerEngine {
         mt32ExplicitROMOverride: Bool = false,
         mt32EmulatorForTesting: (any MT32Emulator)? = nil,
         mt32EmulatorFactoryForTesting: (@Sendable () -> any MT32Emulator)? = nil,
+        oplChips: Int = 4, oplSmart: Float = 0,
+        oplHonkyTrim: Bool = true, oplModTremoloTrim: Bool = true,
         budgetLimitForTesting: Int? = nil
     ) async throws -> ActiveSong {
         await gate?()
@@ -2621,7 +2938,8 @@ extension MIDIPlayerEngine {
         var backends: [any AudioSynthBackend]
         var catalogs: [PresetSourceID: PresetCatalog]
         var mt32ROMSet: MT32ROMSet?
-        let reuseFluid = Self.shouldReuseFluid(
+        var liveID = target
+        var reuseFluid = Self.shouldReuseFluid(
             target: target, liveIDs: liveIDs, liveStacks: liveStacks,
             liveCatalogs: liveCatalogs, liveDLS: liveDLS, wanted: wanted,
             candidateDLS: embeddedDLS
@@ -2637,11 +2955,18 @@ extension MIDIPlayerEngine {
                 target, stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
                 mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                 mt32EmulatorForTesting: mt32EmulatorForTesting,
-                mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting
+                mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting,
+                oplChips: oplChips, oplSmart: oplSmart,
+                oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim
             )
             backends = [built.backend]
             catalogs = built.catalogs
             mt32ROMSet = built.mt32ROMSet
+            liveID = built.resolvedID
+            if let notice = built.fmNotice {
+                diagnostics.append(
+                    Diagnostic(severity: .warning, code: .oplEngineFailed, message: notice))
+            }
         }
         // Defensive refill for fresh backends only — never on the reused
         // live synth (see above; background + RT must not share it).
@@ -2650,7 +2975,7 @@ extension MIDIPlayerEngine {
         {
             catalogs = (try? fluid.loadSoundFontStack(wanted)) ?? [:]
         }
-        let catalogsByStandard = Self.catalogsByStandard(
+        var catalogsByStandard = Self.catalogsByStandard(
             resolved: resolved, catalogs: catalogs,
             dls: catalogs[FluidSynthBackend.memoryDLSSource],
             dlsOnTop: embeddedDLS != nil
@@ -2687,7 +3012,7 @@ extension MIDIPlayerEngine {
         var arena = file.arena
         let streams = try buildStreams(
             prepared: prepared, routing: routing, arena: &arena, budget: &budget,
-            backendIDs: [target], segmentStandards: perSegmentStandards
+            backendIDs: [liveID], segmentStandards: perSegmentStandards
         )
         try Task.checkCancellation()
         let concatenated = prepared.segments.flatMap { $0.events }
@@ -2696,7 +3021,7 @@ extension MIDIPlayerEngine {
         )
         // Per-segment base engines (E11b): each segment's keyframes replay
         // from its own standards (position-aligned with prepared.segments).
-        let baseEngines: [[CompatEngine]] = perSegmentStandards.map { initials in
+        var baseEngines: [[CompatEngine]] = perSegmentStandards.map { initials in
             var segRouting = routing
             segRouting.initialStandards = initials
             return buildEngines(
@@ -2717,6 +3042,68 @@ extension MIDIPlayerEngine {
                     ))
             }
             keyframes.append(perEngine)
+        }
+        // §5 dynamic SoundFont loading: pin every preset this song can select
+        // on the (still offline) candidate. The live synth is never touched.
+        if target == .fluidsynth, let fluid = backends.first as? FluidSynthBackend,
+            fluid.isDynamicSampleLoading
+        {
+            let required = Self.collectFluidPresetKeys(
+                prepared: prepared, routing: routing, backends: backends,
+                baseEngines: baseEngines, keyframes: keyframes, arena: arena)
+            if reuseFluid
+                && !Self.shouldReuseFluid(
+                    target: target, liveIDs: liveIDs, liveStacks: liveStacks,
+                    liveCatalogs: liveCatalogs, liveDLS: liveDLS, wanted: wanted,
+                    candidateDLS: embeddedDLS,
+                    liveDynamicPinned: Set(fluid.pinnedPresetKeys()),
+                    requiredPresets: required)
+            {
+                // Pin coverage misses: rebuild the candidate (cheap under
+                // dynamic loading) rather than touch the live synth.
+                let rebuilt = try buildBackend(
+                    target, stackPaths: wanted, dls: embeddedDLS,
+                    auUnit: options.auUnit,
+                    mt32ROMDirectory: mt32ROMDirectory,
+                    mt32MachineID: mt32MachineID,
+                    mt32EmulatorForTesting: mt32EmulatorForTesting,
+                    mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting,
+                    oplChips: oplChips, oplSmart: oplSmart,
+                    oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim
+                )
+                backends = [rebuilt.backend]
+                catalogs = rebuilt.catalogs
+                reuseFluid = false
+                catalogsByStandard = Self.catalogsByStandard(
+                    resolved: resolved, catalogs: catalogs,
+                    dls: catalogs[FluidSynthBackend.memoryDLSSource],
+                    dlsOnTop: embeddedDLS != nil)
+                baseEngines = perSegmentStandards.map { initials in
+                    var segRouting = routing
+                    segRouting.initialStandards = initials
+                    return buildEngines(
+                        backends: backends, catalogsByStandard: catalogsByStandard,
+                        routing: segRouting, lockedStandard: lockedStandard)
+                }
+                keyframes = []
+                for (position, segment) in prepared.segments.enumerated() {
+                    var perEngine: [KeyframeIndex] = []
+                    for backendIndex in backends.indices {
+                        perEngine.append(
+                            try KeyframeIndex.build(
+                                events: segment.events, tempoMap: segment.tempoMap,
+                                routing: routing, arena: file.arena,
+                                baseEngine: baseEngines[position][backendIndex],
+                                loop: segment.loop, budget: &budget))
+                    }
+                    keyframes.append(perEngine)
+                }
+            }
+            if let fresh = backends.first as? FluidSynthBackend,
+                fresh.isDynamicSampleLoading
+            {
+                fresh.pinPresets(required)
+            }
         }
         try Task.checkCancellation()
         let isMT32 = target == .mt32
@@ -2773,7 +3160,7 @@ extension MIDIPlayerEngine {
             baseEngines: baseEngines, perSegmentStandards: perSegmentStandards,
             perSegmentSource: perSegmentSource,
             tracker: tracker, routing: routing, keyframes: keyframes,
-            backends: backends, backendIDs: [target], stackPaths: wanted,
+            backends: backends, backendIDs: [liveID], stackPaths: wanted,
             embeddedDLS: embeddedDLS, auUnit: options.auUnit,
             mt32ROMDirectory: isMT32 ? mt32ROMDirectory : nil,
             mt32MachineID: isMT32 ? mt32MachineID : nil, arena: arena,

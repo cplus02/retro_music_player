@@ -33,6 +33,15 @@ public final class SoftLimiter: @unchecked Sendable {
     private var cursor: Int = 0
     private var wcursor: Int = 0
     private var gain: Float = 1
+    /// Number of entries in the `required` ring that are not exactly 1. When
+    /// zero the windowed minimum is exactly 1 without scanning.
+    private var nonUnityRequired: Int = 0
+    /// Number of entries in the `holds` ring that are not exactly 1. When zero
+    /// the moving average sums to exactly `window` (every term is 1.0, and
+    /// float addition of ones is exact), so the sum scan is skipped without
+    /// changing one bit. The two rings age out at different times, so both
+    /// counters are needed.
+    private var nonUnityHolds: Int = 0
     private let releaseCoef: Float
     private var bypassMix = LinearSmoothedGain(sampleRate: 48_000)
     private var bypassMixTarget: Float = 1
@@ -88,6 +97,8 @@ public final class SoftLimiter: @unchecked Sendable {
         cursor = 0
         wcursor = 0
         gain = 1
+        nonUnityRequired = 0
+        nonUnityHolds = 0
     }
 
     /// In-place stereo limiting (RT-safe, zero-alloc).
@@ -105,28 +116,47 @@ public final class SoftLimiter: @unchecked Sendable {
             let l = left[i]
             let r = right[i]
             let mag = max(abs(l), abs(r))
-            required[wcursor] = mag > 1 ? 1 / mag : 1
+            // Track the rings' non-unity populations so all-unity windows can
+            // take the exact fast paths below.
+            if required[wcursor] != 1 { nonUnityRequired -= 1 }
+            let req: Float = mag > 1 ? 1 / mag : 1
+            required[wcursor] = req
+            if req != 1 { nonUnityRequired += 1 }
             let delayedL = delayL[cursor]
             let delayedR = delayR[cursor]
             delayL[cursor] = l
             delayR[cursor] = r
             cursor += 1
             if cursor >= lookahead { cursor = 0 }
-            // Exact windowed minimum (brute force: 241 taps — trivial CPU).
-            var hold: Float = 1
-            for k in 0..<window {
-                hold = min(hold, required[k])
+            // Exact windowed minimum (brute force: 241 taps) unless every
+            // required entry is 1 (then the minimum is exactly 1).
+            let hold: Float
+            if nonUnityRequired == 0 {
+                hold = 1
+            } else {
+                var minimum: Float = 1
+                for k in 0..<window {
+                    minimum = min(minimum, required[k])
+                }
+                hold = minimum
             }
+            if holds[wcursor] != 1 { nonUnityHolds -= 1 }
             holds[wcursor] = hold
+            if hold != 1 { nonUnityHolds += 1 }
+            let target: Float
+            if nonUnityHolds == 0 {
+                target = 1
+            } else {
+                // Moving average of the holds = linear ramp (all-ones sums
+                // exactly, so signals ≤ 0 dBFS keep gain == 1.0 bit-exactly).
+                var sum: Float = 0
+                for k in 0..<window {
+                    sum += holds[k]
+                }
+                target = sum / Float(window)
+            }
             wcursor += 1
             if wcursor >= window { wcursor = 0 }
-            // Moving average of the holds = linear ramp (all-ones sums exactly,
-            // so signals ≤ 0 dBFS keep gain == 1.0 bit-exactly).
-            var sum: Float = 0
-            for k in 0..<window {
-                sum += holds[k]
-            }
-            let target = sum / Float(window)
             if target < gain {
                 gain = target  // smooth ramp by construction — follows it down
             } else {

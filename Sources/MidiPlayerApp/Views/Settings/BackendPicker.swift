@@ -20,9 +20,20 @@ struct BackendPicker: View {
 enum BackendChoices {
     static func binding(_ player: PlayerViewModel) -> Binding<String> {
         Binding(get: {
-            switch player.backendSelection { case .automatic: "auto"; case .fixed(let id): id.rawValue }
+            switch player.backendSelection {
+            case .automatic: "auto"
+            case .fixed(let id): (id == .opl3 ? BackendID.adlmidi : id).rawValue
+            }
         }, set: { raw in
-            let selection: BackendSelection = raw == "auto" ? .automatic : .fixed(BackendID(rawValue: raw) ?? .fluidsynth)
+            let selection: BackendSelection
+            if raw == "auto" {
+                selection = .automatic
+            } else if raw == BackendID.adlmidi.rawValue {
+                let id: BackendID = player.settings.fmEngine == .opl3 ? .opl3 : .adlmidi
+                selection = .fixed(id)
+            } else {
+                selection = .fixed(BackendID(rawValue: raw) ?? .fluidsynth)
+            }
             Task { await player.setBackend(selection) }
         })
     }

@@ -250,6 +250,8 @@ public struct RetroDotAnimationView: View {
     private let tempoScale: Double
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.midiUIActive) private var uiActive
     @State private var mode: DotMatrixAnimationMode = .autoCycle
     @State private var phase = DotMatrixPhase()
 
@@ -268,7 +270,7 @@ public struct RetroDotAnimationView: View {
     public var body: some View {
         let activity = DotMatrixAnimationActivity.from(hasSong: hasSong, state: state)
         let running = activity == .playing && !reduceMotion
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !running)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !running || scenePhase != .active || !uiActive)) { timeline in
             let beats = advance(date: timeline.date, activity: activity, running: running)
             DotMatrixView(
                 analyzer: analyzer, tint: tint,

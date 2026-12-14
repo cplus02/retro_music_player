@@ -32,6 +32,8 @@ public final class PlaylistStore {
     public let baseDirectory: URL
     private let metadataProvider: (@Sendable (URL) -> TrackHeaderInfo)?
     private var sessionTask: Task<Void, Never>?
+    /// Off-main file checks for the whole index/queue (foreground refresh).
+    private var missingTask: Task<Void, Never>?
     private var metadataTasks: [UUID: Task<Void, Never>] = [:]
 
     public static func defaultBaseDirectory() -> URL {
@@ -199,6 +201,7 @@ public final class PlaylistStore {
         guard !ids.isEmpty, var doc = loadDocument(id: listID) else { return }
         let before = doc.items.count
         doc.items.removeAll { ids.contains($0.id) }
+        missingIDs.subtract(ids)
         guard doc.items.count != before else { return }
         save(doc)
     }
@@ -244,9 +247,32 @@ public final class PlaylistStore {
         for item in items { refreshMissing(item: item) }
     }
 
+    /// Foreground/deferred whole-index refresh: bookmark + file checks run
+    /// off the main actor, then merge into the memory cache. View bodies only
+    /// ever read `missingIDs`.
+    public func refreshMissingAsync(for items: [PlaylistItem]) {
+        guard !items.isEmpty else { return }
+        missingTask?.cancel()
+        let snapshot = items
+        missingTask = Task.detached(priority: .utility) { [weak self] in
+            var missing = Set<UUID>()
+            for item in snapshot where BookmarkResolver.resolve(item).isMissing {
+                missing.insert(item.id)
+            }
+            if Task.isCancelled { return }
+            await MainActor.run {
+                guard let self else { return }
+                let ids = Set(snapshot.map(\.id))
+                self.missingIDs.subtract(ids)
+                self.missingIDs.formUnion(missing)
+            }
+        }
+    }
+
+    /// Pure memory read: never resolves a bookmark or touches the file system
+    /// from a view body. Refreshed on load / add / remove / relink / foreground.
     public func isMissing(_ item: PlaylistItem) -> Bool {
-        if missingIDs.contains(item.id) { return true }
-        return BookmarkResolver.resolve(item).isMissing
+        missingIDs.contains(item.id)
     }
 
     public func relink(_ item: PlaylistItem, in listID: UUID, to newURL: URL) {

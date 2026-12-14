@@ -79,6 +79,25 @@ private func e26MT32Song() throws -> URL {
     return try writeRuntimeTemp(RuntimeSMF.file(tracks: [body]), name: "mt32", ext: "mid")
 }
 
+/// Melodic program changes on two channels + a drum-kit change, with a GM
+/// reset so the default-selection fallback is exercised too.
+private func e26PresetSong() throws -> URL {
+    let body = RuntimeSMF.track([
+        (0, RuntimeSMF.sysEx(RuntimeSMF.gmReset())),
+        (0, [0xC0, 40]),
+        (0, [0xC1, 25]),
+        (0, [0xC9, 0]),
+        (100, [0x90, 60, 90]),
+        (100, [0x91, 64, 90]),
+        (100, [0x99, 36, 90]),
+        (960, [0x80, 60, 0]),
+        (960, [0x81, 64, 0]),
+        (960, [0x89, 36, 0]),
+    ])
+    return try writeRuntimeTemp(
+        RuntimeSMF.file(tracks: [body]), name: "presets", ext: "mid")
+}
+
 private func waitUntil(
     timeout: Double = 8, _ condition: @Sendable () async -> Bool
 ) async -> Bool {
@@ -149,6 +168,38 @@ private func waitUntil(
     }
 
     // MARK: - Per-standard independent catalogs
+
+    @Test func loadPinsEverySongPresetIncludingDrumsAndDefaults() async throws {
+        let profile = SoundFontProfile(defaultStack: [RuntimePaths.generalUser])
+        let song = try await MIDIPlayerEngine.prepare(
+            url: try e26PresetSong(), options: LoadOptions(),
+            selection: .fixed(.fluidsynth), lockedStandard: nil, generation: 1,
+            profile: profile, liveBackends: nil, liveIDs: nil, liveStacks: nil,
+            liveCatalogs: nil, liveDLS: nil
+        )
+        guard let fluid = song.backends.first as? FluidSynthBackend else {
+            Issue.record("expected a FluidSynth backend")
+            return
+        }
+        #expect(fluid.isDynamicSampleLoading)
+        let source = PresetSourceID(rawValue: 1)
+        let pinned = Set(fluid.pinnedPresetKeys())
+        print("E26 dynamic pinned presets: \(pinned.count)")
+        // Melodic PCs, the drum kit (bank 128), and the Program-0 default
+        // every never-selected channel replays on a backward seek.
+        #expect(
+            pinned.contains(
+                FluidPresetKey(source: source, bank: 0, program: 40)))
+        #expect(
+            pinned.contains(
+                FluidPresetKey(source: source, bank: 0, program: 25)))
+        #expect(
+            pinned.contains(
+                FluidPresetKey(source: source, bank: 128, program: 0)))
+        #expect(
+            pinned.contains(
+                FluidPresetKey(source: source, bank: 0, program: 0)))
+    }
 
     @Test func perStandardCatalogsUseTheirOwnStackOrder() async throws {
         let a = try writeRuntimeTemp(

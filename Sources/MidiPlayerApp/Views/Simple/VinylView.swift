@@ -15,6 +15,8 @@ struct VinylView: View {
   typealias L = DesignTokens.Listening
   let playing: Bool
   @Environment(\.accessibilityReduceMotion) private var reduced
+  @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.midiUIActive) private var uiActive
   @State private var accumulated = 0.0
   @State private var started: Date?
 
@@ -35,7 +37,7 @@ struct VinylView: View {
               with: .color(.white.opacity(L.reflection)), lineWidth: step / 4)
           }
         }
-        TimelineView(.animation(paused: started == nil)) { time in
+        TimelineView(.animation(paused: started == nil || scenePhase != .active || !uiActive)) { time in
           let elapsed = accumulated + (started.map { time.date.timeIntervalSince($0) } ?? 0)
           ZStack {
             Circle().fill(DesignTokens.accentAmber.gradient)

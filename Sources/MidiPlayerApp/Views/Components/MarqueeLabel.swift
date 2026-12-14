@@ -48,6 +48,8 @@ struct MarqueeLabel: View {
     var fadeWidth: CGFloat = 8
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.midiUIActive) private var uiActive
     @State private var textWidth: CGFloat = 0
     @State private var containerWidth: CGFloat = 0
     @State private var startedAt = Date()
@@ -91,7 +93,7 @@ struct MarqueeLabel: View {
     }
 
     private var scrollingContent: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: scenePhase != .active || !uiActive)) { timeline in
             let x = model.offset(
                 elapsed: timeline.date.timeIntervalSince(startedAt),
                 textWidth: textWidth, containerWidth: containerWidth)

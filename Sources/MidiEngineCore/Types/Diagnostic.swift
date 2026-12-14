@@ -72,6 +72,10 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     /// An MT-32 song fell back to FluidSynth mapping because the selected
     /// ROM set is missing (v1.8 A4 bug 3; `.automatic` only).
     case mt32ROMFallback
+    /// The in-house OPL3 engine failed to load, or panicked on the render
+    /// thread. Playback falls back to libADLMIDI. Render after a panic is
+    /// silence until that switch completes.
+    case oplEngineFailed
 }
 
 /// Optional source location of a diagnostic.

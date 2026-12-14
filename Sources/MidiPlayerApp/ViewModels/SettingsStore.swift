@@ -38,6 +38,12 @@ public enum QueueAutoSort: String, Sendable, CaseIterable {
     case ascending, descending, off
 }
 
+/// Which FM synth the single 「OPL3」 sound-source row uses.
+public enum FMEngineChoice: String, Sendable, CaseIterable {
+    case adlmidi
+    case opl3
+}
+
 @MainActor
 @Observable
 public final class SettingsStore {
@@ -60,6 +66,10 @@ public final class SettingsStore {
         static let scoreZoom = "scoreZoom"
         static let queueAutoSort = "queueAutoSort"
         static let soundStage = "soundStageSettingsV1"
+        static let fmEngine = "fmEngine"
+        static let oplSmart = "oplSmartClarity"
+        static let oplHonky = "oplHonkyTrim"
+        static let oplModTrem = "oplModTremoloTrim"
     }
 
     /// Production uses `.standard`; tests inject an ephemeral suite.
@@ -308,6 +318,40 @@ public final class SettingsStore {
     public var masterGainDB: Double {
         get { defaults.double(forKey: "masterGainDB") }
         set { defaults.set(newValue, forKey: "masterGainDB") }
+    }
+
+    /// FM engine behind the OPL3 sound-source row. Default is libADLMIDI.
+    public var fmEngine: FMEngineChoice {
+        get { FMEngineChoice(rawValue: defaults.string(forKey: Key.fmEngine) ?? "") ?? .adlmidi }
+        set { defaults.set(newValue.rawValue, forKey: Key.fmEngine) }
+    }
+
+    /// 0 is the chip algorithm. 1 opens smart clarity all the way.
+    public var oplSmartClarity: Double {
+        get {
+            let raw = defaults.object(forKey: Key.oplSmart) as? Double ?? 0
+            guard raw.isFinite else { return 0 }
+            return min(1, max(0, raw))
+        }
+        set { defaults.set(min(1, max(0, newValue)), forKey: Key.oplSmart) }
+    }
+
+    /// Honky-tonk modulator ×0.75. Missing key stays on, matching the verified renders.
+    public var oplHonkyTrim: Bool {
+        get {
+            if defaults.object(forKey: Key.oplHonky) == nil { return true }
+            return defaults.bool(forKey: Key.oplHonky)
+        }
+        set { defaults.set(newValue, forKey: Key.oplHonky) }
+    }
+
+    /// Modulator tremolo at half depth. Missing key stays on.
+    public var oplModTremoloTrim: Bool {
+        get {
+            if defaults.object(forKey: Key.oplModTrem) == nil { return true }
+            return defaults.bool(forKey: Key.oplModTrem)
+        }
+        set { defaults.set(newValue, forKey: Key.oplModTrem) }
     }
 
     // MARK: - Bundled SoundFont lookup (mirrors midi-cli candidates)
