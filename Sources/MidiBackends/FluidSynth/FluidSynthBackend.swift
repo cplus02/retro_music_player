@@ -2,7 +2,7 @@
 //
 // 64 fluid channels（4 ports × 16）→ 64 獨立乾聲 stereo pairs（built-in
 // reverb/chorus off）→ 每埠 PortEffectsUnit（CC91/93/94 線性發送）→ 埠 Master
-// Volume（5 ms）→ 加總。Preset/drum/RPN/voiceShaping/MTS/drum-key 語義見各方法。
+// Volume（5 ms）→ 加總。Preset/drum/RPN/MTS 語義見各方法（voiceShaping／drum-key 事件一律忽略，同上游）。
 //
 // Threading (@unchecked Sendable)：任一時刻只有目前獨占持有者可呼叫（§7.4）。
 // 控制端：configure/loadSoundFontStack/loadMemoryDLS/setActiveArena/catalog 查詢。
@@ -53,7 +53,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public static let fluidChannels = 64
     public static let maxBlockFrames = 4096
     private static let polyphony = 512
-    private static let voiceScratchSize = 256
     /// Memory-DLS source id（與檔案棧 1...N 不重疊）。
     public static let memoryDLSSource = PresetSourceID(rawValue: 1000)
 
@@ -86,18 +85,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private var chanCoarse: [Int8] = []
     // 發送影子（setChannelSend 需三元組；E16 追蹤現值）。
     private var sendShadows: [(r: Float, c: Float, d: Float)] = []
-
-    private struct DrumKeyOverride {
-        var pitchCoarse: UInt8 = 64
-        var pitchFine: UInt8 = 64
-        var level: UInt8 = 127
-        var pan: UInt8 = 64
-        var valid: Bool = false
-    }
-
-    /// (fluidChannel × key) 覆蓋表（64×128，預配置，reset 清除）。
-    private var drumTable: [DrumKeyOverride] = []
-    private var voiceBuf: [OpaquePointer?] = []
 
     private var stackIDs: [(path: String, sfid: Int32, source: PresetSourceID)] = []
     private var stackPaths: [String] = []
@@ -142,10 +129,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         sendShadows = [(r: Float, c: Float, d: Float)](
             repeating: (0, 0, 0), count: Self.fluidChannels
         )
-        drumTable = [DrumKeyOverride](
-            repeating: DrumKeyOverride(), count: Self.fluidChannels * 128
-        )
-        voiceBuf = [OpaquePointer?](repeating: nil, count: Self.voiceScratchSize)
         pendingSlots = UnsafeMutablePointer<FluidPendingPreset>.allocate(
             capacity: Self.pendingCapacity)
     }
@@ -230,9 +213,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         chanCoarse = [Int8](repeating: 0, count: Self.fluidChannels)
         sendShadows = [(r: Float, c: Float, d: Float)](
             repeating: (0, 0, 0), count: Self.fluidChannels
-        )
-        drumTable = [DrumKeyOverride](
-            repeating: DrumKeyOverride(), count: Self.fluidChannels * 128
         )
         peaks = [(l: Float, r: Float)](repeating: (0, 0), count: Self.fluidChannels)
         // 重載音色棧（含記憶體 DLS；路徑/位元組皆保留）。
@@ -410,7 +390,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     // MARK: - RT 端（E13/E19-RT；零配置、無鎖、永不阻塞）
 
     /// 完整埠出廠重設（§5.5 初始值表；MT-32 埠 PBS ±12；全 melodic；
-    /// 發聲清除；gen/drum 覆蓋清除；效果器清線＋參數快照；主音量/調音歸零）。
+    /// 發聲清除；效果器清線＋參數快照；主音量/調音歸零）。
     /// Program/Bank 保留（E09 不重送，§5.5 表未列）。
     public func reset(port: UInt8, standard: MIDIStandard) {
         guard let synth, port < Self.portCount else { return }
@@ -453,29 +433,16 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             sendRPN(fchan, paramMSB: 0, paramLSB: 0, dataMSB: pbs, dataLSB: 0)
             sendRPN(fchan, paramMSB: 0, paramLSB: 1, dataMSB: 64, dataLSB: 0)
             sendRPN(fchan, paramMSB: 0, paramLSB: 2, dataMSB: 64, dataLSB: 0)
-            sendRPN(fchan, paramMSB: 0, paramLSB: 5, dataMSB: 0, dataLSB: 0)
+            // Mod Depth Range 預設 50 音分＝0 半音＋64/128 半音（上游 fluid_chan.c:196）。
+            sendRPN(fchan, paramMSB: 0, paramLSB: 5, dataMSB: 0, dataLSB: 64)
             chanFine[Int(fchan)] = 0
             chanCoarse[Int(fchan)] = 0
-            clearGenOverrides(fchan)
-        }
-        for k in 0..<16 * 128 {
-            drumTable[Int(port) * 16 * 128 + k].valid = false
         }
         masterFine[Int(port)] = 0
         masterCoarse[Int(port)] = 0
         masterVols[Int(port)].snapTo(1.0)
         units[Int(port)].reset()
         units[Int(port)].snapParameters(.powerOnDefault)
-    }
-
-    /// Seek/fold Chase：只清該埠的逐鍵鼓覆蓋表（不動發聲、效果器殘響、
-    /// 通道 gen 覆蓋；Chase 之後會重送目標狀態自己的鼓鍵項目）。
-    public func clearDrumKeyParameters(port: UInt8) {
-        guard port < Self.portCount, !drumTable.isEmpty else { return }
-        let base = Int(port) * 16 * 128
-        for k in 0..<16 * 128 {
-            drumTable[base + k].valid = false
-        }
     }
 
     public func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) {
@@ -491,7 +458,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     _ = fluid_synth_noteoff(synth, fchan, Int32(note))
                 } else {
                     _ = fluid_synth_noteon(synth, fchan, Int32(note), Int32(velocity))
-                    applyDrumOverrides(fluidChannel: Int(fchan), key: note)
                 }
             case .noteOff(let note, _):
                 _ = fluid_synth_noteoff(synth, fchan, Int32(note))
@@ -564,24 +530,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     fchan, paramMSB: 0, paramLSB: 5, dataMSB: Int32(semitones),
                     dataLSB: Int32(cents)
                 )
-            case .voiceShaping(let parameter, let value):
-                let (gen, scale) = Self.shapingGen(parameter)
-                _ = fluid_synth_set_gen(synth, fchan, gen, value * scale)
-            case .drumKeyParameter(let key, let parameter, let value):
-                // 只存表（§5.5：僅覆蓋「後續」Note On；即時聲不動）。
-                var entry = drumTable[Int(fchan) * 128 + Int(key)]
-                switch parameter {
-                case .pitchCoarse:
-                    entry.pitchCoarse = value
-                case .pitchFine:
-                    entry.pitchFine = value
-                case .level:
-                    entry.level = value
-                case .pan:
-                    entry.pan = value
-                }
-                entry.valid = true
-                drumTable[Int(fchan) * 128 + Int(key)] = entry
+            case .voiceShaping, .drumKeyParameter:
+                // 與上游 FluidSynth 一致：CC71–78 原樣當一般 CC 送入（上游預設
+                // 調變器不使用它們），NRPN 01xx 不換算成 generator；上游也沒有
+                // 鼓鍵 NRPN。事件型別保留（宣告不變），此處一律吃掉、不改聲音。
+                break
             case .sysEx(let handle):
                 // 僅 MTS 可達（E09 轉譯其餘一切）；FluidSynth 原生解析。
                 // fluid_synth_sysex 要的是 F0/F7 之間的內層位元組——送全封包會被靜默忽略（handled=0）。
@@ -761,41 +714,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         )
     }
 
-    private static func shapingGen(_ parameter: VoiceShapingParameter) -> (gen: Int32, scale: Float)
-    {
-        switch parameter {
-        case .filterCutoff:
-            return (Int32(bitPattern: GEN_FILTERFC.rawValue), 9600)
-        case .filterResonance:
-            return (Int32(bitPattern: GEN_FILTERQ.rawValue), 200)
-        case .attackTime:
-            return (Int32(bitPattern: GEN_VOLENVATTACK.rawValue), 3600)
-        case .decayTime:
-            return (Int32(bitPattern: GEN_VOLENVDECAY.rawValue), 3600)
-        case .releaseTime:
-            return (Int32(bitPattern: GEN_VOLENVRELEASE.rawValue), 3600)
-        case .vibratoRate:
-            return (Int32(bitPattern: GEN_VIBLFOFREQ.rawValue), 2400)
-        case .vibratoDepth:
-            return (Int32(bitPattern: GEN_VIBLFOTOPITCH.rawValue), 600)
-        case .vibratoDelay:
-            return (Int32(bitPattern: GEN_VIBLFODELAY.rawValue), 3600)
-        }
-    }
-
-    /// System Reset 歸零 8 組 shaping（set_gen 設 0＝無偏移；語義由測試鎖定）。
-    private func clearGenOverrides(_ fchan: Int32) {
-        guard let synth else { return }
-        let gens: [UInt32] = [
-            GEN_FILTERFC.rawValue, GEN_FILTERQ.rawValue, GEN_VOLENVATTACK.rawValue,
-            GEN_VOLENVDECAY.rawValue, GEN_VOLENVRELEASE.rawValue, GEN_VIBLFOFREQ.rawValue,
-            GEN_VIBLFOTOPITCH.rawValue, GEN_VIBLFODELAY.rawValue,
-        ]
-        for raw in gens {
-            _ = fluid_synth_set_gen(synth, fchan, Int32(bitPattern: raw), 0)
-        }
-    }
-
     private func sfontID(for source: PresetSourceID) -> Int32? {
         if source == Self.memoryDLSSource { return memoryFont?.sfid }
         return stackIDs.first { $0.source == source }?.sfid
@@ -842,52 +760,5 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private func clearPending() {
         while drainOnePending() != nil {}
         pendingDropped.store(0, ordering: .relaxed)
-    }
-
-    /// 鼓鍵覆蓋套用（S02 Spike 1 模式：voicelist 找聲 → gen_set →
-    /// update_param → 二次 voicelist flush；零配置已實證）。
-    private func applyDrumOverrides(fluidChannel fchan: Int, key: UInt8) {
-        guard let synth else { return }
-        let entry = drumTable[fchan * 128 + Int(key)]
-        guard entry.valid else { return }
-        voiceBuf.withUnsafeMutableBufferPointer { buf in
-            buf.initialize(repeating: nil)
-            guard let base = buf.baseAddress else { return }
-            fluid_synth_get_voicelist(synth, base, Int32(buf.count), -1)
-            for slot in 0..<buf.count {
-                guard let voice = buf[slot] else { break }
-                guard fluid_voice_get_channel(voice) == Int32(fchan),
-                    fluid_voice_get_key(voice) == Int32(key)
-                else { continue }
-                fluid_voice_gen_set(
-                    voice, Int32(bitPattern: GEN_COARSETUNE.rawValue),
-                    Float(Int(entry.pitchCoarse) - 64)
-                )
-                fluid_voice_update_param(voice, Int32(bitPattern: GEN_COARSETUNE.rawValue))
-                fluid_voice_gen_set(
-                    voice, Int32(bitPattern: GEN_FINETUNE.rawValue),
-                    Float(Int(entry.pitchFine) - 64) * 100 / 64
-                )
-                fluid_voice_update_param(voice, Int32(bitPattern: GEN_FINETUNE.rawValue))
-                fluid_voice_gen_set(
-                    voice, Int32(bitPattern: GEN_ATTENUATION.rawValue),
-                    Float(127 - Int(entry.level)) * 960 / 127
-                )
-                fluid_voice_update_param(voice, Int32(bitPattern: GEN_ATTENUATION.rawValue))
-                if entry.pan != 0 {  // 0 保留預設（§5.5）
-                    fluid_voice_gen_set(
-                        voice, Int32(bitPattern: GEN_PAN.rawValue),
-                        Float(Int(entry.pan) - 64) * 500 / 63  // GEN_PAN −500…+500, 64 → centre
-                    )
-                    fluid_voice_update_param(voice, Int32(bitPattern: GEN_PAN.rawValue))
-                }
-            }
-            // flush：借一次 synth 級呼叫提交 staging（threadsafe-api=0 下
-            // lock-free；見 S02）。
-            var dummy: OpaquePointer? = nil
-            withUnsafeMutablePointer(to: &dummy) { ptr in
-                fluid_synth_get_voicelist(synth, ptr, 1, -1)
-            }
-        }
     }
 }

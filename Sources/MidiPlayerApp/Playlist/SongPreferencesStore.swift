@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Per-song preferences (today: playback tempo), remembered across launches.
+// Per-song preferences (playback tempo + standard override), remembered
+// across launches.
 //
 // Storage is the system SQLite (no third-party code) under
 // `~/Library/Application Support/MIDIPlayer/song_prefs.sqlite`. A song is
 // identified by the SHA-256 of its file content, so renaming or moving the
 // file keeps its settings; a path + size + mtime table caches the hash so an
-// unchanged file is never re-read. The schema already carries nullable
-// `transpose` / `preferred_backend` columns for later features; only the tempo
-// is read and written today.
+// unchanged file is never re-read. The schema carries nullable `transpose` /
+// `preferred_backend` columns for later features; tempo and the per-song
+// standard override are read and written today.
 
 import CryptoKit
 import Foundation
+import MidiEngineCore
 import SQLite3
 
 public final class SongPreferencesStore: @unchecked Sendable {
     /// Schema version stored in `PRAGMA user_version`.
-    public static let schemaVersion: Int32 = 1
+    public static let schemaVersion: Int32 = 2
     /// Tempo within this distance of 1.0 counts as "default" (nothing stored).
     public static let defaultTempoTolerance = 0.001
 
@@ -148,6 +150,94 @@ public final class SongPreferencesStore: @unchecked Sendable {
         try clearTempoLocked(hash: hash)
     }
 
+    // MARK: - Per-song standard override
+
+    /// The remembered standard for `url`, or nil when the song follows the
+    /// global lock / auto-detection.
+    public func standardOverride(for url: URL) -> MIDIStandard? {
+        guard let hash = try? fingerprint(of: url) else { return nil }
+        return standardOverride(forHash: hash)
+    }
+
+    public func standardOverride(forHash hash: String) -> MIDIStandard? {
+        lock.lock()
+        defer { lock.unlock() }
+        var raw: String?
+        _ = try? query(
+            "SELECT standard_override FROM song_prefs WHERE content_hash=?1;",
+            bind: { Self.bind($0, 1, hash) }
+        ) { stmt in
+            if let text = sqlite3_column_text(stmt, 0) {
+                raw = String(cString: text)
+            }
+        }
+        return raw.flatMap(MIDIStandard.init(rawValue:))
+    }
+
+    /// Remembers (or with nil clears) the standard override of `url`.
+    public func setStandardOverride(_ standard: MIDIStandard?, for url: URL) throws {
+        let hash = try fingerprint(of: url)
+        try setStandardOverride(standard, forHash: hash, path: url.path)
+    }
+
+    public func setStandardOverride(
+        _ standard: MIDIStandard?, forHash hash: String, path: String? = nil
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try setStandardOverrideLocked(standard, hash: hash, path: path)
+    }
+
+    /// Batch write (one transaction) for the playlist context menu. Hashes are
+    /// computed by the caller in the background; nothing is read here.
+    public func setStandardOverrides(
+        _ entries: [(hash: String, standard: MIDIStandard?, path: String?)]
+    ) throws {
+        guard !entries.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        try exec("BEGIN IMMEDIATE;")
+        do {
+            for entry in entries {
+                try setStandardOverrideLocked(
+                    entry.standard, hash: entry.hash, path: entry.path)
+            }
+            try exec("COMMIT;")
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
+    /// Overrides for `paths`, resolved with one JOIN against the cached
+    /// fingerprints (no file reads, no hashing). Keys are normalised paths.
+    public func standardOverridesByPath(_ paths: [String]) -> [String: MIDIStandard] {
+        guard !paths.isEmpty else { return [:] }
+        let wanted = Set(paths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+        lock.lock()
+        defer { lock.unlock() }
+        var result: [String: MIDIStandard] = [:]
+        _ = try? query(
+            """
+            SELECT f.path, p.standard_override FROM file_fingerprints f
+            JOIN song_prefs p ON p.content_hash = f.content_hash
+            WHERE p.standard_override IS NOT NULL;
+            """,
+            bind: { _ in }
+        ) { stmt in
+            guard let pathText = sqlite3_column_text(stmt, 0),
+                let raw = sqlite3_column_text(stmt, 1)
+            else { return }
+            let path = URL(fileURLWithPath: String(cString: pathText))
+                .standardizedFileURL.path
+            guard wanted.contains(path),
+                let standard = MIDIStandard(rawValue: String(cString: raw))
+            else { return }
+            result[path] = standard
+        }
+        return result
+    }
+
     /// Number of songs that currently have a stored row (tests / diagnostics).
     public func rowCount() -> Int {
         lock.lock()
@@ -199,11 +289,49 @@ public final class SongPreferencesStore: @unchecked Sendable {
                     content_hash TEXT NOT NULL
                 );
                 """)
-            try exec("PRAGMA user_version=\(Self.schemaVersion);")
+            try exec("PRAGMA user_version=1;")
+        }
+        if current < 2 {
+            try exec("ALTER TABLE song_prefs ADD COLUMN standard_override TEXT;")
+            try exec("PRAGMA user_version=2;")
         }
     }
 
     // MARK: - Helpers (call with `lock` held unless noted)
+
+    private func setStandardOverrideLocked(
+        _ standard: MIDIStandard?, hash: String, path: String?
+    ) throws {
+        if let standard {
+            try run(
+                """
+                INSERT INTO song_prefs(content_hash, standard_override, last_path, updated_at)
+                VALUES(?1, ?2, ?3, ?4)
+                ON CONFLICT(content_hash) DO UPDATE SET
+                    standard_override=?2, last_path=COALESCE(?3, last_path), updated_at=?4;
+                """
+            ) { stmt in
+                Self.bind(stmt, 1, hash)
+                Self.bind(stmt, 2, standard.rawValue)
+                if let path { Self.bind(stmt, 3, path) } else { sqlite3_bind_null(stmt, 3) }
+                sqlite3_bind_double(stmt, 4, Date().timeIntervalSince1970)
+            }
+            return
+        }
+        try run(
+            "UPDATE song_prefs SET standard_override=NULL, updated_at=?2 WHERE content_hash=?1;"
+        ) {
+            Self.bind($0, 1, hash)
+            sqlite3_bind_double($0, 2, Date().timeIntervalSince1970)
+        }
+        try run(
+            """
+            DELETE FROM song_prefs WHERE content_hash=?1 AND tempo_scale IS NULL
+                AND transpose IS NULL AND preferred_backend IS NULL
+                AND standard_override IS NULL;
+            """
+        ) { Self.bind($0, 1, hash) }
+    }
 
     private func clearTempoLocked(hash: String) throws {
         try run("UPDATE song_prefs SET tempo_scale=NULL, updated_at=?2 WHERE content_hash=?1;") {
@@ -213,7 +341,8 @@ public final class SongPreferencesStore: @unchecked Sendable {
         try run(
             """
             DELETE FROM song_prefs WHERE content_hash=?1 AND tempo_scale IS NULL
-                AND transpose IS NULL AND preferred_backend IS NULL;
+                AND transpose IS NULL AND preferred_backend IS NULL
+                AND standard_override IS NULL;
             """
         ) { Self.bind($0, 1, hash) }
     }

@@ -6,6 +6,7 @@
 import Foundation
 import MidiEngineCore
 import MidiEngineKit
+import SQLite3
 @testable import MidiPlayerAppKit
 import Testing
 
@@ -172,6 +173,30 @@ private func tempDir() throws -> URL {
         #expect(h.store.tempoScale(for: b) == nil && h.store.rowCount() == 1)
     }
 
+    @Test @MainActor func rememberedStandardLoadsAndNewSongResets() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        let a = try h.song("a.mid", note: 60)
+        let b = try h.song("b.mid", note: 64)
+        try h.store.setStandardOverride(.gs, for: a)
+        await p.load(url: a)
+        #expect(p.songStandardOverride == .gs)
+        #expect(p.effectiveStandardOverride == .gs)
+
+        await p.setSongStandard(.mt32)
+        #expect(p.songStandardOverride == .mt32 && p.effectiveStandardOverride == .mt32)
+        p.flushPendingStandardSave()
+        #expect(h.store.standardOverride(for: a) == .mt32)
+
+        await p.load(url: b)  // unrecorded song: no override, not inherited
+        #expect(p.songStandardOverride == nil)
+        #expect(p.effectiveStandardOverride == p.standardOverride)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(h.store.standardOverride(for: b) == nil)
+        #expect(h.store.standardOverride(for: a) == .mt32)
+    }
+
     @Test @MainActor func debouncedWriteLandsAndResetClearsMemory() async throws {
         let h = try Harness()
         defer { h.tearDown() }
@@ -186,5 +211,146 @@ private func tempDir() throws -> URL {
         #expect(p.tempoScale == 1.0 && !p.tempoIsCustom)
         p.flushPendingTempoSave()
         #expect(h.store.tempoScale(for: a) == nil && h.store.rowCount() == 0)
+    }
+}
+
+// MARK: - Per-song standard override (schema v2)
+
+private func makeV1Database(at url: URL, rows: [(hash: String, tempo: Double, path: String, size: Int64, mtime: Double)]) throws {
+    var db: OpaquePointer?
+    guard sqlite3_open(url.path, &db) == SQLITE_OK else {
+        throw SongPreferencesStore.StoreError.sqlite("open failed")
+    }
+    defer { sqlite3_close(db) }
+    var statements = """
+        CREATE TABLE IF NOT EXISTS song_prefs(
+            content_hash TEXT PRIMARY KEY NOT NULL,
+            tempo_scale REAL,
+            transpose INTEGER,
+            preferred_backend TEXT,
+            last_path TEXT,
+            updated_at REAL NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS file_fingerprints(
+            path TEXT PRIMARY KEY NOT NULL,
+            size INTEGER NOT NULL,
+            mtime REAL NOT NULL,
+            content_hash TEXT NOT NULL
+        );
+        PRAGMA user_version=1;
+        """
+    for row in rows {
+        statements += """
+            INSERT INTO song_prefs(content_hash, tempo_scale, updated_at)
+            VALUES('\(row.hash)', \(row.tempo), 0);
+            INSERT INTO file_fingerprints(path, size, mtime, content_hash)
+            VALUES('\(row.path)', \(row.size), \(row.mtime), '\(row.hash)');
+            """
+    }
+    var error: UnsafeMutablePointer<CChar>?
+    guard sqlite3_exec(db, statements, nil, nil, &error) == SQLITE_OK else {
+        let message = error.map { String(cString: $0) } ?? "exec failed"
+        sqlite3_free(error)
+        throw SongPreferencesStore.StoreError.sqlite(message)
+    }
+}
+
+@Suite struct SongStandardPreferenceTests {
+    @Test func v1DatabaseMigratesAndKeepsTempo() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let song = dir.appendingPathComponent("old.mid")
+        try minimalMIDI().write(to: song)
+        let hash = try SongPreferencesStore.sha256(of: song)
+        let attrs = try FileManager.default.attributesOfItem(atPath: song.path)
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let dbURL = dir.appendingPathComponent("old.sqlite")
+        try makeV1Database(
+            at: dbURL,
+            rows: [(hash: hash, tempo: 1.5, path: song.path, size: size, mtime: mtime)])
+
+        let store = try SongPreferencesStore(url: dbURL)
+        #expect(store.userVersion() == SongPreferencesStore.schemaVersion)
+        #expect(store.tempoScale(for: song) == 1.5)  // old tempo survives
+        #expect(store.standardOverride(for: song) == nil)
+
+        try store.setStandardOverride(.gs, for: song)
+        #expect(store.standardOverride(for: song) == .gs)
+        try store.setTempoScale(1.0, for: song)  // clear tempo only
+        #expect(store.tempoScale(for: song) == nil)
+        #expect(store.standardOverride(for: song) == .gs)
+        #expect(store.rowCount() == 1)  // row stays for the standard
+        try store.setStandardOverride(nil, for: song)
+        #expect(store.standardOverride(for: song) == nil)
+        #expect(store.rowCount() == 0)  // nothing left: row is removed
+    }
+
+    @Test func standardRoundTripAndClearingOnlyOneValue() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let song = dir.appendingPathComponent("a.mid")
+        try minimalMIDI().write(to: song)
+        let store = try SongPreferencesStore(url: nil)
+
+        try store.setStandardOverride(.mt32, for: song)
+        #expect(store.standardOverride(for: song) == .mt32)
+        #expect(store.rowCount() == 1)
+        try store.setStandardOverride(.xg, for: song)  // update, one row
+        #expect(store.standardOverride(for: song) == .xg && store.rowCount() == 1)
+
+        try store.setTempoScale(1.25, for: song)
+        try store.setStandardOverride(nil, for: song)  // clear standard only
+        #expect(store.standardOverride(for: song) == nil)
+        #expect(store.tempoScale(for: song) == 1.25)
+        #expect(store.rowCount() == 1)
+
+        try store.setStandardOverride(.gm1, for: song)
+        try store.setTempoScale(1.0, for: song)  // clear tempo only
+        #expect(store.tempoScale(for: song) == nil)
+        #expect(store.standardOverride(for: song) == .gm1)
+        #expect(store.rowCount() == 1)
+    }
+
+    @Test func overridesByPathUsesCachedFingerprintsOnly() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = dir.appendingPathComponent("a.mid")
+        let b = dir.appendingPathComponent("b.mid")
+        try minimalMIDI(note: 60).write(to: a)
+        try minimalMIDI(note: 64).write(to: b)
+        let store = try SongPreferencesStore(url: nil)
+        try store.setStandardOverride(.mt32, for: a)
+        try store.setStandardOverride(.gs, for: b)
+
+        let map = store.standardOverridesByPath([a.path, b.path])
+        let keyA = URL(fileURLWithPath: a.path).standardizedFileURL.path
+        let keyB = URL(fileURLWithPath: b.path).standardizedFileURL.path
+        #expect(map[keyA] == .mt32)
+        #expect(map[keyB] == .gs)
+
+        // A path never hashed has no cached fingerprint: no row, no override.
+        let ghost = dir.appendingPathComponent("ghost.mid")
+        try minimalMIDI(note: 67).write(to: ghost)
+        #expect(store.standardOverridesByPath([ghost.path]).isEmpty)
+    }
+
+    @Test func batchWriteIsOneTransaction() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = dir.appendingPathComponent("a.mid")
+        let b = dir.appendingPathComponent("b.mid")
+        try minimalMIDI(note: 60).write(to: a)
+        try minimalMIDI(note: 64).write(to: b)
+        let store = try SongPreferencesStore(url: nil)
+        let hashA = try store.fingerprint(of: a)
+        let hashB = try store.fingerprint(of: b)
+        try store.setStandardOverrides([
+            (hash: hashA, standard: .mt32, path: a.path),
+            (hash: hashB, standard: .gm2, path: b.path),
+        ])
+        #expect(store.standardOverride(forHash: hashA) == .mt32)
+        #expect(store.standardOverride(forHash: hashB) == .gm2)
+        #expect(store.rowCount() == 2)
     }
 }

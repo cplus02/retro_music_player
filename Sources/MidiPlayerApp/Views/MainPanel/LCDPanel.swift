@@ -18,14 +18,6 @@ public struct LCDPanel: View {
                     ?? DesignTokens.Copy.lcdReady,
                 tint: shell.lcdTint.color
             )
-            HStack {
-                DotMatrixView(analyzer: shell.analyzer, tint: shell.lcdTint.color)
-                    .frame(
-                        width: DesignTokens.lcdDotHeight,
-                        height: DesignTokens.lcdDotHeight
-                    )
-                Spacer(minLength: 0)
-            }
             if let status = shell.lcdStatus {
                 Text(status)
                     .font(DesignTokens.lcdStatusFont)

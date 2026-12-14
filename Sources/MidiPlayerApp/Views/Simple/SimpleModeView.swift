@@ -52,13 +52,13 @@ public struct SimpleModeView: View {
           VStack(spacing: DesignTokens.space24) {
             Text(shell.songTitle ?? DesignTokens.Copy.unknownValue).font(DesignTokens.timeFont)
               .lineLimit(1)
-            VStack(alignment: .leading, spacing: DesignTokens.space8) {
-              LCDMainText(
-                text: shell.lcdText ?? shell.songTitle ?? DesignTokens.Copy.lcdReady,
-                tint: shell.lcdTint.color)
-              DotMatrixView(analyzer: shell.analyzer, tint: shell.lcdTint.color)
-                .frame(width: DesignTokens.lcdDotHeight, height: DesignTokens.lcdDotHeight)
-            }.padding(DesignTokens.panelInset).frame(height: L.lcdHeight).glassPanel(.hardwareInset)
+            LCDMainText(
+              text: shell.lcdText ?? shell.songTitle ?? DesignTokens.Copy.lcdReady,
+              tint: shell.lcdTint.color)
+              .padding(DesignTokens.panelInset)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .frame(height: L.lcdHeight)
+              .glassPanel(.hardwareInset)
             Text(shell.currentLyric?.text ?? " ").font(DesignTokens.songTitleFont).lineLimit(1)
             VStack(spacing: DesignTokens.space16) {
               ProgressSlider()

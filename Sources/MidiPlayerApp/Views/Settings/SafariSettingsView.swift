@@ -17,9 +17,6 @@ public struct SafariSettingsView: View {
             Tab("音源", systemImage: "cable.connector") {
                 SourceSettingsPage()
             }
-            Tab("OPL3", systemImage: "waveform") {
-                OPL3SettingsPage()
-            }
             Tab("音色與音場", systemImage: "slider.horizontal.3") {
                 Form {
                     Section {
@@ -33,6 +30,9 @@ public struct SafariSettingsView: View {
             }
             Tab("MT-32 ROM", systemImage: "cpu") {
                 MT32ROMSettingsView()
+            }
+            Tab("OPL3", systemImage: "waveform") {
+                OPL3SettingsPage()
             }
             Tab("外觀", systemImage: "paintbrush") {
                 AppearanceSettingsPage()
@@ -119,6 +119,13 @@ private struct SourceSettingsPage: View {
                     ForEach(MIDIStandard.allCases, id: \.rawValue) { standard in
                         Text(displayName(for: standard)).tag(standard.rawValue)
                     }
+                }
+                if let songStandard = player.songStandardOverride {
+                    LabeledContent("此曲") {
+                        Text("已指定 \(displayName(for: songStandard))")
+                            .foregroundStyle(DesignTokens.accentAmber)
+                    }
+                    .help("單曲指定優先於全域標準；可在播放面板的「音源」選單恢復自動")
                 }
             } header: {
                 Text("合成引擎")

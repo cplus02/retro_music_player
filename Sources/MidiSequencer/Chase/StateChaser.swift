@@ -151,7 +151,7 @@ public enum StateChaser {
     // MARK: - Application event construction (control-side)
 
     /// Builds the precise event/call list that establishes the target on
-    /// backends: drums, selections, RPN, shaping, drum keys, all controllers,
+    /// backends: drums, selections, RPN, drum keys, all controllers,
     /// octave, volume, tuning, effects. Never touches notes. Backends missing
     /// a capability are silently skipped (first occurrences were diagnosed
     /// live; song-scoped dedup bits in the target state agree).
@@ -303,16 +303,6 @@ public enum StateChaser {
             emit(.controlChange(controller: 99, value: state.nrpnMSB))
             emit(.controlChange(controller: 98, value: state.nrpnLSB))
         }
-        // Shaping (catalog: translated; native rides the CC loop below).
-        if catalog {
-            for index in 0..<8 {
-                emit(
-                    .voiceShaping(
-                        shapingParameter(index: index),
-                        value: Float(Int(state.shapingRaw[index]) - 64) / 64
-                    ))
-            }
-        }
         // Drum table (catalog: translated; native: raw NRPN replay).
         for entry in state.drumEntries {
             if catalog {
@@ -343,7 +333,7 @@ public enum StateChaser {
                 break  // Bank/RPN/NRPN handled above on both paths.
             case 120...127:
                 // Channel-mode messages are not state: CC121 would wash out
-                // CC1/CC11/CC64-69/RPN (and FluidSynth shaping overrides),
+                // CC1/CC11/CC64-69/RPN (and FluidSynth generator overrides),
                 // 120/123-127 would cut notes. Reset-style effects are
                 // already in the tracked values above.
                 break
@@ -357,8 +347,6 @@ public enum StateChaser {
                 // from AUTO to 14-bit time mode. A song-written non-zero
                 // value is still replayed.
                 break
-            case 71...78 where catalog:
-                break  // Shaping handled above on the catalog path.
             default:
                 emit(.controlChange(controller: UInt8(controller), value: value))
             }

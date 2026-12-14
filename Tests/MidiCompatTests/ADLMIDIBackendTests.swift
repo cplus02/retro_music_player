@@ -333,4 +333,103 @@ private let adlWoplPath: String = {
         #expect(velB < body * 0.15)
         adlSend(backend, [adlTimed(.noteOff(note: 67, velocity: 64))])
     }
+
+    // MARK: - Upstream-mode alignment (reset SysEx / GS drum parts)
+
+    private func cc(_ controller: UInt8, _ value: UInt8, channel: UInt8 = 0)
+        -> TimedBackendEvent
+    {
+        adlTimed(.controlChange(controller: controller, value: value), channel: channel)
+    }
+
+    /// Reset to `standard`, optionally send the XG/NRPN vibrato-depth write
+    /// (NRPN 01 09 = 127) with modulation up, then render one note. libADLMIDI
+    /// applies that NRPN only in XG synth mode.
+    private func vibratoNote(
+        standard: MIDIStandard, withNRPN: Bool, resetAgain: Bool = false
+    ) throws -> [Float] {
+        let backend = ADLMIDIBackend()
+        try backend.configure(sampleRate: 48_000)
+        backend.reset(port: 0, standard: standard)
+        if withNRPN {
+            adlSend(
+                backend,
+                [cc(99, 1), cc(98, 9), cc(6, 127), cc(101, 127), cc(100, 127)]
+            )
+        }
+        if resetAgain { backend.reset(port: 0, standard: standard) }
+        adlSelect(backend, program: 0)
+        adlSend(backend, [cc(1, 127), adlTimed(.noteOn(note: 60, velocity: 100))])
+        return adlRender(backend, seconds: 0.6).l
+    }
+
+    private func maxDiff(_ a: [Float], _ b: [Float]) -> Float {
+        zip(a, b).reduce(0) { max($0, abs($1.0 - $1.1)) }
+    }
+
+    @Test func xgVibratoNRPNIgnoredOutsideXGMode() throws {
+        for standard: MIDIStandard in [.gm1, .gm2, .gs] {
+            let plain = try vibratoNote(standard: standard, withNRPN: false)
+            let nrpn = try vibratoNote(standard: standard, withNRPN: true)
+            let d = maxDiff(plain, nrpn)
+            print("adl nrpn \(standard) maxDiff=\(d) rms=\(adlRMS(plain))")
+            #expect(adlRMS(plain) > 0.003)
+            #expect(d == 0)  // upstream gates the NRPN on Mode_XG
+        }
+    }
+
+    @Test func xgVibratoNRPNAppliesInXGModeAndResetClearsIt() throws {
+        let plain = try vibratoNote(standard: .xg, withNRPN: false)
+        let nrpn = try vibratoNote(standard: .xg, withNRPN: true)
+        let d = maxDiff(plain, nrpn)
+        print("adl nrpn xg maxDiff=\(d)")
+        #expect(d > 0.005)  // deeper vibrato changes the waveform
+        // A later XG reset (upstream ResetState) restores default vibrato.
+        let cleared = try vibratoNote(standard: .xg, withNRPN: true, resetAgain: true)
+        #expect(maxDiff(plain, cleared) == 0)
+    }
+
+    @Test func gsDrumPartAssignmentTurnsMelodicChannelIntoDrums() throws {
+        func note(
+            channel: UInt8, program: UInt8, drum: Bool?, standard: MIDIStandard = .gs
+        ) throws -> [Float] {
+            let backend = ADLMIDIBackend()
+            try backend.configure(sampleRate: 48_000)
+            backend.reset(port: 0, standard: standard)
+            if let drum {
+                adlSend(backend, [adlTimed(.setDrumChannel(drum), channel: channel)])
+            }
+            adlSelect(backend, program: program, channel: channel)
+            adlSend(
+                backend, [adlTimed(.noteOn(note: 38, velocity: 100), channel: channel)]
+            )
+            return adlRender(backend, seconds: 0.4).l
+        }
+        let melodic = try note(channel: 3, program: 0, drum: nil)
+        let drumOnCh4 = try note(channel: 3, program: 0, drum: true)
+        let ch10Drum = try note(channel: 9, program: 0, drum: nil)
+        print(
+            "adl drum melodic=\(adlCentroid(melodic, start: 2000)) ch4drum=\(adlCentroid(drumOnCh4, start: 2000)) ch10=\(adlCentroid(ch10Drum, start: 2000))"
+        )
+        #expect(adlPeak(drumOnCh4) > 0.001 && adlPeak(ch10Drum) > 0.001)  // short snare: peak, not RMS
+        // Became drums: differs from the melodic voice, tracks the ch10 kit.
+        #expect(maxDiff(melodic, drumOnCh4) > 0.01)
+        #expect(
+            maxDiff(drumOnCh4, ch10Drum) <= adlPeak(ch10Drum) * 0.1)
+        // Switching the part back to melodic restores the melodic voice.
+        let backend = ADLMIDIBackend()
+        try backend.configure(sampleRate: 48_000)
+        backend.reset(port: 0, standard: .gs)
+        adlSend(
+            backend,
+            [
+                adlTimed(.setDrumChannel(true), channel: 3),
+                adlTimed(.setDrumChannel(false), channel: 3),
+            ]
+        )
+        adlSelect(backend, program: 0, channel: 3)
+        adlSend(backend, [adlTimed(.noteOn(note: 38, velocity: 100), channel: 3)])
+        let back = adlRender(backend, seconds: 0.4).l
+        #expect(maxDiff(melodic, back) == 0)
+    }
 }

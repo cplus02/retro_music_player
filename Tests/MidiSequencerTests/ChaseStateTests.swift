@@ -213,7 +213,8 @@ private func livePorts(
         arena: arena, baseEngine: makeBase()
     )
     let channel = target.ports[0].channels[0]
-    #expect(channel.shapingRaw[shapingIndex(.filterCutoff)] == 80)
+    // CC74 is a plain CC now (upstream FluidSynth: no gen conversion).
+    #expect(channel.controllers[74] == 80)
     if case .catalog(_, _, let program) = channel.selection {
         #expect(program == 5)
     } else {
@@ -348,12 +349,23 @@ private func livePorts(
     )
     let applied = StateChaser.applyEvents(target: target, caps: [fullCaps])
     let kinds = applied.events.map { $0.event }
+    // The song's GS "Use For Rhythm Part" flips channel 1 to drum after PC 40;
+    // like upstream FluidSynth that re-selects the voice (drum kit), so the
+    // chased selection is the drum preset, not melodic program 40.
     #expect(
         kinds.contains(
             .selectPreset(
-                source: PresetSourceID(rawValue: 1), bank: 0, program: 40
+                source: PresetSourceID(rawValue: 1), bank: 128, program: 0
             )))
-    #expect(kinds.contains(.voiceShaping(.filterCutoff, value: 36 / 64)))
+    // CC74 replays as a raw CC on the catalog path; no voiceShaping is emitted.
+    #expect(kinds.contains(.controlChange(controller: 74, value: 100)))
+    #expect(
+        !kinds.contains(where: {
+            if case .voiceShaping = $0 { return true }
+            return false
+        }))
+    // RPN 00 05 default = 0 semitones + LSB 64 (50 cents; upstream default).
+    #expect(kinds.contains(.modDepthRange(semitones: 0, cents: 64)))
     #expect(kinds.contains(.drumKeyParameter(key: 60, parameter: .pitchCoarse, value: 70)))
     #expect(kinds.contains(.pitchBendRange(semitones: 12, cents: 20)))
     #expect(
@@ -495,13 +507,13 @@ private func channelEvents(_ applied: (events: [CompatEvent], calls: [CompatBack
             }
         }
     }
-    // The state that matters survives (FluidSynth path: CC11/1/64 + shaping).
+    // The state that matters survives (FluidSynth path: CC11/1/64/74).
     let catalog = try chaseApply(raw, atTick: 480, caps: fullCaps, catalogs: true)
     let ch0 = channelEvents(catalog, 0)
     #expect(ch0.contains(.controlChange(controller: 11, value: 50)))
     #expect(ch0.contains(.controlChange(controller: 1, value: 30)))
     #expect(ch0.contains(.controlChange(controller: 64, value: 127)))
-    #expect(ch0.contains(.voiceShaping(.filterCutoff, value: 36 / 64)))
+    #expect(ch0.contains(.controlChange(controller: 74, value: 100)))
 }
 
 @Test func chaseDefaultsCenterBalanceAndSkipsOneShotControllers() throws {

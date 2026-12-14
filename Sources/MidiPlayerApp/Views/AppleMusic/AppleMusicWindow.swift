@@ -5,6 +5,7 @@
 // - Right side is a permanent plain queue column (no .inspector, no lyrics tab).
 // - All track lists support native single/multi-select; export follows selection.
 
+import MidiEngineCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -68,6 +69,21 @@ public struct AppleMusicWindow: View {
     public init() {}
 
     public var body: some View {
+        // While only the mini player is on screen the hidden main window
+        // would still rebuild its views on every 30 Hz tick; an empty root
+        // costs nothing. The reporter stays outside the swap so showing the
+        // window again (any route) flips the flag back by itself.
+        Group {
+            if shell.mainContentSuspended {
+                Color.clear
+            } else {
+                mainBody
+            }
+        }
+        .background(WindowVisibilityReporter { shell.setWindowVisible(.main, $0) })
+    }
+
+    private var mainBody: some View {
         NavigationSplitView {
             sidebar
         } detail: {
@@ -340,7 +356,8 @@ public struct AppleMusicWindow: View {
                 List(selection: $selectedIDs) {
                     ForEach(shown) { entry in
                         SynthTrackRow(
-                            entry: entry, isMissing: shell.playlistStore.isMissing(entry.item)
+                            entry: entry, isMissing: shell.playlistStore.isMissing(entry.item),
+                            standardOverride: shell.standardOverride(for: entry.item)
                         )
                         .tag(entry.id)
                         .contentShape(Rectangle())
@@ -399,6 +416,7 @@ public struct AppleMusicWindow: View {
                 prepareExport(items: picked.map(\.item))
             }
         }
+        standardOverrideMenu(for: picked.map(\.item))
         Button("加入待播清單") { shell.appendSynthEntriesToQueue(picked) }
             .disabled(picked.isEmpty)
         addToPlaylistMenu(picked.map(\.item))
@@ -414,13 +432,20 @@ public struct AppleMusicWindow: View {
     private struct SynthTrackRow: View {
         let entry: SynthTrackEntry
         let isMissing: Bool
+        let standardOverride: MIDIStandard?
 
         var body: some View {
             HStack(alignment: .center, spacing: DesignTokens.space8) {
-                Image(systemName: entry.category.symbolName)
-                    .foregroundStyle(Color.secondary)
-                    .frame(width: 20)
-                    .accessibilityHidden(true)
+                HStack(spacing: 2) {
+                    Image(systemName: entry.category.symbolName)
+                    if standardOverride != nil {
+                        Image(systemName: "pin.fill").font(.system(size: 8))
+                    }
+                }
+                .foregroundStyle(
+                    standardOverride == nil ? Color.secondary : DesignTokens.accentAmber)
+                .frame(width: 20)
+                .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.item.title)
                         .font(DesignTokens.bodyFont)
@@ -489,11 +514,24 @@ public struct AppleMusicWindow: View {
                                     .lineLimit(1)
                                 Spacer(minLength: DesignTokens.space4)
                                 let category = shell.synthCategory(for: item)
-                                Label(category.title, systemImage: category.symbolName)
-                                    .font(DesignTokens.auxFont)
-                                    .foregroundStyle(Color.secondary)
-                                    .labelStyle(.titleAndIcon)
-                                    .help(category.detail)
+                                let chosenStandard = shell.standardOverride(for: item)
+                                HStack(spacing: 3) {
+                                    if chosenStandard != nil {
+                                        Image(systemName: "pin.fill")
+                                            .font(.system(size: 8))
+                                            .accessibilityHidden(true)
+                                    }
+                                    Label(category.title, systemImage: category.symbolName)
+                                        .labelStyle(.titleAndIcon)
+                                }
+                                .font(DesignTokens.auxFont)
+                                .foregroundStyle(
+                                    chosenStandard == nil
+                                        ? Color.secondary : DesignTokens.accentAmber)
+                                .help(
+                                    chosenStandard.map {
+                                        "已指定 \(displayName(for: $0))，重新偵測不會清除"
+                                    } ?? category.detail)
                                 Text((item.durationSec ?? durationOf(item)).flatMap { $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil } ?? "--:--")
                                     .font(DesignTokens.auxFont)
                                     .monospacedDigit()
@@ -660,6 +698,7 @@ public struct AppleMusicWindow: View {
                     Task { await shell.playQueueItem(at: min(index, shell.queue.queue.count - 1)) }
                 }
             }
+            standardOverrideMenu(for: picked)
             Button("加入待播清單") { shell.appendItemsToQueue(picked) }
             addToPlaylistMenu(picked, excluding: doc.id, title: "加入到其他播放清單")
             Divider()
@@ -674,6 +713,20 @@ public struct AppleMusicWindow: View {
                 selectedIDs.subtract(picked.map(\.id))
             }
         }
+    }
+
+    /// 指定音源種類 ▸（多選批次；不用先播放）。
+    @ViewBuilder
+    private func standardOverrideMenu(for items: [PlaylistItem]) -> some View {
+        let values = items.map { shell.standardOverride(for: $0) }
+        let same = values.dropFirst().allSatisfy { $0 == values.first }
+        let current: MIDIStandard? = same ? (values.first ?? nil) : nil
+        SongStandardMenu(
+            currentStandard: current,
+            mixed: !same,
+            detectedStandard: nil,
+            action: { standard in shell.setStandardOverride(standard, for: items) }
+        )
     }
 
     private func removeSelected(from doc: PlaylistDocument) {
@@ -1058,7 +1111,7 @@ private struct TransportCapsule: View {
                     shell.cycleQueueRepeat()
                 }
                 capsuleButton(icon: "rectangle.on.rectangle", label: "迷你播放器") {
-                    openWindow(id: "mini-player")
+                    MiniPlayerMode.enter(openWindow: openWindow)
                 }
             }
             Button {
@@ -1066,10 +1119,6 @@ private struct TransportCapsule: View {
             } label: {
                 HStack(spacing: DesignTokens.space8) {
                     if shell.hasSong {
-                        DotMatrixView(analyzer: shell.analyzer, tint: shell.lcdTint.color)
-                            .frame(width: 28, height: 28)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             MarqueeLabel(
                                 text: shell.songTitle ?? "未載入歌曲",

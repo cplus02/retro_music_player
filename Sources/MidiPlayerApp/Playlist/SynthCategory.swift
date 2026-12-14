@@ -4,6 +4,7 @@
 // disk access here, so the grouping rules are unit-tested directly.
 
 import Foundation
+import MidiEngineCore
 
 /// One sidebar bucket. Raw values are stable identifiers (never shown).
 public enum SynthCategory: String, CaseIterable, Hashable, Sendable {
@@ -110,9 +111,17 @@ public enum SynthTrackCatalog {
         item.fallbackPath.isEmpty ? "id:\(item.id.uuidString)" : normalizedPath(item.fallbackPath)
     }
 
-    /// Category of one song: a finished background scan wins (it always comes
-    /// from the newest PreScanner); otherwise the standard stored on the item.
-    public static func category(for item: PlaylistItem, inspected: LibraryEntry?) -> SynthCategory {
+    /// Category of one song: a manual override wins (the file may be
+    /// misdetected), then a finished background scan (newest PreScanner),
+    /// then the standard stored on the item.
+    public static func category(
+        for item: PlaylistItem, inspected: LibraryEntry?,
+        standardOverride: MIDIStandard? = nil
+    ) -> SynthCategory {
+        if let standardOverride {
+            let found = SynthCategory.parse(standardOverride.rawValue)
+            if found != .unidentified { return found }
+        }
         if let inspected, inspected.inspected, let first = inspected.standards.first {
             let found = SynthCategory.parse(first)
             if found != .unidentified { return found }
@@ -125,7 +134,8 @@ public enum SynthTrackCatalog {
     /// keeps its playlist reference; the queue only adds its own source name.
     public static func build(
         playlists: [PlaylistDocument], queue: [PlaylistItem],
-        inspectedByPath: [String: LibraryEntry]
+        inspectedByPath: [String: LibraryEntry],
+        overridesByPath: [String: MIDIStandard] = [:]
     ) -> [SynthTrackEntry] {
         struct Slot {
             var item: PlaylistItem
@@ -160,7 +170,9 @@ public enum SynthTrackCatalog {
                 folderName: parent.isEmpty || slot.item.fallbackPath.isEmpty
                     ? unknownFolderName : parent,
                 sourceNames: slot.sources,
-                category: category(for: slot.item, inspected: inspected),
+                category: category(
+                    for: slot.item, inspected: inspected,
+                    standardOverride: overridesByPath[k]),
                 durationSeconds: inspected?.durationSeconds ?? slot.item.durationSec)
         }
         return entries.sorted {

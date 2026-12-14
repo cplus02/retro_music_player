@@ -157,6 +157,8 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     #expect(ch0.controllers[93] == 0 && ch0.controllers[94] == 0)
     #expect(ch0.pitchBend == 8192 && ch0.bendRangeSemitones == 2)
     #expect(ch0.fineTuning14 == 8192 && ch0.shapingRaw[3] == 64)
+    // RPN 00 05 預設 50 音分＝0 半音 + LSB 64（1/128 半音；上游 fluid_chan.c）。
+    #expect(ch0.modDepthSemitones == 0 && ch0.modDepthCents == 64)
     #expect(ch0.isDrum == false && ch0.selection == .none)
     #expect(engine.channelState(port: 0, channel: 9)!.isDrum == true)
     #expect(engine.portState(port: 0)!.masterVolume == 1.0)
@@ -236,7 +238,7 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     #expect(state.controllers[1] == 0 && state.controllers[11] == 127)
     #expect(state.pitchBend == 8192 && state.selectorMode == .none)
     // Preserved: bank, shaping, sends, volume, RPN values.
-    #expect(state.bankMSB == 9 && state.shapingRaw[shapingIndex(.filterCutoff)] == 100)
+    #expect(state.bankMSB == 9 && state.controllers[74] == 100)
     #expect(state.controllers[91] == 80 && state.controllers[7] == 100)
     #expect(state.bendRangeSemitones == 12)
     // Catalog: raw CC121 consumed; 9 compensation events delivered.
@@ -332,35 +334,50 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     #expect(natBackend.events.count == 3)  // All raw, in order.
 }
 
-@Test func shapingCCAndNRPNLastWriterWins() {
+/// 與上游 FluidSynth 一致：CC71–78 當一般 CC 原樣送入（不換算 generator）。
+@Test func cc71to78ForwardedRawOnCatalog() {
     var engine = makeEngine()
-    let backend = runBackend(&engine, [cc(0, 74, 100)])
-    #expect(backend.events.count == 1)
-    if case .voiceShaping(let param, let value) = backend.events[0].event {
-        #expect(param == .filterCutoff && abs(value - 36 / 64) < 0.0001)
-    } else {
-        Issue.record("expected voiceShaping")
-    }
-    // NRPN overwrites the same parameter (no stacking).
-    let backend2 = runBackend(
-        &engine,
-        [
-            cc(0, 99, 1), cc(0, 98, 0x20), cc(0, 6, 80),
+    let backend = runBackend(&engine, [cc(0, 74, 100), cc(0, 71, 90), cc(0, 78, 10)])
+    #expect(
+        backend.events.map(\.event) == [
+            .controlChange(controller: 74, value: 100),
+            .controlChange(controller: 71, value: 90),
+            .controlChange(controller: 78, value: 10),
         ])
-    if case .voiceShaping(let param, let value) = backend2.events.last!.event {
-        #expect(param == .filterCutoff && abs(value - 16 / 64) < 0.0001)
-    } else {
-        Issue.record("expected voiceShaping")
-    }
-    #expect(engine.channelState(port: 0, channel: 0)!.shapingRaw[shapingIndex(.filterCutoff)] == 80)
+    let state = engine.channelState(port: 0, channel: 0)!
+    #expect(state.controllers[74] == 100 && state.controllers[71] == 90)
 }
 
-@Test func pcPreservesShaping() {
+/// NRPN 01xx（上游 synth.midi-bank-select=gs）：只有 01 08/09/0A 轉 CC76/77/78
+/// （值取 Data MSB），其餘 01xx（濾波/包絡）忽略；不產生 voiceShaping。
+@Test func nrpn01xxOnlyGSVibratoBecomesCC() {
+    var engine = makeEngine()
+    // 濾波截止 NRPN 01 20、衰減 01 64：忽略。
+    let ignored = runBackend(
+        &engine, [cc(0, 99, 1), cc(0, 98, 0x20), cc(0, 6, 80), cc(0, 98, 0x64), cc(0, 6, 90)])
+    #expect(ignored.events.isEmpty)
+    // 顫音 01 08/09/0A → CC76/77/78。
+    let backend = runBackend(
+        &engine,
+        [
+            cc(0, 98, 0x08), cc(0, 6, 70), cc(0, 98, 0x09), cc(0, 6, 80), cc(0, 98, 0x0A),
+            cc(0, 6, 90), cc(0, 38, 5),
+        ])
+    #expect(
+        backend.events.map(\.event) == [
+            .controlChange(controller: 76, value: 70),
+            .controlChange(controller: 77, value: 80),
+            .controlChange(controller: 78, value: 90),
+        ])
+    let state = engine.channelState(port: 0, channel: 0)!
+    #expect(state.controllers[76] == 70 && state.controllers[77] == 80 && state.controllers[78] == 90)
+}
+
+@Test func pcPreservesCC74AndSelectsPreset() {
     var engine = makeEngine()
     let backend = runBackend(
         &engine, [cc(0, 74, 100), voice(.programChange, channel: 0, data1: 5)])
-    #expect(
-        engine.channelState(port: 0, channel: 0)!.shapingRaw[shapingIndex(.filterCutoff)] == 100)
+    #expect(engine.channelState(port: 0, channel: 0)!.controllers[74] == 100)
     #expect(
         backend.events.contains(where: {
             if case .selectPreset = $0.event { return true }
@@ -510,6 +527,92 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     var native = makeEngine(caps: nativeCaps)
     let natBackend = runBackend(&native, [cc(0, 99, 0x18), cc(0, 98, 60), cc(0, 6, 70)])
     #expect(natBackend.events.count == 3)
+}
+
+// MARK: - GS/XG rhythm part flip reselects (upstream fluid_synth.c)
+
+@Test func gsRhythmPartFlipReselectsStoredProgram() {
+    var engine = makeEngine()
+    var output = CompatOutput()
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    let src = PresetSourceID(rawValue: 1)
+    // Channel 1 (index 0) melodic with program 0 stored.
+    run(&engine, voice(.programChange, channel: 0, data1: 0), backend: backend, output: &output)
+    backend.resetRecording()
+    // Flag flips to drum: flag event first, then the drum-kit selection.
+    run(
+        &engine, sysEx(.gsRhythmPart(channel: 0, isDrum: true, map: 1), arena: &arena),
+        backend: backend, output: &output)
+    #expect(
+        backend.events.map(\.event) == [
+            .setDrumChannel(true), .selectPreset(source: src, bank: 128, program: 0),
+        ])
+    // Same flag again: nothing happens (only an actual flip reselects).
+    backend.resetRecording()
+    run(
+        &engine, sysEx(.gsRhythmPart(channel: 0, isDrum: true, map: 1), arena: &arena),
+        backend: backend, output: &output)
+    #expect(backend.events.isEmpty)
+    // Flip back to melodic: the stored program is re-selected in bank 0.
+    run(
+        &engine, sysEx(.gsRhythmPart(channel: 0, isDrum: false, map: 0), arena: &arena),
+        backend: backend, output: &output)
+    #expect(
+        backend.events.map(\.event) == [
+            .setDrumChannel(false), .selectPreset(source: src, bank: 0, program: 0),
+        ])
+    // Already-drum channel 10 announced as drum: no flip, no reselect.
+    backend.resetRecording()
+    run(
+        &engine, sysEx(.gsRhythmPart(channel: 9, isDrum: true, map: 1), arena: &arena),
+        backend: backend, output: &output)
+    #expect(backend.events.isEmpty)
+}
+
+@Test func gsRhythmPartFlipUsesStoredNonZeroProgram() {
+    var engine = makeEngine()
+    var output = CompatOutput()
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    run(&engine, voice(.programChange, channel: 0, data1: 5), backend: backend, output: &output)
+    backend.resetRecording()
+    run(
+        &engine, sysEx(.gsRhythmPart(channel: 0, isDrum: false, map: 0), arena: &arena),
+        backend: backend, output: &output)
+    #expect(backend.events.isEmpty)  // melodic -> melodic: no flip
+    run(
+        &engine, sysEx(.gsRhythmPart(channel: 0, isDrum: true, map: 1), arena: &arena),
+        backend: backend, output: &output)
+    run(
+        &engine, sysEx(.gsRhythmPart(channel: 0, isDrum: false, map: 0), arena: &arena),
+        backend: backend, output: &output)
+    // Flip back to melodic re-selects bank 0 program 5 (program was kept).
+    #expect(
+        backend.events.last?.event
+            == .selectPreset(source: PresetSourceID(rawValue: 1), bank: 0, program: 5))
+}
+
+@Test func xgPartModeFlipReselectsAndNativeDoesNot() {
+    var engine = makeEngine()
+    var output = CompatOutput()
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    run(
+        &engine, sysEx(.xgPartMode(channel: 0, mode: .drum), arena: &arena), backend: backend,
+        output: &output)
+    #expect(
+        backend.events.map(\.event) == [
+            .setDrumChannel(true),
+            .selectPreset(source: PresetSourceID(rawValue: 1), bank: 128, program: 0),
+        ])
+    // Native (no presetSelection): only the flag event, no program change.
+    var native = makeEngine(caps: nativeCaps)
+    let nativeBackend = RecordingBackend(supportedPortCount: 4, capabilities: nativeCaps)
+    run(
+        &native, sysEx(.xgPartMode(channel: 0, mode: .drum), arena: &arena),
+        backend: nativeBackend, output: &output)
+    #expect(nativeBackend.events.map(\.event) == [.setDrumChannel(true)])
 }
 
 // MARK: - MT-32 degraded mode

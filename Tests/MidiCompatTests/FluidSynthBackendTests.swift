@@ -448,55 +448,152 @@ private func minimalDLS() -> Data {
         #expect(maxAbs(out.l) < 1e-9)
     }
 
-    /// set_gen semantics lock: channel gens read back as offsets (reset to 0
-    /// restores the default — the behavior `reset()` relies on).
-    @Test func voiceShapingGenSemantics() throws {
+    /// Dry one-second render of a piano C4 on channel 0 after `prelude`
+    /// (reverb/chorus/delay sends off so only the voice itself is compared).
+    private func pianoNote(
+        prelude: [TimedBackendEvent], resetFirst: Bool = true
+    ) throws -> [Float] {
         let backend = try makeBackend()
-        _ = try backend.loadSoundFontStack([guPath])
-        let genFC = Int32(bitPattern: GEN_FILTERFC.rawValue)
-        let d0 = backend.channelGenForTesting(channel: 0, param: genFC)
-        send(backend, [timed(.voiceShaping(.filterCutoff, value: 0.5))])
-        let r1 = backend.channelGenForTesting(channel: 0, param: genFC)
-        #expect(abs(r1 - d0 - 4800) < 0.01)  // 0.5 × 9600 offset (§5.5)
-        backend.reset(port: 0, standard: .gm1)
-        let r2 = backend.channelGenForTesting(channel: 0, param: genFC)
-        #expect(abs(r2 - d0) < 0.01)  // reset restores the default
+        let gu = try backend.loadSoundFontStack([guPath]).keys.first!
+        if resetFirst { backend.reset(port: 0, standard: .gm1) }
+        select(backend, source: gu, bank: 0, program: 0)
+        send(
+            backend,
+            [
+                timed(.controlChange(controller: 91, value: 0)),
+                timed(.controlChange(controller: 93, value: 0)),
+                timed(.controlChange(controller: 94, value: 0)),
+            ] + prelude + [timed(.noteOn(note: 60, velocity: 100))])
+        let out = render(backend, seconds: 1.0)
+        send(backend, [timed(.noteOff(note: 60, velocity: 64))])
+        return zip(out.l, out.r).map(+)
     }
 
-    /// Drum-key override retunes one key (S02 mechanism through E16 wiring):
-    /// kick +12 semitones renders at ×2.00 pitch, others untouched.
-    @Test func drumKeyOverrideRetunesOneKey() throws {
-        func kickSpectrum(withOverride: Bool) throws -> (peak: Double, centroid: Double) {
+    private func maxDiff(_ a: [Float], _ b: [Float]) -> Float {
+        zip(a, b).reduce(0) { max($0, abs($1.0 - $1.1)) }
+    }
+
+    /// 與上游 FluidSynth 一致：`voiceShaping` 事件（CompatEngine 已不再產生）與
+    /// 鼓鍵參數一律忽略，頻道 generator 不得被改寫。
+    @Test func voiceShapingEventsDoNotTouchGenerators() throws {
+        let backend = try makeBackend()
+        _ = try backend.loadSoundFontStack([guPath])
+        let gens = [
+            GEN_FILTERFC, GEN_FILTERQ, GEN_VOLENVATTACK, GEN_VOLENVDECAY, GEN_VOLENVRELEASE,
+            GEN_VIBLFOFREQ, GEN_VIBLFOTOPITCH, GEN_VIBLFODELAY,
+        ].map { Int32(bitPattern: $0.rawValue) }
+        let before = gens.map { backend.channelGenForTesting(channel: 0, param: $0) }
+        let params: [VoiceShapingParameter] = [
+            .filterCutoff, .filterResonance, .attackTime, .decayTime, .releaseTime,
+            .vibratoRate, .vibratoDepth, .vibratoDelay,
+        ]
+        for p in params {
+            for v: Float in [-1.0, 0.5, 1.0] {
+                send(backend, [timed(.voiceShaping(p, value: v))])
+            }
+        }
+        #expect(gens.map { backend.channelGenForTesting(channel: 0, param: $0) } == before)
+    }
+
+    /// CC71–78 以一般 CC 原樣送入：上游預設調變器不使用它們，聲音位元不變
+    /// （不換算成 SF2 generator；舊版把 CC74 轉成 GEN_FILTERFC 偏移）。
+    @Test func cc71to78RawDoNotChangeSound() throws {
+        let plain = try pianoNote(prelude: [])
+        var cmds: [TimedBackendEvent] = []
+        for c: UInt8 in 71...78 {
+            cmds.append(timed(.controlChange(controller: c, value: 0)))
+            cmds.append(timed(.controlChange(controller: c, value: 127)))
+        }
+        let touched = try pianoNote(prelude: cmds)
+        #expect(rms(plain) > 0.001)
+        #expect(maxDiff(plain, touched) == 0)
+        let genFC = Int32(bitPattern: GEN_FILTERFC.rawValue)
+        let backend = try makeBackend()
+        _ = try backend.loadSoundFontStack([guPath])
+        let d0 = backend.channelGenForTesting(channel: 0, param: genFC)
+        send(backend, cmds)
+        #expect(backend.channelGenForTesting(channel: 0, param: genFC) == d0)
+    }
+
+    /// RPN 00 05 預設＝50 音分（0 半音 + LSB 64）：reset 後 CC1 調變輪必須有顫音
+    /// （舊版 reset 寫 0/0 → 深度 0 → CC1 完全失效）。
+    @Test func modWheelVibratoWorksAfterReset() throws {
+        let cc1Off = try pianoNote(prelude: [timed(.controlChange(controller: 1, value: 0))])
+        let cc1On = try pianoNote(prelude: [timed(.controlChange(controller: 1, value: 127))])
+        #expect(rms(cc1Off) > 0.001)
+        // 預設深度 50 音分 → 波形明顯偏離無顫音版本。
+        #expect(maxDiff(cc1Off, cc1On) > 0.05 * maxAbs(cc1Off))
+        // 前提對照：深度明確設 0/0 時 CC1=127 與 CC1=0 位元相同（舊 bug 的狀態）。
+        let zeroDepth = try pianoNote(prelude: [
+            timed(.modDepthRange(semitones: 0, cents: 0)),
+            timed(.controlChange(controller: 1, value: 127)),
+        ])
+        #expect(maxDiff(cc1Off, zeroDepth) == 0)
+        // Chase/狀態重送 (0, 64) 與 reset 預設等價。
+        let explicitDefault = try pianoNote(prelude: [
+            timed(.modDepthRange(semitones: 0, cents: 64)),
+            timed(.controlChange(controller: 1, value: 127)),
+        ])
+        #expect(maxDiff(cc1On, explicitDefault) == 0)
+        // 汙染後再 reset 回到預設深度。
+        let backend = try makeBackend()
+        let gu = try backend.loadSoundFontStack([guPath]).keys.first!
+        send(backend, [timed(.modDepthRange(semitones: 0, cents: 0))])
+        backend.reset(port: 0, standard: .gm1)
+        select(backend, source: gu, bank: 0, program: 0)
+        send(
+            backend,
+            [
+                timed(.controlChange(controller: 91, value: 0)),
+                timed(.controlChange(controller: 93, value: 0)),
+                timed(.controlChange(controller: 94, value: 0)),
+                timed(.controlChange(controller: 1, value: 127)),
+                timed(.noteOn(note: 60, velocity: 100)),
+            ])
+        let out = render(backend, seconds: 1.0)
+        let afterReset = zip(out.l, out.r).map(+)
+        #expect(maxDiff(cc1On, afterReset) == 0)
+    }
+
+    /// 上游 FluidSynth 沒有鼓鍵 NRPN：`.drumKeyParameter` 事件被吃掉、不改聲音
+    /// （舊版以 gen_set 取代 SF2 原值：+12 半音曾使大鼓音高 ×2）。
+    @Test func drumKeyParameterEventsDoNotChangeSound() throws {
+        func kick(overrides: Bool) throws -> [Float] {
             let backend = try makeBackend()
-            let catalogs = try backend.loadSoundFontStack([guPath])
-            let gu = catalogs.keys.first!
+            let gu = try backend.loadSoundFontStack([guPath]).keys.first!
             backend.reset(port: 0, standard: .gm1)
             send(backend, [timed(.setDrumChannel(true), channel: 9)])
             select(backend, source: gu, bank: 128, program: 0, channel: 9)
-            if withOverride {
+            send(
+                backend,
+                [
+                    timed(.controlChange(controller: 91, value: 0), channel: 9),
+                    timed(.controlChange(controller: 93, value: 0), channel: 9),
+                ])
+            if overrides {
                 send(
                     backend,
                     [
                         timed(
                             .drumKeyParameter(key: 36, parameter: .pitchCoarse, value: 76),
-                            channel: 9
-                        )
-                    ]
-                )
+                            channel: 9),
+                        timed(
+                            .drumKeyParameter(key: 36, parameter: .level, value: 20), channel: 9),
+                        timed(.drumKeyParameter(key: 36, parameter: .pan, value: 1), channel: 9),
+                    ])
+                backend.clearDrumKeyParameters(port: 0)
             }
             send(backend, [timed(.noteOn(note: 36, velocity: 100), channel: 9)])
-            let out = render(backend, seconds: 1.0)
+            let out = render(backend, seconds: 0.6)
             send(backend, [timed(.noteOff(note: 36, velocity: 64), channel: 9)])
-            let mono = zip(out.l, out.r).map(+)
-            return spectrum(mono)
+            return zip(out.l, out.r).map(+)
         }
-        let plain = try kickSpectrum(withOverride: false)
-        let tuned = try kickSpectrum(withOverride: true)
-        // Spike reference: peak ×2.00, centroid ×1.92. Centroid carries the
-        // verdict (robust to inharmonic peak-picks); peak is informational.
-        #expect(plain.peak > 20)
-        #expect(tuned.centroid / plain.centroid > 1.8 && tuned.centroid / plain.centroid < 2.1)
+        let plain = try kick(overrides: false)
+        let withParams = try kick(overrides: true)
+        #expect(rms(plain) > 0.001)
+        #expect(maxDiff(plain, withParams) == 0)
     }
+
     /// Right/left RMS ratio in dB of a centre-panned (CC10 = 64) piano note.
     private func pianoRightMinusLeftDB(
         _ backend: FluidSynthBackend, gu: PresetSourceID
@@ -580,109 +677,6 @@ private func minimalDLS() -> Data {
         let out = render(backend, seconds: 0.6)
         send(backend, [timed(.noteOff(note: 60, velocity: 64), channel: 7)])
         #expect(abs(20 * log10(Double(rms(out.r)) / Double(rms(out.l)))) < 3)
-    }
-
-    /// GS drum-key pan maps to GEN_PAN −500…+500 (64 = centre). The old
-    /// formula added +500, pushing a centred drum hard right.
-    @Test func drumKeyPanMapsToGenPanAroundCentre() throws {
-        func kickBalanceDB(pan: UInt8?) throws -> Double {
-            let backend = try makeBackend()
-            let gu = try backend.loadSoundFontStack([guPath]).keys.first!
-            backend.reset(port: 0, standard: .gm1)
-            send(backend, [timed(.setDrumChannel(true), channel: 9)])
-            select(backend, source: gu, bank: 128, program: 0, channel: 9)
-            send(
-                backend,
-                [
-                    timed(.controlChange(controller: 91, value: 0), channel: 9),
-                    timed(.controlChange(controller: 93, value: 0), channel: 9),
-                ])
-            if let pan {
-                send(
-                    backend,
-                    [
-                        timed(
-                            .drumKeyParameter(key: 36, parameter: .pan, value: pan),
-                            channel: 9)
-                    ])
-            }
-            send(backend, [timed(.noteOn(note: 36, velocity: 100), channel: 9)])
-            let out = render(backend, seconds: 0.6)
-            send(backend, [timed(.noteOff(note: 36, velocity: 64), channel: 9)])
-            let l = Double(max(rms(out.l), 1e-9))
-            let r = Double(max(rms(out.r), 1e-9))
-            return 20 * log10(r / l)
-        }
-        let centred = try kickBalanceDB(pan: 64)
-        let left = try kickBalanceDB(pan: 1)
-        let right = try kickBalanceDB(pan: 127)
-        let unset = try kickBalanceDB(pan: nil)
-        #expect(abs(centred) < 3, "pan 64 must be centred, got \(centred) dB")
-        #expect(left < -10, "pan 1 must be clearly left, got \(left) dB")
-        #expect(right > 10, "pan 127 must be clearly right, got \(right) dB")
-        // Not overridden = factory kick; a centred override must match it.
-        #expect(abs(centred - unset) < 3)
-    }
-
-    /// Seek/loop Chase: `clearDrumKeyParameters` forgets the port's per-key
-    /// overrides (a kick retuned +12 by a later song part must not keep its
-    /// pitch after seeking back) without touching sound, presets or other ports.
-    @Test func clearDrumKeyParametersDropsOverrides() throws {
-        func kickCentroid(override: Bool, clear: Bool, clearPort: UInt8 = 0) throws -> Double {
-            let backend = try makeBackend()
-            let catalogs = try backend.loadSoundFontStack([guPath])
-            let gu = catalogs.keys.first!
-            backend.reset(port: 0, standard: .gm1)
-            send(backend, [timed(.setDrumChannel(true), channel: 9)])
-            select(backend, source: gu, bank: 128, program: 0, channel: 9)
-            if override {
-                send(
-                    backend,
-                    [
-                        timed(
-                            .drumKeyParameter(key: 36, parameter: .pitchCoarse, value: 76),
-                            channel: 9)
-                    ])
-            }
-            if clear { backend.clearDrumKeyParameters(port: clearPort) }
-            send(backend, [timed(.noteOn(note: 36, velocity: 100), channel: 9)])
-            let out = render(backend, seconds: 1.0)
-            send(backend, [timed(.noteOff(note: 36, velocity: 64), channel: 9)])
-            return spectrum(zip(out.l, out.r).map(+)).centroid
-        }
-        let plain = try kickCentroid(override: false, clear: false)
-        let tuned = try kickCentroid(override: true, clear: false)
-        let cleared = try kickCentroid(override: true, clear: true)
-        let otherPort = try kickCentroid(override: true, clear: true, clearPort: 1)
-        #expect(tuned / plain > 1.8)  // premise: the override is audible
-        #expect(abs(cleared / plain - 1) < 0.02)  // cleared = factory kick again
-        #expect(otherPort / plain > 1.8)  // another port's table untouched
-    }
-
-    /// Why Chase must never replay CC121 on this backend: Reset All
-    /// Controllers wipes generator overrides (voice shaping). The chase sends
-    /// the target's own CC/shaping values instead, which survive.
-    @Test func chaseReplayKeepsShapingWithoutCC121() throws {
-        let backend = try makeBackend()
-        _ = try backend.loadSoundFontStack([guPath])
-        let genFC = Int32(bitPattern: GEN_FILTERFC.rawValue)
-        let d0 = backend.channelGenForTesting(channel: 0, param: genFC)
-        // Chase replay as StateChaser emits it now (no channel-mode CCs).
-        send(
-            backend,
-            [
-                timed(.controlChange(controller: 11, value: 50)),
-                timed(.controlChange(controller: 1, value: 30)),
-                timed(.controlChange(controller: 64, value: 127)),
-                timed(.voiceShaping(.filterCutoff, value: 0.5)),
-                timed(.pitchBend(value: 12000)),
-            ])
-        let kept = backend.channelGenForTesting(channel: 0, param: genFC)
-        #expect(abs(kept - d0 - 4800) < 0.01)
-        // The hazard the old chase had: one CC121 and the override is gone.
-        send(backend, [timed(.controlChange(controller: 121, value: 0))])
-        let washed = backend.channelGenForTesting(channel: 0, param: genFC)
-        #expect(abs(washed - d0) < 0.01)
     }
 
     // MARK: - MTS tuning (E08/E16: stripped delivery + All-Call rewrite)

@@ -187,6 +187,14 @@ public actor MIDIPlayerEngine {
     private var savedTranspose: Int8 = 0
     private var savedTempoScale: Double = 1.0
     private var savedStandardOverride: MIDIStandard?
+    /// The loaded song's own standard (playlist override). Never saved; a new
+    /// load replaces it, and nil means "follow the global lock / detection".
+    private var liveSongStandard: MIDIStandard?
+    /// What the current song actually interprets with: song override, then
+    /// the global lock, then detection (nil).
+    private var effectiveStandardOverride: MIDIStandard? {
+        liveSongStandard ?? savedStandardOverride
+    }
     private var savedMT32ROMDirectory: URL?
     private var savedMT32MachineID: String?
     /// In-house OPL3 knobs. Applied when that engine is built. Defaults
@@ -275,7 +283,9 @@ public actor MIDIPlayerEngine {
         if let backend = options.backend { savedSelection = backend }
         if let locked = options.standardOverride { savedStandardOverride = locked }
         let selection = options.backend ?? savedSelection
-        let locked = options.standardOverride ?? savedStandardOverride
+        // Single-song override > global lock > detection. `songStandard` is
+        // per-load only: it must not stick to the next song.
+        let locked = options.songStandard ?? options.standardOverride ?? savedStandardOverride
         if !updateHandlerSet {
             updateHandlerSet = true
             await publisher.setUpdateHandler { [weak self] update in
@@ -387,6 +397,8 @@ public actor MIDIPlayerEngine {
             }
             throw error
         }
+        // Live standard for this song only (nil = global lock / detection).
+        liveSongStandard = options.songStandard
         if options.trimLeadingSilence {
             try await trimLeadingSilence()
         }
@@ -413,6 +425,7 @@ public actor MIDIPlayerEngine {
             }
         }
         current = nil
+        liveSongStandard = nil
         transition(to: .idle)
     }
 
@@ -431,7 +444,8 @@ public actor MIDIPlayerEngine {
         }
         let exportOptions = stagedOptions
         let selection = loadOptions.backend ?? savedSelection
-        let locked = loadOptions.standardOverride ?? savedStandardOverride
+        let locked = loadOptions.songStandard ?? loadOptions.standardOverride
+            ?? savedStandardOverride
         let song = try await Self.prepare(
             url: url, options: loadOptions, selection: selection, lockedStandard: locked,
             generation: 0, profile: soundFontProfile, liveBackends: nil,
@@ -1102,7 +1116,41 @@ public actor MIDIPlayerEngine {
 
     public func setStandardOverride(_ standard: MIDIStandard?) async throws {
         savedStandardOverride = standard
-        guard let song = current else { return }  // idle/loading: saved for next load
+        guard current != nil else { return }  // idle/loading: saved for next load
+        try await applyEffectiveStandardChange()
+    }
+
+    /// Per-song standard while playing (playlist override). Applies to this
+    /// song only and never becomes the saved global lock.
+    public func setSongStandard(_ standard: MIDIStandard?) async throws {
+        liveSongStandard = standard
+        guard current != nil else { return }
+        try await applyEffectiveStandardChange()
+    }
+
+    /// Effective standard change while playing: same engine → relock only;
+    /// different engine (MT-32 ↔ others) → backend handoff at the current
+    /// position (a short interruption, same as a manual engine switch).
+    private func applyEffectiveStandardChange() async throws {
+        guard let song = current else { return }
+        let romDirectory = song.mt32ROMOverrideDirectory ?? savedMT32ROMDirectory
+        let romMachine = song.mt32ROMOverrideMachineID ?? savedMT32MachineID
+        let target = resolveBackend(
+            savedSelection, standards: song.perSegmentSource.flatMap { $0 },
+            manualStandard: effectiveStandardOverride,
+            mt32ROMDirectory: romDirectory, mt32MachineID: romMachine
+        )
+        if song.backendIDs.count == 1, song.backendIDs.first == target {
+            try await relockCurrentSong(standard: effectiveStandardOverride)
+        } else {
+            try await setBackend(savedSelection, force: true, persistSelection: false)
+        }
+    }
+
+    /// Relocks the live engines and rebuilds keyframes/loop data. Locks apply
+    /// to every port (song-wide override); no backend is swapped.
+    private func relockCurrentSong(standard: MIDIStandard?) async throws {
+        guard let song = current else { return }
         // Locks ride in engines wholesale: relock every segment's bases +
         // rebuild keyframes detached (~100 ms compute must not stall the
         // actor), rebuild the loop-start chase, submit it, then re-chase to
@@ -1166,8 +1214,11 @@ public actor MIDIPlayerEngine {
         )
     }
 
-    public func setBackend(_ selection: BackendSelection, force: Bool = false) async throws {
-        savedSelection = selection
+    public func setBackend(
+        _ selection: BackendSelection, force: Bool = false,
+        persistSelection: Bool = true
+    ) async throws {
+        if persistSelection { savedSelection = selection }
         guard let song = current else { return }  // idle/loading: saved for next load
         // Bug 2 (v1.8): explicit per-song LoadOptions override wins; otherwise
         // always read the latest saved ROM directory + machine.
@@ -1175,6 +1226,7 @@ public actor MIDIPlayerEngine {
         let romMachine = song.mt32ROMOverrideMachineID ?? savedMT32MachineID
         let target = resolveBackend(
             selection, standards: song.perSegmentSource.flatMap { $0 },
+            manualStandard: effectiveStandardOverride,
             mt32ROMDirectory: romDirectory, mt32MachineID: romMachine
         )
         if !force, song.backendIDs.count == 1, song.backendIDs.first == target {
@@ -1230,7 +1282,7 @@ public actor MIDIPlayerEngine {
         )
         let resolvedID = built.resolvedID
         if resolvedID != target {
-            savedSelection = .fixed(resolvedID)
+            if persistSelection { savedSelection = .fixed(resolvedID) }
             fmFallbackNoticeStored = built.fmNotice ?? OPL3Backend.fallbackNotice
         } else if resolvedID == .opl3 {
             fmFallbackNoticeStored = nil
@@ -1257,7 +1309,7 @@ public actor MIDIPlayerEngine {
             var baseEngines: [[CompatEngine]]
             var keyframes: [[KeyframeIndex]]
         }
-        let locked = savedStandardOverride
+        let locked = effectiveStandardOverride
         let rebuilt = try await Task<Rebuilt, Error>.detached {
             let bases: [[CompatEngine]] = song.perSegmentSource.map { segTable in
                 var segRouting = newRouting
@@ -1416,7 +1468,7 @@ public actor MIDIPlayerEngine {
         }
         let candidate = try await Self.buildFontSwapCandidate(
             song: song, profile: profile, resolved: liveResolution.stacks,
-            lockedStandard: savedStandardOverride,
+            lockedStandard: effectiveStandardOverride,
             budgetLimit: soundFontSwapBudgetLimitForTesting
         )
         guard myEdit == soundFontEditGeneration else {
@@ -1832,7 +1884,7 @@ public actor MIDIPlayerEngine {
             bases.append(
                 Self.buildEngines(
                     backends: [built.backend], catalogsByStandard: [:],
-                    routing: segRouting, lockedStandard: savedStandardOverride
+                    routing: segRouting, lockedStandard: effectiveStandardOverride
                 ))
         }
         var keyframes: [[KeyframeIndex]] = []
@@ -2286,15 +2338,26 @@ extension MIDIPlayerEngine {
     /// otherwise FluidSynth + §5.6 fallback.
     fileprivate func resolveBackend(
         _ selection: BackendSelection, standards: [MIDIStandard],
+        manualStandard: MIDIStandard? = nil,
         mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil
     ) -> BackendID {
+        let hasFakeMT32 =
+            mt32EmulatorForTesting != nil || mt32EmulatorFactoryForTesting != nil
         switch selection {
         case .automatic:
-            let allMT32 = !standards.isEmpty && standards.allSatisfy { $0 == .mt32 }
-            return allMT32
-                && Self.mt32ROMsAvailable(
+            // A manual standard overrides the detected one; only MT-32 asks
+            // for the emulator.
+            let wantsMT32: Bool
+            if let manualStandard {
+                wantsMT32 = manualStandard == .mt32
+            } else {
+                wantsMT32 = !standards.isEmpty && standards.allSatisfy { $0 == .mt32 }
+            }
+            let available =
+                hasFakeMT32
+                || Self.mt32ROMsAvailable(
                     directory: mt32ROMDirectory, machineID: mt32MachineID)
-                ? .mt32 : .fluidsynth
+            return wantsMT32 && available ? .mt32 : .fluidsynth
         case .fixed(let id):
             return id
         }
@@ -2895,12 +2958,19 @@ extension MIDIPlayerEngine {
         if usedStandards.isEmpty { usedStandards.insert(.gm1) }
         let hasFakeMT32 =
             mt32EmulatorForTesting != nil || mt32EmulatorFactoryForTesting != nil
-        let automaticMT32 =
+        let detectedMT32 =
             !perSegmentSource.isEmpty
             && perSegmentSource.allSatisfy({ $0.allSatisfy({ $0 == .mt32 }) })
-            && (hasFakeMT32
-                || mt32ROMsAvailable(
-                    directory: mt32ROMDirectory, machineID: mt32MachineID))
+        let romsAvailable =
+            hasFakeMT32
+            || mt32ROMsAvailable(
+                directory: mt32ROMDirectory, machineID: mt32MachineID)
+        // Manual standards (song override, then global lock) decide the
+        // automatic engine too; only an explicit MT-32 choice asks for the
+        // emulator. Without one, the detector decides as before.
+        let wantsMT32 = lockedStandard == .mt32
+            || (lockedStandard == nil && detectedMT32)
+        let automaticMT32 = wantsMT32 && romsAvailable
         let target: BackendID
         switch selection {
         case .automatic:
@@ -2908,9 +2978,7 @@ extension MIDIPlayerEngine {
         case .fixed(let id):
             target = id
         }
-        if selection == .automatic, !automaticMT32,
-            perSegmentSource.allSatisfy({ $0.allSatisfy({ $0 == .mt32 }) })
-        {
+        if selection == .automatic, !automaticMT32, wantsMT32 {
             diagnostics.append(
                 Diagnostic(
                     severity: .warning, code: .mt32ROMFallback,

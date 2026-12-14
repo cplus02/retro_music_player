@@ -307,24 +307,11 @@ public struct CompatEngine: Sendable {
         case 98, 99, 100, 101:
             processSelector(
                 port: port, channel: channel, controller: controller, value: value, into: &output)
-        case 71...78:
-            if catalog {
-                let param = ccShaping(controller)
-                ports[port].channels[channel].shapingRaw[shapingIndex(param)] = value
-                output.appendEvent(
-                    port: UInt8(port), channel: UInt8(channel),
-                    event: .voiceShaping(param, value: norm(value))
-                )
-            } else {
-                forwardCC(
-                    port: port, channel: channel, controller: controller, value: value,
-                    into: &output)
-            }
         case 121:
             processCC121(port: port, channel: channel, into: &output)
         default:
             // 120/123 (sound/note off), 126/127 (mono/poly), pedals, sends,
-            // volume/pan/expression, CC70/79 and all the rest: forward + store.
+            // volume/pan/expression, CC70–79 (含 CC71–78，與上游一致原樣交給後端) and all the rest: forward + store.
             forwardCC(
                 port: port, channel: channel, controller: controller, value: value, into: &output)
         }
@@ -560,35 +547,14 @@ public struct CompatEngine: Sendable {
         let lsbReg = ports[port].channels[channel].nrpnLSB
         let rawController: UInt8 =
             if let delta { delta > 0 ? 96 : 97 } else { msb ? 6 : 38 }
-        // Melodic shaping NRPN (01 xx): no drum-ness gate.
-        if msbReg == 0x01, let param = shapingNRPN(lsbReg) {
-            if catalog {
-                let idx = shapingIndex(param)
-                let raw: UInt8 =
-                    if let delta {
-                        clamp7(Int(ports[port].channels[channel].shapingRaw[idx]) + delta)
-                    } else if msb {
-                        value
-                    } else {
-                        ports[port].channels[channel].shapingRaw[idx]
-                    }
-                // CC38 alone (no MSB yet this session is impossible: raw always
-                // exists): re-emit current for LSB writes to keep flows uniform.
-                // LSB carries no shaping data, so a lone LSB only re-emits.
-                if delta != nil || msb {
-                    ports[port].channels[channel].shapingRaw[idx] = raw
-                }
-                output.appendEvent(
-                    port: UInt8(port), channel: UInt8(channel),
-                    event: .voiceShaping(
-                        param, value: norm(ports[port].channels[channel].shapingRaw[idx])
-                    )
-                )
-            } else {
-                forwardCC(
-                    port: port, channel: channel, controller: rawController,
-                    value: delta == nil ? value : 0, into: &output
-                )
+        // Melodic NRPN 01 xx (catalog) — 與上游 FluidSynth 一致
+        // （fluid_synth.c，synth.midi-bank-select 預設 gs）：只有 GS 顫音
+        // 01 08/09/0A 轉成 CC76/77/78（值取 Data MSB），其餘 01 xx 一律忽略，
+        // 不換算成 generator。寫入 controllers[] 讓 Chase 以一般 CC 還原。
+        if msbReg == 0x01, catalog {
+            if delta == nil, msb, let cc = gsVibratoCC(lsbReg) {
+                ports[port].channels[channel].controllers[Int(cc)] = value
+                forwardCC(port: port, channel: channel, controller: cc, value: value, into: &output)
             }
             return
         }
@@ -680,30 +646,13 @@ public struct CompatEngine: Sendable {
         }
     }
 
-    private func shapingNRPN(_ lsb: UInt8) -> VoiceShapingParameter? {
+    /// GS NRPN 01 08/09/0A → CC76/77/78（上游 fluid_synth.c 的 nrpn2cc 對照）。
+    private func gsVibratoCC(_ lsb: UInt8) -> UInt8? {
         switch lsb {
-        case 0x20: .filterCutoff
-        case 0x21: .filterResonance
-        case 0x63: .attackTime
-        case 0x64: .decayTime
-        case 0x66: .releaseTime
-        case 0x08: .vibratoRate
-        case 0x09: .vibratoDepth
-        case 0x0A: .vibratoDelay
+        case 0x08: 76
+        case 0x09: 77
+        case 0x0A: 78
         default: nil
-        }
-    }
-
-    private func ccShaping(_ cc: UInt8) -> VoiceShapingParameter {
-        switch cc {
-        case 71: .filterResonance
-        case 72: .releaseTime
-        case 73: .attackTime
-        case 74: .filterCutoff
-        case 75: .decayTime
-        case 76: .vibratoRate
-        case 77: .vibratoDepth
-        default: .vibratoDelay
         }
     }
 
@@ -715,10 +664,6 @@ public struct CompatEngine: Sendable {
         case 0x1C: .pan
         default: nil
         }
-    }
-
-    private func norm(_ raw: UInt8) -> Float {
-        Float(Int(raw) - 64) / 64
     }
 
     // MARK: - Program change (catalog vs native split, §5.4.3)
@@ -819,10 +764,13 @@ public struct CompatEngine: Sendable {
             resetState(port: port, standard: effective, into: &output)
         case .gsRhythmPart(let channel, let isDrum, let map):
             ports[port].channels[Int(channel)].gsDrumMap = isDrum ? map : 0
-            setDrum(port: port, channel: Int(channel), isDrum: isDrum, into: &output)
+            setDrum(
+                port: port, channel: Int(channel), isDrum: isDrum, reselect: true, into: &output)
         case .xgPartMode(let channel, let mode):
             ports[port].channels[Int(channel)].xgPartMode = mode
-            setDrum(port: port, channel: Int(channel), isDrum: mode.isDrum, into: &output)
+            setDrum(
+                port: port, channel: Int(channel), isDrum: mode.isDrum, reselect: true,
+                into: &output)
         case .masterVolume(let level):
             ports[port].masterVolume = level
             if configs[port].caps.contains(.masterVolume) {
@@ -880,14 +828,25 @@ public struct CompatEngine: Sendable {
         }
     }
 
+    /// - Parameter reselect: GS Use For Rhythm Part／XG Part Mode 旗標實際翻轉時，
+    ///   Catalog 後端依新旗標重跑已存的 Program（沒有則 0）的選音。對齊上游
+    ///   fluid_synth.c（GS rhythm part 之後重選音色，否則舊的 bank/preset 會殘留）。
+    ///   MT-32 頻道指派不走這條（上游沒有對應行為）。
     private mutating func setDrum(
-        port: Int, channel: Int, isDrum: Bool, into output: inout CompatOutput
+        port: Int, channel: Int, isDrum: Bool, reselect: Bool = false,
+        into output: inout CompatOutput
     ) {
         if ports[port].channels[channel].isDrum != isDrum {
             ports[port].channels[channel].isDrum = isDrum
             output.appendEvent(
                 port: UInt8(port), channel: UInt8(channel), event: .setDrumChannel(isDrum)
             )
+            if reselect, configs[port].caps.contains(.presetSelection) {
+                processCatalogPC(
+                    port: port, channel: channel,
+                    program: ports[port].channels[channel].program ?? 0, into: &output
+                )
+            }
         }
     }
 

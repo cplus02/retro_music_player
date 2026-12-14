@@ -147,6 +147,19 @@ private func scanned(
         let blank = PlaylistDocument(name: "空")
         #expect(SynthTrackCatalog.build(playlists: [blank], queue: [], inspectedByPath: [:]).isEmpty)
     }
+
+    @Test func manualOverrideBeatsScanAndStoredLabel() {
+        let a = item("A", path: "/m/a.mid", standard: "GM")  // stale label
+        let inspected = scanned(a, standards: ["gs"])  // newest detector says GS
+        let entries = SynthTrackCatalog.build(
+            playlists: [], queue: [a],
+            inspectedByPath: ["/m/a.mid": inspected],
+            overridesByPath: ["/m/a.mid": .mt32])
+        #expect(entries.first?.category == .mt32)
+        #expect(
+            SynthTrackCatalog.category(
+                for: a, inspected: inspected, standardOverride: .mt32) == .mt32)
+    }
 }
 
 // MARK: - Library scan hooks
@@ -291,7 +304,10 @@ private final class Detected: @unchecked Sendable {
 
     // MARK: View-model glue
 
-    private func makePlayer(library: LibraryStore, root: URL) throws -> PlayerViewModel {
+    private func makePlayer(
+        library: LibraryStore, root: URL,
+        songPreferences: SongPreferencesStore? = nil
+    ) throws -> PlayerViewModel {
         let suite = "midi-synth-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let settings = SettingsStore(defaults: defaults)
@@ -301,7 +317,7 @@ private final class Detected: @unchecked Sendable {
             engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")),
-            library: library)
+            library: library, songPreferences: songPreferences)
     }
 
     @Test func playlistAndQueueSongsAreDetectedInTheBackground() async throws {
@@ -369,6 +385,40 @@ private final class Detected: @unchecked Sendable {
         player.refreshSynthCatalog()
         #expect(player.synthCount(for: .xg) == 1)
         #expect(player.synthCount(for: .gm) == 0)
+    }
+
+    @Test func manualOverrideSurvivesReinspect() async throws {
+        let music = try tempDir()
+        let one = try song("one.mid", in: music)
+        let root = try tempDir()
+        let detected = Detected(.gm1)
+        let library = LibraryStore(directory: root, inspector: { detected.inspect($0) })
+        let prefs = try SongPreferencesStore(url: nil)
+        let player = try makePlayer(
+            library: library, root: root, songPreferences: prefs)
+        player.queue.appendItems([player.playlistStore.makeItem(for: one)])
+        player.syncPlaylistStandardsToInspector()
+        #expect(await wait { library.entries.count == 1 })
+        #expect(await library.waitForInspection())
+        player.refreshSynthCatalog()
+        #expect(player.synthCount(for: .gm) == 1)
+
+        try prefs.setStandardOverride(.mt32, for: one)
+        player.refreshSynthCatalog()
+        #expect(player.synthCount(for: .mt32) == 1)
+        #expect(player.synthCount(for: .gm) == 0)
+
+        // 重新偵測 only updates the detector's answer; the manual value stays.
+        detected.set(.xg)
+        player.reinspectSynthTracks(player.synthEntries)
+        #expect(await library.waitForInspection())
+        player.refreshSynthCatalog()
+        #expect(player.synthCount(for: .mt32) == 1)
+        #expect(player.synthCount(for: .xg) == 0)
+
+        try prefs.setStandardOverride(nil, for: one)
+        player.refreshSynthCatalog()
+        #expect(player.synthCount(for: .xg) == 1)
     }
 
     @Test func appendSynthEntriesSkipsSongsAlreadyQueued() async throws {

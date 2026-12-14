@@ -4,6 +4,9 @@
 // U12: single-window system open handling (.onOpenURL + AppDelegate
 // application(_:open:)) reuses the one main window + same PlayerViewModel /
 // MIDIPlayerEngine; dev-run loads the freshly rendered AppIcon for preview.
+// The main window is a single `Window` scene: a WindowGroup opened (and
+// restored) one more full player window per Finder open, stacked exactly on
+// top of each other, each rendering the whole UI.
 
 import MidiPlayerAppKit
 import AppKit
@@ -59,7 +62,7 @@ struct MidiPlayerApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        Window("MIDIPlayer", id: Self.mainWindowID) {
             AppleMusicWindow()
                 .focusedSceneValue(\.playerViewModel, viewModel)
             .environment(viewModel)
@@ -89,12 +92,13 @@ struct MidiPlayerApp: App {
             AppCommands()
         }
         // Mini player: compact always-handy window (replaces vinyl mode).
-        Window("迷你播放器", id: "mini-player") {
+        Window("迷你播放器", id: MiniPlayerMode.miniID) {
             MiniPlayerView()
                 .environment(viewModel)
         }
+        .windowStyle(.plain)
         .windowResizability(.contentSize)
-        .defaultSize(width: 340, height: 140)
+        .defaultSize(width: MiniPlayerView.size.width, height: MiniPlayerView.size.height)
         // Safari-style Settings window (top icon tabs + centered forms).
         Settings {
             SafariSettingsView()
@@ -125,7 +129,8 @@ struct MidiPlayerApp: App {
     /// into one sorted batch: one window, one queue update, no races.
     @MainActor
     private func handleOpen(urls: [URL]) {
-        bringMainWindowFront()
+        // In mini-player mode a Finder/Dock open keeps the mini player.
+        if !MiniPlayerMode.frontIfActive() { bringMainWindowFront() }
         OpenBridge.pendingURLs.append(contentsOf: urls)
         OpenBridge.coalesceTask?.cancel()
         OpenBridge.coalesceTask = Task { @MainActor in
@@ -138,10 +143,15 @@ struct MidiPlayerApp: App {
         }
     }
 
+    static let mainWindowID = "main"
+
+    /// Shows the one main window, also after it was closed (a closed
+    /// `Window` scene is only ordered out).
     @MainActor
     private func bringMainWindowFront() {
         NSApp.activate(ignoringOtherApps: true)
-        if let win = NSApp.windows.first(where: { $0.isVisible }) ?? NSApp.windows.first {
+        let main = NSApp.windows.first { $0.identifier?.rawValue == Self.mainWindowID }
+        if let win = main ?? NSApp.windows.first(where: { $0.isVisible }) ?? NSApp.windows.first {
             win.makeKeyAndOrderFront(nil)
         }
     }

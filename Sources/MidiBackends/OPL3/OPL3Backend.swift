@@ -30,17 +30,13 @@ public final class OPL3Backend: PeakReportingBackend, @unchecked Sendable {
     public static let panicNotice = "自製 OPL3 發生錯誤，已改回 libADLMIDI。"
     /// Fixed trim so a song's overall level sits next to libADLMIDI. Not a setting.
     ///
-    /// Median of four midi-cli renders (48 kHz float32, unity master) taken
-    /// before this multiply existed. The gap is how many dB louder this engine was:
-    ///   K2TEST14_03     +15.62
-    ///   K2TEST12_05     +15.33
-    ///   90-voice stack  +10.98
-    ///   Loom showdown   +15.90
-    /// Median −15.5 dB (unrounded −15.47). The three songs then stay within
-    /// 0.5 dB of libADLMIDI. The stacked-voice clip is the outlier and ends
-    /// about 4.5 dB quieter. `levelMatchGain` is the Float32 of 10^(−15.5/20).
-    public static let levelMatchDB: Float = -15.5
-    public static let levelMatchGain: Float = 0.16788040101528168
+    /// Measured on A-Train IV FNK.MID, Fat Man bank, 4 chips, 48 kHz, the first
+    /// 12 seconds, after the mix stopped soft-clipping and the bank's Apogee
+    /// volume law was used. The engine was 7.85 dB louder than libADLMIDI.
+    /// −7.9 dB leaves that song a hair under the reference.
+    /// `levelMatchGain` is the Float32 of 10^(−7.9/20).
+    public static let levelMatchDB: Float = -7.9
+    public static let levelMatchGain: Float = 0.4027170358
     private static let channelCount = 16
     private static let keyCount = 128
 

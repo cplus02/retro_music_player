@@ -10,7 +10,7 @@ extension DesignTokens {
     static let controls: CGFloat = 132, meterWidth: CGFloat = 48, button: CGFloat = 22
     static let row: CGFloat = 48, compactRow: CGFloat = 36, portHeight: CGFloat = 24
     static let staffGap: CGFloat = 4, head: CGFloat = 7, activeScale: CGFloat = 1.25
-    static let frameRate = 60.0, meterRange = 60.0
+    static let meterRange = 60.0
     static let cursor = 0.4, pointsPerSecond = 92.0, hold = 5.0
     static let past = 0.35, future = 0.7, quiet = 0.3, staffInk = 0.28
     static let compactLimit = 24, denseLimit = 40, radius = 2

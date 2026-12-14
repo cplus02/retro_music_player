@@ -398,21 +398,29 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
 
     public func reset(port: UInt8, standard: MIDIStandard) {
         guard port == 0 else { return }
-        // Wire-order restore: the All-Parameters-Reset first, then §5.5
-        // controller levels as paced shorts behind it (immediate shorts
-        // would race ahead of the paced reset).
-        Self.resetDT1.withUnsafeBufferPointer { _ = pacer.enqueue($0) }
-        for channel in 0..<16 {
-            let status = UInt8(0xB0 | channel)
-            withShort(status: status, data1: 7, data2: 100) { pacer.enqueue($0) }
-            withShort(status: status, data1: 10, data2: 64) { pacer.enqueue($0) }
-            withShort(status: status, data1: 11, data2: 127) { pacer.enqueue($0) }
-            withShort(status: UInt8(0xE0 | channel), data1: 0, data2: 64) {
-                pacer.enqueue($0)
+        // Upstream parity (munt Synth.cpp): the device only resets on its own
+        // Roland MT-32 All-Parameters-Reset DT1 (7F 00 00); GM/GS/XG/GM2
+        // reset requests are dropped there, so they must not wipe custom
+        // timbres / patch memory or re-send CC defaults here either. Only our
+        // software tracking below (master gain) follows the generic reset;
+        // note tracking stays truthful because the device keeps its notes.
+        if standard == .mt32 {
+            // Wire-order restore: the All-Parameters-Reset first, then §5.5
+            // controller levels as paced shorts behind it (immediate shorts
+            // would race ahead of the paced reset).
+            Self.resetDT1.withUnsafeBufferPointer { _ = pacer.enqueue($0) }
+            for channel in 0..<16 {
+                let status = UInt8(0xB0 | channel)
+                withShort(status: status, data1: 7, data2: 100) { pacer.enqueue($0) }
+                withShort(status: status, data1: 10, data2: 64) { pacer.enqueue($0) }
+                withShort(status: status, data1: 11, data2: 127) { pacer.enqueue($0) }
+                withShort(status: UInt8(0xE0 | channel), data1: 0, data2: 64) {
+                    pacer.enqueue($0)
+                }
             }
+            for i in activeCounts.indices { activeCounts[i] = 0 }
+            for i in sounding.indices { sounding[i] = 0 }
         }
-        for i in activeCounts.indices { activeCounts[i] = 0 }
-        for i in sounding.indices { sounding[i] = 0 }
         masterVol.snapTo(1.0)  // mirrors E09's tracked masterVolume = 1.0
         publishPacingState()
     }

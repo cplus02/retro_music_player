@@ -25,7 +25,10 @@ public struct RetroLCDInput: Equatable, Sendable {
     /// "SMF Type 1", "RMI", "KAR", …
     public var formatDescription: String?
     public var standards: [MIDIStandard] = []
+    /// Global standard lock.
     public var standardOverride: MIDIStandard?
+    /// This song's own standard (playlist override); wins over the lock.
+    public var songStandard: MIDIStandard?
     public var trackCount = 0
     public var bar: Int?
     public var meter: String?
@@ -92,7 +95,9 @@ public enum RetroLCDFormatting {
 
     public static func telemetry(_ input: RetroLCDInput) -> RetroLCDTelemetry {
         let std = input.hasSong ? (standardName(input) ?? "--") : "--"
-        let mode: String? = input.hasSong ? (input.standardOverride != nil ? "LOCK" : "AUTO") : nil
+        let mode: String? = input.hasSong
+            ? (input.songStandard != nil ? "SONG" : (input.standardOverride != nil ? "LOCK" : "AUTO"))
+            : nil
         var bpmText = "---"
         var scaleText: String?
         if input.hasSong, let bpm = input.bpm {
@@ -119,10 +124,16 @@ public enum RetroLCDFormatting {
 
     // MARK: Standard
 
-    /// Effective standard for the readout: the user lock wins; otherwise the
-    /// most specific detected standard (MT-32 > XG > GS > GM2 > GM).
+    /// Effective standard for the readout: song override, then the user lock,
+    /// otherwise the most specific detected standard (MT-32 > XG > GS > GM2 > GM).
     public static func standardName(_ input: RetroLCDInput) -> String? {
+        if let song = input.songStandard { return displayName(for: song) }
         if let lock = input.standardOverride { return displayName(for: lock) }
+        return detectedStandardName(input)
+    }
+
+    /// What the detector said, ignoring manual standards.
+    public static func detectedStandardName(_ input: RetroLCDInput) -> String? {
         let rank: [MIDIStandard] = [.mt32, .xg, .gs, .gm2, .gm1]
         for standard in rank where input.standards.contains(standard) {
             return displayName(for: standard)
@@ -179,7 +190,8 @@ public enum RetroLCDFormatting {
         }
         if input.channelCount > 0 { parts.append("\(input.channelCount)CH") }
         parts.append("48kHz")
-        if input.standardOverride != nil { parts.append("LOCK") }
+        if input.songStandard != nil { parts.append("SONG") }
+        else if input.standardOverride != nil { parts.append("LOCK") }
         return parts.joined(separator: separator)
     }
 
@@ -198,7 +210,15 @@ public enum RetroLCDFormatting {
             let name = (input.songFileName ?? input.songTitle ?? "").uppercased()
             return name.isEmpty ? "STD " + std : "STD " + std + separator + name
         }
-        var parts = ["STD " + std + (input.standardOverride != nil ? " (LOCK)" : " (AUTO)")]
+        let mode = input.songStandard != nil
+            ? " (SONG)" : (input.standardOverride != nil ? " (LOCK)" : " (AUTO)")
+        var parts = ["STD " + std + mode]
+        // Manual standards must not hide what the detector actually said.
+        if input.songStandard != nil || input.standardOverride != nil,
+            let detected = detectedStandardName(input)
+        {
+            parts.append("DET " + detected)
+        }
         if input.trackCount > 0 { parts.append("\(input.trackCount) TRK") }
         if let bar = input.bar { parts.append("BAR \(bar)") }
         if let meter = input.meter { parts.append(meter) }
@@ -284,6 +304,7 @@ extension PlayerViewModel {
         input.formatDescription = songMetadata?.formatDescription
         input.standards = songMetadata?.standards ?? []
         input.standardOverride = standardOverride
+        input.songStandard = songStandardOverride
         input.trackCount = songMetadata?.trackCount ?? 0
         input.bar = bar
         input.meter = meter

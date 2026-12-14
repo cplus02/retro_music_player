@@ -105,6 +105,33 @@ struct NowPlayingStage: View {
                 .font(DesignTokens.auxFont)
             }
             HStack(spacing: DesignTokens.space8) {
+                stripIcon("pianokeys")
+                    .help("音源種類：此曲指定 > 全域鎖定 > 自動偵測")
+                SongStandardMenu(
+                    currentStandard: shell.songStandardOverride,
+                    detectedStandard: shell.detectedStandard,
+                    action: { standard in
+                        Task { await shell.setSongStandard(standard) }
+                    }
+                ) {
+                    HStack(spacing: 3) {
+                        if shell.songStandardOverride != nil {
+                            Image(systemName: "pin.fill").font(.system(size: 8))
+                        }
+                        Text(shell.effectiveStandardOverride.map(displayName) ?? "自動")
+                            .lineLimit(1)
+                    }
+                    .font(DesignTokens.auxFont)
+                    .frame(width: 64, alignment: .leading)
+                    .foregroundStyle(
+                        shell.effectiveStandardOverride == nil
+                            ? Color.secondary : DesignTokens.accentAmber)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            }
+            HStack(spacing: DesignTokens.space8) {
                 stripIcon("arrow.up.arrow.down.circle")
                     .help(DesignTokens.Copy.transposeTip)
                 Stepper {

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Retro backlit hardware LCD for the Now Playing stage (SC-88 style): one
-// inset screen holding the real source/standard/BPM readout, the 16x16 pixel
-// animation window (5 beat-driven 16x16 animations), the single segmented
-// spectrum and a 2x3 meter grid. The 60 fps parts (RetroDotAnimationView,
-// RetroSpectrumView) read the SpectrumAnalyzer directly; this view itself
+// inset screen holding the real source/standard/BPM readout, the single
+// segmented spectrum and a 3x2 meter grid. The 60 fps spectrum
+// (RetroSpectrumView) reads the SpectrumAnalyzer directly; this view itself
 // only depends on slow-moving PlayerViewModel state (never on frames).
 
 import SwiftUI
@@ -11,18 +10,14 @@ import SwiftUI
 struct RetroLCDDisplayView: View {
     @Environment(PlayerViewModel.self) private var shell
 
-    /// Total panel height (a little taller than before so the telemetry grid
-    /// can use real type sizes; the score below keeps its room).
-    static let panelHeight: CGFloat = 200
-    /// Full-size 16x16 dot window (narrow: 64), same height as the spectrum
-    /// and the telemetry grid next to it.
-    static let dotSide: CGFloat = 78
-    static let narrowDotSide: CGFloat = 64
+    /// Total panel height. The dot window is gone, so the freed height goes
+    /// to the score below; the bottom row still fits the 3x2 meter grid.
+    static let panelHeight: CGFloat = 170
     /// Windows narrower than this use the compact bottom row.
     static let narrowWidth: CGFloat = 580
     static let contentInset: CGFloat = 14
-    static let telemetryWidth: CGFloat = 284
-    static let narrowTelemetryWidth: CGFloat = 224
+    static let telemetryWidth: CGFloat = 312
+    static let narrowTelemetryWidth: CGFloat = 288
     static let telemetryRowGap: CGFloat = 3
 
     var body: some View {
@@ -32,7 +27,6 @@ struct RetroLCDDisplayView: View {
         let telemetry = RetroLCDFormatting.telemetry(input)
         GeometryReader { geo in
             let narrow = geo.size.width < Self.narrowWidth
-            let dot = narrow ? Self.narrowDotSide : Self.dotSide
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     microText(lines.headerLeft, tint: tint)
@@ -52,30 +46,26 @@ struct RetroLCDDisplayView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .padding(.top, 2)
-                Spacer(minLength: 6)
                 Rectangle()
                     .fill(tint.opacity(0.14))
                     .frame(height: 1)
+                    .padding(.top, 6)
                     .padding(.bottom, 6)
                 HStack(alignment: .center, spacing: narrow ? 10 : 14) {
-                    RetroDotAnimationView(
-                        analyzer: shell.analyzer, tint: tint, hasSong: input.hasSong,
-                        state: input.state, bpm: input.bpm, tempoScale: input.tempoScale
-                    )
-                    .frame(width: dot, height: dot)
                     RetroSpectrumView(analyzer: shell.analyzer, tint: tint)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: dot)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     Rectangle()
                         .fill(tint.opacity(0.16))
-                        .frame(width: 1, height: dot)
-                    // Fixed 2 x 3 meter grid: every value has a constant width,
+                        .frame(width: 1)
+                        .frame(maxHeight: .infinity)
+                    // Fixed 3 x 2 meter grid: every value has a constant width,
                     // so changing digits never move labels or the spectrum.
                     telemetryGrid(telemetry, tint: tint, narrow: narrow)
                         .frame(
-                            width: narrow ? Self.narrowTelemetryWidth : Self.telemetryWidth,
-                            height: dot)
+                            width: narrow ? Self.narrowTelemetryWidth : Self.telemetryWidth)
+                        .frame(maxHeight: .infinity)
                 }
+                .frame(maxHeight: .infinity)
             }
             .padding(Self.contentInset)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
@@ -99,25 +89,25 @@ struct RetroLCDDisplayView: View {
 
     private func telemetryGrid(_ t: RetroLCDTelemetry, tint: Color, narrow: Bool) -> some View {
         let gap = Self.telemetryRowGap
-        return Grid(horizontalSpacing: 6, verticalSpacing: gap) {
+        return Grid(horizontalSpacing: narrow ? 4 : 6, verticalSpacing: gap) {
             GridRow {
-                cell("STD", t.standard, badge: t.standardMode, tint: tint, narrow: narrow)
-                cell("BPM", t.bpm, badge: t.tempoScale, tint: tint, narrow: narrow)
+                cell("STD", t.standard, tint: tint, narrow: narrow)
+                cell("BPM", t.bpm, tint: tint, narrow: narrow)
+                cell("VOICES", t.voices, tint: tint, narrow: narrow)
             }
             GridRow {
-                cell("VOICES", t.voices, badge: nil, tint: tint, narrow: narrow)
-                cell("CH", t.channels, badge: nil, tint: tint, narrow: narrow)
-            }
-            GridRow {
-                cell("VOL", t.volume, badge: t.volumeUnit, tint: tint, narrow: narrow)
-                cell("STATUS", t.status, badge: nil, tint: tint, narrow: narrow)
+                cell("CH", t.channels, tint: tint, narrow: narrow)
+                cell("VOL", t.volume, tint: tint, narrow: narrow)
+                cell("STATUS", t.status, tint: tint, narrow: narrow)
             }
         }
     }
 
-    /// One meter slot: dim label, bold phosphor value, optional tiny badge.
+    /// One meter slot: dim label, bold phosphor value. The 3-column grid has
+    /// no room for the optional AUTO/LOCK and unit badges; those values stay
+    /// in the formatted telemetry and are shown by the source menu instead.
     private func cell(
-        _ label: String, _ value: String, badge: String?, tint: Color, narrow: Bool
+        _ label: String, _ value: String, tint: Color, narrow: Bool
     ) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(label)
@@ -125,25 +115,17 @@ struct RetroLCDDisplayView: View {
                 .tracking(0.6)
                 .foregroundStyle(tint.opacity(0.55))
                 .lineLimit(1)
-                .frame(width: narrow ? 34 : 40, alignment: .leading)
+                .minimumScaleFactor(0.8)
+                .frame(width: narrow ? 34 : 38, alignment: .leading)
             Text(value)
                 .font(.system(size: 14, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(tint.opacity(0.96))
                 .shadow(color: tint.opacity(0.35), radius: 3)
                 .lineLimit(1)
-                .minimumScaleFactor(0.75)
+                .minimumScaleFactor(0.7)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if let badge {
-                Text(badge)
-                    .font(.system(size: 8, weight: .medium, design: .monospaced))
-                    .foregroundStyle(tint.opacity(0.7))
-                    .lineLimit(1)
-                    .padding(.horizontal, 3)
-                    .padding(.vertical, 1)
-                    .background(tint.opacity(0.10), in: Capsule())
-            }
         }
         .padding(.horizontal, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

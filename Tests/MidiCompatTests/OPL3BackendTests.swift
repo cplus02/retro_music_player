@@ -121,9 +121,9 @@ private func oplFinite(_ s: [Float]) -> Bool {
     /// The Swift output is the raw engine times the fixed level-match gain.
     /// Master volume stays at 1, so the 5 ms smoother contributes exactly 1.
     @Test func levelMatchScalesTheOutput() throws {
-        #expect(OPL3Backend.levelMatchDB == -15.5)
+        #expect(OPL3Backend.levelMatchDB == -7.9)
         let gain = OPL3Backend.levelMatchGain
-        #expect(gain > 0.16 && gain < 0.17)
+        #expect(gain > 0.40 && gain < 0.41)
         let made = OPL3Backend.make(sampleRate: 48_000)
         #expect(made.fellBack == false)
         let backend = try #require(made.backend as? OPL3Backend)
@@ -165,7 +165,9 @@ private func oplFinite(_ s: [Float]) -> Bool {
             worst = max(worst, abs(heard.r[i] - rawR[i] * gain))
         }
         #expect(worst == 0)
-        #expect(oplPeak(rawL) > 0.05)
+        // Fat Man uses the Apogee law and the channel volume stays at the MIDI
+        // default of 100, so one piano sits near 0.037. Still well above silence.
+        #expect(oplPeak(rawL) > 0.02)
         #expect(oplPeak(heard.l) < oplPeak(rawL))
         #expect(oplFinite(heard.l) && oplFinite(heard.r))
     }

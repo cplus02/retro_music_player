@@ -10,17 +10,24 @@ import MidiEngineKit
 extension PlayerViewModel {
     /// Info for one export target. Never touches the engine or disk.
     public func videoSongInfo(for target: ExportTarget) -> VideoSongInfo {
+        let normalized = SynthTrackCatalog.normalizedPath(target.url.path)
         let isCurrent = songMetadata?.url.map {
-            SynthTrackCatalog.normalizedPath($0.path) == SynthTrackCatalog.normalizedPath(target.url.path)
+            SynthTrackCatalog.normalizedPath($0.path) == normalized
         } ?? false
+        // P3: a playlist/global standard wins on the card, like in playback.
+        let override: MIDIStandard? = isCurrent
+            ? effectiveStandardOverride
+            : standardOverrideByPath[normalized]
         var info = VideoSongInfo(title: target.title, durationSeconds: 0)
         if isCurrent, let meta = songMetadata {
             info.durationSeconds = meta.durationSeconds ?? 0
-            info.standardBadge = VideoSongInfo.badge(for: meta.standards)
+            info.standardBadge = override.map { displayName(for: $0) }
+                ?? VideoSongInfo.badge(for: meta.standards)
             info.synthSource = currentSourceLabel()
             return info
         }
-        let category = synthCategoryByPath[SynthTrackCatalog.normalizedPath(target.url.path)]
+        let category = override.map { SynthCategory.parse($0.rawValue) }
+            ?? synthCategoryByPath[normalized]
         info.standardBadge = (category == nil || category == .unidentified) ? nil : category?.title
         info.synthSource = estimatedSourceLabel(category: category)
         return info

@@ -263,13 +263,11 @@ private struct MeasureRuler: View {
   }
 
   var body: some View {
-    TimelineView(
-      .animation(
-        minimumInterval: 1 / S.frameRate,
-        paused: !vm.isPlaying || reduced || nav.center != nil || scenePhase != .active
-          || !uiActive)
-    ) { time in
-      let now = vm.scoreSeconds(at: time.date)
+    DisplayTimeline(
+      paused: !vm.isPlaying || reduced || nav.center != nil || scenePhase != .active
+        || !uiActive
+    ) { date in
+      let now = vm.scoreSeconds(at: date)
       let current = layout.measure(at: now)
       let center: Double = {
         if let c = nav.center { return c }
@@ -549,13 +547,11 @@ private struct Notation: View {
   private static let steps = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6]
 
   var body: some View {
-    TimelineView(
-      .animation(
-        minimumInterval: 1 / S.frameRate,
-        paused: !vm.isPlaying || reduced || nav.center != nil || scenePhase != .active
-          || !uiActive)
-    ) { time in
-      let now = vm.scoreSeconds(at: time.date)
+    DisplayTimeline(
+      paused: !vm.isPlaying || reduced || nav.center != nil || scenePhase != .active
+        || !uiActive
+    ) { date in
+      let now = vm.scoreSeconds(at: date)
       Canvas { context, size in
         draw(&context, size, now)
       }

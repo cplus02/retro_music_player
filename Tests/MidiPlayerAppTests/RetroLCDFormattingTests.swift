@@ -165,6 +165,19 @@ import Testing
         #expect(l.statusBPM == "STD GS · 112 BPM")
     }
 
+    @Test func songStandardShowsSongAndDetected() {
+        var i = song([.gm1])
+        i.standardOverride = .gs  // global lock
+        i.songStandard = .mt32  // this song's own choice wins
+        let l = RetroLCDFormatting.lines(i)
+        let t = RetroLCDFormatting.telemetry(i)
+        #expect(l.subtitle.hasPrefix("STD MT-32 (SONG) · DET GM"))
+        #expect(l.headerRight == "SMF TYPE 1 · 16CH · 48kHz · SONG")
+        #expect(t.standardMode == "SONG")
+        #expect(t.standard == "MT-32")
+        #expect(l.statusBPM.hasPrefix("STD MT-32"))
+    }
+
     @Test func scaledBPM() {
         var i = song()
         i.bpm = 112

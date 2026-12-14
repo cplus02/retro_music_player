@@ -434,3 +434,259 @@ private func dt1(device: UInt8, address: [UInt8], data: [UInt8] = [0x02]) -> [UI
     let rv = verdict(try prescan(tracks: [reset.build()]), 0)
     #expect(rv.standard == .xg)
 }
+
+// MARK: - Spec §11 format checks (T01–T10, T16–T22)
+
+private func gsExit() -> [UInt8] {
+    [0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x7F, 0x42, 0xF7]
+}
+
+private func sc55Display(_ text: String) -> [UInt8] {
+    [0x41, 0x10, 0x45, 0x12, 0x10, 0x00, 0x00] + Array(text.utf8) + [0x00, 0xF7]
+}
+
+private func mt32System() -> [UInt8] {
+    // System Area 10 00 0D: part 1–8 MIDI channels (no timbre upload).
+    [0x41, 0x10, 0x16, 0x12, 0x10, 0x00, 0x0D, 0x00, 0x01, 0x02, 0x03, 0xF7]
+}
+
+private func mt32TimbreUpload() -> [UInt8] {
+    // Timbre Memory 08 00 00: custom timbre upload (MT32_CUSTOM_TIMBRES).
+    [0x41, 0x10, 0x16, 0x12, 0x08, 0x00, 0x00, 0x01, 0x00, 0xF7]
+}
+
+private func gsRhythmPart11() -> [UInt8] {
+    // Use for Rhythm Part, x=A → ch11.
+    [0x41, 0x10, 0x42, 0x12, 0x40, 0x1A, 0x15, 0x02, 0x0F, 0xF7]
+}
+
+private func gmMelodyTrack() -> SMFBuilder.Track {
+    var t = SMFBuilder.Track()
+    t.noteOn(channel: 0, key: 60, velocity: 100)
+    t.noteOn(delta: 10, channel: 9, key: 36, velocity: 100)
+    t.endOfTrack()
+    return t
+}
+
+/// §11 T09 shape: no SysEx, ch1 empty, ch2–6 melody, ch10 rhythm, bass
+/// program 66, CC10 pan, and a high-bank MT-32 program on a busy channel.
+private func mt32FingerprintTrack(bassProgram: UInt8 = 66, dirty: Bool = false)
+    -> SMFBuilder.Track
+{
+    var t = SMFBuilder.Track()
+    t.cc(channel: 0, controller: 10, value: 64)
+    if dirty {
+        t.cc(channel: 0, controller: 91, value: 40)
+        t.cc(channel: 0, controller: 101, value: 0)
+        t.cc(channel: 0, controller: 100, value: 0)
+        t.cc(channel: 0, controller: 6, value: 2)
+    }
+    t.programChange(channel: 1, program: bassProgram)
+    t.noteOn(channel: 1, key: 40, velocity: 90)
+    t.noteOff(delta: 20, channel: 1, key: 40)
+    t.programChange(channel: 2, program: 113)
+    for _ in 0..<220 {
+        t.noteOn(delta: 1, channel: 2, key: 60, velocity: 80)
+        t.noteOff(delta: 1, channel: 2, key: 60)
+    }
+    for channel in [3, 4, 5] as [UInt8] {
+        t.noteOn(channel: channel, key: 64, velocity: 90)
+        t.noteOff(delta: 10, channel: channel, key: 64)
+    }
+    t.noteOn(channel: 9, key: 36, velocity: 100)
+    t.noteOff(delta: 10, channel: 9, key: 36)
+    t.endOfTrack()
+    return t
+}
+
+@Test func t01GMOnWithMelodyIsGM() throws {
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: gmReset())
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.noteOn(delta: 10, channel: 9, key: 36, velocity: 100)
+    t.endOfTrack()
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .gm1)
+}
+
+@Test func t02GMOnThenGSResetWinsGS() throws {
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: gmReset())
+    t.sysExStart(delta: 10, bytes: gsReset())
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.endOfTrack()
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .gs)
+}
+
+@Test func t03ExitGSLeansGM() throws {
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: gsExit())
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.endOfTrack()
+    let v = verdict(try prescan(tracks: [t.build()]), 0)
+    #expect(v.standard == .gm1)
+    #expect(v.scores[.gs] == -30)
+}
+
+@Test func t04GSResetBadChecksumStillGS() throws {
+    var bad = gsReset()
+    bad[8] = 0x40  // checksum 0x41 → 0x40
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: bad)
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.endOfTrack()
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .gs)
+}
+
+@Test func t05XGOnWithCC127WinsXG() throws {
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: xgReset())
+    t.cc(channel: 10, controller: 0, value: 127)
+    t.noteOn(delta: 10, channel: 9, key: 36, velocity: 100)
+    t.noteOn(delta: 1, channel: 10, key: 38, velocity: 100)
+    t.endOfTrack()
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .xg)
+}
+
+@Test func t06GSAndXGWithCC32MapPicksGS() throws {
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: gsReset())
+    t.sysExStart(delta: 10, bytes: xgReset())
+    t.cc(channel: 1, controller: 32, value: 2)
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.endOfTrack()
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .gs)
+}
+
+@Test func t07GM2OnWithGM2BankWinsGM2() throws {
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: gm2Reset())
+    t.cc(channel: 0, controller: 0, value: 121)
+    t.cc(channel: 0, controller: 32, value: 1)
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.endOfTrack()
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .gm2)
+}
+
+@Test func t08MT32ResetWithTimbreUploadWinsMT32() throws {
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: mt32Msg())
+    t.sysExStart(delta: 10, bytes: mt32TimbreUpload())
+    t.noteOn(delta: 10, channel: 1, key: 60, velocity: 100)
+    t.endOfTrack()
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .mt32)
+}
+
+@Test func t09NoSysExMT32FingerprintIsMT32() throws {
+    let v = verdict(
+        try prescan(tracks: [mt32FingerprintTrack().build()]), 0
+    )
+    #expect(v.standard == .mt32)
+    #expect(v.scores[.mt32] == 40)
+}
+
+@Test func t10GMConversionWithRPNAndCC91StaysGM() throws {
+    let v = verdict(
+        try prescan(
+            tracks: [mt32FingerprintTrack(bassProgram: 33, dirty: true).build()]
+        ), 0
+    )
+    #expect(v.standard == .gm1)
+    #expect(v.scores[.mt32] == 0)
+}
+
+@Test func t16MT32SystemOnlyWithGSResetIsGS() throws {
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: gsReset())
+    t.sysExStart(delta: 10, bytes: mt32System())
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.endOfTrack()
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .gs)
+}
+
+@Test func t17GSRhythmPartIsGS() throws {
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: gsReset())
+    t.sysExStart(delta: 10, bytes: gsRhythmPart11())
+    t.noteOn(delta: 10, channel: 10, key: 38, velocity: 100)
+    t.endOfTrack()
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .gs)
+}
+
+@Test func t18BarePianoTrackIsGM() throws {
+    var t = SMFBuilder.Track()
+    t.noteOn(channel: 0, key: 60, velocity: 100)
+    t.endOfTrack()
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .gm1)
+}
+
+@Test func t19SongForSongsDoesNotTriggerGS() throws {
+    var t = SMFBuilder.Track()
+    t.text(type: 0x03, bytes: Array("Song for SONGS".utf8))
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.endOfTrack()
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .gm1)
+}
+
+@Test func t20PostNoteXGResetDoesNotSwitch() throws {
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: gsReset())
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.sysExStart(delta: 10, bytes: xgReset())
+    t.noteOn(delta: 10, channel: 0, key: 64, velocity: 100)
+    t.endOfTrack()
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .gs)
+}
+
+@Test func t21SC55DisplayIsGS() throws {
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: sc55Display("MIDIPlayer"))
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.endOfTrack()
+    let v = verdict(try prescan(tracks: [t.build()]), 0)
+    #expect(v.standard == .gs)
+    #expect(v.scores[.gs] == 60)
+}
+
+@Test func t22RMIDWrapperKeepsGS() throws {
+    var t = SMFBuilder.Track()
+    t.sysExStart(bytes: gmReset())
+    t.sysExStart(delta: 10, bytes: gsReset())
+    t.noteOn(delta: 10, channel: 0, key: 60, velocity: 100)
+    t.endOfTrack()
+    let smf = SMFBuilder.file(
+        format: 0, division: SMFBuilder.ppq(480), tracks: [t.build()]
+    )
+    var budget = MemoryBudget(limit: 1 << 20)
+    let (rmi, _) = try RIFFMIDIParser().parse(
+        SMFBuilder.rmi(smf: smf), budget: &budget
+    )
+    var pbudget = MemoryBudget(limit: 1 << 20)
+    let result = try PreScanner().scan(rmi.midi, budget: &pbudget)
+    #expect(verdict(result, 0).standard == .gs)
+}
+
+@Test func mt32FingerprintRejectsGMDrumKitProgram() throws {
+    var t = mt32FingerprintTrack()
+    // Same layout, but ch10 carries a GM drum-kit program → GM, not MT-32.
+    var events = t.bytes
+    t = SMFBuilder.Track()
+    t.cc(channel: 0, controller: 10, value: 64)
+    t.programChange(channel: 1, program: 66)
+    t.noteOn(channel: 1, key: 40, velocity: 90)
+    t.noteOff(delta: 20, channel: 1, key: 40)
+    t.programChange(channel: 2, program: 113)
+    for _ in 0..<220 {
+        t.noteOn(delta: 1, channel: 2, key: 60, velocity: 80)
+        t.noteOff(delta: 1, channel: 2, key: 60)
+    }
+    for channel in [3, 4, 5] as [UInt8] {
+        t.noteOn(channel: channel, key: 64, velocity: 90)
+        t.noteOff(delta: 10, channel: channel, key: 64)
+    }
+    t.programChange(channel: 9, program: 0)
+    t.noteOn(channel: 9, key: 36, velocity: 100)
+    t.noteOff(delta: 10, channel: 9, key: 36)
+    t.endOfTrack()
+    _ = events
+    #expect(verdict(try prescan(tracks: [t.build()]), 0).standard == .gm1)
+}

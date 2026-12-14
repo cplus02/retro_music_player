@@ -93,9 +93,9 @@ struct MarqueeLabel: View {
     }
 
     private var scrollingContent: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: scenePhase != .active || !uiActive)) { timeline in
+        DisplayTimeline(paused: scenePhase != .active || !uiActive) { date in
             let x = model.offset(
-                elapsed: timeline.date.timeIntervalSince(startedAt),
+                elapsed: date.timeIntervalSince(startedAt),
                 textWidth: textWidth, containerWidth: containerWidth)
             HStack(spacing: model.loopGap) {
                 label().fixedSize()

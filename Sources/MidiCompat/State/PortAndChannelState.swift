@@ -99,7 +99,7 @@ public struct ChannelState: Sendable, Equatable {
     public var fineTuning14: UInt16
     /// RPN 00 02 in semitones.
     public var coarseTuning: Int8
-    /// RPN 00 05.
+    /// RPN 00 05（GM2 預設 50 音分＝MSB 0 半音＋LSB 64；LSB 單位為 1/128 半音）。
     public var modDepthSemitones: UInt8
     public var modDepthCents: UInt8
     /// Last-written shaping raws (64 = neutral), indexed by `shapingIndex`.
@@ -135,7 +135,7 @@ public struct ChannelState: Sendable, Equatable {
         fineTuning14 = 8192
         coarseTuning = 0
         modDepthSemitones = 0
-        modDepthCents = 0
+        modDepthCents = 64
         shapingRaw = InlineArray(repeating: 64)
         drumValues = InlineArray(repeating: 64)
         drumSet = InlineArray(repeating: 0)

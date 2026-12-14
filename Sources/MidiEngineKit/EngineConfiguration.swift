@@ -38,7 +38,11 @@ public enum BackendSelection: Sendable, Equatable {
 
 public struct LoadOptions: Sendable, Equatable {
     public var sequenceMode: SequenceMode
+    /// Global lock (saved across loads when passed).
     public var standardOverride: MIDIStandard?
+    /// This song's own standard (playlist override). Applies to this load only
+    /// and never becomes the saved global lock.
+    public var songStandard: MIDIStandard?
     public var backend: BackendSelection?
     public var transpose: Int8?
     public var tempoScale: Double?
@@ -63,6 +67,7 @@ public struct LoadOptions: Sendable, Equatable {
     public init(
         sequenceMode: SequenceMode = .single(0),
         standardOverride: MIDIStandard? = nil,
+        songStandard: MIDIStandard? = nil,
         backend: BackendSelection? = nil,
         transpose: Int8? = nil,
         tempoScale: Double? = nil,
@@ -77,6 +82,7 @@ public struct LoadOptions: Sendable, Equatable {
     ) {
         self.sequenceMode = sequenceMode
         self.standardOverride = standardOverride
+        self.songStandard = songStandard
         self.backend = backend
         self.transpose = transpose
         self.tempoScale = tempoScale

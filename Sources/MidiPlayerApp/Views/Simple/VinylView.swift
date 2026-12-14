@@ -6,7 +6,7 @@ extension DesignTokens {
     static let turnSeconds = 18.0, idleSeconds = 3.0
     static let discLimit: CGFloat = 480, discFraction: CGFloat = 0.43
     static let labelFraction: CGFloat = 0.34, spindle: CGFloat = 12
-    static let lcdHeight: CGFloat = 156
+    static let lcdHeight: CGFloat = 88
     static let grooves = 44, reflection = 0.16
   }
 }

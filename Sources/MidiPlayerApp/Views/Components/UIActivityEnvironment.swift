@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// App-level UI activity flag: hidden windows stop per-frame TimelineViews.
-// Default true keeps previews/tests and the mini player unchanged.
+// UI activity flag: a closed, minimized, fully covered or hidden window stops
+// its per-frame views. Default true keeps previews/tests unchanged.
 
+import AppKit
 import SwiftUI
 
 private struct MidiUIActiveKey: EnvironmentKey {
@@ -12,5 +13,61 @@ extension EnvironmentValues {
     var midiUIActive: Bool {
         get { self[MidiUIActiveKey.self] }
         set { self[MidiUIActiveKey.self] = newValue }
+    }
+}
+
+/// Windows whose visibility drives the per-frame work.
+enum DisplaySurface: Hashable {
+    case main, miniPlayer
+}
+
+/// Reports whether the hosting window can be seen: on screen, not closed,
+/// not minimized and not fully covered (occlusion). Closing a single
+/// `Window` scene only orders it out, so its views would keep animating.
+struct WindowVisibilityReporter: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> ReporterView {
+        let view = ReporterView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ view: ReporterView, context: Context) {
+        view.onChange = onChange
+    }
+
+    final class ReporterView: NSView {
+        var onChange: ((Bool) -> Void)?
+        private weak var observed: NSWindow?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            if let old = observed {
+                center.removeObserver(self, name: nil, object: old)
+            }
+            observed = window
+            guard let window else {
+                onChange?(false)
+                return
+            }
+            center.addObserver(
+                self, selector: #selector(stateChanged),
+                name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            center.addObserver(
+                self, selector: #selector(willClose),
+                name: NSWindow.willCloseNotification, object: window)
+            stateChanged()
+        }
+
+        @objc private func stateChanged() {
+            guard let window = observed else { return }
+            onChange?(window.isVisible && window.occlusionState.contains(.visible))
+        }
+
+        @objc private func willClose() {
+            onChange?(false)
+        }
     }
 }

@@ -69,9 +69,53 @@ public struct PlayerColumn: View {
     private var clusterRow: some View {
         HStack(spacing: DesignTokens.space8) {
             TempoCluster()
+            StandardCluster()
             TransposeCluster()
             LoopButton()
         }
+    }
+}
+
+/// 音源種類（STD）：自動（偵測：XX）／MT-32／GS／XG／GM2／GM。固定寬度，
+/// 選單文字長短不影響版面。
+private struct StandardCluster: View {
+    @Environment(PlayerViewModel.self) private var shell
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.space4) {
+            Text("音源")
+                .font(DesignTokens.auxFont)
+                .foregroundStyle(Color.secondary)
+            SongStandardMenu(
+                currentStandard: shell.songStandardOverride,
+                detectedStandard: shell.detectedStandard,
+                action: { standard in
+                    Task { await shell.setSongStandard(standard) }
+                }
+            ) {
+                HStack(spacing: 3) {
+                    if shell.songStandardOverride != nil {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 8))
+                            .accessibilityHidden(true)
+                    }
+                    Text(shell.effectiveStandardOverride.map(displayName) ?? "自動")
+                        .font(DesignTokens.bodyFont)
+                        .fontWeight(.semibold)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(
+                    shell.effectiveStandardOverride == nil
+                        ? Color.primary : DesignTokens.accentAmber)
+                .frame(width: 58, alignment: .leading)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("音源種類：此曲指定 > 全域鎖定 > 自動偵測")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("音源")
     }
 }
 

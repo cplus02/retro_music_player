@@ -971,6 +971,27 @@ private func mt32DriveIdle(
         #expect(fake.sysex.count == 4)
     }
 
+    @Test(arguments: [MIDIStandard.gm1, .gm2, .gs, .xg])
+    func nonMT32ResetIsDroppedLikeUpstream(standard: MIDIStandard) {
+        // munt ignores GM/GS/XG resets (only the MT-32 7F 00 00 DT1 resets):
+        // no reset DT1, no CC/pitch-bend restore, shadow memory untouched.
+        let (backend, fake) = mt32Backend()
+        let write = mt32MakeWrite(address: 0x030000, data: [7])
+        backend.beginMT32Diff(writes: [write], chaseShorts: [])
+        _ = mt32DriveIdle(backend)
+        #expect(fake.sysex.count == 1)
+        backend.reset(port: 0, standard: standard)
+        _ = mt32DriveIdle(backend)
+        #expect(backend.pacingPendingCount == 0)
+        #expect(fake.sysex.count == 1)
+        #expect(fake.messages.isEmpty)
+        // Shadow intact: the identical target stays silent (no re-send).
+        backend.beginMT32Diff(writes: [write], chaseShorts: [])
+        _ = mt32DriveIdle(backend)
+        #expect(fake.sysex.count == 1)
+        #expect(fake.messages.isEmpty)
+    }
+
     @Test func diffDeterministicAcrossRuns() {
         let writes = [
             mt32MakeWrite(address: 0x030000, data: [UInt8](repeating: 5, count: 40)),

@@ -3,6 +3,7 @@
 // library scan (static inspectSong preflight, playback-safe) and the sidebar.
 
 import Foundation
+import MidiEngineCore
 
 extension PlayerViewModel {
     // MARK: - Sources
@@ -38,9 +39,16 @@ extension PlayerViewModel {
 
     /// Rebuilds the grouped catalog right now (pure + in-memory after the first read).
     public func refreshSynthCatalog() {
+        let playlists = cachedSavedPlaylists()
+        // One JOIN over the cached fingerprints: no file reads here.
+        var paths = Set<String>()
+        for doc in playlists { for item in doc.items { paths.insert(SynthTrackCatalog.key(for: item)) } }
+        for item in queue.queue { paths.insert(SynthTrackCatalog.key(for: item)) }
+        let overrides = songPreferences.standardOverridesByPath(Array(paths))
         let entries = SynthTrackCatalog.build(
-            playlists: cachedSavedPlaylists(), queue: queue.queue,
-            inspectedByPath: library.entriesByNormalizedPath())
+            playlists: playlists, queue: queue.queue,
+            inspectedByPath: library.entriesByNormalizedPath(),
+            overridesByPath: overrides)
         var counts: [SynthCategory: Int] = [:]
         var byPath: [String: SynthCategory] = [:]
         for entry in entries {
@@ -50,6 +58,51 @@ extension PlayerViewModel {
         if entries != synthEntries { synthEntries = entries }
         if counts != synthCounts { synthCounts = counts }
         if byPath != synthCategoryByPath { synthCategoryByPath = byPath }
+        if overrides != standardOverrideByPath { standardOverrideByPath = overrides }
+    }
+
+    /// 指定音源種類（列表右鍵，可多選）。Hashes are computed off-main; the
+    /// whole batch is one SQLite transaction. No song has to be loaded.
+    public func setStandardOverride(_ standard: MIDIStandard?, for items: [PlaylistItem]) {
+        guard !items.isEmpty else { return }
+        var seen = Set<String>()
+        var urls: [URL] = []
+        for item in items {
+            guard !item.fallbackPath.isEmpty else { continue }
+            let key = SynthTrackCatalog.key(for: item)
+            guard seen.insert(key).inserted else { continue }
+            if let url = BookmarkResolver.resolve(item).url {
+                urls.append(url)
+            } else {
+                urls.append(URL(fileURLWithPath: item.fallbackPath))
+            }
+        }
+        guard !urls.isEmpty else {
+            toasts.enqueue(DesignTokens.Copy.missingFile)
+            return
+        }
+        let store = songPreferences
+        let batchURLs = urls
+        let batchStandard = standard
+        Task { [weak self] in
+            let writes = await Task.detached(priority: .userInitiated) {
+                writeStandardOverrides(
+                    urls: batchURLs, standard: batchStandard, store: store)
+            }.value
+            guard let self, !writes.isEmpty else { return }
+            self.refreshSynthCatalog()
+            self.toasts.enqueue(
+                standard.map { "已將 \(writes.count) 首指定為 \(displayName(for: $0))" }
+                    ?? "已將 \(writes.count) 首恢復自動偵測"
+            )
+            // The playing song follows immediately when it was in the batch.
+            if let current = self.songMetadata?.url {
+                let key = SynthTrackCatalog.normalizedPath(current.path)
+                if urls.contains(where: { SynthTrackCatalog.normalizedPath($0.path) == key }) {
+                    await self.setSongStandard(standard)
+                }
+            }
+        }
     }
 
     /// Coalesced refresh for UI triggers (scan results arrive in bursts).
@@ -192,4 +245,22 @@ extension PlayerViewModel {
         if missing > 0 { note += "（\(missing) 首找不到，已略過）" }
         toasts.enqueue(note)
     }
+}
+
+/// Background half of the batch standard write: hash, then one transaction.
+/// A free function so the detached task captures only Sendable values.
+private func writeStandardOverrides(
+    urls: [URL], standard: MIDIStandard?, store: SongPreferencesStore
+) -> [(hash: String, standard: MIDIStandard?, path: String?)] {
+    var out: [(hash: String, standard: MIDIStandard?, path: String?)] = []
+    for url in urls {
+        guard let hash = try? store.fingerprint(of: url) else { continue }
+        out.append((hash: hash, standard: standard, path: url.path))
+    }
+    do {
+        try store.setStandardOverrides(out)
+    } catch {
+        return []
+    }
+    return out
 }

@@ -1136,3 +1136,111 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         print("E23 k2-real sysex=\(fake.sysex.count) msgs=\(fake.messages.count)")
     }
 }
+
+// MARK: - Per-song standard override (P1)
+
+@Suite struct SongStandardEngineTests {
+    private func isMT32Active(_ engine: MIDIPlayerEngine) async -> Bool {
+        if case .active = await engine.activeMT32ROMReport() { return true }
+        return false
+    }
+
+    private func makeEngine(_ fake: MT32FakeEmulator) -> MIDIPlayerEngine {
+        MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: [e23GUPath]),
+            mt32EmulatorForTesting: fake, startAudio: false)
+    }
+
+    @Test func automaticUsesSongStandardOverDetection() async throws {
+        let fake = MT32FakeEmulator()
+        let engine = makeEngine(fake)
+        let pump = E23Pump(engine)
+        defer { Task { await pump.stop() } }
+        let url = try gmSongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var options = LoadOptions()
+        options.backend = .automatic
+        options.songStandard = .mt32  // file itself detects GM
+        try await engine.load(url: url, options: options)
+        #expect(await engine.currentState() == .ready)
+        #expect(await engine.currentSongMetadata()?.standards == [.gm1])
+        #expect(await isMT32Active(engine))  // MT-32 emulator was chosen
+    }
+
+    @Test func songStandardDoesNotStickToTheNextLoad() async throws {
+        let fake = MT32FakeEmulator()
+        let engine = makeEngine(fake)
+        let pump = E23Pump(engine)
+        defer { Task { await pump.stop() } }
+        let first = try gmSongURL()
+        let second = try gmSongURL()
+        defer {
+            try? FileManager.default.removeItem(at: first)
+            try? FileManager.default.removeItem(at: second)
+        }
+        var options = LoadOptions()
+        options.backend = .automatic
+        options.songStandard = .mt32
+        try await engine.load(url: first, options: options)
+        #expect(await isMT32Active(engine))
+
+        try await engine.load(url: second, options: LoadOptions(backend: .automatic))
+        // No song standard: back to detection → FluidSynth, not inherited.
+        #expect(!(await isMT32Active(engine)))
+        #expect(await engine.currentState() == .ready)
+    }
+
+    @Test func songStandardBeatsGlobalLockAndNilFallsBack() async throws {
+        // Song .mt32 with a GM global lock → MT-32 wins.
+        let fakeA = MT32FakeEmulator()
+        let engineA = makeEngine(fakeA)
+        let pumpA = E23Pump(engineA)
+        defer { Task { await pumpA.stop() } }
+        let urlA = try gmSongURL()
+        defer { try? FileManager.default.removeItem(at: urlA) }
+        var optionsA = LoadOptions()
+        optionsA.backend = .automatic
+        optionsA.standardOverride = .gm1
+        optionsA.songStandard = .mt32
+        try await engineA.load(url: urlA, options: optionsA)
+        #expect(await isMT32Active(engineA))
+
+        // Song .gm1 with an MT-32 global lock → the song wins (FluidSynth).
+        let fakeB = MT32FakeEmulator()
+        let engineB = makeEngine(fakeB)
+        let pumpB = E23Pump(engineB)
+        defer { Task { await pumpB.stop() } }
+        let urlB = try mt32SongURL()
+        defer { try? FileManager.default.removeItem(at: urlB) }
+        var optionsB = LoadOptions()
+        optionsB.backend = .automatic
+        optionsB.standardOverride = .mt32
+        optionsB.songStandard = .gm1
+        try await engineB.load(url: urlB, options: optionsB)
+        #expect(!(await isMT32Active(engineB)))
+
+        // Clearing the song value falls back to the (MT-32) global lock.
+        try await engineB.load(url: urlB, options: LoadOptions(backend: .automatic))
+        #expect(await isMT32Active(engineB))
+    }
+
+    @Test func liveSongStandardSwitchesEngineAndComesBack() async throws {
+        let fake = MT32FakeEmulator()
+        let engine = makeEngine(fake)
+        let pump = E23Pump(engine)
+        defer { Task { await pump.stop() } }
+        let url = try gmSongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await engine.load(url: url, options: LoadOptions(backend: .automatic))
+        #expect(!(await isMT32Active(engine)))  // GM → FluidSynth
+
+        try await engine.setSongStandard(.mt32)
+        try? await Task.sleep(for: .milliseconds(400))
+        #expect(await isMT32Active(engine))  // handoff to the MT-32 emulator
+
+        try await engine.setSongStandard(nil)
+        try? await Task.sleep(for: .milliseconds(400))
+        #expect(!(await isMT32Active(engine)))  // back to FluidSynth
+        #expect(await engine.currentState() == .ready)
+    }
+}

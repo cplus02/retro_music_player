@@ -93,7 +93,7 @@ struct AppCommands: Commands {
             .keyboardShortcut("2", modifiers: .command)
             Divider()
             Button("迷你播放器") {
-                openWindow(id: "mini-player")
+                MiniPlayerMode.toggle(openWindow: openWindow)
             }
             .keyboardShortcut("m", modifiers: [.command, .shift])
         }

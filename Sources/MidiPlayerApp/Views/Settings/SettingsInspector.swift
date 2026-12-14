@@ -26,6 +26,11 @@ public struct SettingsInspector: View {
                             Text("自動偵測").tag("auto")
                             ForEach(MIDIStandard.allCases, id: \.rawValue) { standard in Text(displayName(for: standard)).tag(standard.rawValue) }
                         }
+                        if let songStandard = player.songStandardOverride {
+                            Text("此曲已指定 \(displayName(for: songStandard))，優先於全域標準")
+                                .font(DesignTokens.auxFont)
+                                .foregroundStyle(DesignTokens.accentAmber)
+                        }
                     }
                     if FMEngineSettings.isVisible(player) {
                         SettingsGroup("FM 引擎") { FMEngineSettings() }

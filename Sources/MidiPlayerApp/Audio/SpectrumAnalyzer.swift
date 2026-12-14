@@ -251,6 +251,11 @@ public final class SpectrumAnalyzer {
     private var tap: RealtimePCMTap?
     /// FFT setup for the MainActor path (analyzeOnce; the timer owns its own).
     private let mainBox = DFTBox()
+    /// False while no window shows the spectrum: the analysis timer stays off.
+    @ObservationIgnored private var displayActive = true
+    /// Display-clock mode: timer frames wait for `flushPendingFrame()`.
+    @ObservationIgnored private var defersTimerFrames = false
+    @ObservationIgnored private var pendingFrame: SpectrumFrame?
     public init() {}
     // MARK: Control (called by the ViewModel from state changes)
 
@@ -279,6 +284,31 @@ public final class SpectrumAnalyzer {
     }
 
     public var isRunning: Bool { shared.mutex.withLock { $0.running } }
+
+    /// No visible window: stop analysing (the running state is kept, so the
+    /// timer comes back when a window shows again).
+    func setDisplayActive(_ active: Bool) {
+        guard active != displayActive else { return }
+        displayActive = active
+        if active {
+            if isRunning { startTimer() }
+        } else {
+            stopTimer()
+            pendingFrame = nil
+        }
+    }
+
+    /// Display-clock mode on/off; turning it off publishes what is waiting.
+    func setDeferredPublishing(_ deferred: Bool) {
+        defersTimerFrames = deferred
+        if !deferred { flushPendingFrame() }
+    }
+
+    /// Display-clock tick: publish the newest analysed frame, if any.
+    func flushPendingFrame() {
+        guard let frame = pendingFrame else { return }
+        publish(frame)
+    }
 
     /// Pause: freeze the last published frame (no decay, no zeroing).
     public func freeze() {
@@ -407,7 +437,20 @@ public final class SpectrumAnalyzer {
         }
     }
 
+    /// Analysis-timer output: held for the display tick in clock mode.
+    private func deliverTimerFrame(_ frame: SpectrumFrame) {
+        guard displayActive else { return }
+        if defersTimerFrames {
+            pendingFrame = frame
+        } else {
+            publish(frame)
+        }
+    }
+
+    /// Any direct publish (baseline, hardware, part levels) supersedes an
+    /// older waiting timer frame.
     private func publish(_ frame: SpectrumFrame) {
+        pendingFrame = nil
         if frame != self.frame {
             self.frame = frame
         }
@@ -417,7 +460,7 @@ public final class SpectrumAnalyzer {
 
     private func startTimer() {
         stopTimer()
-        guard let tap else { return }
+        guard let tap, displayActive else { return }
         let interval: Double = shared.mutex.withLock {
             $0.reducedMotion ? Self.reducedInterval : Self.fullInterval
         }
@@ -438,7 +481,7 @@ public final class SpectrumAnalyzer {
                 frames: frames, now: now, shared: shared, box: box
             )
             Task { @MainActor [weak self] in
-                self?.publish(snapshot)
+                self?.deliverTimerFrame(snapshot)
             }
         }
         timer.setEventHandler(handler: handler)

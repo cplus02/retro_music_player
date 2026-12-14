@@ -211,8 +211,14 @@ public final class PlayerViewModel {
     // MARK: Engine mirrors (event streams + call results only)
 
     public var playbackState: MIDIPlayerState = .idle
-    /// False while the app is hidden: per-frame UI timelines pause.
+    /// False while the main window cannot be seen (closed, minimized, fully
+    /// covered, app hidden): its per-frame views pause.
     public var uiActive = true
+    /// Same flag for the mini player window (false until it reports visible).
+    public private(set) var miniPlayerUIActive = false
+    /// True while the mini player is the only visible window: the hidden main
+    /// window swaps its content for an empty view so it stops rebuilding.
+    public private(set) var mainContentSuspended = false
     /// Last polled position (30 Hz corrections).
     public var position = SongPosition(segment: 0, tick: 0, songSeconds: 0)
     /// Segment changes only (not the 30 Hz tick): ScoreView rebuilds off this.
@@ -253,6 +259,21 @@ public final class PlayerViewModel {
     public private(set) var loopRanges: [LoopRange] = []
     public var backendSelection: BackendSelection = .automatic
     public var standardOverride: MIDIStandard?
+    /// This song's own standard from song_prefs.sqlite (nil = follow the
+    /// global lock / detection). Replaced on every load.
+    public private(set) var songStandardOverride: MIDIStandard?
+    /// What the song actually interprets with: single song > global lock.
+    public var effectiveStandardOverride: MIDIStandard? {
+        songStandardOverride ?? standardOverride
+    }
+    /// The detector's answer for the current song (most specific).
+    public var detectedStandard: MIDIStandard? {
+        let rank: [MIDIStandard] = [.mt32, .xg, .gs, .gm2, .gm1]
+        guard let standards = songMetadata?.standards else { return nil }
+        return rank.first { standards.contains($0) }
+    }
+    /// Normalised path → per-song standard, refreshed with the catalog.
+    public internal(set) var standardOverrideByPath: [String: MIDIStandard] = [:]
     public private(set) var activeROMReport: MT32ROMActiveReport = .notInUse
     public var romMigrationWarning: String?
     public var queueIndex: Int?
@@ -325,7 +346,18 @@ public final class PlayerViewModel {
         return interpolatedSeconds(base:pollBaseSeconds,baseDate:pollBaseDate,now:date,tempoScale:tempoScale,duration:durationSeconds)
     }
     private var streamTasks: [Task<Void, Never>] = []
-    private var interpTask: Task<Void, Never>?
+    /// Windows that can be seen right now; the main one is assumed until its
+    /// reporter says otherwise (tests and previews never report).
+    @ObservationIgnored private var visibleSurfaces: Set<DisplaySurface> = [.main]
+    @ObservationIgnored private var appHidden = false
+    @ObservationIgnored private var displayActive = true
+    /// Set by the first window report: only then does the display clock run.
+    @ObservationIgnored private var windowsReporting = false
+    /// Engine stream values waiting for the next display-clock tick (only
+    /// while the clock runs; otherwise they apply on arrival).
+    @ObservationIgnored private var pendingPosition: SongPosition?
+    @ObservationIgnored private var pendingTelemetry: [[ChannelTelemetrySnapshot]] = []
+    @ObservationIgnored private var displayClockRunning = false
     @ObservationIgnored private var pollBaseSeconds = 0.0
     @ObservationIgnored private var pollBaseDate = Date()
     /// Drops in-flight telemetry after stop/seek/ended/load: sweeps only run
@@ -337,6 +369,8 @@ public final class PlayerViewModel {
     /// Debounced tempo write: the value and the song it belongs to are
     /// captured when scheduled, so a quick song change cannot misfile it.
     private var pendingTempoSave: (url: URL, value: Double, task: Task<Void, Never>)?
+    /// Same debounce for the per-song standard (value nil = clear).
+    private var pendingStandardSave: (url: URL, value: MIDIStandard?, task: Task<Void, Never>)?
     static let tempoSaveDebounce: Duration = .milliseconds(250)
     private var lcdTintOverride: DesignTokens.LCDTint?
 
@@ -391,31 +425,31 @@ public final class PlayerViewModel {
         // never scanned get their synth category in the background.
         syncPlaylistStandardsToInspector()
         startStreams()
-        startInterpolation()
         // The 250 ms debounce must not lose the last speed change on quit.
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.flushPendingTempoSave() }
+            MainActor.assumeIsolated {
+                self?.flushPendingTempoSave()
+                self?.flushPendingStandardSave()
+            }
         }
-        // Telemetry cadence: hidden app drops to 5 Hz (playing + visible stays
-        // 30 Hz; pause is handled by the transport state in the publisher).
+        // Hiding the app pauses every window's per-frame views (see
+        // `refreshDisplayActivity`); window close/cover is reported per window.
         NotificationCenter.default.addObserver(
             forName: NSApplication.didHideNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.uiActive = false
-                Task { await self.engine.setTelemetryDisplayActive(false) }
+                self?.appHidden = true
+                self?.refreshDisplayActivity()
             }
         }
         NotificationCenter.default.addObserver(
             forName: NSApplication.didUnhideNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.uiActive = true
-                Task { await self.engine.setTelemetryDisplayActive(true) }
+                self?.appHidden = false
+                self?.refreshDisplayActivity()
             }
         }
         // Missing-file caches are refreshed when the app comes back, never from
@@ -544,19 +578,25 @@ public final class PlayerViewModel {
         // A tempo change still waiting for its debounce belongs to the song
         // we are leaving: write it now, before the tempo is replaced.
         flushPendingTempoSave()
+        flushPendingStandardSave()
         // Remembered tempo for this song, else 1.0× (a new song never
         // inherits the previous song's speed).
         tempoScale = songPreferences.tempoScale(for: url)
             .map { min(max($0, DesignTokens.tempoMin), DesignTokens.tempoMax) } ?? 1.0
+        // Per-song standard, else the global lock, else detection. The song
+        // value rides in `songStandard`, so it does not stick to the next load.
+        let rememberedStandard = songPreferences.standardOverride(for: url)
         var options = LoadOptions()
         options.backend = backendSelection
         options.standardOverride = standardOverride
+        options.songStandard = rememberedStandard
         options.transpose = Int8(transpose)
         options.tempoScale = tempoScale
         options.loopMode = loopMode
         options.trimLeadingSilence = settings.trimLeadingSilence
         options.forcedEncoding = forcedTextEncoding
         resetSongState()
+        songStandardOverride = rememberedStandard
         do {
             try await engine.load(url: url, options: options)
             if settings.masterGainDB != 0 {
@@ -666,6 +706,8 @@ public final class PlayerViewModel {
         videoSettings: VideoExportSettings = VideoExportSettings()
     ) {
         guard exportTask == nil, !targets.isEmpty else { return }
+        // A just-made per-song standard change must ride in the export.
+        flushPendingStandardSave()
         let total = targets.count
         let isBatch = total > 1
         let quality = quality.normalized(for: mediaFormat)
@@ -701,6 +743,8 @@ public final class PlayerViewModel {
             var loadOptions = LoadOptions()
             loadOptions.backend = backend
             loadOptions.standardOverride = standard
+            // P3: each exported song uses its own playlist standard when set.
+            loadOptions.songStandard = songPreferences.standardOverride(for: target.url)
             loadOptions.trimLeadingSilence = trim
             loadOptions.forcedEncoding = encoding
             if applyCurrentPerformance {
@@ -1028,6 +1072,52 @@ public final class PlayerViewModel {
         } catch {
             toasts.enqueue("速度記憶儲存失敗：\(error.localizedDescription)")
         }
+    }
+
+    /// 指定這首歌的音源種類（nil = 恢復自動）。套用後與速度一樣 debounce 寫入。
+    public func setSongStandard(_ standard: MIDIStandard?) async {
+        let songURL = songMetadata?.url
+        do {
+            try await engine.setSongStandard(standard)
+            songStandardOverride = standard
+            if let songURL, songMetadata?.url == songURL {
+                scheduleStandardSave(standard, for: songURL)
+            }
+            refreshEngineLine()
+            refreshSynthCatalog()
+            toasts.enqueue(
+                standard.map { "此曲已指定 \(displayName(for: $0))" } ?? "此曲已恢復自動偵測"
+            )
+        } catch {
+            report(error)
+        }
+    }
+
+    private func scheduleStandardSave(_ value: MIDIStandard?, for url: URL) {
+        pendingStandardSave?.task.cancel()
+        let task = Task { [weak self] in
+            try? await Task.sleep(for: Self.tempoSaveDebounce)
+            guard !Task.isCancelled else { return }
+            self?.flushPendingStandardSave()
+        }
+        pendingStandardSave = (url, value, task)
+    }
+
+    /// Writes the waiting per-song standard now (song change / app quit).
+    public func flushPendingStandardSave() {
+        guard let pending = pendingStandardSave else { return }
+        pending.task.cancel()
+        pendingStandardSave = nil
+        do {
+            try songPreferences.setStandardOverride(pending.value, for: pending.url)
+        } catch {
+            toasts.enqueue("音源指定儲存失敗：\(error.localizedDescription)")
+        }
+    }
+
+    /// Per-song standard resolved from the cached fingerprints (nil = auto).
+    public func standardOverride(for item: PlaylistItem) -> MIDIStandard? {
+        standardOverrideByPath[SynthTrackCatalog.key(for: item)]
     }
 
     public func setTranspose(_ value: Int) async {
@@ -1621,6 +1711,18 @@ public final class PlayerViewModel {
     }
 
     private func notePosition(_ position: SongPosition) {
+        // The interpolation base follows every poll; the observable mirrors
+        // wait for the display tick so one frame is one layout pass.
+        pollBaseSeconds = position.songSeconds
+        pollBaseDate = Date()
+        if displayClockRunning {
+            pendingPosition = position
+        } else {
+            applyPosition(position)
+        }
+    }
+
+    private func applyPosition(_ position: SongPosition) {
         self.position = position
         if position.segment != positionSegment { positionSegment = position.segment }
         pollBaseSeconds = position.songSeconds
@@ -1642,6 +1744,15 @@ public final class PlayerViewModel {
 
     private func noteTelemetry(_ snapshots: [ChannelTelemetrySnapshot]) {
         guard !telemetrySuppressed else { return }  // stale in-flight: dropped
+        if displayClockRunning {
+            pendingTelemetry.append(snapshots)
+        } else {
+            applyTelemetry(snapshots)
+        }
+    }
+
+    private func applyTelemetry(_ snapshots: [ChannelTelemetrySnapshot]) {
+        guard !telemetrySuppressed else { return }  // suppressed since arrival
         // Part-meter levels ride on every snapshot (peaks change even when the
         // merged channel state doesn't); frames bypass the ViewModel.
         analyzer.updatePartLevels(targetDb: ChannelPartMeter.targetDb(snapshots: snapshots))
@@ -1672,6 +1783,7 @@ public final class PlayerViewModel {
         channels = [:]
         channelOrder = []
         telemetrySuppressed = true
+        pendingTelemetry = []
         refreshEngineLine()
         refreshLCDStatus()
     }
@@ -1714,7 +1826,8 @@ public final class PlayerViewModel {
             return
         }
         let standards = Array(Set(metadata.standards.map(displayName))).sorted()
-        let standardText = standards.joined(separator: DesignTokens.Copy.listSeparator)
+        let standardText = effectiveStandardOverride.map(displayName)
+            ?? standards.joined(separator: DesignTokens.Copy.listSeparator)
         let prefix = backendSelection == .automatic ? "自動 · " : ""
         let backends = Array(Set(channels.values.map { displayName(for: $0.key.backend) })).sorted()
         // Preserve across stop/seek/ended/rests: empty channels mean "no live
@@ -1737,7 +1850,8 @@ public final class PlayerViewModel {
             return
         }
         let standards = Array(Set((songMetadata?.standards ?? []).map(displayName))).sorted()
-        let standardText = standards.joined(separator: "/")
+        let standardText = effectiveStandardOverride.map(displayName)
+            ?? standards.joined(separator: "/")
         var voices = 0
         for snap in channels.values {
             voices += snap.activeMaskLo.nonzeroBitCount + snap.activeMaskHi.nonzeroBitCount
@@ -1751,6 +1865,7 @@ public final class PlayerViewModel {
     }
 
     private func resetSongState() {
+        songStandardOverride = nil
         songMetadata = nil
         lyricTimeline = LyricsTimeline()
         scoreSnapshot = nil
@@ -1769,6 +1884,8 @@ public final class PlayerViewModel {
         channels = [:]
         channelOrder = []
         telemetrySuppressed = true  // previous song's in-flight stays out
+        pendingTelemetry = []
+        pendingPosition = nil
         currentLyric = nil
         diagnostics = []
         fileWarningCount = 0
@@ -1784,20 +1901,73 @@ public final class PlayerViewModel {
         analyzer.toBaseline()
     }
 
-    // MARK: - Position interpolation (poll corrections + wall-clock glide)
+    // MARK: - Display clock (poll corrections + wall-clock glide)
 
-    private func startInterpolation() {
-        interpTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1.0 / 30))
-                guard let self, !Task.isCancelled else { return }
-                guard self.playbackState == .playing else { continue }
-                self.displaySeconds = interpolatedSeconds(
-                    base: self.pollBaseSeconds, baseDate: self.pollBaseDate,
-                    now: Date(), tempoScale: self.tempoScale,
-                    duration: self.durationSeconds
-                )
-            }
+    /// A window reporter's visibility change (closed, minimized, covered).
+    func setWindowVisible(_ surface: DisplaySurface, _ visible: Bool) {
+        let changed = visible
+            ? visibleSurfaces.insert(surface).inserted
+            : visibleSurfaces.remove(surface) != nil
+        if changed || !windowsReporting {
+            windowsReporting = true
+            refreshDisplayActivity()
         }
+    }
+
+    /// Per-window UI flags plus the shared work behind them: the 30 Hz clock,
+    /// spectrum analysis and the engine's telemetry cadence (5 Hz when no
+    /// window can be seen).
+    private func refreshDisplayActivity() {
+        let main = !appHidden && visibleSurfaces.contains(.main)
+        let mini = !appHidden && visibleSurfaces.contains(.miniPlayer)
+        if uiActive != main { uiActive = main }
+        if miniPlayerUIActive != mini { miniPlayerUIActive = mini }
+        let suspended = mini && !visibleSurfaces.contains(.main)
+        if mainContentSuspended != suspended { mainContentSuspended = suspended }
+        let active = main || mini
+        if active != displayActive {
+            displayActive = active
+            analyzer.setDisplayActive(active)
+            Task { await engine.setTelemetryDisplayActive(active) }
+        }
+        if active && windowsReporting { startDisplayClock() } else { stopDisplayClock() }
+    }
+
+    /// Runs only once a window has reported, so headless tests keep applying
+    /// stream values on arrival.
+    private func startDisplayClock() {
+        guard !displayClockRunning else { return }
+        displayClockRunning = true
+        analyzer.setDeferredPublishing(true)
+        DisplayClock.shared.start { [weak self] in self?.displayTick() }
+    }
+
+    private func stopDisplayClock() {
+        guard displayClockRunning else { return }
+        displayTick()  // nothing pending is lost
+        displayClockRunning = false
+        analyzer.setDeferredPublishing(false)
+        DisplayClock.shared.stop()
+    }
+
+    /// One frame: coalesced stream values, then the interpolated playhead.
+    private func displayTick() {
+        if let position = pendingPosition {
+            pendingPosition = nil
+            applyPosition(position)
+        }
+        if !pendingTelemetry.isEmpty {
+            let batches = pendingTelemetry
+            pendingTelemetry = []
+            for snapshots in batches { applyTelemetry(snapshots) }
+        }
+        if playbackState == .playing {
+            displaySeconds = interpolatedSeconds(
+                base: pollBaseSeconds, baseDate: pollBaseDate,
+                now: Date(), tempoScale: tempoScale,
+                duration: durationSeconds
+            )
+        }
+        analyzer.flushPendingFrame()
     }
 }
