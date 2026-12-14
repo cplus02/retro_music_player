@@ -138,12 +138,26 @@ struct ExportView: View {
                 HStack {
                     Text("淡出秒數")
                     Spacer()
-                    TextField("秒", text: $fadeText).frame(width: 70).multilineTextAlignment(.trailing)
+                    TextField("", text: $fadeText)
+                        .frame(width: 50)
+                        .multilineTextAlignment(.trailing)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                    Text("秒").foregroundStyle(.secondary)
+                    Stepper("", onIncrement: { stepFade(by: 1) }, onDecrement: { stepFade(by: -1) })
+                        .labelsHidden()
                 }
                 HStack {
                     Text("上限秒數（0 為不限）")
                     Spacer()
-                    TextField("秒", text: $limitText).frame(width: 70).multilineTextAlignment(.trailing)
+                    TextField("", text: $limitText)
+                        .frame(width: 50)
+                        .multilineTextAlignment(.trailing)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                    Text("秒").foregroundStyle(.secondary)
+                    Stepper("", onIncrement: { stepLimit(by: 1) }, onDecrement: { stepLimit(by: -1) })
+                        .labelsHidden()
                 }
                 Toggle("套用目前演奏狀態（速度／移調／靜音獨奏）", isOn: $applyPerformance)
                     .font(.body)
@@ -301,6 +315,18 @@ struct ExportView: View {
                 settings: settings, metadata: info, size: CGSize(width: 800, height: 450))
         }.value
         if !Task.isCancelled { previewImage = image }
+    }
+
+    private func stepFade(by delta: Double) {
+        let current = Double(fadeText) ?? 0
+        let next = max(0, current + delta)
+        fadeText = next.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(next))" : "\(next)"
+    }
+
+    private func stepLimit(by delta: Double) {
+        let current = Double(limitText) ?? 0
+        let next = max(0, current + delta)
+        limitText = next.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(next))" : "\(next)"
     }
 
     private func startExport() {
