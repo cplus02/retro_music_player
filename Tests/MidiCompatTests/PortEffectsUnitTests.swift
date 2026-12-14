@@ -152,6 +152,36 @@ private func renderTail(unit: PortEffectsUnit, count: Int = block) -> (outL: [Fl
         #expect(abs(out[4800] - 1.0) < 1e-4)  // A's echo only (B never entered)
     }
 
+    @Test(arguments: [UInt8(6), 7])
+    func gsReverbDelayEchoesOnlyCC91WithoutStealingSystemDelay(macro: UInt8) {
+        let unit = makeUnit()
+        let mapper = EffectMacroMapper()
+        var effect = params(
+            reverb: .hall, reverbLevel: 1, delayLevel: 1, delayTimeMs: 100, delayFeedback: 0)
+        unit.snapParameters(effect)
+        unit.snapChannelSend(channel: 0, reverb: 1, chorus: 0, delay: 0)  // CC91 only
+        unit.snapChannelSend(channel: 1, reverb: 0, chorus: 0, delay: 1)  // CC94 only
+        _ = renderTail(unit: unit)
+        effect = mapper.apply(.gsReverbMacro(macro), onto: effect).0
+        effect = mapper.apply(.gsReverbLevel(32), onto: effect).0
+        unit.updateParameters(effect)
+
+        var impulse = [Float](repeating: 0, count: block)
+        impulse[0] = 1
+        var out = renderBlock(unit: unit, channel: 0, left: impulse, right: impulse).outL
+        impulse[0] = 0.25
+        out += renderBlock(unit: unit, channel: 1, left: impulse, right: impulse).outL
+        let reverbEcho = macro == 6 ? 13_440 : 16_800  // existing preset timing, 280/350 ms
+        while out.count <= block + reverbEcho {
+            out += renderTail(unit: unit).outL
+        }
+        #expect(out[1..<block].allSatisfy { abs($0) < 1e-6 })
+        #expect(abs(out[4_800]) < 1e-6)  // CC91 must not feed the System Delay
+        #expect(abs(out[block + 4_800] - 0.25) < 1e-4)
+        #expect(abs(out[reverbEcho] - 0.5) < 1e-4)  // Reverb Level controls the echo
+        #expect(abs(out[block + reverbEcho]) < 1e-6)  // no CC94 in the reverb echo
+    }
+
     /// §9.2: two units with different reverb types neither share state nor
     /// sound alike — room decays markedly faster than hall.
     @Test func reverbTypesAreIndependent() {

@@ -1135,6 +1135,96 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         #expect(fake.messages.contains { ($0.packed & 0xF0) == 0xC0 })
         print("E23 k2-real sysex=\(fake.sysex.count) msgs=\(fake.messages.count)")
     }
+
+    @Test func midSongTimbreUploadMatchesBetweenLiveAndExport() async throws {
+        // P1 end-to-end fixture: tick-0 setup uploads OLD timbre (0x11) to slot 25
+        // (0x083200), plays note 60, then mid-song sends 4 DT1 packets uploading
+        // NEW timbre (0x55) to slot 25 followed immediately by PC 62 + NoteOn 64.
+        // Verifies: tick-0 preload fires once, mid-song NEW timbre lands strictly
+        // before PC 62 + NoteOn 64, and realtime + offline export agree.
+        let oldTimbre = [UInt8](repeating: 0x11, count: 64)
+        let newTimbre = [UInt8](repeating: 0x55, count: 128)
+        let filler = [UInt8](repeating: 0x22, count: 128)
+        let events: [(tick: UInt32, bytes: [UInt8])] = [
+            (0, E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x083200, data: oldTimbre))),
+            (0, [0xC1, 62]),
+            (0, E23SMF.note(60, 90, channel: 1)),
+            (240, E23SMF.off(60, channel: 1)),
+            // Mid-song burst (King's Quest V shape: multiple DT1s ending on slot 25).
+            (480, E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x082C00, data: filler))),
+            (480, E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x082E00, data: filler))),
+            (480, E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x083000, data: filler))),
+            (480, E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x083200, data: newTimbre))),
+            (480, [0xC1, 62]),
+            (480, E23SMF.note(64, 100, channel: 1)),
+            (720, E23SMF.off(64, channel: 1)),
+        ]
+        let url = try writeTemp(E23SMF.file(tracks: [E23SMF.track(events)]), name: "kqv-shape")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        func verify(_ fake: MT32FakeEmulator) -> (newTimbreFrame: Int64, secondPCFrame: Int64, secondNoteFrame: Int64) {
+            let slot25Writes = fake.sysex.filter {
+                $0.bytes.count >= 10 && $0.bytes[5] == 0x08 && $0.bytes[6] == 0x32
+                    && $0.bytes[7] == 0x00
+            }
+            // Exactly 2 writes to slot 25: tick-0 preload (0x11) + mid-song upload (0x55).
+            #expect(slot25Writes.count == 2)
+            #expect(slot25Writes[0].bytes[8] == 0x11)
+            #expect(slot25Writes[1].bytes[8] == 0x55)
+
+            let ch1PCs = pcFrames(fake, channel: 1)
+            #expect(ch1PCs.count == 2)
+            let note64Frames = fake.messages.filter { $0.packed == 0x64_40_91 }.map(\.frame)
+            #expect(note64Frames.count == 1)
+
+            // Tick-0 preload precedes first PC; mid-song NEW timbre precedes second PC & note 64.
+            #expect(slot25Writes[0].frame < ch1PCs[0])
+            #expect(slot25Writes[1].frame < ch1PCs[1])
+            #expect(ch1PCs[1] < note64Frames[0])
+            return (slot25Writes[1].frame, ch1PCs[1], note64Frames[0])
+        }
+
+        // Realtime path.
+        let liveFake = MT32FakeEmulator()
+        let liveEngine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: liveFake, startAudio: false
+        )
+        let pump = E23Pump(liveEngine)
+        defer { await pump.stop() }
+        var options = LoadOptions()
+        options.backend = .fixed(.mt32)
+        try await liveEngine.load(url: url, options: options)
+        try await liveEngine.play()
+        #expect(await pollEnded(liveEngine))
+        let liveTiming = verify(liveFake)
+
+        // Offline export path.
+        let exportFake = MT32FakeEmulator()
+        let exportEngine = MIDIPlayerEngine(
+            soundFontProfile: SoundFontProfile(defaultStack: []),
+            mt32EmulatorForTesting: exportFake, startAudio: false
+        )
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("e23-kqv-\(UInt64.random(in: 0...UInt64.max)).wav")
+        defer { try? FileManager.default.removeItem(at: out) }
+        try await exportEngine.renderOffline(
+            url: url, loadOptions: options, to: out,
+            exportOptions: ExportOptions(format: .pcm16, overwrite: true)
+        )
+        let exportTiming = verify(exportFake)
+
+        // Realtime and offline share the exact same sample-counted pacing gap from
+        // the new-timbre DT1 to PC 62 and NoteOn 64.
+        #expect(
+            liveTiming.secondPCFrame - liveTiming.newTimbreFrame
+                == exportTiming.secondPCFrame - exportTiming.newTimbreFrame
+        )
+        #expect(
+            liveTiming.secondNoteFrame - liveTiming.secondPCFrame
+                == exportTiming.secondNoteFrame - exportTiming.secondPCFrame
+        )
+    }
 }
 
 // MARK: - Per-song standard override (P1)

@@ -688,14 +688,11 @@ public struct PreScanner: Sendable {
         case .sysEx:
             guard let slice = event.payloadSlice else { return }
             let bytes = arena[slice]
-            if Self.isGSExit(bytes) {
-                // §3.3 Exit GS: GM intent; GS score −30.
-                evidence.resets.append((position, .gm1))
-                evidence.gsExit = true
-            } else if Self.isSC55Display(bytes) {
+            if Self.isSC55Display(bytes) {
                 evidence.gsDisplay = true
             } else if let marker = ResetMarker.classify(bytes) {
                 evidence.resets.append((position, marker.standard))
+                if marker == .gsExit { evidence.gsExit = true }  // §3.3: GS score −30.
                 if marker == .mt32 {
                     evidence.mt32Count += 1
                     if bytes.count > 5,
@@ -722,19 +719,6 @@ public struct PreScanner: Sendable {
         let stats = ChannelStats()
         evidence.channels[channel] = stats
         return stats
-    }
-
-    /// §3.3 Exit GS: F0 41 dev 42 12 40 00 7F 7F sum F7 (any checksum).
-    static func isGSExit(_ message: ArraySlice<UInt8>) -> Bool {
-        message.count == 11 && message[message.startIndex] == 0xF0
-            && message[message.startIndex + 1] == 0x41
-            && message[message.startIndex + 3] == 0x42
-            && message[message.startIndex + 4] == 0x12
-            && message[message.startIndex + 5] == 0x40
-            && message[message.startIndex + 6] == 0x00
-            && message[message.startIndex + 7] == 0x7F
-            && message[message.startIndex + 8] == 0x7F
-            && message[message.startIndex + 10] == 0xF7
     }
 
     /// §3.3 SC-55 display: F0 41 dev 45 12 10 00/01 …

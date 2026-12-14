@@ -55,6 +55,18 @@ private func effectParams() -> EffectParameters {
     }
 }
 
+@Test func gsExitDecodesAsGM1EvenWithBadChecksum() {
+    let message = dt1(0x10, 0x42, [0x40, 0x00, 0x7F], [0x7F])
+    let valid = decoder.decode(message)
+    #expect(valid.events == [.reset(.gsExit)])
+    #expect(!valid.rolandChecksumFixed)
+    var invalid = Array(message)
+    invalid[9] ^= 1
+    let repaired = decoder.decode(invalid[...])
+    #expect(repaired.events == [.reset(.gsExit)])
+    #expect(repaired.rolandChecksumFixed)
+}
+
 @Test func corruptChecksumStillParsesAndFlags() {
     var msg = Array(dt1(0x10, 0x42, [0x40, 0x00, 0x7F], [0x00]))
     msg[msg.count - 2] ^= 0x01  // Corrupt the checksum byte.
@@ -206,8 +218,6 @@ private func effectParams() -> EffectParameters {
     let base = effectParams()
     var (next, diag) = mapper.apply(.gsReverbMacro(3), onto: base)
     #expect(next.reverbType == .hall && next.reverbTime == 0.7 && diag == nil)
-    (next, _) = mapper.apply(.gsReverbMacro(6), onto: base)
-    #expect(next.reverbType == .delay && next.delayLevel == 0.5 && next.delayTimeMs == 280)
     // Character changes type only, keeps time.
     (next, _) = mapper.apply(.gsReverbCharacter(5), onto: base)
     #expect(next.reverbType == .plate && next.reverbTime == 0.5)

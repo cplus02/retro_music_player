@@ -311,7 +311,7 @@ public struct CompatEngine: Sendable {
             processCC121(port: port, channel: channel, into: &output)
         default:
             // 120/123 (sound/note off), 126/127 (mono/poly), pedals, sends,
-            // volume/pan/expression, CC70–79 (含 CC71–78，與上游一致原樣交給後端) and all the rest: forward + store.
+            // volume/pan/expression, CC70–79 (含 CC71–78，原樣交給後端；FluidSynth 後端把 CC71–75 換成 generator) and all the rest: forward + store.
             forwardCC(
                 port: port, channel: channel, controller: controller, value: value, into: &output)
         }
@@ -332,7 +332,18 @@ public struct CompatEngine: Sendable {
     /// `fluid_chan.c`), which §5.5/§7.2 forbid, so the raw message is consumed
     /// and the RP-015 set is delivered explicitly instead.
     private mutating func processCC121(port: Int, channel: Int, into output: inout CompatOutput) {
+        let selectorBeforeReset = ports[port].channels[channel].selectorMode
         ports[port].channels[channel].resetControllersRP015()
+        if configs[port].caps.contains(.adlParameterSemantics) {
+            // Upstream CC121 resets bend range, vibrato and portamento but
+            // not the shared parameter address or its mode.
+            ports[port].channels[channel].selectorMode = selectorBeforeReset
+            ports[port].channels[channel].bendRangeSemitones = 2
+            ports[port].channels[channel].bendRangeCents = 0
+            ports[port].channels[channel].adlVibrato = [nil, nil, nil]
+            ports[port].channels[channel].controllers[5] = 0
+            ports[port].channels[channel].controllers[37] = 0
+        }
         let catalog = configs[port].caps.contains(.presetSelection)
         if !catalog {
             forwardCC(port: port, channel: channel, controller: 121, value: 0, into: &output)
@@ -371,6 +382,15 @@ public struct CompatEngine: Sendable {
             ports[port].channels[channel].nrpnLSB = value
             ports[port].channels[channel].selectorMode =
                 (ports[port].channels[channel].nrpnMSB == 0x7F && value == 0x7F) ? .none : .nrpn
+        }
+        if configs[port].caps.contains(.adlParameterSemantics) {
+            // Either kind of selector updates the same address in libADLMIDI.
+            switch controller {
+            case 101: ports[port].channels[channel].nrpnMSB = value
+            case 100: ports[port].channels[channel].nrpnLSB = value
+            case 99: ports[port].channels[channel].rpnMSB = value
+            default: ports[port].channels[channel].rpnLSB = value
+            }
         }
         if !configs[port].caps.contains(.presetSelection) {
             forwardCC(
@@ -425,6 +445,13 @@ public struct CompatEngine: Sendable {
         port: Int, channel: Int, delta: Int, into output: inout CompatOutput
     ) {
         let catalog = configs[port].caps.contains(.presetSelection)
+        // libADLMIDI has no Data Increment/Decrement handlers.
+        if configs[port].caps.contains(.adlParameterSemantics) {
+            forwardCC(
+                port: port, channel: channel, controller: delta > 0 ? 96 : 97, value: 0,
+                into: &output)
+            return
+        }
         switch ports[port].channels[channel].selectorMode {
         case .none:
             if !catalog {
@@ -545,14 +572,21 @@ public struct CompatEngine: Sendable {
         let catalog = configs[port].caps.contains(.presetSelection)
         let msbReg = ports[port].channels[channel].nrpnMSB
         let lsbReg = ports[port].channels[channel].nrpnLSB
+        if configs[port].caps.contains(.adlParameterSemantics),
+            ports[port].activeStandard == .xg,
+            msb, delta == nil, msbReg == 1, (8...10).contains(lsbReg)
+        {
+            ports[port].channels[channel].adlVibrato[Int(lsbReg - 8)] = value
+        }
         let rawController: UInt8 =
             if let delta { delta > 0 ? 96 : 97 } else { msb ? 6 : 38 }
-        // Melodic NRPN 01 xx (catalog) — 與上游 FluidSynth 一致
-        // （fluid_synth.c，synth.midi-bank-select 預設 gs）：只有 GS 顫音
-        // 01 08/09/0A 轉成 CC76/77/78（值取 Data MSB），其餘 01 xx 一律忽略，
-        // 不換算成 generator。寫入 controllers[] 讓 Chase 以一般 CC 還原。
+        // Melodic NRPN 01 xx (catalog)：GS 顫音 01 08/09/0A 轉 CC76/77/78（上游
+        // fluid_synth.c，synth.midi-bank-select 預設 gs）；GS 濾波／包絡
+        // 01 20/21/63/64/66 轉成同義的 CC74/71/73/75/72（Data MSB 同為 64＝中心），
+        // 由後端換成 generator 偏移。其餘 01 xx 忽略。寫入 controllers[] 讓 Chase
+        // 以一般 CC 還原。
         if msbReg == 0x01, catalog {
-            if delta == nil, msb, let cc = gsVibratoCC(lsbReg) {
+            if delta == nil, msb, let cc = gsMelodicNRPNCC(lsbReg) {
                 ports[port].channels[channel].controllers[Int(cc)] = value
                 forwardCC(port: port, channel: channel, controller: cc, value: value, into: &output)
             }
@@ -561,7 +595,7 @@ public struct CompatEngine: Sendable {
         // Drum NRPN (MSB 14-1F per XG; GS uses the 18/19/1A/1C subset).
         if msbReg >= 0x14, msbReg <= 0x1F {
             // Real devices ignore drum NRPN on melodic parts; mirror that.
-            guard ports[port].channels[channel].isDrum else {
+            guard ports[port].channels[channel].isPercussion else {
                 if !catalog {
                     forwardCC(
                         port: port, channel: channel, controller: rawController,
@@ -646,12 +680,18 @@ public struct CompatEngine: Sendable {
         }
     }
 
-    /// GS NRPN 01 08/09/0A → CC76/77/78（上游 fluid_synth.c 的 nrpn2cc 對照）。
-    private func gsVibratoCC(_ lsb: UInt8) -> UInt8? {
+    /// GS NRPN 01 xx → 同義 CC：顫音 08/09/0A → CC76/77/78（上游 fluid_synth.c 的
+    /// nrpn2cc 對照）；濾波／包絡 20/21/63/64/66 → CC74/71/73/75/72。
+    private func gsMelodicNRPNCC(_ lsb: UInt8) -> UInt8? {
         switch lsb {
         case 0x08: 76
         case 0x09: 77
         case 0x0A: 78
+        case 0x20: 74
+        case 0x21: 71
+        case 0x63: 73
+        case 0x64: 75
+        case 0x66: 72
         default: nil
         }
     }
@@ -676,6 +716,7 @@ public struct CompatEngine: Sendable {
             processCatalogPC(port: port, channel: channel, program: program, into: &output)
             return
         }
+        commitXGKitBank(port: port, channel: channel)
         ports[port].channels[channel].selection = .native(
             bankMSB: ports[port].channels[channel].bankMSB,
             bankLSB: ports[port].channels[channel].bankLSB,
@@ -687,9 +728,16 @@ public struct CompatEngine: Sendable {
         )
     }
 
+    private mutating func commitXGKitBank(port: Int, channel: Int) {
+        let msb = ports[port].channels[channel].bankMSB
+        ports[port].channels[channel].xgKitBank =
+            ports[port].activeStandard == .xg && (msb == 126 || msb == 127) ? msb : nil
+    }
+
     private mutating func processCatalogPC(
         port: Int, channel: Int, program: UInt8, into output: inout CompatOutput
     ) {
+        commitXGKitBank(port: port, channel: channel)
         let standard = ports[port].activeStandard
         let isDrum = ports[port].channels[channel].isDrum
         var queryProgram = program
@@ -704,7 +752,8 @@ public struct CompatEngine: Sendable {
             // practice): degrade to unresolved, never to piano.
             markUnresolved(
                 port: port, channel: channel,
-                reason: isDrum ? .missingDrumPreset : .missingMelodicPreset,
+                reason: ports[port].channels[channel].isPercussion
+                    ? .missingDrumPreset : .missingMelodicPreset,
                 into: &output
             )
             return

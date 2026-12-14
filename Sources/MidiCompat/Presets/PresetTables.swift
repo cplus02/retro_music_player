@@ -222,12 +222,29 @@ public enum PresetTables {
     /// Static XG→GS melodic variation table (§5.4 XG rule, GS-compatible layout).
     ///
     /// Returns the GS bank (CC0) for an XG `(LSB, program)` voice, or nil to
-    /// continue the chain with `(CC32, program) → (0, program)`. Phase 1 ships
-    /// only the structurally certain identity (`LSB 0` = Normal = bank 0);
-    /// XG and GS variation numberings are incompatible systems and no other
-    /// mapping is verified, so every other bank falls through to the chain.
-    public static func xgToGSBank(xgLSB: UInt8, program _: UInt8) -> UInt8? {
-        xgLSB == 0 ? 0 : nil
+    /// continue the chain with `(CC32, program) → (0, program)`. XG and GS
+    /// variation numberings are incompatible systems, so only (a) the
+    /// structurally certain identity (`LSB 0` = Normal = bank 0) and (b)
+    /// voices verified by name against the Yamaha MU100 XG list and the
+    /// GeneralUser GS bank layout are mapped; every other bank falls through.
+    ///
+    /// Verified entries (`program` is 0-based):
+    /// - XG `(LSB 64, 49)` "Velo.Str 2" → GS `(11, 49)` "Velo Strings".
+    public static func xgToGSBank(xgLSB: UInt8, program: UInt8) -> UInt8? {
+        if xgLSB == 0 { return 0 }
+        switch (xgLSB, program) {
+        case (64, 49): return 11
+        default: return nil
+        }
+    }
+
+    /// 非 LSB 0 的對應只在目標音色名稱含此關鍵字時才採用（避免別的 SoundFont
+    /// 在同一個 bank／program 放了不同音色而誤對）；LSB 0 不需要。
+    public static func xgToGSNameKeyword(xgLSB: UInt8, program: UInt8) -> String? {
+        switch (xgLSB, program) {
+        case (64, 49): return "velo"
+        default: return nil
+        }
     }
 
     /// Static XG-SFX→GM approximation table (§5.4 XG SFX rule): maps a standard
@@ -287,6 +304,55 @@ public enum PresetTables {
         t[115] = 127  // Firework → Gunshot
         return t
     }()
+    /// True when a preset stored in SF2 bank 64 has a name matching an XG SFX
+    /// (`CC0 == 64`) voice rather than an XG melodic variation (`CC32 == 64`).
+    /// Evaluated once at catalog build time (control side).
+    public static func looksLikeXGSFXPreset(program: UInt8, name: String) -> Bool {
+        guard program < 128, !name.isEmpty else { return false }
+        let lower = name.lowercased()
+        if lower.contains("sfx") { return true }
+        guard let expected = xgSFXNames[Int(program)] else { return false }
+        if lower.contains(expected.lowercased()) { return true }
+        switch program {
+        case 0, 1: return lower.contains("cut")
+        case 16: return lower.contains("click")
+        case 32: return lower.contains("rain") || lower.contains("shower")
+        case 33: return lower.contains("thunder")
+        case 34: return lower.contains("wind")
+        case 35: return lower.contains("stream")
+        case 36: return lower.contains("bubble")
+        case 48: return lower.contains("dog") || lower.contains("bark")
+        case 49: return lower.contains("horse") || lower.contains("gallop")
+        case 50: return lower.contains("bird")
+        case 54: return lower.contains("ghost")
+        case 55: return lower.contains("maou")
+        case 64, 70:
+            return lower.contains("phone") || lower.contains("dtmf") || lower.contains("dial")
+        case 65, 66: return lower.contains("door")
+        case 67, 68: return lower.contains("scratch")
+        case 69: return lower.contains("chime")
+        case 80...83:
+            return lower.contains("car") || lower.contains("engine") || lower.contains("crash")
+        case 84: return lower.contains("siren")
+        case 85: return lower.contains("train")
+        case 86: return lower.contains("jet")
+        case 87: return lower.contains("starship") || lower.contains("star ship")
+        case 88: return lower.contains("burst")
+        case 89: return lower.contains("coaster")
+        case 90: return lower.contains("submarine")
+        case 96: return lower.contains("laugh")
+        case 97: return lower.contains("scream")
+        case 98: return lower.contains("punch")
+        case 99: return lower.contains("heart")
+        case 100: return lower.contains("footstep")
+        case 112: return lower.contains("machine gun") || lower.contains("gun")
+        case 113: return lower.contains("laser")
+        case 114: return lower.contains("explos")
+        case 115: return lower.contains("firework") || lower.contains("fire work")
+        default: return false
+        }
+    }
+
     /// Touches every lazily-initialized table so first use never happens on
     /// the render loop (E09's engine init calls this control-side).
     public static func warm() {

@@ -255,6 +255,44 @@ private func e21Centroid(_ s: [Float], start: Double) -> Double {
 }
 
 @Suite(.serialized) struct AudioRegressionTests {
+    @Test(arguments: [false, true])
+    func chorusReturnDefaultsOnButRespectsSendAndExplicitOff(afterReset: Bool) throws {
+        func note(send: UInt8?, disableChorus: Bool = false) throws -> [Float] {
+            let (backend, catalog) = try e21Fluid()
+            var song = E21SongBuilder()
+            if afterReset {
+                // A previous section explicitly disabled Chorus. Reset must restore it.
+                song.addSysEx(tick: 0, port: 0, decoded: .effect(.xgChorusReturn(0)))
+                song.addSysEx(tick: e21Tick(0.025), port: 0, decoded: .reset(.xg))
+            }
+            let setup = e21Tick(0.05)
+            if disableChorus {
+                song.addSysEx(tick: setup, port: 0, decoded: .effect(.xgChorusReturn(0)))
+            }
+            song.addCC(tick: setup, channel: 0, controller: 91, value: 0)
+            if let send {
+                song.addCC(tick: setup, channel: 0, controller: 93, value: send)
+            }
+            song.addPC(tick: setup, channel: 0, program: 0)
+            song.addNote(
+                tick: e21Tick(0.1), channel: 0, key: 60, velocity: 100,
+                lengthTicks: e21Tick(0.25))
+            song.sortStreams()
+            let payload = try song.buildPayload(
+                endTick: e21Tick(0.45), sourceStandards: [.xg], backend: backend, catalog: catalog)
+            return try e21Render(payload).l
+        }
+        func maxDifference(_ a: [Float], _ b: [Float]) -> Float {
+            zip(a, b).reduce(0) { max($0, abs($1.0 - $1.1)) }
+        }
+        let noSend = try note(send: nil)
+        let sends = try note(send: 127)
+        let disabled = try note(send: 127, disableChorus: true)
+        #expect(e21Peak(noSend) > 0.01)
+        #expect(maxDifference(noSend, sends) > 0.001)
+        #expect(maxDifference(noSend, disabled) < 0.000001)
+    }
+
     // (a) §9.2: single melodic note — audible, sane level, piano-ish spectrum.
     @Test func singleNoteAudible() throws {
         let (backend, catalog) = try e21Fluid()

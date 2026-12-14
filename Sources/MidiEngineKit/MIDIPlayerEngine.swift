@@ -300,7 +300,18 @@ public actor MIDIPlayerEngine {
             transition(to: .loading)
         }
         let profile = soundFontProfile
-        let liveBackends = current?.backends
+        // FluidSynth's MTS tables are shared by all ports in a synth. A
+        // port reset cannot erase them, so never lend this song's instance
+        // to a different song if it could have received a tuning message.
+        let mayHaveChangedTuning =
+            current?.backendIDs.first == .fluidsynth
+            && current?.streams.contains(where: { stream in
+                stream.contains { event in
+                    if case .sysEx(_, .mtsPassthrough, _) = event.input { return true }
+                    return false
+                }
+            }) == true
+        let liveBackends = mayHaveChangedTuning ? nil : current?.backends
         let liveIDs = current?.backendIDs
         let liveStacks = current?.stackPaths
         let liveCatalogs = current?.catalogs
@@ -444,7 +455,8 @@ public actor MIDIPlayerEngine {
         }
         let exportOptions = stagedOptions
         let selection = loadOptions.backend ?? savedSelection
-        let locked = loadOptions.songStandard ?? loadOptions.standardOverride
+        let locked =
+            loadOptions.songStandard ?? loadOptions.standardOverride
             ?? savedStandardOverride
         let song = try await Self.prepare(
             url: url, options: loadOptions, selection: selection, lockedStandard: locked,
@@ -460,7 +472,8 @@ public actor MIDIPlayerEngine {
             oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem
         )
         if case .fixed(.opl3) = selection, song.backendIDs.first != .opl3 {
-            let notice = song.diagnostics.last(where: { $0.code == .oplEngineFailed })?.message
+            let notice =
+                song.diagnostics.last(where: { $0.code == .oplEngineFailed })?.message
                 ?? OPL3Backend.fallbackNotice
             throw EngineError.backendInitFailed(notice)
         }
@@ -1243,8 +1256,8 @@ public actor MIDIPlayerEngine {
                     {
                         return
                     }
-                } else if (mt32EmulatorForTesting != nil
-                    || mt32EmulatorFactoryForTesting != nil),
+                } else if mt32EmulatorForTesting != nil
+                    || mt32EmulatorFactoryForTesting != nil,
                     currentSet.machineID == (romMachine ?? "test")
                 {
                     return
@@ -1953,7 +1966,8 @@ public actor MIDIPlayerEngine {
         )
     }
 
-    static func mt32SetInfo(_ set: MT32ROMSet) -> MT32ROMSetInfo {        MT32ROMSetInfo(
+    static func mt32SetInfo(_ set: MT32ROMSet) -> MT32ROMSetInfo {
+        MT32ROMSetInfo(
             machineID: set.machineID,
             family: mt32Family(set.family),
             controlDescription: set.controlDescription,
@@ -2968,7 +2982,8 @@ extension MIDIPlayerEngine {
         // Manual standards (song override, then global lock) decide the
         // automatic engine too; only an explicit MT-32 choice asks for the
         // emulator. Without one, the detector decides as before.
-        let wantsMT32 = lockedStandard == .mt32
+        let wantsMT32 =
+            lockedStandard == .mt32
             || (lockedStandard == nil && detectedMT32)
         let automaticMT32 = wantsMT32 && romsAvailable
         let target: BackendID
@@ -3007,11 +3022,13 @@ extension MIDIPlayerEngine {
         var catalogs: [PresetSourceID: PresetCatalog]
         var mt32ROMSet: MT32ROMSet?
         var liveID = target
-        var reuseFluid = Self.shouldReuseFluid(
-            target: target, liveIDs: liveIDs, liveStacks: liveStacks,
-            liveCatalogs: liveCatalogs, liveDLS: liveDLS, wanted: wanted,
-            candidateDLS: embeddedDLS
-        )
+        var reuseFluid =
+            liveBackends != nil
+            && Self.shouldReuseFluid(
+                target: target, liveIDs: liveIDs, liveStacks: liveStacks,
+                liveCatalogs: liveCatalogs, liveDLS: liveDLS, wanted: wanted,
+                candidateDLS: embeddedDLS
+            )
         if reuseFluid, let liveBackends, let liveCatalogs {
             backends = liveBackends
             // Stored tables — the live synth is NEVER touched from this

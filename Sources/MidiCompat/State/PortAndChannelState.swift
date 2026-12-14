@@ -79,7 +79,12 @@ public struct ChannelState: Sendable, Equatable {
     public var selection: VoiceSelection
     /// Catalog path: unresolved channels suppress Note On (§5.4 item 4).
     public var unresolved: Bool
+    /// Default/SysEx part assignment, independent of the selected XG bank.
     public var isDrum: Bool
+    /// XG kit MSB in effect at the last selection, not the pending Bank Select.
+    public internal(set) var xgKitBank: UInt8?
+
+    public var isPercussion: Bool { isDrum || xgKitBank != nil }
     /// GS Drum Map (0 = melodic/unknown, 1-2 = map).
     public var gsDrumMap: UInt8
     public var xgPartMode: XGPartMode
@@ -92,6 +97,8 @@ public struct ChannelState: Sendable, Equatable {
     public var rpnLSB: UInt8
     public var nrpnMSB: UInt8
     public var nrpnLSB: UInt8
+    /// ADLMIDI XG NRPN 01 08/09/0A. Nil means the native reset default.
+    public var adlVibrato: InlineArray<3, UInt8?> = [nil, nil, nil]
     /// RPN 00 00 (default ±2; MT-32 degraded ±12).
     public var bendRangeSemitones: UInt8
     public var bendRangeCents: UInt8
@@ -102,8 +109,6 @@ public struct ChannelState: Sendable, Equatable {
     /// RPN 00 05（GM2 預設 50 音分＝MSB 0 半音＋LSB 64；LSB 單位為 1/128 半音）。
     public var modDepthSemitones: UInt8
     public var modDepthCents: UInt8
-    /// Last-written shaping raws (64 = neutral), indexed by `shapingIndex`.
-    public var shapingRaw: InlineArray<8, UInt8>
     /// Per-key override values by `drumSlot` (meaningful where `drumSet`).
     public var drumValues: InlineArray<512, UInt8>
     /// Last catalog-PC fallback trace (nil = direct hit); E19 surfaces it
@@ -121,6 +126,7 @@ public struct ChannelState: Sendable, Equatable {
         selection = .none
         unresolved = false
         isDrum = false
+        xgKitBank = nil
         gsDrumMap = 0
         xgPartMode = .normal
         controllers = InlineArray(repeating: 0)
@@ -136,7 +142,6 @@ public struct ChannelState: Sendable, Equatable {
         coarseTuning = 0
         modDepthSemitones = 0
         modDepthCents = 64
-        shapingRaw = InlineArray(repeating: 64)
         drumValues = InlineArray(repeating: 64)
         drumSet = InlineArray(repeating: 0)
         octaveTuning = OctaveTuning()
@@ -173,7 +178,7 @@ public struct ChannelState: Sendable, Equatable {
         controllers[65] = 0
         pitchBend = 8192
         selectorMode = .none
-        // Preserved: program/bank, CC7/8/10/91/93/94, CC70-79 + shapingRaw,
+        // Preserved: program/bank, CC7/8/10/91/93/94, CC70-79,
         // RPN values, drum assignment + drum table, octave tuning.
     }
 
@@ -212,6 +217,7 @@ public struct ChannelState: Sendable, Equatable {
         guard lhs.bankMSB == rhs.bankMSB, lhs.bankLSB == rhs.bankLSB,
             lhs.program == rhs.program, lhs.selection == rhs.selection,
             lhs.unresolved == rhs.unresolved, lhs.isDrum == rhs.isDrum,
+            lhs.xgKitBank == rhs.xgKitBank,
             lhs.gsDrumMap == rhs.gsDrumMap, lhs.xgPartMode == rhs.xgPartMode,
             lhs.pitchBend == rhs.pitchBend, lhs.selectorMode == rhs.selectorMode,
             lhs.rpnMSB == rhs.rpnMSB, lhs.rpnLSB == rhs.rpnLSB,
@@ -224,11 +230,11 @@ public struct ChannelState: Sendable, Equatable {
             lhs.modDepthCents == rhs.modDepthCents,
             lhs.octaveTuning == rhs.octaveTuning, lhs.lastFallback == rhs.lastFallback
         else { return false }
+        for i in 0..<3 {
+            if lhs.adlVibrato[i] != rhs.adlVibrato[i] { return false }
+        }
         for i in 0..<128 {
             if lhs.controllers[i] != rhs.controllers[i] { return false }
-        }
-        for i in 0..<8 {
-            if lhs.shapingRaw[i] != rhs.shapingRaw[i] { return false }
         }
         for i in 0..<512 {
             if lhs.drumValues[i] != rhs.drumValues[i] { return false }

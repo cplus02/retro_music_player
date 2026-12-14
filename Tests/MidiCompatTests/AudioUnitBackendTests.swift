@@ -22,12 +22,12 @@ private func auSend(_ backend: AudioUnitBackend, _ events: [TimedBackendEvent]) 
 }
 
 private func auSelect(
-    _ backend: AudioUnitBackend, program: UInt8, channel: UInt8 = 0
+    _ backend: AudioUnitBackend, program: UInt8, channel: UInt8 = 0, bankMSB: UInt8 = 0
 ) {
     auSend(
         backend,
         [
-            auTimed(.controlChange(controller: 0, value: 0), channel: channel),
+            auTimed(.controlChange(controller: 0, value: bankMSB), channel: channel),
             auTimed(.controlChange(controller: 32, value: 0), channel: channel),
             auTimed(.programChange(program), channel: channel),
         ]
@@ -85,6 +85,21 @@ private func auWindowRMS(_ s: [Float], from: Int, to: Int) -> Float {
     var sum: Float = 0
     for i in lo..<hi { sum += s[i] * s[i] }
     return (sum / Float(hi - lo)).squareRoot()
+}
+
+/// Normalized PCM similarity distinguishes instruments without depending on
+/// the exact gain or samples in the system sound bank.
+private func auSimilarity(_ a: [Float], _ b: [Float]) -> Float {
+    var dot: Float = 0
+    var energyA: Float = 0
+    var energyB: Float = 0
+    for (x, y) in zip(a, b) {
+        dot += x * y
+        energyA += x * x
+        energyB += y * y
+    }
+    let scale = (energyA * energyB).squareRoot()
+    return scale > 0 ? dot / scale : 0
 }
 
 @Suite(.serialized) struct AudioUnitBackendTests {
@@ -230,6 +245,90 @@ private func auWindowRMS(_ s: [Float], from: Int, to: Int) -> Float {
         #expect(rFresh > 0.005 && rChased > 0.005)
         #expect(abs(rSwitched - rFresh) > rFresh * 0.15)  // premise: PC 40 differs
         #expect(abs(rChased - rFresh) < rFresh * 0.1)
+    }
+
+    @Test(arguments: [false, true])
+    func dlsRhythmPartSwitchPreservesSelectedProgram(preferLegacyMIDI: Bool) throws {
+        func note(channel: UInt8, isDrum: Bool? = nil, bankMSB: UInt8 = 0) throws -> [Float] {
+            let backend = AudioUnitBackend(preferLegacyMIDI: preferLegacyMIDI)
+            try backend.configure(sampleRate: 48_000)
+            backend.reset(port: 0, standard: .gs)
+            auSelect(backend, program: 25, channel: channel, bankMSB: bankMSB)
+            _ = auRenderOne(backend, frames: 512)
+            if let isDrum {
+                auSend(backend, [auTimed(.setDrumChannel(isDrum), channel: channel, offset: 256)])
+            }
+            auSend(
+                backend, [auTimed(.noteOn(note: 38, velocity: 100), channel: channel, offset: 256)])
+            return auRenderOne(backend, frames: 4096).l
+        }
+
+        let melodic = try note(channel: 13)
+        let kit = try note(channel: 9)
+        let assigned = try note(channel: 13, isDrum: true)
+        let unassigned = try note(channel: 9, isDrum: false)
+        // Explicit GM2 bank selection must still reach DLS unchanged.
+        let explicitBank = try note(channel: 13, bankMSB: 120)
+        #expect(auRMS(melodic) > 0.005 && auRMS(kit) > 0.005)
+        #expect(auSimilarity(melodic, kit) < 0.5)
+        #expect(auSimilarity(kit, assigned) > 0.95)
+        #expect(auSimilarity(melodic, unassigned) > 0.95)
+        #expect(auSimilarity(kit, explicitBank) > 0.95)
+    }
+
+    @Test(arguments: [UInt8(0), 9])
+    func resetRestoresDLSFactoryVoices(channel: UInt8) throws {
+        func note(dirty: Bool, reset: Bool) throws -> [Float] {
+            let backend = AudioUnitBackend()
+            try backend.configure(sampleRate: 48_000)
+            backend.reset(port: 0, standard: .gs)
+            if dirty {
+                auSend(backend, [auTimed(.setDrumChannel(channel != 9), channel: channel)])
+                auSelect(backend, program: 25, channel: channel, bankMSB: channel == 9 ? 121 : 120)
+            }
+            _ = auRenderOne(backend, frames: 512)
+            if reset { backend.reset(port: 0, standard: .gs) }
+            auSend(backend, [auTimed(.noteOn(note: 38, velocity: 100), channel: channel)])
+            return auRenderOne(backend, frames: 4096).l
+        }
+
+        let factory = try note(dirty: false, reset: false)
+        let dirty = try note(dirty: true, reset: false)
+        let restored = try note(dirty: true, reset: true)
+        #expect(auRMS(factory) > 0.005 && auRMS(dirty) > 0.005)
+        #expect(auSimilarity(factory, dirty) < 0.5)
+        #expect(auSimilarity(factory, restored) > 0.95)
+    }
+
+    @Test(arguments: [UInt8(1), 2])
+    func resetRestoresDLSChannelTuning(rpn: UInt8) throws {
+        func note(detuned: Bool, reset: Bool) throws -> [Float] {
+            let backend = AudioUnitBackend()
+            try backend.configure(sampleRate: 48_000)
+            backend.reset(port: 0, standard: .gm1)
+            if detuned {
+                auSend(
+                    backend,
+                    [
+                        auTimed(.controlChange(controller: 101, value: 0)),
+                        auTimed(.controlChange(controller: 100, value: rpn)),
+                        auTimed(.controlChange(controller: 6, value: 80)),
+                        auTimed(.controlChange(controller: 38, value: 80)),
+                    ]
+                )
+            }
+            _ = auRenderOne(backend, frames: 512)
+            if reset { backend.reset(port: 0, standard: .gm1) }
+            auSend(backend, [auTimed(.noteOn(note: 60, velocity: 100))])
+            return auRenderOne(backend, frames: 4096).l
+        }
+
+        let factory = try note(detuned: false, reset: false)
+        let dirty = try note(detuned: true, reset: false)
+        let restored = try note(detuned: true, reset: true)
+        #expect(auRMS(factory) > 0.005 && auRMS(dirty) > 0.005)
+        #expect(auSimilarity(factory, dirty) < 0.9)
+        #expect(auSimilarity(factory, restored) > 0.95)
     }
 
     @Test func midiResetRestoresWithoutCrash() throws {

@@ -41,11 +41,30 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
     /// Native MIDI stream (no presetSelection) + sample-accurate offsets.
     public let capabilities: BackendCapabilities = [.masterVolume, .sampleAccurate]
 
-    /// One queued MIDI message (channel voice only, ≤3 bytes).
     private struct QueuedMIDI {
         var offset: Int32
-        var length: UInt8
-        var bytes: (UInt8, UInt8, UInt8)
+        var message: MIDIMessage
+    }
+
+    private enum MIDIMessage {
+        case voice(length: UInt8, bytes: (UInt8, UInt8, UInt8))
+        case gsRhythmPart(RhythmPart)
+    }
+
+    /// DLSMusicDevice accepts GS DT1 "Use for Rhythm Part" (40 1p 15)
+    /// directly, without translating the song's Bank Select messages.
+    private struct RhythmPart {
+        let address: UInt8
+        let value: UInt8
+
+        init(channel: UInt8, isDrum: Bool) {
+            // GS part 0 is Ch10, parts 1–9 are Ch1–9, then Ch11–16.
+            let part = channel < 9 ? channel + 1 : (channel == 9 ? 0 : channel)
+            address = 0x10 | part
+            value = isDrum ? 1 : 0
+        }
+
+        var checksum: UInt8 { (0 &- 0x40 &- address &- 0x15 &- value) & 0x7F }
     }
 
     private let selection: AudioUnitSelection
@@ -55,6 +74,7 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
     private var listBlock: AUMIDIEventListBlock?
     private var eventBlock: AUScheduleMIDIEventBlock?
     private var useLegacyMIDI = false
+    private var supportsGSRhythmPart = false
     private var currentSampleRate: Double = 48_000
     private var queue: [QueuedMIDI] = []
     private var umpRaw: UnsafeMutableRawPointer
@@ -121,9 +141,8 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
         guard let format else {
             throw EngineError.backendInitFailed("audiounit: format build failed")
         }
-        let unit = AVAudioUnitMIDIInstrument(
-            audioComponentDescription: info.componentDescription
-        )
+        let component = info.componentDescription
+        let unit = AVAudioUnitMIDIInstrument(audioComponentDescription: component)
         do {
             try unit.withAUAudioUnit { au in
                 guard au.outputBusses.count >= 1 else {
@@ -157,6 +176,9 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
             )
         }
         avUnit = unit  // retained; never touched on RT
+        supportsGSRhythmPart =
+            component.componentManufacturer == kAudioUnitManufacturer_Apple
+            && component.componentSubType == kAudioUnitSubType_DLSSynth
         currentSampleRate = sampleRate
         queue.removeAll(keepingCapacity: true)
         masterVol = LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
@@ -182,6 +204,10 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
         for channel: UInt8 in 0..<16 {
             enqueue(offset: 0, channel: channel, data: (120, 0))
             enqueue(offset: 0, channel: channel, data: (123, 0))
+            enqueueRhythmPart(offset: 0, channel: channel, isDrum: channel == 9)
+            enqueue(offset: 0, channel: channel, data: (0, 0))
+            enqueue(offset: 0, channel: channel, data: (32, 0))
+            enqueueProgram(offset: 0, channel: channel, program: 0)
             enqueue(offset: 0, channel: channel, data: (7, 100))
             enqueue(offset: 0, channel: channel, data: (11, 127))
             enqueue(offset: 0, channel: channel, data: (10, 64))
@@ -193,14 +219,17 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
             enqueue(offset: 0, channel: channel, data: (69, 0))
             enqueue(offset: 0, channel: channel, data: (5, 0))
             enqueue(offset: 0, channel: channel, data: (65, 0))
+            for cc: UInt8 in 70...79 {
+                enqueue(offset: 0, channel: channel, data: (cc, 64))
+            }
             enqueue(offset: 0, channel: channel, data: (91, 40))
             enqueue(offset: 0, channel: channel, data: (93, 0))
             enqueue(offset: 0, channel: channel, data: (94, 0))
             enqueueBend(offset: 0, channel: channel, value: 8192)
-            enqueue(offset: 0, channel: channel, data: (101, 0))
-            enqueue(offset: 0, channel: channel, data: (100, 0))
-            enqueue(offset: 0, channel: channel, data: (6, pbs))
-            enqueue(offset: 0, channel: channel, data: (38, 0))
+            enqueueRPN(channel: channel, parameter: 0, msb: pbs, lsb: 0)
+            enqueueRPN(channel: channel, parameter: 1, msb: 64, lsb: 0)
+            enqueueRPN(channel: channel, parameter: 2, msb: 64)
+            enqueueRPN(channel: channel, parameter: 5, msb: 0, lsb: 64)
             enqueue(offset: 0, channel: channel, data: (101, 127))
             enqueue(offset: 0, channel: channel, data: (100, 127))
         }
@@ -239,10 +268,7 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
                     data2: value
                 )
             case .programChange(let program):
-                enqueueVoice(
-                    offset: offset, status: 0xC0, channel: ch, data1: program,
-                    data2: 0, length: 2
-                )
+                enqueueProgram(offset: offset, channel: ch, program: program)
             case .pitchBend(let value):
                 enqueueVoice(
                     offset: offset, status: 0xE0, channel: ch,
@@ -258,8 +284,8 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
                     offset: offset, status: 0xA0, channel: ch, data1: note,
                     data2: pressure
                 )
-            case .setDrumChannel:
-                break  // Fixed GM drum map (ch 10); nothing to switch.
+            case .setDrumChannel(let isDrum):
+                enqueueRhythmPart(offset: offset, channel: ch, isDrum: isDrum)
             case .selectPreset, .pitchBendRange, .channelFineTuning,
                 .channelCoarseTuning, .modDepthRange, .voiceShaping,
                 .drumKeyParameter, .sysEx:
@@ -378,18 +404,43 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
         )
     }
 
+    private func enqueueProgram(offset: Int32, channel: UInt8, program: UInt8) {
+        enqueueVoice(
+            offset: offset, status: 0xC0, channel: channel, data1: program,
+            data2: 0, length: 2
+        )
+    }
+
+    private func enqueueRPN(channel: UInt8, parameter: UInt8, msb: UInt8, lsb: UInt8? = nil) {
+        enqueue(offset: 0, channel: channel, data: (101, 0))
+        enqueue(offset: 0, channel: channel, data: (100, parameter))
+        enqueue(offset: 0, channel: channel, data: (6, msb))
+        if let lsb {
+            enqueue(offset: 0, channel: channel, data: (38, lsb))
+        }
+    }
+
+    private func enqueueRhythmPart(offset: Int32, channel: UInt8, isDrum: Bool) {
+        guard supportsGSRhythmPart else { return }
+        enqueue(
+            offset: offset, message: .gsRhythmPart(RhythmPart(channel: channel, isDrum: isDrum)))
+    }
+
     private func enqueueVoice(
         offset: Int32, status: UInt8, channel: UInt8, data1: UInt8, data2: UInt8,
         length: UInt8 = 3
     ) {
+        enqueue(
+            offset: offset,
+            message: .voice(length: length, bytes: (status | (channel & 0x0F), data1, data2))
+        )
+    }
+
+    private func enqueue(offset: Int32, message: MIDIMessage) {
         precondition(
             queue.count < Self.queueCapacity, "MIDI queue overflow (E24 bug)"
         )
-        queue.append(
-            QueuedMIDI(
-                offset: offset, length: length,
-                bytes: (status | (channel & 0x0F), data1, data2)
-            ))
+        queue.append(QueuedMIDI(offset: offset, message: message))
     }
 
     private func markActive(_ channel: UInt8) {
@@ -413,12 +464,20 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
 
     private func flushLegacy() {
         guard let eventBlock else { return }
-        for i in queue.indices {
-            let time = sampleTimeBase + Int64(queue[i].offset)
-            let length = queue[i].length
-            withUnsafePointer(to: &queue[i].bytes) { ptr in
-                ptr.withMemoryRebound(to: UInt8.self, capacity: 3) { bytes in
-                    eventBlock(time, 0, Int(length), bytes)
+        for entry in queue {
+            let time = sampleTimeBase + Int64(entry.offset)
+            switch entry.message {
+            case .voice(let length, let bytes):
+                withUnsafeBytes(of: bytes) { raw in
+                    eventBlock(time, 0, Int(length), raw.bindMemory(to: UInt8.self).baseAddress!)
+                }
+            case .gsRhythmPart(let part):
+                let bytes: InlineArray<11, UInt8> = [
+                    0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, part.address, 0x15,
+                    part.value, part.checksum, 0xF7,
+                ]
+                withUnsafeBytes(of: bytes) { raw in
+                    eventBlock(time, 0, raw.count, raw.bindMemory(to: UInt8.self).baseAddress!)
                 }
             }
         }
@@ -443,26 +502,38 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
     private func flushOneList(from: Int, to: Int, time: Int64) {
         guard let listBlock, from < to else { return }
         // The Swift import reports a non-optional packet (the C "null when
-        // full" is invisible), so chunk manually: 400 one-word messages
-        // ≈ 6.4 KB worst case, safely inside the 8 KB list.
-        var chunkStart = from
-        while chunkStart < to {
-            let chunkEnd = min(to, chunkStart + 400)
+        // full" is invisible), so budget for 400 packets of 1–2 words (up
+        // to 20 bytes each), even without coalescing the common timestamp.
+        let timestamp = UInt64(bitPattern: time)
+        var index = from
+        while index < to {
+            var budget = 400
             var packet = MIDIEventListInit(umpList, ._1_0)
-            for i in chunkStart..<chunkEnd {
-                var word = umpWord(
-                    status: queue[i].bytes.0, data1: queue[i].bytes.1,
-                    data2: queue[i].length >= 3 ? queue[i].bytes.2 : 0
-                )
-                packet = withUnsafePointer(to: &word) { words in
-                    MIDIEventListAdd(
-                        umpList, Self.umpListBytes, packet,
-                        UInt64(bitPattern: time), 1, words
-                    )
+            packets: while index < to && budget > 0 {
+                switch queue[index].message {
+                case .voice(_, let bytes):
+                    var word = umpWord(status: bytes.0, data1: bytes.1, data2: bytes.2)
+                    packet = withUnsafePointer(to: &word) {
+                        MIDIEventListAdd(umpList, Self.umpListBytes, packet, timestamp, 1, $0)
+                    }
+                    budget -= 1
+                case .gsRhythmPart(let part):
+                    guard budget >= 2 else { break packets }
+                    // SysEx7 Start (6 bytes) and End (3 bytes), without F0/F7.
+                    let words: InlineArray<4, UInt32> = [
+                        0x3016_4110, 0x4212_4000 | UInt32(part.address),
+                        0x3033_1500 | UInt32(part.value), UInt32(part.checksum) << 24,
+                    ]
+                    packet = withUnsafePointer(to: words) {
+                        $0.withMemoryRebound(to: UInt32.self, capacity: 4) {
+                            MIDIEventListAdd(umpList, Self.umpListBytes, packet, timestamp, 4, $0)
+                        }
+                    }
+                    budget -= 2
                 }
+                index += 1
             }
             _ = listBlock(time, 0, umpList)
-            chunkStart = chunkEnd
         }
     }
 

@@ -142,7 +142,8 @@ private final class Rig: @unchecked Sendable {
 
     func load(
         song: PreparedSong, streams: [[ScheduledEvent]],
-        lyrics timelines: [[(tick: UInt32, text: String)]] = []
+        lyrics timelines: [[(tick: UInt32, text: String)]] = [],
+        compat: CompatEngine = makeEngine()
     ) throws {
         let raws: [RawMIDIEvent] = streams.flatMap {
             $0.compactMap {
@@ -161,7 +162,7 @@ private final class Rig: @unchecked Sendable {
                 ? song.segments.map { _ in [] } : timelines
         )
         engine.loadSong(
-            payload, backends: [LogBackend(inner: backend, log: log)], engines: [makeEngine()],
+            payload, backends: [LogBackend(inner: backend, log: log)], engines: [compat],
             tracker: tracker)
     }
 
@@ -548,6 +549,55 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
         }
     }
 
+    @Test func xgSFXKitPreservesKeysAndMutesMissingPrograms() throws {
+        let rig = Rig()
+        let source = PresetSourceID(rawValue: 1)
+        let catalog = PresetCatalog(entries: [
+            PresetEntry(source: source, bank: 126, program: 0, name: "SFX Kit 1"),
+            PresetEntry(source: source, bank: 127, program: 1, name: "Standard Kit 2"),
+            PresetEntry(source: source, bank: 128, program: 0, name: "Standard"),
+            PresetEntry(source: source, bank: 0, program: 0, name: "Piano"),
+        ])
+        let compat = CompatEngine(profiles: [
+            (standard: .xg, caps: fullCaps, catalogs: [.xg: catalog])
+        ])
+        try rig.load(
+            song: makeSong([makeSegment(index: 0, endTick: 1000)]),
+            streams: [
+                scheduled([
+                    voice(.controlChange, tick: 0, channel: 0, data1: 0, data2: 126),
+                    voice(.programChange, tick: 0, channel: 0, data1: 0),
+                    voice(.noteOn, tick: 10, channel: 0, data1: 60, data2: 90),
+                    voice(.noteOff, tick: 20, channel: 0, data1: 60),
+                    voice(.programChange, tick: 30, channel: 0, data1: 1),
+                    voice(.noteOn, tick: 40, channel: 0, data1: 61, data2: 90),
+                    voice(.noteOff, tick: 50, channel: 0, data1: 61),
+                    voice(.controlChange, tick: 60, channel: 0, data1: 0, data2: 0),
+                    voice(.programChange, tick: 60, channel: 0, data1: 0),
+                    voice(.noteOn, tick: 70, channel: 0, data1: 62, data2: 90),
+                    voice(.noteOff, tick: 80, channel: 0, data1: 62),
+                ])
+            ],
+            compat: compat)
+        rig.engine.applyTranspose(12)
+        rig.advance(200)
+        let ons = rig.backend.events.compactMap { event -> UInt8? in
+            guard case .noteOn(let pitch, let velocity) = event.event, velocity > 0 else {
+                return nil
+            }
+            return pitch
+        }
+        #expect(ons == [60, 74])
+        let selected = rig.backend.events.compactMap { event -> UInt16? in
+            guard event.channel == 0, case .selectPreset(_, let bank, _) = event.event else {
+                return nil
+            }
+            return bank
+        }
+        #expect(selected.suffix(2) == [126, 0])
+        #expect(rig.diagnostics.contains(.missingDrumPreset))
+    }
+
     /// §9.2: locked GS + mid-song XG reset still clears to GS; after unlock,
     /// the cursor rebuild selects XG.
     @Test func standardLockSurvivesMidSongReset() throws {
@@ -713,5 +763,268 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
         }
         let others = rig.telemetry.filter { $0.channel != 0 }
         #expect(others.allSatisfy { $0.activeMaskLo == 0 && $0.activeMaskHi == 0 })
+    }
+
+    // MARK: - P1-2: MT-32 native hardware pedal alignment
+
+    /// Minimal MT32PacingBackend spy that also models munt's POLY_Playing →
+    /// POLY_Held → POLY_Releasing voice-stealing priority under CC64 sustain
+    /// and ignores CC66/CC69 just like real MT-32 hardware (Synth.cpp/Part.cpp).
+    private final class MT32PedalModelBackend: MT32PacingBackend, @unchecked Sendable {
+        enum PolyState: Equatable { case playing, held, releasing }
+        struct Poly {
+            var channel: UInt8
+            var note: UInt8
+            var state: PolyState
+        }
+
+        let id = "mt32"
+        let displayName = "MT-32"
+        let supportedPortCount = 1
+        let capabilities: BackendCapabilities = [.masterVolume, .rawSysEx]
+        let log: SharedLog
+        let polyCap: Int
+        var holdPedal = [Bool](repeating: false, count: 16)
+        var polys: [Poly] = []
+        var stolenNotes: [UInt8] = []
+        var sentEvents: [(frame: Int, channel: UInt8, event: BackendEvent)] = []
+
+        var pacingFramesRemaining: Int64 { 0 }
+        var pacingPendingCount: Int { 0 }
+        var isMT32DiffActive: Bool { false }
+
+        init(log: SharedLog, polyCap: Int = 32) {
+            self.log = log
+            self.polyCap = polyCap
+        }
+
+        func beginMT32Diff(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) {}
+        func beginMT32Fold(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) -> Bool {
+            false
+        }
+        func reset(port: UInt8, standard: MIDIStandard) {}
+        func setMasterVolume(port: UInt8, _ linearGain: Float) {}
+        func setMasterTuning(port: UInt8, coarseSemitones: Int8, fineCents: Float) {}
+        func setEffectParameters(port: UInt8, _ params: EffectParameters) {}
+        func setOctaveTuning(port: UInt8, channel: UInt8, _ tuning: OctaveTuning) {}
+        func allNotesOff(port: UInt8?) {}
+        func allSoundOff(port: UInt8?) {}
+
+        func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) {
+            for timed in events {
+                sentEvents.append((log.renderedFrames, timed.channel, timed.event))
+                let ch = Int(timed.channel)
+                switch timed.event {
+                case .controlChange(let cc, let val):
+                    if cc == 64 {
+                        let down = val >= 64
+                        if holdPedal[ch] && !down {
+                            holdPedal[ch] = false
+                            for i in polys.indices where polys[i].channel == timed.channel
+                                && polys[i].state == .held
+                            {
+                                polys[i].state = .releasing
+                            }
+                        } else {
+                            holdPedal[ch] = down
+                        }
+                    }
+                    // CC66 / CC69 ignored by real MT-32 / munt.
+                case .noteOn(let note, let velocity) where velocity > 0:
+                    let active = polys.indices.filter { polys[$0].state != .releasing }
+                    if active.count >= polyCap {
+                        // Munt PartialManager: steal POLY_Held before POLY_Playing.
+                        if let victim = polys.firstIndex(where: { $0.state == .held })
+                            ?? polys.firstIndex(where: { $0.state == .playing })
+                        {
+                            stolenNotes.append(polys[victim].note)
+                            polys.remove(at: victim)
+                        }
+                    }
+                    polys.append(Poly(channel: timed.channel, note: note, state: .playing))
+                case .noteOff(let note, _), .noteOn(let note, _):
+                    if let idx = polys.firstIndex(where: {
+                        $0.channel == timed.channel && $0.note == note && $0.state == .playing
+                    }) {
+                        polys[idx].state = holdPedal[ch] ? .held : .releasing
+                    }
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    private func makeMT32Sequencer(
+        backend: MT32PedalModelBackend,
+        events: [RawMIDIEvent],
+        endTick: UInt32 = 200,
+        loop: LoopRange = .disabled,
+        loopApplies: [[LoopApply]]? = nil
+    ) throws -> (SequencerEngine, OfflineClock, PortRouting, Captures) {
+        let captures = Captures()
+        let engine = SequencerEngine(
+            onLyric: { t, s in captures.lyrics.append((t, s)) },
+            onDisplay: { _ in },
+            onDiagnostic: { c, _ in captures.diagnostics.append(c) },
+            onTelemetry: { t in captures.telemetry.append(t) }
+        )
+        let compat = CompatEngine(profiles: [
+            (standard: .mt32, caps: [.masterVolume, .rawSysEx], catalogs: [:])
+        ])
+        let routing = PortRouting.build(
+            sourcePortCount: 1, sourceStandards: [.mt32], backends: [1], policy: .fold
+        )
+        let song = makeSong([makeSegment(index: 0, endTick: endTick, loop: loop)])
+        let tracker = try scanTracker(events, routing: routing)
+        let applies = loopApplies ?? [[LoopApply(events: [], calls: [])]]
+        engine.loadSong(
+            SequencerSong(
+                prepared: song, streams: [scheduled(events)],
+                loopApplies: applies, loopNeedsPacing: [false], lyrics: [[]]
+            ),
+            backends: [backend], engines: [compat], tracker: tracker
+        )
+        return (engine, OfflineClock(sampleRate: 48_000), routing, captures)
+    }
+
+    @Test func mt32ForwardsNoteOffUnderCC64ForHardwareHeldStealingAndIgnoresCC66() throws {
+        let log = SharedLog()
+        let backend = MT32PedalModelBackend(log: log, polyCap: 2)
+        let events: [RawMIDIEvent] = [
+            // 1. CC64 down: note 60 released at tick 20 → immediately enters POLY_Held;
+            //    note 64 stays finger-held (POLY_Playing); note 67 at tick 30 fills
+            //    polyCap=2 and must steal POLY_Held (60), preserving POLY_Playing (64).
+            voice(.controlChange, tick: 0, channel: 0, data1: 64, data2: 127),
+            voice(.noteOn, tick: 10, channel: 0, data1: 60, data2: 90),
+            voice(.noteOff, tick: 20, channel: 0, data1: 60),
+            voice(.noteOn, tick: 25, channel: 0, data1: 64, data2: 90),
+            voice(.noteOn, tick: 30, channel: 0, data1: 67, data2: 90),
+            voice(.controlChange, tick: 50, channel: 0, data1: 64, data2: 0),
+            voice(.noteOff, tick: 60, channel: 0, data1: 64),
+            voice(.noteOff, tick: 60, channel: 0, data1: 67),
+            // 2. CC66 (Sostenuto) is ignored by real MT-32: note 72 released at tick 90
+            //    must NOT be withheld until CC66=0 at tick 110.
+            voice(.noteOn, tick: 70, channel: 0, data1: 72, data2: 90),
+            voice(.controlChange, tick: 80, channel: 0, data1: 66, data2: 127),
+            voice(.noteOff, tick: 90, channel: 0, data1: 72),
+            voice(.controlChange, tick: 110, channel: 0, data1: 66, data2: 0),
+        ]
+        let (engine, clock, routing, _) = try makeMT32Sequencer(
+            backend: backend, events: events, endTick: 200
+        )
+        _ = engine.advance(frameCount: 150, clock: clock, router: routing) { frames, _, _ in
+            log.renderedFrames += frames
+            return -20
+        }
+
+        // NoteOff(60) landed immediately at frame 20 (NOT delayed to frame 50) and was
+        // NOT duplicated when CC64=0 arrived at frame 50.
+        let offs60 = backend.sentEvents.filter {
+            if case .noteOff(let n, _) = $0.event { return n == 60 }
+            return false
+        }
+        #expect(offs60.map(\.frame) == [20])
+
+        // Hardware voice stealing stole POLY_Held (60), keeping finger-held 64 and 67.
+        #expect(backend.stolenNotes == [60])
+
+        // CC66 did not withhold NoteOff(72): landed at frame 90, no duplicate at 110.
+        let offs72 = backend.sentEvents.filter {
+            if case .noteOff(let n, _) = $0.event { return n == 72 }
+            return false
+        }
+        #expect(offs72.map(\.frame) == [90])
+    }
+
+    @Test func mt32MuteSoloSeekAndLoopFoldReleaseHeldNotesViaCC64Only() throws {
+        let log = SharedLog()
+        let backend = MT32PedalModelBackend(log: log, polyCap: 32)
+        let loop = LoopRange(startTick: 0, endTick: 100, enabled: true)
+        let events: [RawMIDIEvent] = [
+            voice(.controlChange, tick: 0, channel: 0, data1: 64, data2: 127),
+            voice(.controlChange, tick: 0, channel: 0, data1: 66, data2: 127),
+            voice(.noteOn, tick: 10, channel: 0, data1: 60, data2: 90),
+            voice(.noteOff, tick: 20, channel: 0, data1: 60),  // POLY_Held in munt
+            voice(.noteOn, tick: 25, channel: 0, data1: 64, data2: 90),  // POLY_Playing
+            voice(.noteOn, tick: 25, channel: 1, data1: 67, data2: 90),  // ch1 active
+        ]
+        let (engine, clock, routing, _) = try makeMT32Sequencer(
+            backend: backend, events: events, endTick: 200, loop: loop
+        )
+        _ = engine.advance(frameCount: 40, clock: clock, router: routing) { frames, _, _ in
+            log.renderedFrames += frames
+            return -20
+        }
+        #expect(backend.polys.contains { $0.note == 60 && $0.state == .held })
+        #expect(backend.polys.contains { $0.note == 64 && $0.state == .playing })
+
+        // 1. Mute ch0: parks CC64=0 (NOT CC66=0) + NoteOff(64), no duplicate NoteOff(60).
+        let muteBase = backend.sentEvents.count
+        engine.applyMute(
+            sourcePort: 0, sourceChannel: 0, destBackend: 0, destPort: 0, destChannel: 0,
+            muted: true
+        )
+        let muteSent = backend.sentEvents.dropFirst(muteBase)
+        #expect(muteSent.contains { $0.event == .controlChange(controller: 64, value: 0) })
+        #expect(!muteSent.contains { $0.event == .controlChange(controller: 66, value: 0) })
+        #expect(muteSent.contains { $0.event == .noteOff(note: 64, velocity: 64) })
+        #expect(!muteSent.contains {
+            if case .noteOff(let n, _) = $0.event { return n == 60 }
+            return false
+        })
+        // Both POLY_Held (60) and POLY_Playing (64) on ch0 are now releasing.
+        #expect(backend.polys.filter { $0.channel == 0 }.allSatisfy { $0.state == .releasing })
+
+        // 2. Unmute ch0: restores CC64=127 only (NOT CC66=127).
+        let unmuteBase = backend.sentEvents.count
+        engine.applyMute(
+            sourcePort: 0, sourceChannel: 0, destBackend: 0, destPort: 0, destChannel: 0,
+            muted: false
+        )
+        let unmuteSent = backend.sentEvents.dropFirst(unmuteBase)
+        #expect(unmuteSent.contains { $0.event == .controlChange(controller: 64, value: 127) })
+        #expect(!unmuteSent.contains { $0.event == .controlChange(controller: 66, value: 127) })
+
+        // 3. Loop fold across tick 100: releases sounding notes and parks CC64=0 cleanly.
+        engine.applyLoopMode(.infinite)
+        _ = engine.advance(frameCount: 100, clock: clock, router: routing) { frames, _, _ in
+            log.renderedFrames += frames
+            return -20
+        }
+        // Round 2 replayed note 60 (held) and 64 (playing) at frame 140; solo ch1 cuts ch0.
+        let soloBase = backend.sentEvents.count
+        engine.applySolo(
+            sourcePort: 0, sourceChannel: 1, destBackend: 0, destPort: 0, destChannel: 1,
+            soloed: true, router: routing
+        )
+        let soloSent = backend.sentEvents.dropFirst(soloBase)
+        #expect(soloSent.contains {
+            $0.channel == 0 && $0.event == .controlChange(controller: 64, value: 0)
+        })
+        #expect(backend.polys.filter { $0.channel == 0 }.allSatisfy { $0.state == .releasing })
+        engine.applySolo(
+            sourcePort: 0, sourceChannel: 1, destBackend: 0, destPort: 0, destChannel: 1,
+            soloed: false, router: routing
+        )
+
+        // 4. Seek: releases POLY_Held and POLY_Playing via CC64=0 + NoteOff without duplicates.
+        _ = engine.advance(frameCount: 100, clock: clock, router: routing) { frames, _, _ in
+            log.renderedFrames += frames
+            return -20
+        }
+        let seekBase = backend.sentEvents.count
+        let freshCompat = CompatEngine(profiles: [
+            (standard: .mt32, caps: [.masterVolume, .rawSysEx], catalogs: [:])
+        ])
+        engine.applySeek(
+            SeekPackage(
+                engines: [freshCompat], applies: [(events: [], calls: [])],
+                segment: 0, eventIndex: 0, songSeconds: 0, tick: 0
+            )
+        )
+        let seekSent = backend.sentEvents.dropFirst(seekBase)
+        #expect(seekSent.contains { $0.event == .controlChange(controller: 64, value: 0) })
+        #expect(backend.polys.allSatisfy { $0.state == .releasing })
     }
 }

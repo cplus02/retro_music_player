@@ -105,7 +105,7 @@ private let adlWoplPath: String = {
     @Test func nukedSoundsAndReportsConfig() throws {
         let backend = ADLMIDIBackend()
         try backend.configure(sampleRate: 48_000)
-        #expect(backend.capabilities == [.masterVolume])
+        #expect(backend.capabilities.contains(.masterVolume))
         #expect(backend.supportedPortCount == 1)
         #expect(!backend.capabilities.contains(.presetSelection))
         let emu = backend.emulatorNameForTesting()

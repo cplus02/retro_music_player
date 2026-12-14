@@ -40,13 +40,19 @@ public struct PresetCatalog: Sendable {
     /// Stack entries, top layer first.
     public private(set) var entries: [PresetEntry]
     private var index: [UInt32: PresetHit]
-    /// True when the stack contains XG-arranged drums (`bank == 127`).
-    public private(set) var isXGArranged: Bool
+    /// Sources carrying XG-arranged drums (`bank == 127`).
+    private var xgArrangedSources: Set<PresetSourceID>
+    /// Sources whose SF2 bank 64 holds XG SFX (`CC0 == 64`) presets rather
+    /// than XG melodic variation 64 (`CC32 == 64`).
+    private var bank64XGSFXSources: Set<PresetSourceID>
+    /// True when any layer in the stack contains XG-arranged drums (`bank == 127`).
+    public var isXGArranged: Bool { !xgArrangedSources.isEmpty }
 
     public init() {
         self.entries = []
         self.index = [:]
-        self.isXGArranged = false
+        self.xgArrangedSources = []
+        self.bank64XGSFXSources = []
     }
 
     /// Builds a catalog from top-down stack entries.
@@ -61,7 +67,11 @@ public struct PresetCatalog: Sendable {
     public mutating func append(_ entry: PresetEntry) {
         entries.append(entry)
         if entry.bank == 127 {
-            isXGArranged = true
+            xgArrangedSources.insert(entry.source)
+        } else if entry.bank == 64,
+            PresetTables.looksLikeXGSFXPreset(program: entry.program, name: entry.name)
+        {
+            bank64XGSFXSources.insert(entry.source)
         }
         // First (topmost) writer wins: lower layers fill only empty slots.
         let key = Self.key(bank: entry.bank, program: entry.program)
@@ -73,6 +83,16 @@ public struct PresetCatalog: Sendable {
     /// O(1) top-down lookup. Returns nil when no layer provides the preset.
     public func lookup(bank: UInt8, program: UInt8) -> PresetHit? {
         index[Self.key(bank: bank, program: program)]
+    }
+
+    /// O(1) RT-safe check whether `source` is XG-arranged (`bank == 127` drums).
+    public func isSourceXGArranged(_ source: PresetSourceID) -> Bool {
+        xgArrangedSources.contains(source)
+    }
+
+    /// O(1) RT-safe check whether `source`'s SF2 bank 64 stores XG SFX voices.
+    public func isSourceBank64XGSFX(_ source: PresetSourceID) -> Bool {
+        bank64XGSFXSources.contains(source)
     }
 
     public var isEmpty: Bool { entries.isEmpty }

@@ -10,13 +10,14 @@ public enum ResetMarker: Sendable, Equatable {
     case gm1
     case gm2
     case gs
+    case gsExit
     case sc88Mode
     case xg
     case mt32
 
     public var standard: MIDIStandard {
         switch self {
-        case .gm1: return .gm1
+        case .gm1, .gsExit: return .gm1
         case .gm2: return .gm2
         case .gs, .sc88Mode: return .gs
         case .xg: return .xg
@@ -36,13 +37,14 @@ public enum ResetMarker: Sendable, Equatable {
             if byte(message, 4) == 0x03 { return .gm2 }
             return nil
         }
-        // GS Reset: F0 41 dev 42 12 40 00 7F 00 sum F7 (any sum).
+        // GS Reset / Exit GS: F0 41 dev 42 12 40 00 7F 00/7F sum F7.
         if n == 11, byte(message, 1) == 0x41, byte(message, 3) == 0x42,
             byte(message, 4) == 0x12, byte(message, 5) == 0x40,
             byte(message, 6) == 0x00, byte(message, 7) == 0x7F,
-            byte(message, 8) == 0x00
+            byte(message, 10) == 0xF7
         {
-            return .gs
+            if byte(message, 8) == 0x00 { return .gs }
+            if byte(message, 8) == 0x7F { return .gsExit }
         }
         // SC-88 System Mode Set: F0 41 dev 42 12 00 00 7F data+ sum F7.
         if n >= 11, byte(message, 1) == 0x41, byte(message, 3) == 0x42,

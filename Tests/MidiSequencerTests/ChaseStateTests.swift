@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // E12: keyframes + chase consistency (§6.3, §6.4, §9.2: ChannelState ==).
 
+import MidiBackends
 import MidiCompat
 import MidiEngineCore
 import MidiSequencer
@@ -228,6 +229,44 @@ private func livePorts(
     #expect(target.mt32Writes[0].data == [1, 2, 3, 4])
 }
 
+@Test func chaseRestoresCommittedXGSFXKitNotPendingBank() throws {
+    let source = PresetSourceID(rawValue: 1)
+    let catalog = PresetCatalog(entries: [
+        PresetEntry(source: source, bank: 126, program: 0, name: "SFX Kit 1"),
+        PresetEntry(source: source, bank: 127, program: 0, name: "Standard Kit 1"),
+        PresetEntry(source: source, bank: 128, program: 0, name: "Standard"),
+    ])
+    let base = CompatEngine(profiles: [
+        (standard: .xg, caps: fullCaps, catalogs: [.xg: catalog])
+    ])
+    let arena = PayloadArena()
+    let events = mergeFixture(
+        [
+            ParsedMIDIFile.Track(
+                events: [
+                    voice(.controlChange, tick: 0, channel: 0, data1: 0, data2: 126),
+                    voice(.programChange, tick: 0, channel: 0, data1: 0),
+                    voice(.controlChange, tick: 20, channel: 0, data1: 0, data2: 127),
+                ], endTick: 60)
+        ], arena: arena)
+    let map = TempoMap(events: events, division: .ppq(480), endTick: 60)
+    let routing = routing1to1()
+    var budget = MemoryBudget()
+    let index = try KeyframeIndex.build(
+        events: events, tempoMap: map, routing: routing, arena: arena,
+        baseEngine: base, loop: .disabled, budget: &budget)
+    let target = StateChaser.computeTargetState(
+        atTick: 40, events: events, keyframes: index, routing: routing, arena: arena,
+        baseEngine: base)
+    let applied = StateChaser.applyEvents(target: target, caps: [fullCaps])
+    let presets = applied.events.filter { event in
+        guard event.channel == 0, case .selectPreset = event.event else { return false }
+        return true
+    }
+    #expect(presets.map(\.event) == [.selectPreset(source: source, bank: 126, program: 0)])
+    #expect(target.ports[0].channels[0].isPercussion)
+}
+
 @Test func mt32LogRetainsDevicesAndOrder() throws {
     // E23: the E12 log keeps device bytes (channel-specific replay needs
     // them) in tick order; targets slice tick < T.
@@ -445,7 +484,8 @@ private func chaseApply(
     useDefaults: Bool = false
 ) throws -> (events: [CompatEvent], calls: [CompatBackendCall]) {
     let arena = PayloadArena()
-    let merged = mergeFixture([ParsedMIDIFile.Track(events: raw, endTick: tick + 480)], arena: arena)
+    let merged = mergeFixture(
+        [ParsedMIDIFile.Track(events: raw, endTick: tick + 480)], arena: arena)
     let tempoMap = TempoMap(events: merged, division: .ppq(480), endTick: tick + 480)
     let base = CompatEngine(profiles: [
         (
@@ -475,7 +515,9 @@ private func chaseApply(
     return StateChaser.applyEvents(target: target, caps: [caps])
 }
 
-private func channelEvents(_ applied: (events: [CompatEvent], calls: [CompatBackendCall]), _ ch: UInt8)
+private func channelEvents(
+    _ applied: (events: [CompatEvent], calls: [CompatBackendCall]), _ ch: UInt8
+)
     -> [BackendEvent]
 {
     applied.events.filter { $0.channel == ch }.map { $0.event }
@@ -514,6 +556,49 @@ private func channelEvents(_ applied: (events: [CompatEvent], calls: [CompatBack
     #expect(ch0.contains(.controlChange(controller: 1, value: 30)))
     #expect(ch0.contains(.controlChange(controller: 64, value: 127)))
     #expect(ch0.contains(.controlChange(controller: 74, value: 100)))
+}
+
+@Test(arguments: [false, true])
+func adlChaseRestoresVibratoAndSharedSelector(afterCC121: Bool) throws {
+    var setup: [(UInt8, UInt8)] = [
+        (99, 1), (98, 9), (6, 127),
+        (98, 0), (101, 0), (6, 8),  // switch to RPN using the shared LSB
+    ]
+    if afterCC121 { setup.append((121, 0)) }
+    setup.append((1, 127))
+    let raw = setup.map {
+        voice(.controlChange, tick: 0, channel: 0, data1: $0.0, data2: $0.1)
+    }
+    let backend = ADLMIDIBackend()
+    let chased = try chaseApply(
+        raw, atTick: 480, standard: .xg, caps: backend.capabilities, catalogs: false)
+    func cc(_ pair: (UInt8, UInt8)) -> BackendEvent {
+        .controlChange(controller: pair.0, value: pair.1)
+    }
+    func render(_ synth: ADLMIDIBackend, _ prefix: [BackendEvent]) throws -> [Float] {
+        try synth.configure(sampleRate: 48_000)
+        synth.reset(port: 0, standard: .xg)
+        let events =
+            (prefix + [
+                cc((6, 12)), .pitchBend(value: 12000),
+                .noteOn(note: 60, velocity: 100),
+            ])
+            .map { TimedBackendEvent(sampleOffset: 0, port: 0, channel: 0, event: $0) }
+        events.withUnsafeBufferPointer { synth.send($0) }
+        var left = [Float](repeating: 0, count: 4096)
+        var right = left
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in
+                synth.render(left: l.baseAddress!, right: r.baseAddress!, frameCount: l.count)
+            }
+        }
+        return left
+    }
+    let live = try render(ADLMIDIBackend(), setup.map(cc))
+    let dirty = [(UInt8(99), UInt8(1)), (98, 9), (6, 0)].map(cc)
+    let seek = try render(backend, dirty + channelEvents(chased, 0))
+    #expect(live.contains { abs($0) > 0.001 })
+    #expect(live == seek)
 }
 
 @Test func chaseDefaultsCenterBalanceAndSkipsOneShotControllers() throws {
@@ -642,7 +727,8 @@ private func channelEvents(_ applied: (events: [CompatEvent], calls: [CompatBack
     )
     #expect(
         !applied.events.contains(where: {
-            $0.channel == 0 && { if case .selectPreset = $0.event { return true } else { return false } }($0)
+            $0.channel == 0
+                && { if case .selectPreset = $0.event { return true } else { return false } }($0)
         }))
 }
 
@@ -713,7 +799,9 @@ private func channelEvents(_ applied: (events: [CompatEvent], calls: [CompatBack
     // ... and a seek to before the override re-sends nothing for the key.
     let before = try chaseApply(
         [voice(.controlChange, tick: 600, channel: 9, data1: 99, data2: 0x18)]
-            + raw.dropFirst().map { voice($0.kind, tick: 600, channel: $0.channel, data1: $0.data1, data2: $0.data2) },
+            + raw.dropFirst().map {
+                voice($0.kind, tick: 600, channel: $0.channel, data1: $0.data1, data2: $0.data2)
+            },
         atTick: 480, caps: fullCaps, catalogs: true
     )
     #expect(before.calls.contains(.clearDrumKeyParameters(port: 0)))

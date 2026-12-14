@@ -203,6 +203,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         fluidInstallMemoryCallbacks(synth)
         for unit in units {
             unit.configure(sampleRate: sampleRate, maxBlockFrames: Self.maxBlockFrames)
+            unit.snapParameters(.powerOnDefault)
         }
         masterVols = (0..<Self.portCount).map { _ in
             LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
@@ -398,10 +399,13 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         for c in 0..<Self.channelsPerPort {
             let fchan = Int32(port) * 16 + Int32(c)
             _ = fluid_synth_all_sounds_off(synth, fchan)
+            // The upstream system reset would affect all four ports and reselect
+            // presets. Use the channel-local reset for pressure, bend, generators
+            // and controller history, then restore this port's power-on defaults.
+            cc(fchan, 121, 0)
             _ = fluid_synth_set_channel_type(
                 synth, fchan, Int32(bitPattern: CHANNEL_TYPE_MELODIC.rawValue))
             cc(fchan, 7, 100)
-            cc(fchan, 11, 127)
             cc(fchan, 10, 64)
             // Balance + the LSB / sound-controller / legato controllers a
             // song (or StateChaser) may have left behind: this synth
@@ -410,17 +414,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             cc(fchan, 40, 0)
             cc(fchan, 39, 0)
             cc(fchan, 42, 0)
-            cc(fchan, 43, 127)
-            cc(fchan, 2, 0)
-            cc(fchan, 4, 0)
             cc(fchan, 68, 0)
             for sc: Int32 in 70...79 { cc(fchan, sc, 64) }
-            cc(fchan, 1, 0)
-            cc(fchan, 64, 0)
-            cc(fchan, 66, 0)
-            cc(fchan, 67, 0)
-            cc(fchan, 69, 0)
-            cc(fchan, 5, 0)
             cc(fchan, 65, 0)
             cc(fchan, 91, 40)
             cc(fchan, 93, 0)
@@ -429,10 +424,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                 channel: UInt8(c), reverb: 40 / 127, chorus: 0, delay: 0
             )
             sendShadows[Int(fchan)] = (40 / 127, 0, 0)
-            _ = fluid_synth_pitch_bend(synth, fchan, 8192)
             sendRPN(fchan, paramMSB: 0, paramLSB: 0, dataMSB: pbs, dataLSB: 0)
-            sendRPN(fchan, paramMSB: 0, paramLSB: 1, dataMSB: 64, dataLSB: 0)
-            sendRPN(fchan, paramMSB: 0, paramLSB: 2, dataMSB: 64, dataLSB: 0)
             // Mod Depth Range 預設 50 音分＝0 半音＋64/128 半音（上游 fluid_chan.c:196）。
             sendRPN(fchan, paramMSB: 0, paramLSB: 5, dataMSB: 0, dataLSB: 64)
             chanFine[Int(fchan)] = 0
@@ -477,6 +469,12 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                         channel: timed.channel, reverb: shadow.r, chorus: shadow.c,
                         delay: shadow.d
                     )
+                }
+                // CC71–75（共鳴／放音／起音／亮度／衰減）：FluidSynth 預設調變器不使用，
+                // 但 GS／XG／GM2 原機會改變音色（短音的起音尤其明顯），故換成 generator 偏移。
+                if let shaping = Self.shapingGen(controller: controller) {
+                    let norm = Float(Int(value) - 64) / 64
+                    _ = fluid_synth_set_gen(synth, fchan, shaping.gen, norm * shaping.scale)
                 }
                 // 91/93/94 照常轉送（內建效果已關，無雙重套用；保 SF2
                 // modulator 與 CC 狀態一致）。
@@ -531,9 +529,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     dataLSB: Int32(cents)
                 )
             case .voiceShaping, .drumKeyParameter:
-                // 與上游 FluidSynth 一致：CC71–78 原樣當一般 CC 送入（上游預設
-                // 調變器不使用它們），NRPN 01xx 不換算成 generator；上游也沒有
-                // 鼓鍵 NRPN。事件型別保留（宣告不變），此處一律吃掉、不改聲音。
+                // 事件型別保留（宣告不變），此處一律吃掉：CC71–75 在 controlChange
+                // 分支換成 generator；上游沒有鼓鍵 NRPN，顫音 NRPN 走 CC76–78。
                 break
             case .sysEx(let handle):
                 // 僅 MTS 可達（E09 轉譯其餘一切）；FluidSynth 原生解析。
@@ -714,6 +711,19 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         )
     }
 
+    /// CC71–75 → SF2 generator 偏移（norm＝(值−64)/64，乘 scale；單位為 generator 本身：
+    /// 時間／頻率為 timecent／cent，共鳴為 cB）。CC76–78 顫音不換算（同上游）。
+    private static func shapingGen(controller: UInt8) -> (gen: Int32, scale: Float)? {
+        switch controller {
+        case 71: (Int32(bitPattern: GEN_FILTERQ.rawValue), 200)
+        case 72: (Int32(bitPattern: GEN_VOLENVRELEASE.rawValue), 3600)
+        case 73: (Int32(bitPattern: GEN_VOLENVATTACK.rawValue), 3600)
+        case 74: (Int32(bitPattern: GEN_FILTERFC.rawValue), 9600)
+        case 75: (Int32(bitPattern: GEN_VOLENVDECAY.rawValue), 3600)
+        default: nil
+        }
+    }
+
     private func sfontID(for source: PresetSourceID) -> Int32? {
         if source == Self.memoryDLSSource { return memoryFont?.sfid }
         return stackIDs.first { $0.source == source }?.sfid
@@ -726,7 +736,9 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         for pinned in pinnedKeys {
             if pinned.sourceRaw == key.sourceRaw && pinned.bank == key.bank
                 && pinned.program == key.program
-            { return true }
+            {
+                return true
+            }
         }
         return false
     }

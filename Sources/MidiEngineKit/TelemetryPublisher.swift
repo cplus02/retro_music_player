@@ -279,17 +279,22 @@ public actor TelemetryPublisher {
                     else { continue }
                     let live = telemetryBuffer[index]
                     let peak = peakBuffer[index]
-                    // Resolved truth: fallback-adjusted bank/program when the
-                    // resolver fell back, else the last received bytes.
-                    let bank = live.lastFallback?.appliedBank ?? live.bankMSB
+                    // A dedicated SFX kit remains active across pending Bank Selects.
+                    let xgSFXKit = live.xgKitBank == 126
+                    let bank = xgSFXKit ? 126 : (live.lastFallback?.appliedBank ?? live.bankMSB)
                     let program = live.lastFallback?.appliedProgram ?? live.program
-                    let presetKey = Int(bank) << 8 | Int(program)
+                    let presetKey = (Int(bank) << 8 | Int(program)) << 1 | (xgSFXKit ? 1 : 0)
                     if index < presetKeyCache.count,
                         presetKeyCache[index] != presetKey
                     {
-                        presetNameCache[index] =
-                            info.catalog.lookup(bank: bank, program: program)?.name
-                            ?? "Program \(Int(program) + 1)"
+                        let name = info.catalog.lookup(bank: bank, program: program)?.name
+                        if xgSFXKit, name?.isEmpty != false {
+                            presetNameCache[index] =
+                                PresetTables.xgKitName(msb: 126, lsb: 0, program: program)
+                                ?? "Program \(Int(program) + 1)"
+                        } else {
+                            presetNameCache[index] = name ?? "Program \(Int(program) + 1)"
+                        }
                         presetKeyCache[index] = presetKey
                     }
                     let presetName =

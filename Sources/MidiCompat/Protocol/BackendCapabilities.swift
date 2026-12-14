@@ -27,11 +27,13 @@ public struct BackendCapabilities: OptionSet, Sendable {
     public static let sampleAccurate = BackendCapabilities(rawValue: 1 << 9)
     public static let masterTuning = BackendCapabilities(rawValue: 1 << 10)
     public static let drumKeyParameters = BackendCapabilities(rawValue: 1 << 11)
+    /// libADLMIDI: shared RPN/NRPN address and native XG vibrato parameters.
+    public static let adlParameterSemantics = BackendCapabilities(rawValue: 1 << 12)
 
     /// Every capability (test doubles; extend when adding flags).
     public static let all: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
         .octaveTuning, .mtsTuning, .voiceShaping, .rawSysEx, .sampleAccurate,
-        .masterTuning, .drumKeyParameters,
+        .masterTuning, .drumKeyParameters, .adlParameterSemantics,
     ]
 }

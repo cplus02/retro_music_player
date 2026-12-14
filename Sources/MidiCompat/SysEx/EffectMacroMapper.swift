@@ -44,12 +44,7 @@ public struct EffectMacroMapper: Sendable {
             return (mapGSReverbType(character, onto: current, presetTime: false), nil)
         case .gsReverbLevel(let value):
             var next = current
-            // A Delay-character reverb block returns through the delay line.
-            if next.reverbType == .delay {
-                next.delayLevel = Self.returnLevel(value)
-            } else {
-                next.reverbLevel = Self.returnLevel(value)
-            }
+            next.reverbLevel = Self.returnLevel(value)
             return (next, nil)
         case .gsReverbTime(let value):
             var next = current
@@ -58,7 +53,7 @@ public struct EffectMacroMapper: Sendable {
         case .gsReverbDelayFeedback(let value):
             var next = current
             if next.reverbType == .delay {
-                next.delayFeedback = Float(value) / 127
+                next.reverbDelayFeedback = Float(value) / 127
             }
             return (next, nil)
         case .gsChorusMacro(let macro):
@@ -124,14 +119,12 @@ public struct EffectMacroMapper: Sendable {
             if presetTime { next.reverbTime = 0.6 }
         case 6:  // Delay
             next.reverbType = .delay
-            next.delayLevel = current.reverbLevel
-            next.delayTimeMs = 280
-            next.delayFeedback = 0.35
+            next.reverbDelayTimeMs = 280
+            next.reverbDelayFeedback = 0.35
         case 7:  // Panning Delay
             next.reverbType = .delay
-            next.delayLevel = current.reverbLevel
-            next.delayTimeMs = 350
-            next.delayFeedback = 0.4
+            next.reverbDelayTimeMs = 350
+            next.reverbDelayFeedback = 0.4
         default:
             break  // Invalid macro: silent no-op.
         }

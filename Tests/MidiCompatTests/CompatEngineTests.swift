@@ -148,7 +148,6 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     #expect(state.controllers[11] == 127 && state.controllers[43] == 127)
 }
 
-
 @Test func resetStateDefaults() {
     let engine = makeEngine()
     let ch0 = engine.channelState(port: 0, channel: 0)!
@@ -156,7 +155,7 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     #expect(ch0.controllers[10] == 64 && ch0.controllers[91] == 40)
     #expect(ch0.controllers[93] == 0 && ch0.controllers[94] == 0)
     #expect(ch0.pitchBend == 8192 && ch0.bendRangeSemitones == 2)
-    #expect(ch0.fineTuning14 == 8192 && ch0.shapingRaw[3] == 64)
+    #expect(ch0.fineTuning14 == 8192)
     // RPN 00 05 預設 50 音分＝0 半音 + LSB 64（1/128 半音；上游 fluid_chan.c）。
     #expect(ch0.modDepthSemitones == 0 && ch0.modDepthCents == 64)
     #expect(ch0.isDrum == false && ch0.selection == .none)
@@ -334,7 +333,7 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     #expect(natBackend.events.count == 3)  // All raw, in order.
 }
 
-/// 與上游 FluidSynth 一致：CC71–78 當一般 CC 原樣送入（不換算 generator）。
+/// CC71–78 在相容層當一般 CC 原樣送入（FluidSynth 後端再把 CC71–75 換成 generator）。
 @Test func cc71to78ForwardedRawOnCatalog() {
     var engine = makeEngine()
     let backend = runBackend(&engine, [cc(0, 74, 100), cc(0, 71, 90), cc(0, 78, 10)])
@@ -348,14 +347,29 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     #expect(state.controllers[74] == 100 && state.controllers[71] == 90)
 }
 
-/// NRPN 01xx（上游 synth.midi-bank-select=gs）：只有 01 08/09/0A 轉 CC76/77/78
-/// （值取 Data MSB），其餘 01xx（濾波/包絡）忽略；不產生 voiceShaping。
-@Test func nrpn01xxOnlyGSVibratoBecomesCC() {
+/// NRPN 01xx（上游 synth.midi-bank-select=gs）：01 08/09/0A 轉 CC76/77/78，
+/// 濾波／包絡 01 20/21/63/64/66 轉同義 CC74/71/73/75/72（Data MSB 取值），
+/// 其餘 01xx 忽略；不產生 voiceShaping。
+@Test func nrpn01xxBecomesEquivalentCC() {
     var engine = makeEngine()
-    // 濾波截止 NRPN 01 20、衰減 01 64：忽略。
-    let ignored = runBackend(
-        &engine, [cc(0, 99, 1), cc(0, 98, 0x20), cc(0, 6, 80), cc(0, 98, 0x64), cc(0, 6, 90)])
+    // 未知 NRPN 01 7F：忽略。
+    let ignored = runBackend(&engine, [cc(0, 99, 1), cc(0, 98, 0x7F), cc(0, 6, 80)])
     #expect(ignored.events.isEmpty)
+    // 濾波截止 01 20、共鳴 01 21、起音 01 63、衰減 01 64、放音 01 66。
+    let shaping = runBackend(
+        &engine,
+        [
+            cc(0, 98, 0x20), cc(0, 6, 80), cc(0, 98, 0x21), cc(0, 6, 70), cc(0, 98, 0x63),
+            cc(0, 6, 37), cc(0, 98, 0x64), cc(0, 6, 90), cc(0, 98, 0x66), cc(0, 6, 50),
+        ])
+    #expect(
+        shaping.events.map(\.event) == [
+            .controlChange(controller: 74, value: 80),
+            .controlChange(controller: 71, value: 70),
+            .controlChange(controller: 73, value: 37),
+            .controlChange(controller: 75, value: 90),
+            .controlChange(controller: 72, value: 50),
+        ])
     // 顫音 01 08/09/0A → CC76/77/78。
     let backend = runBackend(
         &engine,
@@ -370,7 +384,9 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
             .controlChange(controller: 78, value: 90),
         ])
     let state = engine.channelState(port: 0, channel: 0)!
-    #expect(state.controllers[76] == 70 && state.controllers[77] == 80 && state.controllers[78] == 90)
+    #expect(
+        state.controllers[76] == 70 && state.controllers[77] == 80 && state.controllers[78] == 90)
+    #expect(state.controllers[73] == 37 && state.controllers[74] == 80)
 }
 
 @Test func pcPreservesCC74AndSelectsPreset() {

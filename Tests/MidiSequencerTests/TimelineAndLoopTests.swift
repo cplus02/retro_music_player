@@ -84,7 +84,7 @@ private func routing1to1() -> PortRouting {
     let merged = mergeFixture(
         [track([tempoMeta(tick: 0, mpq: 500_000), tempoMeta(tick: 480, mpq: 250_000)])],
         arena: PayloadArena()
-        )
+    )
     let changed = TempoMap(events: merged, division: .ppq(480), endTick: 960)
     #expect(abs(changed.tickToSongSeconds(960) - 0.75) < 1e-9)
     #expect(changed.songSecondsToTick(0.75) == 960)
@@ -94,7 +94,7 @@ private func routing1to1() -> PortRouting {
     let dup = mergeFixture(
         [track([tempoMeta(tick: 0, mpq: 500_000), tempoMeta(tick: 0, mpq: 250_000)])],
         arena: PayloadArena()
-        )
+    )
     #expect(TempoMap(events: dup, division: .ppq(480), endTick: 480).tickToSongSeconds(480) == 0.25)
 }
 
@@ -106,7 +106,7 @@ private func routing1to1() -> PortRouting {
     #expect(plain.songSecondsToTick(1001) == 2_400_000)
     let merged = mergeFixture(
         [track([tempoMeta(tick: 0, mpq: 250_000)])], arena: PayloadArena()
-        )
+    )
     let withTempo = TempoMap(events: merged, division: division, endTick: 2_400_000)
     #expect(withTempo == plain)  // FF51 ignored in SMPTE mode.
 }
@@ -114,7 +114,7 @@ private func routing1to1() -> PortRouting {
 @Test func measuresAndSignatures() {
     let merged = mergeFixture(
         [track([sigMeta(tick: 1920, numerator: 3, power: 2)])], arena: PayloadArena()
-        )
+    )
     let map = TempoMap(events: merged, division: .ppq(480), endTick: 3360)
     #expect(map.measureAndBeat(atTick: 0) == (0, 0.0))
     #expect(map.measureAndBeat(atTick: 480) == (0, 1.0))
@@ -136,7 +136,7 @@ private func routing1to1() -> PortRouting {
                 markerMeta("LOOPEND", tick: 500, arena: &arena),
             ])
         ],
-    arena: arena
+        arena: arena
     )
     var (range, diags) = LoopDetector.detect(events: merged, arena: arena, eotTick: 1000)
     #expect(range.startTick == 100 && range.endTick == 500 && range.enabled && diags.isEmpty)
@@ -148,21 +148,21 @@ private func routing1to1() -> PortRouting {
                 markerMeta("loop end", tick: 500, arena: &arena),
             ])
         ],
-    arena: arena
+        arena: arena
     )
     (range, diags) = LoopDetector.detect(events: merged, arena: arena, eotTick: 1000)
     #expect(range.startTick == 100 && range.endTick == 500 && range.enabled)
     // Level 2: lone start.
     merged = mergeFixture(
         [track([markerMeta("loopStart", tick: 100, arena: &arena)])], arena: arena
-        )
+    )
     (range, diags) = LoopDetector.detect(events: merged, arena: arena, eotTick: 1000)
     #expect(range.startTick == 100 && range.endTick == 1000 && range.enabled && diags.isEmpty)
     // Level 3: first CC111 (any value).
     merged = mergeFixture(
         [track([voice(.controlChange, tick: 200, channel: 0, data1: 111, data2: 0)])],
         arena: arena
-        )
+    )
     (range, _) = LoopDetector.detect(events: merged, arena: arena, eotTick: 1000)
     #expect(range.startTick == 200 && range.endTick == 1000 && range.enabled)
     // Level 4: whole segment.
@@ -184,7 +184,7 @@ private func routing1to1() -> PortRouting {
                 markerMeta("loopEnd", tick: 700, arena: &arena),
             ])
         ],
-    arena: arena
+        arena: arena
     )
     let (range, diags) = LoopDetector.detect(events: merged, arena: arena, eotTick: 1000)
     #expect(range.startTick == 100 && range.endTick == 500 && range.enabled)
@@ -193,13 +193,13 @@ private func routing1to1() -> PortRouting {
     // Orphan end: diagnosed, falls through to whole segment.
     let orphan = mergeFixture(
         [track([markerMeta("loopEnd", tick: 500, arena: &arena)])], arena: arena
-        )
+    )
     let (whole, diags2) = LoopDetector.detect(events: orphan, arena: arena, eotTick: 1000)
     #expect(whole.startTick == 0 && whole.enabled && diags2.count == 1)
     // Empty intervals never fold back.
     let atEOT = mergeFixture(
         [track([markerMeta("loopStart", tick: 1000, arena: &arena)])], arena: arena
-        )
+    )
     #expect(LoopDetector.detect(events: atEOT, arena: arena, eotTick: 1000).range.enabled == false)
     #expect(LoopDetector.detect(events: [], arena: arena, eotTick: 0).range.enabled == false)
 }
@@ -383,6 +383,38 @@ private func scoreTestSong() throws -> PreparedSong {
     #expect(song.segments[0].score.parts.first!.isDrum == false)
 }
 
+@Test func scoreXGKitNamesFollowSelectedBank() throws {
+    let file = ParsedMIDIFile(
+        format: .type0, timeDivision: .ppq(480),
+        tracks: [
+            track(
+                [
+                    voice(.controlChange, tick: 0, channel: 0, data1: 0, data2: 126),
+                    voice(.programChange, tick: 0, channel: 0, data1: 0),
+                    voice(.controlChange, tick: 0, channel: 1, data1: 0, data2: 127),
+                    voice(.programChange, tick: 0, channel: 1, data1: 0),
+                    voice(.controlChange, tick: 0, channel: 2, data1: 0, data2: 127),
+                    voice(.programChange, tick: 0, channel: 2, data1: 43),
+                    // Merely queuing a melodic bank must not change the active SFX kit.
+                    voice(.controlChange, tick: 120, channel: 0, data1: 0, data2: 0),
+                    voice(.noteOn, tick: 240, channel: 0, data1: 36, data2: 100),
+                    voice(.noteOn, tick: 240, channel: 1, data1: 36, data2: 100),
+                    voice(.noteOn, tick: 240, channel: 2, data1: 36, data2: 100),
+                    voice(.noteOff, tick: 480, channel: 0, data1: 36),
+                    voice(.noteOff, tick: 480, channel: 1, data1: 36),
+                    voice(.noteOff, tick: 480, channel: 2, data1: 36),
+                ], endTick: 480)
+        ])
+    let routing = PortRouting.build(
+        sourcePortCount: 1, sourceStandards: [.xg], backends: [1], policy: .fold)
+    var budget = MemoryBudget(limit: 1 << 20)
+    let song = try PreparedSong.build(
+        file: file, mode: .single(0), routing: routing, standards: [.xg], budget: &budget)
+    let score = song.segments[0].score
+    #expect(score.parts.map(\.presetName) == ["SFX Kit 1", "Standard Kit 1", "Drums"])
+    #expect(score.parts.map(\.clef) == [.percussion, .percussion, .percussion])
+}
+
 @Test func scoreTimeSigChanges() throws {
     let file = ParsedMIDIFile(
         format: .type1, timeDivision: .ppq(480),
@@ -427,7 +459,10 @@ private func scoreTestSong() throws -> PreparedSong {
     name += Array("HiHat-----".utf8) + [0x00, 0xF7]
     let off = 111 * 8
     let patch: [UInt8] =
-        [0xF0, 0x41, 0x10, 0x16, 0x12, 0x05, UInt8(off >> 7), UInt8(off & 0x7F), 2, 8, 24, 50, 12, 0, 0, 0, 0x00, 0xF7]
+        [
+            0xF0, 0x41, 0x10, 0x16, 0x12, 0x05, UInt8(off >> 7), UInt8(off & 0x7F), 2, 8, 24, 50,
+            12, 0, 0, 0, 0x00, 0xF7,
+        ]
     let file = ParsedMIDIFile(
         format: .type0, timeDivision: .ppq(480),
         tracks: [

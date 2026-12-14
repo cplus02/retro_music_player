@@ -33,6 +33,7 @@ public struct MT32SysExPacer: Sendable {
         var offset: Int
         var length: Int
         var readyTime: Int64
+        var suppressed: Bool
     }
 
     /// Fixed-length header ring (no append/removeAll on RT — ever).
@@ -60,7 +61,8 @@ public struct MT32SysExPacer: Sendable {
 
     public init() {
         headers = [Header](
-            repeating: Header(offset: 0, length: 0, readyTime: 0), count: Self.maxMessages)
+            repeating: Header(offset: 0, length: 0, readyTime: 0, suppressed: false),
+            count: Self.maxMessages)
         arena = [UInt8](repeating: 0, count: Self.arenaBytes)
         scratch = [UInt8](repeating: 0, count: Self.arenaBytes)
     }
@@ -137,7 +139,7 @@ public struct MT32SysExPacer: Sendable {
         let offset = writePos
         writeRing(bytes)
         headers[(head + liveCount) % Self.maxMessages] = Header(
-            offset: offset, length: bytes.count, readyTime: ready
+            offset: offset, length: bytes.count, readyTime: ready, suppressed: false
         )
         liveCount += 1
         usedBytes += bytes.count
@@ -177,7 +179,9 @@ public struct MT32SysExPacer: Sendable {
             headers[head].readyTime <= renderedSamples
         {
             let header = headers[head]
-            deliver(header: header, body)
+            if !header.suppressed {
+                deliver(header: header, body)
+            }
             head = (head + 1) % Self.maxMessages
             liveCount -= 1
             usedBytes -= header.length
@@ -219,6 +223,23 @@ public struct MT32SysExPacer: Sendable {
                 UnsafeBufferPointer(
                     start: buf.baseAddress!, count: header.length
                 ))
+        }
+    }
+
+    /// Suppresses queued Note On messages (0x9n with velocity > 0) so
+    /// allNotesOff / allSoundOff cannot be overtaken by a previously queued
+    /// note-on later. Pending SysEx and state-changing shorts stay intact.
+    public mutating func suppressPendingNoteOns() {
+        for slot in 0..<liveCount {
+            let idx = (head + slot) % Self.maxMessages
+            let header = headers[idx]
+            guard !header.suppressed, header.length >= 3 else { continue }
+            let status = arena[header.offset]
+            guard (status & 0xF0) == 0x90 else { continue }
+            let velocity = arena[(header.offset + 2) % Self.arenaBytes]
+            if velocity > 0 {
+                headers[idx].suppressed = true
+            }
         }
     }
 

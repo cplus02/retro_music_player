@@ -31,10 +31,8 @@ public final class ADLMIDIBackend: PeakReportingBackend, @unchecked Sendable {
     public let id = "adlmidi"
     public let displayName = "ADLMIDI (OPL3)"
     public let supportedPortCount = 1
-    /// Native path only: masterVolume is applied in-house; everything else
-    /// the library cannot do (effects/tuning/shaping/raw SysEx) is left
-    /// for E09 to diagnose and skip.
-    public let capabilities: BackendCapabilities = [.masterVolume]
+    /// Native MIDI delivery with ADLMIDI-specific parameter chase state.
+    public let capabilities: BackendCapabilities = [.masterVolume, .adlParameterSemantics]
 
     private var device: UnsafeMutablePointer<ADL_MIDIPlayer>?
     private var currentSampleRate: Double = 48_000

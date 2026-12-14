@@ -243,7 +243,9 @@ public struct PresetResolver: Sendable {
             let lsb = query.cc32 ?? 0
             if !catalog.isXGArranged,
                 let mapped = PresetTables.xgToGSBank(xgLSB: lsb, program: program),
-                let hit = catalog.lookup(bank: mapped, program: program)
+                let hit = catalog.lookup(bank: mapped, program: program),
+                PresetTables.xgToGSNameKeyword(xgLSB: lsb, program: program)
+                    .map({ hit.name.localizedCaseInsensitiveContains($0) }) ?? true
             {
                 return selected(
                     hit, bank: mapped, program: program, query: query,
@@ -251,7 +253,21 @@ public struct PresetResolver: Sendable {
                 )
             }
             var candidates = Candidates()
-            candidates.append(bank: lsb, program: program, kind: nil)
+            // Only probe SF2 bank == CC32 when the winning layer is actually
+            // XG-arranged (GS-compatible layers store GS CC0 variations in
+            // banks 1..63 and often store XG SFX CC0=64 in bank 64, e.g.
+            // Timbres of Heaven XGM putting "XG Machine Gun" at (64, 112),
+            // which would otherwise hijack melodic CC0=0/CC32=64/PC=112).
+            // Even on XG-arranged layers, never match a bank 64 that holds
+            // XG SFX for a melodic CC0=0, CC32=64 request.
+            if lsb != 0,
+                catalog.isXGArranged,
+                let hit = catalog.lookup(bank: lsb, program: program),
+                catalog.isSourceXGArranged(hit.source),
+                !(lsb == 64 && catalog.isSourceBank64XGSFX(hit.source))
+            {
+                candidates.append(bank: lsb, program: program, kind: nil)
+            }
             candidates.append(
                 bank: 0, program: program, kind: lsb == 0 ? nil : .variationToCapital
             )
@@ -316,7 +332,10 @@ public struct PresetResolver: Sendable {
         _ query: PresetQuery, program: UInt8, catalog: PresetCatalog
     ) -> PresetSelection {
         var candidates = Candidates()
-        if query.standard == .xg {
+        if query.standard == .xg, query.cc0 == 126 {
+            // SFX kits have different key maps from regular drums at 127/128.
+            candidates.append(bank: 126, program: program, kind: nil)
+        } else if query.standard == .xg {
             candidates.append(bank: 127, program: program, kind: nil)
             candidates.append(bank: 128, program: program, kind: .variationToCapital)
             candidates.append(bank: 128, program: 0, kind: .kitToStandard)
@@ -476,7 +495,9 @@ public struct PresetResolver: Sendable {
     ) -> String {
         if !hitName.isEmpty { return hitName }
         if isDrum {
-            if let kit = kitName(standard: standard, program: appliedProgram) { return kit }
+            if let kit = kitName(standard: standard, bank: appliedBank, program: appliedProgram) {
+                return kit
+            }
             return "Program \(appliedProgram)"
         }
         switch standard {
@@ -489,13 +510,13 @@ public struct PresetResolver: Sendable {
         }
     }
 
-    private func kitName(standard: MIDIStandard, program: UInt8) -> String? {
+    private func kitName(standard: MIDIStandard, bank: UInt8, program: UInt8) -> String? {
         switch standard {
         case .gs:
             return PresetTables.gsKitName(program: program)
         case .xg:
-            // (127, prog), (128, prog), and (128, 0) share kit slot numbers.
-            return PresetTables.xgKitName(msb: 127, lsb: 0, program: program)
+            // Regular XG and compatible SF2 drums share kit numbers; SFX kits do not.
+            return PresetTables.xgKitName(msb: bank == 126 ? 126 : 127, lsb: 0, program: program)
         case .gm1, .gm2, .mt32:
             return nil
         }

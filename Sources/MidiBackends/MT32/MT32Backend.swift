@@ -3,20 +3,18 @@
 // sample-count SysEx pacing (E14) and shadow-diff state restore (§6.3/§6.4).
 //
 // Design notes (all verified against the vendored munt sources):
-// - Short messages bypass the pacer (queued "now" via play_msg — never
-//   play_msg_now, which loses note-ons that need a poly abort): the pacer
-//   models the 31,250 bps SysEx wire only. Paced shorts exist solely inside
-//   reset(), where CC defaults must land AFTER the reset DT1 in wire order.
-//   Ordering guard: send() pops already-due SysEx before every event, so a
-//   short can never overtake a setup that matured in the same flush.
-// - reset() also restores §5.5 controller levels (CC7=100/CC10=64/CC11=127/
-//   pitch-center) as paced shorts: the All-Parameters-Reset revives ROM
-//   patch levels, which would otherwise diverge from E09's tracked state
-//   and make seeks sound different from linear play. Bend range is NOT
-//   forced: it lives in timbre data (song-owned), and RPN would clobber it.
-// - Only CCs the library honors are ever sent in reset (1/7/10/11/64/121/
-//   123/124-127 per Synth.cpp); CC91/93/94, RPN and CC120 are ignored by
-//   the device, so sending them would only burn wire time.
+// - Short messages go straight to play_msg (never play_msg_now, which loses
+//   note-ons that need a poly abort) when the pacer is idle, and queue behind
+//   any pending paced traffic in FIFO wire order whenever the pacer is
+//   non-empty. That preserves zero-latency steady playback while preventing
+//   live shorts from overtaking an in-flight reset (DT1 + CC7/CC10 defaults)
+//   or mid-song SysEx timbre uploads. Ordering guard: send() pops already-due
+//   paced messages before every event so anything due at the current clock
+//   lands first.
+// - reset() restores §5.5 CC7=100/CC10=64 as paced shorts because the
+//   All-Parameters-Reset restores the device's own patch level and pan.
+//   The DT1 itself resets expression and pitch bend (munt Part.cpp).
+//   Bend range stays timbre-owned; sending RPN would clobber it.
 // - allNotesOff uses the library's native CC123; allSoundOff adds tracked
 //   per-note offs (state-preserving; one-shot partials decay naturally).
 // - render() order per block: diff-step (enqueue from block-start clock) →
@@ -247,6 +245,12 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
     private var mixPeak: (l: Float, r: Float) = (0, 0)
     private var activeCounts = [UInt8](repeating: 0, count: 16)
     private var sounding = [UInt64](repeating: 0, count: 128)
+    /// Per-channel CC64 hold-pedal state and pedal-held note count (munt
+    /// transitions Note Off under CC64 into POLY_Held; tracking this keeps
+    /// peak gating truthful during sustain and lets allSoundOff release held
+    /// notes before CC123, since munt's CC123 respects holdpedal).
+    private var sustainMask: UInt16 = 0
+    private var sustainHeldCounts = [UInt8](repeating: 0, count: 16)
     /// All-Parameters-Reset DT1 (checksum 0x00; read-only, shared, RT-safe).
     private static let resetDT1: [UInt8] = [
         0xF0, 0x41, 0x10, 0x16, 0x12, 0x7F, 0x00, 0x00, 0x01, 0x00, 0xF7,
@@ -257,6 +261,8 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
     public private(set) var checksumFixCount = 0
     /// Live SysEx dropped (no arena, or pacer full — control-readable).
     public private(set) var droppedLiveSysExCount = 0
+    /// Live short messages dropped while pacing (pacer full — control-readable).
+    public private(set) var droppedLiveShortCount = 0
 
     public init(
         emulator: (any MT32Emulator)? = nil,
@@ -405,21 +411,21 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
         // software tracking below (master gain) follows the generic reset;
         // note tracking stays truthful because the device keeps its notes.
         if standard == .mt32 {
-            // Wire-order restore: the All-Parameters-Reset first, then §5.5
-            // controller levels as paced shorts behind it (immediate shorts
-            // would race ahead of the paced reset).
+            // Keep §5.5 volume/pan behind the DT1 in wire order. Munt's
+            // Part::resetAllControllers already restores CC11=127 and
+            // centered bend; replaying them later overwrites live values.
+            let hadPending = pacer.pendingCount > 0
             Self.resetDT1.withUnsafeBufferPointer { _ = pacer.enqueue($0) }
             for channel in 0..<16 {
                 let status = UInt8(0xB0 | channel)
                 withShort(status: status, data1: 7, data2: 100) { pacer.enqueue($0) }
                 withShort(status: status, data1: 10, data2: 64) { pacer.enqueue($0) }
-                withShort(status: status, data1: 11, data2: 127) { pacer.enqueue($0) }
-                withShort(status: UInt8(0xE0 | channel), data1: 0, data2: 64) {
-                    pacer.enqueue($0)
-                }
             }
-            for i in activeCounts.indices { activeCounts[i] = 0 }
-            for i in sounding.indices { sounding[i] = 0 }
+            // If earlier paced messages are ahead of this reset, defer voice
+            // clearing until resetDT1 actually delivers in recordShadow().
+            if !hadPending {
+                clearVoices(resetSustain: true)
+            }
         }
         masterVol.snapTo(1.0)  // mirrors E09's tracked masterVolume = 1.0
         publishPacingState()
@@ -428,43 +434,36 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
     public func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) {
         for timed in events {
             guard timed.port == 0, timed.channel < 16 else { continue }
-            // Same-tick SysEx → short ordering (K2TEST10_10): a SysEx queued
-            // earlier in this same flush is already due (idle chain resolves
-            // to now), so pop due messages before every event — otherwise a
-            // PC/Note arriving right behind its setup would overtake it onto
-            // the emulator. Bounded, zero-alloc; a no-op when nothing is due
-            // (the common case is a single branch).
+            // Pop already-due paced messages before every event so anything
+            // due at the current clock lands first. If unmatured paced items
+            // remain (e.g. reset DT1 + CC7/CC10 defaults or multi-packet
+            // mid-song timbre uploads), live shorts enqueue behind them in
+            // FIFO wire order instead of overtaking them.
             drainDuePaced()
             let ch = timed.channel
             switch timed.event {
             case .noteOn(let note, let velocity):
-                if velocity == 0 {
-                    noteOff(ch, note)
-                } else {
-                    emulator.playMessage(pack(0x90 | ch, note, velocity))
-                    markOn(ch, note)
-                }
+                emitLiveShort(status: 0x90 | ch, data1: note, data2: velocity)
             case .noteOff(let note, let velocity):
                 // Forwarded verbatim (velocity included); the device
                 // ignores off velocity, the wire stays honest.
-                emulator.playMessage(pack(0x80 | ch, note, velocity))
-                noteOff(ch, note)
+                emitLiveShort(status: 0x80 | ch, data1: note, data2: velocity)
             case .controlChange(let controller, let value):
                 // Native path: every CC passes through raw for the
                 // library to interpret (unknown CCs are ignored there).
-                emulator.playMessage(pack(0xB0 | ch, controller, value))
-                shadow.noteShort(status: 0xB0 | ch, data1: controller)
+                emitLiveShort(status: 0xB0 | ch, data1: controller, data2: value)
             case .programChange(let program):
-                emulator.playMessage(pack(0xC0 | ch, program, 0))
-                shadow.noteShort(status: 0xC0 | ch, data1: program)
+                emitLiveShort(status: 0xC0 | ch, data1: program, data2: 0)
             case .pitchBend(let value):
-                emulator.playMessage(
-                    pack(0xE0 | ch, UInt8(value & 0x7F), UInt8((value >> 7) & 0x7F))
+                emitLiveShort(
+                    status: 0xE0 | ch,
+                    data1: UInt8(value & 0x7F),
+                    data2: UInt8((value >> 7) & 0x7F)
                 )
             case .channelPressure(let pressure):
-                emulator.playMessage(pack(0xD0 | ch, pressure, 0))
+                emitLiveShort(status: 0xD0 | ch, data1: pressure, data2: 0)
             case .polyPressure(let note, let pressure):
-                emulator.playMessage(pack(0xA0 | ch, note, pressure))
+                emitLiveShort(status: 0xA0 | ch, data1: note, data2: pressure)
             case .sysEx(let handle):
                 deliverLiveSysEx(handle: handle)
             case .setDrumChannel:
@@ -497,16 +496,23 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
 
     public func allNotesOff(port: UInt8?) {
         guard port == nil || port == 0 else { return }
+        pacer.suppressPendingNoteOns()
         for channel in 0..<16 {
             emulator.playMessage(pack(UInt8(0xB0 | channel), 123, 0))
         }
-        clearVoices()
+        clearVoices(resetSustain: false)
     }
 
     public func allSoundOff(port: UInt8?) {
         guard port == nil || port == 0 else { return }
-        // Maximally quiet, state-preserving: tracked offs + native CC123.
+        pacer.suppressPendingNoteOns()
+        // Maximally quiet, state-preserving: release active sustain pedals so
+        // munt's CC123 does not leave POLY_Held notes ringing, then send
+        // tracked offs + native CC123.
         for channel in 0..<16 {
+            if sustainMask & (1 << UInt16(channel)) != 0 {
+                emulator.playMessage(pack(UInt8(0xB0 | channel), 64, 0))
+            }
             for slot in 0..<8 {
                 var bits = sounding[channel * 8 + slot]
                 while bits != 0 {
@@ -519,7 +525,7 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
             }
             emulator.playMessage(pack(UInt8(0xB0 | channel), 123, 0))
         }
-        clearVoices()
+        clearVoices(resetSustain: true)
     }
 
     // MARK: - AudioSynthBackend (RT)
@@ -631,7 +637,8 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
     /// ADLMIDIBackend: an idle channel reports silence, not the mix).
     public func peak(port: UInt8, channel: UInt8) -> (l: Float, r: Float) {
         guard port == 0, channel < Self.channelCount else { return (0, 0) }
-        return activeCounts[Int(channel)] > 0 ? mixPeak : (0, 0)
+        let ch = Int(channel)
+        return (activeCounts[ch] > 0 || sustainHeldCounts[ch] > 0) ? mixPeak : (0, 0)
     }
 
     // MARK: - Private RT helpers (all zero-alloc)
@@ -660,25 +667,89 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
     }
 
     private func noteOff(_ channel: UInt8, _ note: UInt8) {
-        let count = Int(activeCounts[Int(channel)])
-        activeCounts[Int(channel)] = UInt8(max(0, count - 1))
-        let slot = Int(channel) * 8 + Int(note) / 16
+        let ch = Int(channel)
+        let count = Int(activeCounts[ch])
+        if count > 0 {
+            activeCounts[ch] = UInt8(count - 1)
+            if sustainMask & (1 << UInt16(channel)) != 0 {
+                let held = Int(sustainHeldCounts[ch])
+                sustainHeldCounts[ch] = UInt8(min(255, held + 1))
+            }
+        }
+        let slot = ch * 8 + Int(note) / 16
         sounding[slot] &= ~(1 << (Int(note) % 16))
     }
 
-    private func clearVoices() {
+    private func clearVoices(resetSustain: Bool = true) {
         for i in activeCounts.indices { activeCounts[i] = 0 }
         for i in sounding.indices { sounding[i] = 0 }
+        if resetSustain {
+            sustainMask = 0
+            for i in sustainHeldCounts.indices { sustainHeldCounts[i] = 0 }
+        }
     }
 
     /// Runs body over a 3-byte short message on the stack (no allocation).
+    @discardableResult
     private func withShort(
         status: UInt8, data1: UInt8, data2: UInt8,
         body: (UnsafeBufferPointer<UInt8>) -> Bool
-    ) {
+    ) -> Bool {
         var bytes = (status, data1, data2)
-        withUnsafeBytes(of: &bytes) { raw in
-            raw.withMemoryRebound(to: UInt8.self) { _ = body($0) }
+        return withUnsafeBytes(of: &bytes) { raw in
+            raw.withMemoryRebound(to: UInt8.self) { body($0) }
+        }
+    }
+
+    /// Routes a live short message through the pacer while unmatured paced
+    /// traffic is queued, or straight to the emulator when the wire is clear.
+    private func emitLiveShort(status: UInt8, data1: UInt8, data2: UInt8) {
+        if pacer.pendingCount > 0 {
+            let queued = withShort(status: status, data1: data1, data2: data2) {
+                pacer.enqueue($0)
+            }
+            if !queued {
+                droppedLiveShortCount += 1
+            }
+            return
+        }
+        deliverShortNow(status: status, data1: data1, data2: data2)
+    }
+
+    /// Delivers one short message to the emulator and updates voice / shadow
+    /// state identically for both immediate and paced paths.
+    private func deliverShortNow(status: UInt8, data1: UInt8, data2: UInt8) {
+        emulator.playMessage(pack(status, data1, data2))
+        let kind = status & 0xF0
+        let ch = status & 0x0F
+        if kind == 0x90 {
+            if data2 == 0 {
+                noteOff(ch, data1)
+            } else {
+                markOn(ch, data1)
+            }
+        } else if kind == 0x80 {
+            noteOff(ch, data1)
+        } else {
+            if kind == 0xB0 {
+                let bit = UInt16(1) << UInt16(ch)
+                switch data1 {
+                case 64:
+                    if data2 >= 64 {
+                        sustainMask |= bit
+                    } else {
+                        sustainMask &= ~bit
+                        sustainHeldCounts[Int(ch)] = 0
+                    }
+                case 121, 124, 125, 126, 127:
+                    // Munt Synth.cpp: CC121 and CC124–127 release hold pedal.
+                    sustainMask &= ~bit
+                    sustainHeldCounts[Int(ch)] = 0
+                default:
+                    break
+                }
+            }
+            shadow.noteShort(status: status, data1: data1)
         }
     }
 
@@ -752,8 +823,7 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
             recordShadow(bytes)
         } else if bytes.count >= 2 {
             let d2: UInt8 = bytes.count >= 3 ? bytes[2] : 0
-            emulator.playMessage(pack(bytes[0], bytes[1], d2))
-            shadow.noteShort(status: bytes[0], data1: bytes[1])
+            deliverShortNow(status: bytes[0], data1: bytes[1], data2: d2)
         }
     }
 
@@ -763,6 +833,9 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
         else { return }
         let address =
             UInt32(bytes[5]) << 16 | UInt32(bytes[6]) << 8 | UInt32(bytes[7])
+        if MT32ShadowMemory.isResetAddress(address) {
+            clearVoices(resetSustain: true)
+        }
         shadow.noteSent(
             address: address, device: bytes[2],
             bytes: bytes[8..<(bytes.count - 2)]

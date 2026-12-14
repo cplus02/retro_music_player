@@ -320,7 +320,11 @@ private func mt32RunDiff(
         #expect(afterPC.contains { mt32Parse($0)?.address == 0x030000 })
         // Once re-sent the byte is clean again.
         var resent = live
-        for m in afterPC { if let p = mt32Parse(m) { resent.noteSent(address: p.address, device: p.device, bytes: p.data) } }
+        for m in afterPC {
+            if let p = mt32Parse(m) {
+                resent.noteSent(address: p.address, device: p.device, bytes: p.data)
+            }
+        }
         #expect(mt32RunDiff(live: resent, writes: target).messages.isEmpty)
 
         var vol = MT32ShadowMemory()
@@ -936,24 +940,35 @@ private func mt32DriveIdle(
         #expect(primedFake.sysex.count == 2)  // live A + diffed B only
     }
 
-    @Test func resetOrdersPacedRestore() {
+    @Test func resetOrdersLevelRestoreWithoutOverwritingLiveExpressionOrBend() {
         let (backend, fake) = mt32Backend()
         backend.beginMT32Diff(
             writes: [mt32MakeWrite(address: 0x030000, data: [7])], chaseShorts: [])
-        _ = mt32DriveIdle(backend)
+        _ = mt32DriveIdle(backend, frames: 4096)  // clear the prior DT1's guard gap
         #expect(fake.sysex.count == 1)
         backend.reset(port: 0, standard: .mt32)
+        // With the wire idle, send() delivers the reset before these live
+        // controls. The remaining paced defaults must not overwrite them.
+        mt32Send(
+            backend, [.controlChange(controller: 11, value: 42), .pitchBend(value: 12_288)],
+            channel: 1
+        )
         _ = mt32DriveIdle(backend)
         #expect(fake.sysex.count == 2)
         let reset = mt32Parse(fake.sysex[1].bytes)
         #expect(reset?.device == 0x10 && reset?.address == 0x7F0000)
         #expect(reset?.data == [1])
-        // 16ch × (CC7/CC10/CC11 + pitch): paced shorts, all after the reset.
-        #expect(fake.messages.count == 64)
+        let messages = fake.messages.map(\.packed)
+        #expect(messages.filter { $0 & 0xFFFF == 0x0B_B1 } == [0x2A_0B_B1])
+        #expect(messages.filter { $0 & 0xFF == 0xE1 } == [0x60_00_E1])
         let resetFrame = fake.sysex[1].frame
-        #expect(fake.messages.allSatisfy { $0.frame > resetFrame })
-        #expect(fake.messages.contains { $0.packed == 0x64_07_B0 })  // CC7=100
-        #expect(fake.messages.contains { $0.packed == 0x40_00_E0 })  // PB center
+        let levelMessages = fake.messages.filter {
+            $0.packed & 0xFF00 == 0x0700
+                || $0.packed & 0xFF00 == 0x0A00
+        }
+        #expect(levelMessages.allSatisfy { $0.frame > resetFrame })
+        #expect(levelMessages.contains { $0.packed == 0x64_07_B1 })
+        #expect(levelMessages.contains { $0.packed == 0x40_0A_B1 })
         // Shadow cleared: the same write sends again in full. The reset's
         // own CC7/CC10 shorts changed patch-temp behind the image (dirty,
         // no target value), so the diff first restores true defaults with
@@ -1287,6 +1302,395 @@ private func mt32DriveIdle(
         #expect(fake.sysex.count == 1)
         #expect(fake.messages.count == 1)
         #expect(fake.messages[0].packed == 0x50_07_B0)
+    }
+
+    // MARK: - P1 Event Ordering (Reset CC7/CC10 race + mid-song SysEx overtake)
+
+    /// Stateful test emulator that records unified SysEx/short arrival order,
+    /// models MT-32 timbre memory (`08 xx 00`) + PC timbre snapshot + CC7/CC10
+    /// level/pan, and renders a pitch tied to the active timbre's marker byte.
+    private final class MT32OrderingFakeEmulator: MT32Emulator, @unchecked Sendable {
+        enum Entry: Equatable {
+            case sysex(address: UInt32, data: [UInt8])
+            case short(UInt32)
+        }
+
+        struct CapturedNoteOn: Equatable {
+            var frame: Int64
+            var channel: UInt8
+            var note: UInt8
+            var velocity: UInt8
+            var program: UInt8
+            var timbreMarker: UInt8
+            var volume: UInt8
+            var pan: UInt8
+        }
+
+        var isOpen = false
+        var actualSampleRate: Double { 48_000 }
+        private(set) var sampleClock: Int64 = 0
+        private(set) var timeline: [(frame: Int64, entry: Entry)] = []
+        private(set) var timbreMemory: [UInt32: [UInt8]] = [:]
+        private(set) var volume = [UInt8](repeating: 100, count: 16)
+        private(set) var pan = [UInt8](repeating: 64, count: 16)
+        private(set) var program = [UInt8](repeating: 0, count: 16)
+        private(set) var activeTimbreMarker = [UInt8](repeating: 0, count: 16)
+        private(set) var capturedNotes: [CapturedNoteOn] = []
+        private(set) var soundingCount = 0
+        /// Maps program number → timbre memory padded address (e.g. PC 62 → slot 25 at 0x083200).
+        var programToTimbreAddress: [UInt8: UInt32] = [62: 0x083200]
+        private var phase = 0.0
+        private var currentFreq = 440.0
+
+        func loadROMs(_ set: MT32ROMSet) throws {}
+        func open(sampleRate: Double, partials: Int, dacGeneration: Int) throws { isOpen = true }
+        func close() { isOpen = false }
+
+        func playSysexNow(_ bytes: UnsafeBufferPointer<UInt8>) {
+            guard isOpen, let parsed = mt32Parse(Array(bytes)) else { return }
+            timeline.append((sampleClock, .sysex(address: parsed.address, data: parsed.data)))
+            if parsed.address == 0x7F0000 {
+                // Device reset restores patch-temp level/pan to ROM defaults (80/7 in hardware,
+                // modeled as 80/64 here so the backend's CC7=100/CC10=64 restore is observable).
+                for ch in 0..<16 {
+                    volume[ch] = 80
+                    pan[ch] = 56
+                    program[ch] = 0
+                    activeTimbreMarker[ch] = 0
+                }
+                timbreMemory.removeAll()
+                soundingCount = 0
+            } else {
+                timbreMemory[parsed.address] = parsed.data
+            }
+        }
+
+        func playMessage(_ packed: UInt32) {
+            guard isOpen else { return }
+            timeline.append((sampleClock, .short(packed)))
+            let status = UInt8(packed & 0xFF)
+            let d1 = UInt8((packed >> 8) & 0xFF)
+            let d2 = UInt8((packed >> 16) & 0xFF)
+            let ch = Int(status & 0x0F)
+            switch status & 0xF0 {
+            case 0xB0:
+                if d1 == 7 { volume[ch] = d2 }
+                else if d1 == 10 { pan[ch] = d2 }
+                else if d1 == 123 { soundingCount = 0 }
+            case 0xC0:
+                program[ch] = d1
+                if let addr = programToTimbreAddress[d1], let data = timbreMemory[addr],
+                    let marker = data.first
+                {
+                    activeTimbreMarker[ch] = marker
+                } else {
+                    activeTimbreMarker[ch] = 0
+                }
+            case 0x90:
+                if d2 == 0 {
+                    soundingCount = max(0, soundingCount - 1)
+                } else {
+                    soundingCount += 1
+                    currentFreq = activeTimbreMarker[ch] == 0x55 ? 880.0 : 220.0
+                    capturedNotes.append(
+                        CapturedNoteOn(
+                            frame: sampleClock, channel: UInt8(ch), note: d1, velocity: d2,
+                            program: program[ch], timbreMarker: activeTimbreMarker[ch],
+                            volume: volume[ch], pan: pan[ch]
+                        ))
+                }
+            case 0x80:
+                soundingCount = max(0, soundingCount - 1)
+            default:
+                break
+            }
+        }
+
+        func renderFloat(interleavedInto stream: UnsafeMutablePointer<Float>, frameCount: Int) {
+            guard isOpen, frameCount > 0 else { return }
+            let audible = soundingCount > 0
+            for i in 0..<frameCount {
+                let sample: Float
+                if audible {
+                    phase += 2 * Double.pi * currentFreq / 48_000
+                    sample = Float(sin(phase)) * 0.25
+                } else {
+                    sample = 0
+                }
+                stream[i * 2] = sample
+                stream[i * 2 + 1] = sample
+            }
+            sampleClock += Int64(frameCount)
+        }
+    }
+
+    @Test func resetDefaultsNeverOverwriteSongCC7AndCC10() {
+        // P1: Reset DT1 → 32 × CC7=100/CC10=64 defaults → song CC7/CC10/PC/NoteOn.
+        // Song volume/pan sent right after reset (or mid-pacing) must never be
+        // overwritten by late reset defaults.
+        let fake = MT32OrderingFakeEmulator()
+        let backend = MT32Backend(emulator: fake)
+        try! backend.configure(sampleRate: 48_000)
+
+        backend.reset(port: 0, standard: .mt32)
+        // Song sends CC7=40, CC10=20, PC 62, NoteOn immediately after reset.
+        mt32Send(
+            backend,
+            [
+                .controlChange(controller: 7, value: 40),
+                .controlChange(controller: 10, value: 20),
+                .programChange(62),
+                .noteOn(note: 60, velocity: 100),
+            ],
+            channel: 1
+        )
+        // Also send mid-pacing volume/pan on channel 2 after 1024 frames (~21 ms,
+        // while reset defaults are still queued in the pacer).
+        _ = mt32RenderRMS(backend, blocks: 2, frames: 512)
+        mt32Send(
+            backend,
+            [
+                .controlChange(controller: 7, value: 33),
+                .controlChange(controller: 10, value: 99),
+            ],
+            channel: 2
+        )
+        _ = mt32DriveIdle(backend)
+
+        // Strict order: resetDT1 → all 32 defaults → song messages.
+        let resetIdx = fake.timeline.firstIndex {
+            if case .sysex(let addr, _) = $0.entry { return addr == 0x7F0000 }
+            return false
+        }
+        let defaultIndices = fake.timeline.indices.filter { idx in
+            guard case .short(let p) = fake.timeline[idx].entry else { return false }
+            let d1 = (p >> 8) & 0xFF
+            let d2 = (p >> 16) & 0xFF
+            return (d1 == 7 && d2 == 100) || (d1 == 10 && d2 == 64)
+        }
+        let songCh1CC7Idx = fake.timeline.firstIndex { $0.entry == .short(0x28_07_B1) }
+        let songCh1CC10Idx = fake.timeline.firstIndex { $0.entry == .short(0x14_0A_B1) }
+        let songCh2CC7Idx = fake.timeline.firstIndex { $0.entry == .short(0x21_07_B2) }
+        let songCh2CC10Idx = fake.timeline.firstIndex { $0.entry == .short(0x63_0A_B2) }
+
+        #expect(resetIdx == 0)
+        #expect(defaultIndices.count == 32)
+        let firstDefault = defaultIndices.min()!
+        let lastDefault = defaultIndices.max()!
+        #expect(resetIdx! < firstDefault)
+        #expect(fake.timeline[firstDefault].frame > fake.timeline[resetIdx!].frame)
+        #expect(lastDefault < songCh1CC7Idx!)
+        #expect(songCh1CC7Idx! < songCh1CC10Idx!)
+        #expect(songCh1CC10Idx! < songCh2CC7Idx!)
+        #expect(songCh2CC7Idx! < songCh2CC10Idx!)
+
+        // Final emulator state + captured note reflect the song's values, never 100/64.
+        #expect(fake.volume[1] == 40 && fake.pan[1] == 20)
+        #expect(fake.volume[2] == 33 && fake.pan[2] == 99)
+        #expect(fake.capturedNotes.count == 1)
+        #expect(fake.capturedNotes[0].volume == 40)
+        #expect(fake.capturedNotes[0].pan == 20)
+    }
+
+    @Test func busyWireResetStillOrdersResetBeforeDefaultsBeforeSong() {
+        // Even when a prior SysEx leaves the wire busy, reset DT1 itself is
+        // paced, and song shorts must wait behind reset DT1 + all 32 defaults.
+        let fake = MT32OrderingFakeEmulator()
+        let backend = MT32Backend(emulator: fake)
+        try! backend.configure(sampleRate: 48_000)
+        var arena = PayloadArena()
+        let prior = mt32DT1(device: 0x10, address: 0x030000, data: [UInt8](repeating: 1, count: 64))
+        let handle = SysExHandle(slice: arena.append(prior))
+        backend.setActiveArena(arena)
+
+        mt32Send(backend, [.sysEx(handle)])
+        _ = mt32RenderRMS(backend, blocks: 1, frames: 512)  // pops prior at 0; wire busy for >2800f
+        backend.reset(port: 0, standard: .mt32)
+        mt32Send(
+            backend,
+            [.controlChange(controller: 7, value: 45), .controlChange(controller: 10, value: 12)],
+            channel: 3
+        )
+        _ = mt32DriveIdle(backend)
+
+        let resetIdx = fake.timeline.firstIndex {
+            if case .sysex(let addr, _) = $0.entry { return addr == 0x7F0000 }
+            return false
+        }!
+        let songCC7Idx = fake.timeline.firstIndex { $0.entry == .short(0x2D_07_B3) }!
+        let songCC10Idx = fake.timeline.firstIndex { $0.entry == .short(0x0C_0A_B3) }!
+        #expect(resetIdx == 1)
+        #expect(fake.timeline[resetIdx].frame == MT32SysExPacer.transmitFrames(byteCount: prior.count) + MT32SysExPacer.gapFrames)
+        #expect(songCC7Idx > resetIdx + 32)
+        #expect(songCC10Idx == songCC7Idx + 1)
+        #expect(fake.volume[3] == 45 && fake.pan[3] == 12)
+    }
+
+    @Test func midSongTimbreUploadPrecedesProgramChangeAndNoteOnWithNewTimbre() {
+        // P1 (King's Quest V shape, with DIFFERENT old vs new timbre bytes):
+        // Old timbre [0x11...] in slot 25, then mid-song multi-packet DT1 upload
+        // replacing slot 25 with new timbre [0x55...], followed by PC 62 + NoteOn.
+        // Both 512-frame (realtime) and 4096-frame (offline) runs must deliver
+        // identical absolute frames in strict DT1 → PC 62 → NoteOn → NoteOff order,
+        // and the second note must capture the NEW timbre (0x55), not the old (0x11).
+        func run(blockFrames: Int) -> (
+            timeline: [(frame: Int64, entry: MT32OrderingFakeEmulator.Entry)],
+            notes: [MT32OrderingFakeEmulator.CapturedNoteOn]
+        ) {
+            let fake = MT32OrderingFakeEmulator()
+            let backend = MT32Backend(emulator: fake)
+            try! backend.configure(sampleRate: 48_000)
+
+            // 1. Preload OLD timbre [0x11...] into slot 25 (0x083200), then
+            // advance both block sizes to the same song frame (4096) so the
+            // prior DT1's 40 ms guard gap is identical before the mid-song burst.
+            let oldTimbre = [UInt8](repeating: 0x11, count: 64)
+            backend.beginMT32Diff(
+                writes: [mt32MakeWrite(address: 0x083200, data: oldTimbre)],
+                chaseShorts: []
+            )
+            _ = mt32DriveIdle(backend, frames: blockFrames)
+            while fake.sampleClock < 4096 {
+                _ = mt32RenderRMS(backend, blocks: 1, frames: blockFrames)
+            }
+
+            // Play note 1 with OLD timbre.
+            mt32Send(
+                backend,
+                [.programChange(62), .noteOn(note: 60, velocity: 90), .noteOff(note: 60, velocity: 0)],
+                channel: 1
+            )
+
+            // 2. Mid-song burst: 3 filler DT1s + 4th DT1 writing NEW timbre [0x55...]
+            // to slot 25, then PC 62 + NoteOn + NoteOff (same tick, KQV-shaped).
+            var arena = PayloadArena()
+            let filler0 = mt32DT1(device: 0x10, address: 0x082C00, data: [UInt8](repeating: 0x22, count: 128))
+            let filler1 = mt32DT1(device: 0x10, address: 0x082E00, data: [UInt8](repeating: 0x33, count: 128))
+            let filler2 = mt32DT1(device: 0x10, address: 0x083000, data: [UInt8](repeating: 0x44, count: 128))
+            let newTimbre = mt32DT1(device: 0x10, address: 0x083200, data: [UInt8](repeating: 0x55, count: 128))
+            let h0 = SysExHandle(slice: arena.append(filler0))
+            let h1 = SysExHandle(slice: arena.append(filler1))
+            let h2 = SysExHandle(slice: arena.append(filler2))
+            let h3 = SysExHandle(slice: arena.append(newTimbre))
+            backend.setActiveArena(arena)
+
+            // Anchor relative clock after the first drive (block counts differ across 512 vs 4096).
+            let t0 = fake.sampleClock
+            let base = fake.timeline.count
+            mt32Send(
+                backend,
+                [
+                    .sysEx(h0), .sysEx(h1), .sysEx(h2), .sysEx(h3),
+                    .programChange(62),
+                    .noteOn(note: 64, velocity: 100),
+                    .noteOff(note: 64, velocity: 0),
+                ],
+                channel: 1
+            )
+            _ = mt32DriveIdle(backend, frames: blockFrames)
+
+            let relative = fake.timeline.dropFirst(base).map { ($0.frame - t0, $0.entry) }
+            return (relative, fake.capturedNotes)
+        }
+
+        let small = run(blockFrames: 512)
+        let large = run(blockFrames: 4096)
+
+        // Realtime (512) and offline (4096) parity: identical relative frames and entries.
+        #expect(small.timeline.map(\.frame) == large.timeline.map(\.frame))
+        #expect(small.timeline.map(\.entry) == large.timeline.map(\.entry))
+
+        // Note 1 used OLD timbre (0x11); Note 2 used NEW timbre (0x55).
+        #expect(small.notes.count == 2)
+        #expect(small.notes[0].timbreMarker == 0x11)
+        #expect(small.notes[1].timbreMarker == 0x55)
+
+        // Verify strict arrival order + Rev.0 guard gaps between DT1s.
+        #expect(small.timeline.count == 7)
+        let wire138 = MT32SysExPacer.transmitFrames(byteCount: 138)
+        let step = wire138 + MT32SysExPacer.gapFrames
+        #expect(small.timeline[0].frame == 0)
+        #expect(small.timeline[1].frame == step)
+        #expect(small.timeline[2].frame == step * 2)
+        #expect(small.timeline[3].frame == step * 3)  // slot 25 NEW timbre
+        #expect(small.timeline[4].frame == step * 4)  // PC 62 strictly after NEW timbre + gap
+        #expect(small.timeline[4].entry == .short(0x00_3E_C1))
+        #expect(small.timeline[5].frame == step * 4 + MT32SysExPacer.transmitFrames(byteCount: 3))
+        #expect(small.timeline[5].entry == .short(0x64_40_91))
+        #expect(small.timeline[6].frame == step * 4 + MT32SysExPacer.transmitFrames(byteCount: 3) * 2)
+        #expect(small.timeline[6].entry == .short(0x00_40_81))
+    }
+
+    @Test func allSoundOffSuppressesQueuedNoteOnsWithoutDroppingState() {
+        let fake = MT32OrderingFakeEmulator()
+        let backend = MT32Backend(emulator: fake)
+        try! backend.configure(sampleRate: 48_000)
+        var arena = PayloadArena()
+        let dt0 = mt32DT1(device: 0x10, address: 0x083000, data: [UInt8](repeating: 0x22, count: 32))
+        let dt1 = mt32DT1(device: 0x10, address: 0x083200, data: [UInt8](repeating: 0x55, count: 32))
+        let h0 = SysExHandle(slice: arena.append(dt0))
+        let h1 = SysExHandle(slice: arena.append(dt1))
+        backend.setActiveArena(arena)
+
+        mt32Send(
+            backend,
+            [.sysEx(h0), .sysEx(h1), .programChange(62), .noteOn(note: 60, velocity: 100)],
+            channel: 1
+        )
+        // Panic/stop before the queued NoteOn matures.
+        backend.allSoundOff(port: 0)
+        _ = mt32DriveIdle(backend)
+
+        // State-changing DT1 and PC still landed, while the queued NoteOn was suppressed.
+        #expect(fake.timbreMemory[0x083200]?.first == 0x55)
+        #expect(fake.program[1] == 62)
+        #expect(fake.activeTimbreMarker[1] == 0x55)
+        #expect(fake.capturedNotes.isEmpty)
+        #expect(fake.soundingCount == 0)
+    }
+
+    @Test func sustainKeepsPeakLitAndAllSoundOffReleasesHoldPedalBeforeCC123() {
+        let (backend, fake) = mt32Backend()
+        mt32Send(
+            backend,
+            [
+                .controlChange(controller: 64, value: 127),
+                .noteOn(note: 60, velocity: 100),
+            ],
+            channel: 2
+        )
+        _ = mt32RenderRMS(backend, blocks: 2)
+        #expect(backend.peak(port: 0, channel: 2).l > 0.01)
+
+        // Finger lifts while CC64 is down: note is still sustaining in hardware (POLY_Held),
+        // so peak gating stays non-zero until CC64 releases or allSoundOff cuts it.
+        mt32Send(backend, [.noteOff(note: 60, velocity: 0)], channel: 2)
+        #expect(backend.peak(port: 0, channel: 2).l > 0.01)
+
+        // allSoundOff must release active CC64 BEFORE CC123 (munt's CC123 respects holdpedal).
+        let before = fake.messages.count
+        backend.allSoundOff(port: 0)
+        let added = fake.messages.dropFirst(before).map(\.packed)
+        let cc64Off = added.firstIndex(of: 0x00_40_B2)
+        let cc123 = added.firstIndex(of: 0x00_7B_B2)
+        #expect(cc64Off != nil && cc123 != nil)
+        #expect(cc64Off! < cc123!)
+        #expect(backend.peak(port: 0, channel: 2) == (0, 0))
+
+        // Normal CC64=0 pedal lift also clears sustain-held peak gating.
+        mt32Send(
+            backend,
+            [
+                .controlChange(controller: 64, value: 127),
+                .noteOn(note: 64, velocity: 100),
+            ],
+            channel: 3
+        )
+        _ = mt32RenderRMS(backend, blocks: 2)
+        mt32Send(backend, [.noteOff(note: 64, velocity: 0)], channel: 3)
+        #expect(backend.peak(port: 0, channel: 3).l > 0.01)
+        mt32Send(backend, [.controlChange(controller: 64, value: 0)], channel: 3)
+        #expect(backend.peak(port: 0, channel: 3) == (0, 0))
     }
 }
 

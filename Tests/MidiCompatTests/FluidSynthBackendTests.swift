@@ -89,41 +89,6 @@ private func maxAbs(_ s: [Float]) -> Float {
     s.reduce(0) { max($0, abs($1)) }
 }
 
-/// Peak-bin frequency over the first 4096 frames (Hann + naive DFT; test-only,
-/// ~0.1 s, zero API risk — mirrors the S02 spike's spectrum()).
-/// Returns (peakHz, centroidHz): centroid is robust when inharmonic partials
-/// (kicks!) shift the max bin.
-private func spectrum(_ s: [Float]) -> (peak: Double, centroid: Double) {
-    let n = 4096
-    var windowed = [Double](repeating: 0, count: n)
-    for i in 0..<n {
-        let w = 0.5 - 0.5 * cos(2 * Double.pi * Double(i) / Double(n - 1))
-        windowed[i] = (i < s.count ? Double(s[i]) : 0) * w
-    }
-    var best = 1
-    var bestMag = 0.0
-    var num = 0.0
-    var den = 0.0
-    for k in 1..<(n / 2) {
-        var re = 0.0
-        var im = 0.0
-        for i in 0..<n {
-            let a = 2 * Double.pi * Double(k * i) / Double(n)
-            re += windowed[i] * cos(a)
-            im -= windowed[i] * sin(a)
-        }
-        let mag = re * re + im * im
-        num += Double(k) * mag
-        den += mag
-        if mag > bestMag {
-            bestMag = mag
-            best = k
-        }
-    }
-    let binHz = 48_000.0 / Double(n)
-    return (Double(best) * binHz, den > 0 ? (num / den) * binHz : 0)
-}
-
 // MARK: - Minimal DLS packer (1 sine instrument, bank 0 program 0)
 
 private struct RIFFBuilder {
@@ -495,24 +460,69 @@ private func minimalDLS() -> Data {
         #expect(gens.map { backend.channelGenForTesting(channel: 0, param: $0) } == before)
     }
 
-    /// CC71–78 以一般 CC 原樣送入：上游預設調變器不使用它們，聲音位元不變
-    /// （不換算成 SF2 generator；舊版把 CC74 轉成 GEN_FILTERFC 偏移）。
-    @Test func cc71to78RawDoNotChangeSound() throws {
+    /// CC76–78（顫音）仍原樣當一般 CC 送入：上游預設調變器不使用它們，聲音位元不變。
+    @Test func cc76to78RawDoNotChangeSound() throws {
         let plain = try pianoNote(prelude: [])
         var cmds: [TimedBackendEvent] = []
-        for c: UInt8 in 71...78 {
+        for c: UInt8 in 76...78 {
             cmds.append(timed(.controlChange(controller: c, value: 0)))
             cmds.append(timed(.controlChange(controller: c, value: 127)))
         }
         let touched = try pianoNote(prelude: cmds)
         #expect(rms(plain) > 0.001)
         #expect(maxDiff(plain, touched) == 0)
-        let genFC = Int32(bitPattern: GEN_FILTERFC.rawValue)
+    }
+
+    /// CC71–75 換成 generator 偏移：CC73 起音（GS／XG 原機會縮短短音起音）。
+    /// 值 64 為中心＝無偏移；37 → 起音縮短（−1519 timecent）；CC121 風格重設後歸零。
+    @Test func cc71to75MapToGenerators() throws {
         let backend = try makeBackend()
         _ = try backend.loadSoundFontStack([guPath])
-        let d0 = backend.channelGenForTesting(channel: 0, param: genFC)
-        send(backend, cmds)
-        #expect(backend.channelGenForTesting(channel: 0, param: genFC) == d0)
+        let table: [(cc: UInt8, gen: UInt32, scale: Float)] = [
+            (71, GEN_FILTERQ.rawValue, 200), (72, GEN_VOLENVRELEASE.rawValue, 3600),
+            (73, GEN_VOLENVATTACK.rawValue, 3600), (74, GEN_FILTERFC.rawValue, 9600),
+            (75, GEN_VOLENVDECAY.rawValue, 3600),
+        ]
+        for row in table {
+            let gen = Int32(bitPattern: row.gen)
+            send(backend, [timed(.controlChange(controller: row.cc, value: 64))])
+            #expect(backend.channelGenForTesting(channel: 0, param: gen) == 0)
+            send(backend, [timed(.controlChange(controller: row.cc, value: 37))])
+            #expect(
+                backend.channelGenForTesting(channel: 0, param: gen)
+                    == Float(37 - 64) / 64 * row.scale)
+            send(backend, [timed(.controlChange(controller: row.cc, value: 127))])
+            #expect(
+                backend.channelGenForTesting(channel: 0, param: gen)
+                    == Float(127 - 64) / 64 * row.scale)
+        }
+        backend.reset(port: 0, standard: .xg)
+        for row in table {
+            #expect(
+                backend.channelGenForTesting(channel: 0, param: Int32(bitPattern: row.gen)) == 0)
+        }
+    }
+
+    /// CC73 縮短起音後，短音在 100 ms 內的能量增加（馬蹄般的悶音變成清楚的起音）。
+    @Test func shortAttackCC73RaisesEarlyEnergy() throws {
+        func early(_ cc73: UInt8) throws -> Float {
+            let backend = try makeBackend()
+            let gu = try backend.loadSoundFontStack([guPath]).keys.first!
+            select(backend, source: gu, bank: 0, program: 49)
+            send(
+                backend,
+                [
+                    timed(.controlChange(controller: 91, value: 0)),
+                    timed(.controlChange(controller: 93, value: 0)),
+                    timed(.controlChange(controller: 73, value: cc73)),
+                    timed(.noteOn(note: 65, velocity: 100)),
+                ])
+            let out = render(backend, seconds: 0.1)
+            return rms(zip(out.l, out.r).map(+))
+        }
+        let slow = try early(64), fast = try early(37), slower = try early(100)
+        #expect(fast > slow * 1.3)
+        #expect(slower < slow)
     }
 
     /// RPN 00 05 預設＝50 音分（0 半音 + LSB 64）：reset 後 CC1 調變輪必須有顫音
@@ -677,6 +687,31 @@ private func minimalDLS() -> Data {
         let out = render(backend, seconds: 0.6)
         send(backend, [timed(.noteOff(note: 60, velocity: 64), channel: 7)])
         #expect(abs(20 * log10(Double(rms(out.r)) / Double(rms(out.l)))) < 3)
+    }
+
+    @Test func resetClearsChannelPressureOnlyOnTheTargetPort() throws {
+        func note(port: UInt8, pressured: Bool, resetPort: UInt8?) throws -> [Float] {
+            let backend = try makeBackend()
+            let source = try backend.loadSoundFontStack([guPath]).keys.first!
+            for p: UInt8 in 0...1 { backend.reset(port: p, standard: .gm1) }
+            select(backend, source: source, bank: 0, program: 80, port: port)
+            if pressured { send(backend, [timed(.channelPressure(127), port: port)]) }
+            if let resetPort { backend.reset(port: resetPort, standard: .gm1) }
+            send(
+                backend,
+                [
+                    timed(.controlChange(controller: 91, value: 0), port: port),
+                    timed(.noteOn(note: 60, velocity: 100), port: port),
+                ])
+            return render(backend, seconds: 0.2).l
+        }
+        let clean = try note(port: 0, pressured: false, resetPort: nil)
+        let pressured = try note(port: 0, pressured: true, resetPort: nil)
+        #expect(maxDiff(clean, pressured) > 0.001, "fixture must respond to channel pressure")
+        let resetTarget = try note(port: 0, pressured: true, resetPort: 0)
+        let resetNeighbor = try note(port: 0, pressured: true, resetPort: 1)
+        #expect(maxDiff(clean, resetTarget) == 0)
+        #expect(maxDiff(pressured, resetNeighbor) == 0)
     }
 
     // MARK: - MTS tuning (E08/E16: stripped delivery + All-Call rewrite)

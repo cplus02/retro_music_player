@@ -171,10 +171,16 @@ public struct ScoreTimeline: Sendable, Equatable {
 /// the port standard); pairing ignores sustain (notation shows written
 /// durations) and pairs unclosed notes at the last event tick (§6.2.1).
 public enum ScoreTimelineBuilder {
-    private struct PartKey: Hashable {
+    private struct PortKey: Hashable {
         var backend: UInt8
         var port: UInt8
-        var channel: UInt8
+    }
+
+    private struct PartState {
+        var bankMSB: UInt8?
+        var bankLSB: UInt8?
+        var drumAssignment: Bool?
+        var xgKitSelected = false
     }
 
     public static func build(
@@ -187,33 +193,30 @@ public enum ScoreTimelineBuilder {
     ) -> ScoreTimeline {
         let decoder = SysExDecoder()
         let mt32Mapper = MT32FallbackMapper()
-        var isDrum: [UInt16: Bool] = [:]
-        func drum(_ destPort: UInt8, _ destChannel: UInt8) -> Bool {
-            isDrum[UInt16(destPort) << 8 | UInt16(destChannel)] ?? (destChannel == 9)
-        }
-        func setDrum(_ destPort: UInt8, _ destChannel: UInt8, _ value: Bool) {
-            isDrum[UInt16(destPort) << 8 | UInt16(destChannel)] = value
-        }
-        func destPorts(ofSource sourcePort: UInt8) -> [UInt8] {
-            var seen = Set<UInt8>()
-            var out: [UInt8] = []
+        let initialStandards = Dictionary(
+            uniqueKeysWithValues: routing.initialStandards.map {
+                (PortKey(backend: $0.backend, port: $0.port), $0.standard)
+            })
+        var activeStandards = initialStandards
+        var partStates: [RouteDestination: PartState] = [:]
+        func destPorts(ofSource sourcePort: UInt8) -> [PortKey] {
+            var seen = Set<PortKey>()
+            var out: [PortKey] = []
             for channel in 0..<16 {
-                if let dest = routing[sourcePort, UInt8(channel)], !seen.contains(dest.port) {
-                    seen.insert(dest.port)
-                    out.append(dest.port)
+                if let dest = routing[sourcePort, UInt8(channel)] {
+                    let port = PortKey(backend: dest.backend, port: dest.port)
+                    if seen.insert(port).inserted { out.append(port) }
                 }
             }
             return out
         }
-        var openNotes: [PartKey: [UInt8: [(tick: UInt32, drum: Bool)]]] = [:]
-        var bankMSB: [PartKey: UInt8] = [:]
-        var bankLSB: [PartKey: UInt8] = [:]
-        var votes: [PartKey: [VoteKey: Int]] = [:]
-        var firstVote: [PartKey: VoteKey] = [:]
+        var openNotes: [RouteDestination: [UInt8: [(tick: UInt32, drum: Bool)]]] = [:]
+        var votes: [RouteDestination: [VoteKey: Int]] = [:]
+        var firstVote: [RouteDestination: VoteKey] = [:]
         // Song-aware MT-32 naming: replay the song's DT1 writes per source port.
         var mt32Naming: [UInt8: MT32PatchNaming] = [:]
-        var voteNames: [PartKey: [VoteKey: String]] = [:]
-        var programNames: [PartKey: [UInt8: String]] = [:]
+        var voteNames: [RouteDestination: [VoteKey: String]] = [:]
+        var programNames: [RouteDestination: [UInt8: String]] = [:]
         var spans: [ScoreNoteSpan] = []
         let lastEventTick = events.last?.event.tick ?? 0
         for merged in events {
@@ -221,16 +224,16 @@ public enum ScoreTimelineBuilder {
             switch event.kind {
             case .noteOn:
                 guard let dest = routing[event.port, event.channel] else { continue }
-                let key = PartKey(backend: dest.backend, port: dest.port, channel: dest.channel)
-                openNotes[key, default: [:]][event.data1, default: []].append(
-                    (
-                        tick: event.tick, drum: drum(dest.port, dest.channel)
-                    ))
+                let state = partStates[dest]
+                let drum =
+                    (state?.drumAssignment ?? (dest.channel == 9))
+                    || state?.xgKitSelected == true
+                openNotes[dest, default: [:]][event.data1, default: []].append(
+                    (tick: event.tick, drum: drum))
             case .noteOff:
                 guard let dest = routing[event.port, event.channel] else { continue }
-                let key = PartKey(backend: dest.backend, port: dest.port, channel: dest.channel)
-                if openNotes[key]?[event.data1]?.isEmpty == false {
-                    let start = openNotes[key]![event.data1]!.removeFirst()
+                if openNotes[dest]?[event.data1]?.isEmpty == false {
+                    let start = openNotes[dest]![event.data1]!.removeFirst()
                     spans.append(
                         ScoreNoteSpan(
                             backend: dest.backend, destPort: dest.port, destChannel: dest.channel,
@@ -241,29 +244,31 @@ public enum ScoreTimelineBuilder {
                         ))
                 }
             // Orphan Offs have no span.
-            case .controlChange where event.data1 == 0:
-                if let dest = routing[event.port, event.channel] {
-                    bankMSB[
-                        PartKey(backend: dest.backend, port: dest.port, channel: dest.channel)] =
-                        event.data2
-                }
-            case .controlChange where event.data1 == 32:
-                if let dest = routing[event.port, event.channel] {
-                    bankLSB[
-                        PartKey(backend: dest.backend, port: dest.port, channel: dest.channel)] =
-                        event.data2
+            case .controlChange where event.data1 == 0 || event.data1 == 32:
+                guard let dest = routing[event.port, event.channel] else { continue }
+                if event.data1 == 0 {
+                    partStates[dest, default: PartState()].bankMSB = event.data2
+                } else {
+                    partStates[dest, default: PartState()].bankLSB = event.data2
                 }
             case .programChange:
                 guard let dest = routing[event.port, event.channel] else { continue }
-                let key = PartKey(backend: dest.backend, port: dest.port, channel: dest.channel)
-                let vote = VoteKey(msb: bankMSB[key], lsb: bankLSB[key], program: event.data1)
-                votes[key, default: [:]][vote, default: 0] += 1
-                if firstVote[key] == nil { firstVote[key] = vote }
+                let standard =
+                    activeStandards[PortKey(backend: dest.backend, port: dest.port)] ?? .gm1
+                let msb = partStates[dest]?.bankMSB
+                partStates[dest, default: PartState()].xgKitSelected =
+                    standard == .xg && (msb == 126 || msb == 127)
+                let vote = VoteKey(
+                    msb: msb, lsb: partStates[dest]?.bankLSB, program: event.data1,
+                    standard: standard)
+                votes[dest, default: [:]][vote, default: 0] += 1
+                if firstVote[dest] == nil { firstVote[dest] = vote }
                 if Int(event.port) < standards.count, standards[Int(event.port)] == .mt32 {
-                    let name = (mt32Naming[event.port] ?? MT32PatchNaming()).name(program: event.data1)
-                    if voteNames[key]?[vote] == nil { voteNames[key, default: [:]][vote] = name }
-                    if programNames[key]?[event.data1] == nil {
-                        programNames[key, default: [:]][event.data1] = name
+                    let name = (mt32Naming[event.port] ?? MT32PatchNaming()).name(
+                        program: event.data1)
+                    if voteNames[dest]?[vote] == nil { voteNames[dest, default: [:]][vote] = name }
+                    if programNames[dest]?[event.data1] == nil {
+                        programNames[dest, default: [:]][event.data1] = name
                     }
                 }
             case .sysEx:
@@ -283,28 +288,36 @@ public enum ScoreTimelineBuilder {
                 let decoded = decoder.decode(arena[slice]).events
                 for item in decoded {
                     switch item {
-                    case .reset:
+                    case .reset(let marker):
                         for destPort in destPorts(ofSource: event.port) {
+                            activeStandards[destPort] = marker.standard
                             for channel in 0..<16 {
-                                setDrum(destPort, UInt8(channel), channel == 9)
+                                partStates.removeValue(
+                                    forKey: RouteDestination(
+                                        backend: destPort.backend, port: destPort.port,
+                                        channel: UInt8(channel)))
                             }
                         }
                     case .gsRhythmPart(let channel, let drum, _):
                         if let dest = routing[event.port, channel] {
-                            setDrum(dest.port, dest.channel, drum)
+                            partStates[dest, default: PartState()].drumAssignment = drum
                         }
                     case .xgPartMode(let channel, let mode):
                         if let dest = routing[event.port, channel] {
-                            setDrum(dest.port, dest.channel, mode.isDrum)
+                            partStates[dest, default: PartState()].drumAssignment = mode.isDrum
                         }
                     case .mt32ChannelAssignment(let assignment):
                         guard Int(event.port) < standards.count,
                             standards[Int(event.port)] == .mt32
                         else { continue }
+                        let map = mt32Mapper.partMap(assignment: assignment)
                         for destPort in destPorts(ofSource: event.port) {
-                            let map = mt32Mapper.partMap(assignment: assignment)
                             for channel in 0..<16 {
-                                setDrum(destPort, UInt8(channel), map[channel] == 8)
+                                let dest = RouteDestination(
+                                    backend: destPort.backend, port: destPort.port,
+                                    channel: UInt8(channel))
+                                partStates[dest, default: PartState()].drumAssignment =
+                                    map[channel] == 8
                             }
                         }
                     default:
@@ -335,34 +348,33 @@ public enum ScoreTimelineBuilder {
                 < ($1.startTick, $1.destPort, $1.destChannel, $1.pitch)
         }
         // Parts: channels with >= 1 span.
-        var byPart: [PartKey: [ScoreNoteSpan]] = [:]
+        var byPart: [RouteDestination: [ScoreNoteSpan]] = [:]
         for span in spans {
             byPart[
-                PartKey(backend: span.backend, port: span.destPort, channel: span.destChannel),
+                RouteDestination(
+                    backend: span.backend, port: span.destPort, channel: span.destChannel),
                 default: [],
             ].append(span)
         }
         var parts: [ScorePart] = []
         for (key, partSpans) in byPart {
-            let vote = mostFrequent(votes[key] ?? [:], first: firstVote[key])
+            let standard = initialStandards[PortKey(backend: key.backend, port: key.port)] ?? .gm1
+            let vote = mostFrequent(votes[key] ?? [:], first: firstVote[key], standard: standard)
             let drum = partSpans[0].isDrum
             let pitches = partSpans.map { Int($0.pitch) }
             let average = pitches.reduce(0, +) / max(1, pitches.count)
             let family: GMFamily = drum ? .percussion : .of(program: vote.program)
             let clef: ScoreClef = drum ? .percussion : (average < 60 ? .bass : .treble)
-            let standard =
-                routing.initialStandards.first {
-                    $0.backend == key.backend && $0.port == key.port
-                }?.standard ?? .gm1
             parts.append(
                 ScorePart(
                     backend: key.backend, destPort: key.port, destChannel: key.channel,
                     isDrum: drum, program: vote.program, bankMSB: vote.msb, bankLSB: vote.lsb,
                     presetName: (!drum
-                        ? voteNames[key]?[VoteKey(msb: vote.msb, lsb: vote.lsb, program: vote.program)]
+                        ? voteNames[key]?[vote]
                         : nil)
                         ?? presetName(
-                            standard: standard, isDrum: drum, bankMSB: vote.msb, program: vote.program
+                            standard: vote.standard, isDrum: drum, bankMSB: vote.msb,
+                            program: vote.program
                         ),
                     family: family, clef: clef,
                     lowPitch: UInt8(pitches.min() ?? 0), highPitch: UInt8(pitches.max() ?? 0),
@@ -396,15 +408,9 @@ public enum ScoreTimelineBuilder {
         )
     }
 
-    private struct ProgramVote {
-        var msb: UInt8?
-        var lsb: UInt8?
-        var program: UInt8
-    }
-
     private static func mostFrequent(
-        _ counts: [VoteKey: Int], first: VoteKey?
-    ) -> ProgramVote {
+        _ counts: [VoteKey: Int], first: VoteKey?, standard: MIDIStandard
+    ) -> VoteKey {
         var best = first
         var bestCount = -1
         for (vote, count) in counts {
@@ -413,26 +419,26 @@ public enum ScoreTimelineBuilder {
                 best = vote
             }
         }
-        let selected = best ?? VoteKey(msb: nil, lsb: nil, program: 0)
-        return ProgramVote(msb: selected.msb, lsb: selected.lsb, program: selected.program)
+        return best ?? VoteKey(msb: nil, lsb: nil, program: 0, standard: standard)
     }
 
     private struct VoteKey: Hashable {
         var msb: UInt8?
         var lsb: UInt8?
         var program: UInt8
+        var standard: MIDIStandard
     }
 
     private static func presetName(
         standard: MIDIStandard, isDrum: Bool, bankMSB: UInt8?, program: UInt8
     ) -> String {
-        if isDrum {
+        if isDrum || (standard == .xg && (bankMSB == 126 || bankMSB == 127)) {
             switch standard {
             case .gs:
                 return PresetTables.gsKitName(program: program) ?? "Drums"
             case .xg:
-                return PresetTables.xgKitName(msb: 127, lsb: 0, program: program)
-                    ?? PresetTables.xgKitName(msb: 126, lsb: 0, program: program) ?? "Drums"
+                return PresetTables.xgKitName(
+                    msb: bankMSB == 126 ? 126 : 127, lsb: 0, program: program) ?? "Drums"
             default:
                 return "Drums"
             }

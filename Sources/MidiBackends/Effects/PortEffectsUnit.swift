@@ -11,10 +11,10 @@
 // Freeverb structure (8 parallel lowpass-feedback combs → dual 4-stage
 // allpass chains; delay lengths are the standard published tunings scaled to
 // the sample rate), quadrature-LFO stereo chorus, stereo system delay with
-// feedback + damping. Reverb types are coefficient sets (no resize, RT-safe);
-// type switches land instantly like hardware. Effect tails ring through
-// `mix` even with no new input; `reset` clears lines (Type 2 bounds, System
-// Reset — never loop foldback, §6.4).
+// feedback + damping. GS delay reverb characters use a centered damped echo
+// on the CC91 bus, independent of the CC94 system delay. Type switches land
+// instantly. Effect tails ring through `mix` even with no new input; `reset`
+// clears lines (Type 2 bounds, System Reset — never loop foldback, §6.4).
 //
 // Threading: configure() is control-side only (E19 calls under §7.4 ownership
 // handoff); afterwards the unit is RT-exclusive to its driver (normally E16's
@@ -89,23 +89,44 @@ public final class PortEffectsUnit: @unchecked Sendable {
         }
     }
 
+    private struct FeedbackDelayLine {
+        var line = ModDelayLine()
+        var damped: Float = 0
+
+        mutating func sample(
+            _ input: Float, offset: Float, feedback: Float, damping: Float
+        ) -> Float {
+            let output = line.read(offset: offset)
+            damped += damping * (output - damped)
+            line.write(input + damped * feedback + 1e-18)
+            return output
+        }
+
+        mutating func reset(clearBuffer: Bool = false) {
+            if clearBuffer, line.len > 0 {
+                line.buf.initialize(repeating: 0, count: line.len)
+            }
+            line.idx = 0
+            damped = 0
+        }
+    }
+
     // Reference tunings @44.1 kHz (standard published Freeverb numbers,
     // scaled to the session rate in configure()).
     private static let combTunings = [1557, 1617, 1491, 1422, 1277, 1356, 1188, 1116]
     private static let allpassTunings = [556, 441, 341, 225]
     private static let stereoSpread = 23
 
-    /// (feedback base, damping) per reverb type. `.delay` is a long bright
-    /// hall-ish approximation (GS echo types have no reverb-unit equivalent).
+    /// (feedback base, damping) per diffuse reverb type.
     private static func reverbCoefficients(
         _ type: EffectParameters.ReverbType, time: Float
     ) -> (feedback: Float, damp: Float) {
         let base: Float
         let damp: Float
         switch type {
-        case .off:
+        case .off, .delay:
             base = 0.8
-            damp = 0.3  // unused (wet forced to 0)
+            damp = 0.3  // unused (the diffuse return is silent)
         case .room:
             base = 0.72
             damp = 0.55
@@ -115,9 +136,6 @@ public final class PortEffectsUnit: @unchecked Sendable {
         case .plate:
             base = 0.80
             damp = 0.12
-        case .delay:
-            base = 0.86
-            damp = 0.28
         }
         let clamped = min(1, max(0, time))
         return (min(0.985, base + clamped * (0.985 - base)), damp)
@@ -135,7 +153,8 @@ public final class PortEffectsUnit: @unchecked Sendable {
     private var allpassesR: UnsafeMutablePointer<AllpassFilter>?
     private var allpassCount = 0
     private var chorusLines: UnsafeMutablePointer<ModDelayLine>?
-    private var delayLines: UnsafeMutablePointer<ModDelayLine>?
+    private var delayLines: UnsafeMutablePointer<FeedbackDelayLine>?
+    private var reverbEcho = FeedbackDelayLine()
     private var modLineCount = 0
     private var dryL: UnsafeMutablePointer<Float>?
     private var dryR: UnsafeMutablePointer<Float>?
@@ -154,6 +173,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         value: 1, sampleRate: 48_000, smoothSeconds: 0.020)
     private var wetChorus = LinearSmoothedGain(sampleRate: 48_000)
     private var wetDelay = LinearSmoothedGain(sampleRate: 48_000)
+    private var reverbDelayFeedback = LinearSmoothedGain(sampleRate: 48_000)
     private var chorusRate = LinearSmoothedGain(sampleRate: 48_000)
     private var chorusDepth = LinearSmoothedGain(sampleRate: 48_000)
     private var delayTimeMs = LinearSmoothedGain(sampleRate: 48_000)
@@ -163,8 +183,9 @@ public final class PortEffectsUnit: @unchecked Sendable {
     private var reverbDamp1: Float = 0.35
     private var reverbDamp2: Float = 0.65
     private var lfoPhase: Float = 0
-    private var dampPrevL: Float = 0
-    private var dampPrevR: Float = 0
+    private var usesReverbEcho = false
+    private var reverbDelayTimeMs: Float = 280
+    private var boundReverbDelayFeedback: Float = 0.35
     /// Fixed delay-loop damping (GS exposes no such knob; documented).
     private let delayDamping: Float = 0.3
     private let chorusBaseSec: Float = 0.007
@@ -241,7 +262,8 @@ public final class PortEffectsUnit: @unchecked Sendable {
             count: Self.allpassTunings.count,
             make: { i in
                 var a = AllpassFilter()
-                a.len = scaled(Self.allpassTunings[i])
+                a.len =
+                    scaled(Self.allpassTunings[i])
                     + max(1, Int((Double(Self.stereoSpread) * scale).rounded()))
                 a.buf = alloc(count: a.len)
                 return a
@@ -260,11 +282,10 @@ public final class PortEffectsUnit: @unchecked Sendable {
         delayLines = Self.allocateProcessors(
             count: 2,
             make: { _ in
-                var l = ModDelayLine()
-                l.len = delayLen
-                l.buf = alloc(count: l.len)
-                return l
+                FeedbackDelayLine(line: ModDelayLine(buf: alloc(count: delayLen), len: delayLen))
             })
+        reverbEcho = FeedbackDelayLine(
+            line: ModDelayLine(buf: alloc(count: delayLen), len: delayLen))
         modLineCount = 2
         dryL = alloc(count: maxBlockFrames)
         dryR = alloc(count: maxBlockFrames)
@@ -282,13 +303,13 @@ public final class PortEffectsUnit: @unchecked Sendable {
         reverbReturn = LinearSmoothedGain(value: 1, sampleRate: sampleRate, smoothSeconds: 0.020)
         wetChorus = LinearSmoothedGain(sampleRate: sampleRate)
         wetDelay = LinearSmoothedGain(sampleRate: sampleRate)
+        reverbDelayFeedback = LinearSmoothedGain(value: 0.35, sampleRate: sampleRate)
         chorusRate = LinearSmoothedGain(value: 0.9, sampleRate: sampleRate)
         chorusDepth = LinearSmoothedGain(value: 1.8, sampleRate: sampleRate)
         delayTimeMs = LinearSmoothedGain(value: 300, sampleRate: sampleRate)
         delayFeedback = LinearSmoothedGain(value: 0.35, sampleRate: sampleRate)
         lfoPhase = 0
-        dampPrevL = 0
-        dampPrevR = 0
+        usesReverbEcho = false
         fedMask = 0
         accumulating = false
         hasRendered = false
@@ -360,6 +381,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
             delayLines.deallocate()
         }
         delayLines = nil
+        reverbEcho = FeedbackDelayLine()
         modLineCount = 0
         if let sendSmoothers {
             sendSmoothers.deinitialize(count: 48)
@@ -377,21 +399,13 @@ public final class PortEffectsUnit: @unchecked Sendable {
         for slab in slabs {
             slab.base.initialize(repeating: 0, count: slab.count)
         }
-        for i in 0..<combCount {
-            combs![i].idx = 0
-            combs![i].filterStore = 0
-        }
-        for i in 0..<allpassCount {
-            allpassesL![i].idx = 0
-            allpassesR![i].idx = 0
-        }
+        resetDiffuseReverb()
+        reverbEcho.reset()
         for i in 0..<modLineCount {
             chorusLines![i].idx = 0
-            delayLines![i].idx = 0
+            delayLines![i].reset()
         }
         lfoPhase = 0
-        dampPrevL = 0
-        dampPrevR = 0
         fedMask = 0
         accumulating = false
         everFed = false
@@ -400,44 +414,71 @@ public final class PortEffectsUnit: @unchecked Sendable {
         idleHoldFrames = 0
     }
 
+    private func resetDiffuseReverb(clearBuffers: Bool = false) {
+        for i in 0..<combCount {
+            if clearBuffers {
+                combs![i].buf.initialize(repeating: 0, count: combs![i].len)
+            }
+            combs![i].idx = 0
+            combs![i].filterStore = 0
+        }
+        for i in 0..<allpassCount {
+            if clearBuffers {
+                allpassesL![i].buf.initialize(repeating: 0, count: allpassesL![i].len)
+                allpassesR![i].buf.initialize(repeating: 0, count: allpassesR![i].len)
+            }
+            allpassesL![i].idx = 0
+            allpassesR![i].idx = 0
+        }
+    }
+
     /// Port-level parameters (GS/XG macro translation). RT-safe: coefficient
     /// swaps + smoother retargets (snaps before the first render, 5 ms ramps
-    /// after). `.off` fades the wet to silence (no click, tails fade).
+    /// after). `.off` fades the return; switching algorithms clears the old tail.
     public func updateParameters(_ params: EffectParameters) {
-        let (feedback, damp) = Self.reverbCoefficients(params.reverbType, time: params.reverbTime)
-        reverbFeedback = feedback
-        reverbDamp1 = damp
-        reverbDamp2 = 1 - damp
-        let wet = params.reverbType == .off ? 0 : clamp01(params.reverbLevel)
-        apply(wet, to: &wetReverb)
-        apply(clamp01(params.chorusLevel), to: &wetChorus)
-        apply(min(10, max(0.05, params.chorusRateHz)), to: &chorusRate)
-        apply(min(5, max(0, params.chorusDepthMs)), to: &chorusDepth)
-        apply(clamp01(params.delayLevel), to: &wetDelay)
-        apply(min(1000, max(1, params.delayTimeMs)), to: &delayTimeMs)
-        apply(min(0.95, max(0, params.delayFeedback)), to: &delayFeedback)
-        boundDelayTimeMs = min(1000, max(1, params.delayTimeMs))
-        boundDelayFeedback = min(0.95, max(0, params.delayFeedback))
-        recomputeIdleHoldFrames()
+        setParameters(params, snap: !hasRendered)
     }
 
     /// Instant parameter set (System Reset discontinuity — E16 calls this
     /// right after `reset()`; lines are silent, so snapping is click-free and
     /// correct, unlike a 5 ms ramp into a fresh state). RT-safe.
     public func snapParameters(_ params: EffectParameters) {
-        let (feedback, damp) = Self.reverbCoefficients(params.reverbType, time: params.reverbTime)
-        reverbFeedback = feedback
-        reverbDamp1 = damp
-        reverbDamp2 = 1 - damp
-        wetReverb.snapTo(params.reverbType == .off ? 0 : clamp01(params.reverbLevel))
-        wetChorus.snapTo(clamp01(params.chorusLevel))
-        chorusRate.snapTo(min(10, max(0.05, params.chorusRateHz)))
-        chorusDepth.snapTo(min(5, max(0, params.chorusDepthMs)))
-        wetDelay.snapTo(clamp01(params.delayLevel))
-        delayTimeMs.snapTo(min(1000, max(1, params.delayTimeMs)))
-        delayFeedback.snapTo(min(0.95, max(0, params.delayFeedback)))
+        setParameters(params, snap: true)
+    }
+
+    private func setParameters(_ params: EffectParameters, snap: Bool) {
+        let useEcho = params.reverbType == .delay
+        if useEcho != usesReverbEcho {
+            // A different reverb algorithm replaces, rather than resumes, the
+            // old tail. Clear only the outgoing reverb, not chorus or CC94.
+            if useEcho {
+                resetDiffuseReverb(clearBuffers: true)
+            } else {
+                reverbEcho.reset(clearBuffer: true)
+            }
+            usesReverbEcho = useEcho
+        }
+        if useEcho {
+            reverbDelayTimeMs = min(1000, max(1, params.reverbDelayTimeMs))
+            boundReverbDelayFeedback = min(0.95, max(0, params.reverbDelayFeedback))
+            apply(boundReverbDelayFeedback, to: &reverbDelayFeedback, snap: snap)
+        } else {
+            let (feedback, damp) = Self.reverbCoefficients(
+                params.reverbType, time: params.reverbTime)
+            reverbFeedback = feedback
+            reverbDamp1 = damp
+            reverbDamp2 = 1 - damp
+        }
+        apply(
+            params.reverbType == .off ? 0 : clamp01(params.reverbLevel), to: &wetReverb, snap: snap)
+        apply(clamp01(params.chorusLevel), to: &wetChorus, snap: snap)
+        apply(min(10, max(0.05, params.chorusRateHz)), to: &chorusRate, snap: snap)
+        apply(min(5, max(0, params.chorusDepthMs)), to: &chorusDepth, snap: snap)
+        apply(clamp01(params.delayLevel), to: &wetDelay, snap: snap)
         boundDelayTimeMs = min(1000, max(1, params.delayTimeMs))
         boundDelayFeedback = min(0.95, max(0, params.delayFeedback))
+        apply(boundDelayTimeMs, to: &delayTimeMs, snap: snap)
+        apply(boundDelayFeedback, to: &delayFeedback, snap: snap)
         recomputeIdleHoldFrames()
     }
 
@@ -452,9 +493,10 @@ public final class PortEffectsUnit: @unchecked Sendable {
     public func setChannelSend(channel: UInt8, reverb: Float, chorus: Float, delay: Float) {
         guard channel < 16, let sendSmoothers else { return }
         let base = Int(channel) * 3
-        apply(clamp01(reverb), to: &sendSmoothers[base])
-        apply(clamp01(chorus), to: &sendSmoothers[base + 1])
-        apply(clamp01(delay), to: &sendSmoothers[base + 2])
+        let snap = !hasRendered
+        apply(clamp01(reverb), to: &sendSmoothers[base], snap: snap)
+        apply(clamp01(chorus), to: &sendSmoothers[base + 1], snap: snap)
+        apply(clamp01(delay), to: &sendSmoothers[base + 2], snap: snap)
     }
 
     public func snapChannelSend(channel: UInt8, reverb: Float, chorus: Float, delay: Float) {
@@ -465,11 +507,11 @@ public final class PortEffectsUnit: @unchecked Sendable {
         sendSmoothers[base + 2].snapTo(clamp01(delay))
     }
 
-    private func apply(_ value: Float, to smoother: inout LinearSmoothedGain) {
-        if hasRendered {
-            smoother.setTarget(value)
-        } else {
+    private func apply(_ value: Float, to smoother: inout LinearSmoothedGain, snap: Bool) {
+        if snap {
             smoother.snapTo(value)
+        } else {
+            smoother.setTarget(value)
         }
     }
 
@@ -490,14 +532,20 @@ public final class PortEffectsUnit: @unchecked Sendable {
             let n = period * log(Self.idleEpsilon / peak) / log(g)
             return max(period, n)
         }
-        var combPeriod: Double = 1
-        if let combs {
-            for i in 0..<combCount {
-                if combs[i].len > Int(combPeriod) { combPeriod = Double(combs[i].len) }
+        let reverb: Double
+        if usesReverbEcho {
+            let echoPeriod = Double(max(2, reverbDelayTimeMs)) * sampleRateValue / 1000
+            reverb = framesToDecay(boundReverbDelayFeedback, period: echoPeriod)
+        } else {
+            var combPeriod: Double = 1
+            if let combs {
+                for i in 0..<combCount {
+                    if combs[i].len > Int(combPeriod) { combPeriod = Double(combs[i].len) }
+                }
             }
+            reverb = framesToDecay(reverbFeedback, period: combPeriod)
         }
         let delayPeriod = Double(max(2, boundDelayTimeMs)) * sampleRateValue / 1000
-        let reverb = framesToDecay(reverbFeedback, period: combPeriod)
         let delay = framesToDecay(boundDelayFeedback, period: delayPeriod)
         idleHoldFrames = max(0, Int(max(reverb, delay).rounded(.up)))
     }
@@ -507,6 +555,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
     /// Keeps skip and process paths bit-identical on resume.
     private func advanceIdleSmoothers(by count: Int, rate: Float) {
         wetReverb.advance(by: count)
+        if usesReverbEcho { reverbDelayFeedback.advance(by: count) }
         reverbReturn.advance(by: count)
         wetChorus.advance(by: count)
         wetDelay.advance(by: count)
@@ -623,6 +672,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         } else {
             quietFrames = 0
         }
+        let echoOffset = usesReverbEcho ? max(2, reverbDelayTimeMs * rate / 1000) : 0
         for i in 0..<count {
             let wetR = wetReverb.next() * reverbReturn.next()
             let wetC = wetChorus.next()
@@ -631,18 +681,30 @@ public final class PortEffectsUnit: @unchecked Sendable {
             let cDepthSec = chorusDepth.next() / 1000
             let dOffset = delayTimeMs.next() * rate / 1000
             let dFb = delayFeedback.next()
-            // Reverb: 8 parallel combs → dual 4-stage allpass chains.
-            var revSum: Float = 0
-            for c in 0..<combCount {
-                revSum += combs[c].sample(
-                    revIn[i], feedback: reverbFeedback, damp1: reverbDamp1, damp2: reverbDamp2)
-            }
-            revSum *= 1.0 / Float(max(1, combCount))
-            var revL = revSum
-            var revR = revSum
-            for a in 0..<allpassCount {
-                revL = allpassesL[a].sample(revL)
-                revR = allpassesR[a].sample(revR)
+            let revL: Float
+            let revR: Float
+            if usesReverbEcho {
+                let echo = reverbEcho.sample(
+                    revIn[i], offset: echoOffset, feedback: reverbDelayFeedback.next(),
+                    damping: delayDamping)
+                revL = echo
+                revR = echo
+            } else {
+                // Reverb: 8 parallel combs → dual 4-stage allpass chains.
+                var revSum: Float = 0
+                for c in 0..<combCount {
+                    revSum += combs[c].sample(
+                        revIn[i], feedback: reverbFeedback, damp1: reverbDamp1, damp2: reverbDamp2)
+                }
+                revSum *= 1.0 / Float(max(1, combCount))
+                var left = revSum
+                var right = revSum
+                for a in 0..<allpassCount {
+                    left = allpassesL[a].sample(left)
+                    right = allpassesR[a].sample(right)
+                }
+                revL = left
+                revR = right
             }
             // Chorus: quadrature-LFO stereo modulated delay (feedforward).
             lfoPhase += 2 * Float.pi * cRate / rate
@@ -654,12 +716,11 @@ public final class PortEffectsUnit: @unchecked Sendable {
             chorusLines[0].write(choL[i])
             chorusLines[1].write(choR[i])
             // System delay: interpolated read + damped feedback loop.
-            let dlyOutL = delayLines[0].read(offset: max(2, dOffset))
-            let dlyOutR = delayLines[1].read(offset: max(2, dOffset))
-            dampPrevL += delayDamping * (dlyOutL - dampPrevL)
-            dampPrevR += delayDamping * (dlyOutR - dampPrevR)
-            delayLines[0].write(dlyL[i] + dampPrevL * dFb + 1e-18)
-            delayLines[1].write(dlyR[i] + dampPrevR * dFb + 1e-18)
+            let offset = max(2, dOffset)
+            let dlyOutL = delayLines[0].sample(
+                dlyL[i], offset: offset, feedback: dFb, damping: delayDamping)
+            let dlyOutR = delayLines[1].sample(
+                dlyR[i], offset: offset, feedback: dFb, damping: delayDamping)
             outL[i] = dryL[i] + revL * wetR + choOutL * wetC + dlyOutL * wetD
             outR[i] = dryR[i] + revR * wetR + choOutR * wetC + dlyOutR * wetD
         }

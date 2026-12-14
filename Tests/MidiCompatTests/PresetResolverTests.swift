@@ -192,6 +192,34 @@ private func resolved(_ answer: PresetAnswer) -> ResolvedPreset {
     #expect(r.bank == 127 && r.program == 8)
 }
 
+@Test(arguments: [UInt8(0), 1])
+func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
+    let resolver = PresetResolver()
+    let query = PresetQuery(standard: .xg, cc0: 126, cc32: 0, program: program)
+    // Conventional kits with the same program number must not displace the SFX kit.
+    let regular = [
+        entry(topSource, 127, program, "XG Standard"),
+        entry(topSource, 128, program, "SF2 Standard"),
+        entry(topSource, 128, 0, "Default"),
+    ]
+    let catalog = PresetCatalog(entries: regular + [entry(bottomSource, 126, program, "")])
+    let kit = resolved(resolver.resolve(query, in: catalog))
+    #expect(kit.source == bottomSource && kit.bank == 126 && kit.program == program)
+    #expect(kit.resolvedName == "SFX Kit \(Int(program) + 1)")
+    #expect(kit.fallbackDetail == nil)
+    #expect(
+        resolver.resolve(query, in: PresetCatalog(entries: regular)).resolution
+            == .unresolved(reason: .missingDrumPreset))
+}
+
+@Test func xgSFXKitDoesNotRequireRegularXGBank() {
+    let catalog = PresetCatalog(entries: [entry(topSource, 126, 43, "Latin custom")])
+    let kit = resolved(
+        PresetResolver().resolve(PresetQuery(standard: .xg, cc0: 126, program: 43), in: catalog))
+    #expect(kit.source == topSource && kit.bank == 126 && kit.program == 43)
+    #expect(kit.resolvedName == "Latin custom")
+}
+
 @Test func xgMelodicArrangedVsCompatible() {
     let resolver = PresetResolver()
     // XG-arranged stack: (CC32, prog) → (0, prog).
@@ -221,6 +249,115 @@ private func resolved(_ answer: PresetAnswer) -> ResolvedPreset {
             PresetQuery(standard: .xg, cc0: 0, cc32: 41, program: 0), in: catalog
         ))
     #expect(r.bank == 0 && r.fallbackDetail?.kind == .variationToCapital)
+    // XG (LSB 64, prog 49) Velo.Str 2 → GS bank 11 only when that voice is a "Velo" one.
+    catalog = PresetCatalog(entries: [
+        entry(topSource, 11, 49, "Velo Strings"), entry(topSource, 0, 49, "Slow Strings"),
+    ])
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 64, program: 49), in: catalog
+        ))
+    #expect(r.bank == 11 && r.fallbackDetail?.kind == .staticTableRemap)
+    // Another font with a different voice at (11, 49): keep the capital fallback.
+    catalog = PresetCatalog(entries: [
+        entry(topSource, 11, 49, "Something Else"), entry(topSource, 0, 49, "Slow Strings"),
+    ])
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 64, program: 49), in: catalog
+        ))
+    #expect(r.bank == 0 && r.fallbackDetail?.kind == .variationToCapital)
+}
+
+@Test func xgMelodicNeverHijacksBank64SFXOrGSBanks() {
+    let resolver = PresetResolver()
+    // kurai.mid ch07 shape: GS-compatible stack [GU (top), Timbres of Heaven XGM (bottom)]
+    // where ToH stores XG SFX (CC0=64) in SF2 bank 64 and GS variations in banks 1..40.
+    let gsStack = PresetCatalog(entries: [
+        entry(topSource, 0, 112, "Tinker Bell"),
+        entry(topSource, 8, 80, "Sine Wave"),
+        entry(topSource, 0, 80, "Square Lead"),
+        entry(bottomSource, 0, 112, "Tinkle Bell"),
+        entry(bottomSource, 64, 112, "XG Machine Gun"),
+        entry(bottomSource, 64, 33, "XG Thunder"),
+    ])
+    #expect(!gsStack.isXGArranged)
+    #expect(gsStack.isSourceBank64XGSFX(bottomSource))
+    // Melodic CC0=0, CC32=64, PC=112 must fall back to capital Tinkle Bell, never Machine Gun.
+    var r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 64, program: 112), in: gsStack
+        ))
+    #expect(r.source == topSource && r.bank == 0 && r.program == 112)
+    #expect(r.fallbackDetail?.kind == .variationToCapital)
+    // Melodic CC0=0, CC32=8, PC=80 on a GS stack must not hit GS bank 8 ("Sine Wave").
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 8, program: 80), in: gsStack
+        ))
+    #expect(r.bank == 0 && r.program == 80 && r.fallbackDetail?.kind == .variationToCapital)
+    // True XG SFX CC0=64, PC=112 still resolves to ToH's bank 64 "XG Machine Gun".
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 64, cc32: 0, program: 112), in: gsStack
+        ))
+    #expect(r.source == bottomSource && r.bank == 64 && r.program == 112)
+    #expect(r.fallbackDetail == nil)
+
+    // XG-arranged font (bank 127 drums) whose bank 64 holds XG SFX: melodic CC32=64 skips
+    // bank 64, while other XG melodic banks (e.g. 41) and CC0=64 SFX still hit directly.
+    let xgWithBank64SFX = PresetCatalog(entries: [
+        entry(topSource, 127, 0, "Std1"),
+        entry(topSource, 41, 0, "Dream"),
+        entry(topSource, 0, 0, "Piano"),
+        entry(topSource, 0, 112, "Tinkle Bell"),
+        entry(topSource, 64, 112, "XG Machine Gun"),
+    ])
+    #expect(xgWithBank64SFX.isXGArranged)
+    #expect(xgWithBank64SFX.isSourceBank64XGSFX(topSource))
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 64, program: 112), in: xgWithBank64SFX
+        ))
+    #expect(r.bank == 0 && r.program == 112 && r.fallbackDetail?.kind == .variationToCapital)
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 41, program: 0), in: xgWithBank64SFX
+        ))
+    #expect(r.bank == 41 && r.fallbackDetail == nil)
+
+    // XG-arranged font whose bank 64 holds real melodic variations (e.g. Bonang): allowed.
+    let xgWithMelodic64 = PresetCatalog(entries: [
+        entry(topSource, 127, 0, "Std1"),
+        entry(topSource, 64, 112, "Bonang"),
+        entry(topSource, 0, 112, "Tinkle Bell"),
+    ])
+    #expect(!xgWithMelodic64.isSourceBank64XGSFX(topSource))
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 64, program: 112), in: xgWithMelodic64
+        ))
+    #expect(r.bank == 64 && r.resolvedName == "Bonang" && r.fallbackDetail == nil)
+
+    // Mixed stack: GS-only top + XG-arranged bottom — top's GS bank 8 is rejected for XG,
+    // while bottom's XG bank 41 is accepted.
+    let mixed = PresetCatalog(entries: [
+        entry(topSource, 8, 80, "Sine Wave"),
+        entry(topSource, 0, 80, "Square Lead"),
+        entry(bottomSource, 127, 0, "Std1"),
+        entry(bottomSource, 41, 0, "Dream"),
+        entry(bottomSource, 0, 0, "Piano"),
+    ])
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 8, program: 80), in: mixed
+        ))
+    #expect(r.source == topSource && r.bank == 0 && r.fallbackDetail?.kind == .variationToCapital)
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 0, cc32: 41, program: 0), in: mixed
+        ))
+    #expect(r.source == bottomSource && r.bank == 41 && r.fallbackDetail == nil)
 }
 
 @Test func gm2BankChains() {
@@ -314,6 +451,8 @@ private func resolved(_ answer: PresetAnswer) -> ResolvedPreset {
     #expect(PresetTables.gsKitName(program: 2) == nil)
     #expect(PresetTables.xgToGSBank(xgLSB: 0, program: 5) == 0)
     #expect(PresetTables.xgToGSBank(xgLSB: 41, program: 5) == nil)
+    #expect(PresetTables.xgToGSBank(xgLSB: 64, program: 49) == 11)
+    #expect(PresetTables.xgToGSNameKeyword(xgLSB: 64, program: 49) == "velo")
     #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 32) == 122)
     #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 33) == 116)
     #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 2) == nil)

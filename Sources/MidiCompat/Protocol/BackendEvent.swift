@@ -97,9 +97,13 @@ public struct EffectParameters: Sendable, Equatable {
     public var reverbType: ReverbType
     /// 0...1 send/return level.
     public var reverbLevel: Float
-    /// 0...1 normalized decay.
+    /// 0...1 normalized decay for room, hall, and plate.
     public var reverbTime: Float
-    /// 0...1 send level.
+    /// Preset echo time and feedback for the `.delay` reverb character;
+    /// independent of the CC94 System Delay parameters.
+    public var reverbDelayTimeMs: Float = 280
+    public var reverbDelayFeedback: Float = 0.35
+    /// 0...1 Chorus return gain; CC93 controls each channel's send separately.
     public var chorusLevel: Float
     public var chorusRateHz: Float
     public var chorusDepthMs: Float
@@ -127,12 +131,12 @@ public struct EffectParameters: Sendable, Equatable {
 }
 
 extension EffectParameters {
-    /// Power-on approximation (files without effect SysEx): hall reverb on,
-    /// chorus/delay returns off (sends still gate audibility).
+    /// Hall reverb and Chorus use unity return; System Delay return is off.
+    /// Channels still need a nonzero send to feed each effect.
     public static var powerOnDefault: EffectParameters {
         EffectParameters(
             reverbType: .hall, reverbLevel: 1.0, reverbTime: 0.7,
-            chorusLevel: 0, chorusRateHz: 0.9, chorusDepthMs: 1.8,
+            chorusLevel: 1.0, chorusRateHz: 0.9, chorusDepthMs: 1.8,
             delayLevel: 0, delayTimeMs: 300, delayFeedback: 0.35
         )
     }

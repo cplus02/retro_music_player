@@ -819,6 +819,23 @@ private final class PumpDriver: Sendable {
         let peak = mtsFundamental(window)
         print("MTS realtime 0x10: tap peak=\(peak)Hz")
         #expect(peak / 261.63 > 1.02 && peak / 261.63 < 1.04)
+
+        // Loading a second song with the same SoundFont stack used to reuse
+        // bank 0/program 0's retuned key. The new song must sound at C4.
+        let plain = try writeTemp(
+            SMF.file(tracks: [SMF.track(noteLength: 2880)]), name: "after-mts")
+        try await engine.load(url: plain)
+        let start = tap.totalWritten
+        try await engine.play()
+        spins = 0
+        while tap.totalWritten < start + 48000 && spins < 150 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            spins += 1
+        }
+        #expect(tap.totalWritten >= start + 48000)
+        tap.readLatest(&window, count: 16384)
+        let after = mtsFundamental(window)
+        #expect(after / 261.63 > 0.99 && after / 261.63 < 1.01)
     }
 
     // MARK: - R3: entry budget (E01)

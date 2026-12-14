@@ -215,6 +215,12 @@ public enum StateChaser {
             events.append(CompatEvent(port: port8, channel: channel8, event: event))
         }
         let catalog = caps.contains(.presetSelection)
+        let adlParameters = !catalog && caps.contains(.adlParameterSemantics)
+        if adlParameters {
+            // Clear native vibrato left by a later passage before replaying
+            // the target. NRPN depth cannot encode the native reset default.
+            emit(.controlChange(controller: 121, value: 0))
+        }
         emit(.setDrumChannel(state.isDrum))
         // Voice selection.
         switch state.selection {
@@ -297,11 +303,20 @@ public enum StateChaser {
                 dataMSB: state.modDepthSemitones, dataLSB: state.modDepthCents,
                 events: &events
             )
-            // Leave the hardware selector exactly as tracked.
-            emit(.controlChange(controller: 101, value: state.rpnMSB))
-            emit(.controlChange(controller: 100, value: state.rpnLSB))
-            emit(.controlChange(controller: 99, value: state.nrpnMSB))
-            emit(.controlChange(controller: 98, value: state.nrpnLSB))
+            if adlParameters {
+                for i in 0..<3 {
+                    if let value = state.adlVibrato[i] {
+                        emit(.controlChange(controller: 99, value: 1))
+                        emit(.controlChange(controller: 98, value: UInt8(i + 8)))
+                        emit(.controlChange(controller: 6, value: value))
+                    }
+                }
+            } else {
+                emit(.controlChange(controller: 101, value: state.rpnMSB))
+                emit(.controlChange(controller: 100, value: state.rpnLSB))
+                emit(.controlChange(controller: 99, value: state.nrpnMSB))
+                emit(.controlChange(controller: 98, value: state.nrpnLSB))
+            }
         }
         // Drum table (catalog: translated; native: raw NRPN replay).
         for entry in state.drumEntries {
@@ -352,6 +367,12 @@ public enum StateChaser {
             }
         }
         // Pitch wheel position (never part of the controller table).
+        if adlParameters {
+            // Restore the shared address after every parameter write.
+            let nrpn = state.selectorMode == .nrpn
+            emit(.controlChange(controller: nrpn ? 99 : 101, value: state.rpnMSB))
+            emit(.controlChange(controller: nrpn ? 98 : 100, value: state.rpnLSB))
+        }
         emit(.pitchBend(value: state.pitchBend))
         // Octave tuning.
         if caps.contains(.octaveTuning) {

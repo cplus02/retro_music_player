@@ -16,8 +16,10 @@ struct RetroLCDDisplayView: View {
     /// Windows narrower than this use the compact bottom row.
     static let narrowWidth: CGFloat = 580
     static let contentInset: CGFloat = 14
-    static let telemetryWidth: CGFloat = 312
-    static let narrowTelemetryWidth: CGFloat = 288
+    /// The spectrum keeps a compact fixed width (16 bands of ~12 / ~8 pt);
+    /// everything left over goes to the 3x2 meter grid so STATUS etc. fit.
+    static let spectrumWidth: CGFloat = 240
+    static let narrowSpectrumWidth: CGFloat = 170
     static let telemetryRowGap: CGFloat = 3
 
     var body: some View {
@@ -53,17 +55,17 @@ struct RetroLCDDisplayView: View {
                     .padding(.bottom, 6)
                 HStack(alignment: .center, spacing: narrow ? 10 : 14) {
                     RetroSpectrumView(analyzer: shell.analyzer, tint: tint)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(
+                            width: narrow ? Self.narrowSpectrumWidth : Self.spectrumWidth)
+                        .frame(maxHeight: .infinity)
                     Rectangle()
                         .fill(tint.opacity(0.16))
                         .frame(width: 1)
                         .frame(maxHeight: .infinity)
-                    // Fixed 3 x 2 meter grid: every value has a constant width,
-                    // so changing digits never move labels or the spectrum.
+                    // 3 x 2 meter grid fills the remaining width; label slots
+                    // are fixed, so changing digits never move labels.
                     telemetryGrid(telemetry, tint: tint, narrow: narrow)
-                        .frame(
-                            width: narrow ? Self.narrowTelemetryWidth : Self.telemetryWidth)
-                        .frame(maxHeight: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxHeight: .infinity)
             }
@@ -116,9 +118,9 @@ struct RetroLCDDisplayView: View {
                 .foregroundStyle(tint.opacity(0.55))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .frame(width: narrow ? 34 : 38, alignment: .leading)
+                .frame(width: narrow ? 36 : 44, alignment: .leading)
             Text(value)
-                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                .font(.system(size: narrow ? 14 : 16, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(tint.opacity(0.96))
                 .shadow(color: tint.opacity(0.35), radius: 3)

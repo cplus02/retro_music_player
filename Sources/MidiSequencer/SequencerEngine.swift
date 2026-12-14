@@ -77,6 +77,8 @@ public struct ChannelTelemetry: Sendable, Equatable {
     public var bankMSB: UInt8
     public var bankLSB: UInt8
     public var isDrum: Bool
+    /// Committed XG kit bank; the raw bank fields above may already be pending another selection.
+    public var xgKitBank: UInt8?
     /// Sounding original pitches 0-63 / 64-127.
     public var activeMaskLo: UInt64
     public var activeMaskHi: UInt64
@@ -93,7 +95,8 @@ public struct ChannelTelemetry: Sendable, Equatable {
         bankMSB: UInt8, bankLSB: UInt8, isDrum: Bool,
         activeMaskLo: UInt64, activeMaskHi: UInt64, volume: UInt8 = 100,
         pan: UInt8 = 64, reverbSend: UInt8 = 40, chorusSend: UInt8 = 0,
-        pitchBend: UInt16 = 8192, lastFallback: PresetFallbackInfo? = nil
+        pitchBend: UInt16 = 8192, lastFallback: PresetFallbackInfo? = nil,
+        xgKitBank: UInt8? = nil
     ) {
         self.backend = backend
         self.port = port
@@ -102,6 +105,7 @@ public struct ChannelTelemetry: Sendable, Equatable {
         self.bankMSB = bankMSB
         self.bankLSB = bankLSB
         self.isDrum = isDrum
+        self.xgKitBank = xgKitBank
         self.activeMaskLo = activeMaskLo
         self.activeMaskHi = activeMaskHi
         self.volume = volume
@@ -380,10 +384,16 @@ public final class SequencerEngine: @unchecked Sendable {
         var pitch: UInt8
         var bySustain: Bool
         var bySost: Bool
+        /// True when Note Off was withheld and must be emitted on release.
+        /// False for MT-32 native sustain (Note Off already went out so munt
+        /// transitions POLY_Playing → POLY_Held; kept here for telemetry only).
+        var sendOffOnRelease: Bool
     }
 
     private var heldBuf = InlineArray<256, HeldNote>(
-        repeating: HeldNote(packed: 0, pitch: 0, bySustain: false, bySost: false)
+        repeating: HeldNote(
+            packed: 0, pitch: 0, bySustain: false, bySost: false, sendOffOnRelease: true
+        )
     )
     private var heldCount = 0
     private var sostBuf = InlineArray<256, UInt32>(repeating: 0)
@@ -912,7 +922,16 @@ public final class SequencerEngine: @unchecked Sendable {
                 )
             }
             if tailActive, !awaitingPacing {
-                if rms < -72 {
+                var mt32Pending = false
+                for b in 0..<backends.count {
+                    if let mt32 = backends[b] as? MT32PacingBackend,
+                        mt32.pacingPendingCount > 0 || mt32.isMT32DiffActive
+                    {
+                        mt32Pending = true
+                        break
+                    }
+                }
+                if rms < -72, !mt32Pending {
                     tailLowFrames += Int64(frames)
                 } else {
                     tailLowFrames = 0
@@ -1088,11 +1107,15 @@ public final class SequencerEngine: @unchecked Sendable {
                 sourceKey: raw.data1, pre66: pre66
             )
         case .sysEx(let port, let decoded, let handle):
-            fanOutSysEx(srcPort: port, router: router, skipSetupSend: skipSetupSend(song: song, sev: sev)) {
+            fanOutSysEx(
+                srcPort: port, router: router, skipSetupSend: skipSetupSend(song: song, sev: sev)
+            ) {
                 .sysEx(port: $0, decoded: decoded, handle: handle)
             }
         case .sysExRaw(let port, let handle):
-            fanOutSysEx(srcPort: port, router: router, skipSetupSend: skipSetupSend(song: song, sev: sev)) {
+            fanOutSysEx(
+                srcPort: port, router: router, skipSetupSend: skipSetupSend(song: song, sev: sev)
+            ) {
                 .sysExRaw(port: $0, handle: handle)
             }
         }
@@ -1369,7 +1392,8 @@ public final class SequencerEngine: @unchecked Sendable {
             tracker?.noteOn(packed: packed, sentPitch: -1)
             return
         }
-        let drum = engines[b].channelState(port: destPort, channel: destChannel)?.isDrum ?? false
+        let drum =
+            engines[b].channelState(port: destPort, channel: destChannel)?.isPercussion ?? false
         let pitched: Int = drum ? Int(outputPitch) : Int(outputPitch) + Int(transpose)
         guard pitched >= 0, pitched <= 127 else {
             // Transposed out of range: consume the slot, send nothing (§6.5).
@@ -1383,6 +1407,12 @@ public final class SequencerEngine: @unchecked Sendable {
                 event: .noteOn(note: UInt8(pitched), velocity: velocity)
             )
         )
+    }
+
+    /// Real MT-32 / munt handles CC64 (Hold Pedal) natively with hardware
+    /// POLY_Playing → POLY_Held voice-stealing priority and ignores CC66/CC69.
+    private func usesNativeMT32Pedals(backend b: Int) -> Bool {
+        b < backends.count && backends[b] is MT32PacingBackend
     }
 
     private func emitNoteOff(
@@ -1416,10 +1446,31 @@ public final class SequencerEngine: @unchecked Sendable {
             // re-transposed (acceptance: drum-key stability across flips).
             let state = engines[b].channelState(port: destPort, channel: destChannel)
             let sustainDown = (state?.controllers[64] ?? 0) >= 64
+            if usesNativeMT32Pedals(backend: b) {
+                // Hardware/munt parity: forward Note Off immediately so munt
+                // transitions the poly to POLY_Held under CC64 (preserving
+                // partial stealing priority) and never simulates unsupported CC66.
+                sendBuffers[b].append(
+                    TimedBackendEvent(
+                        sampleOffset: 0, port: destPort, channel: destChannel,
+                        event: .noteOff(note: pitch, velocity: velocity)
+                    )
+                )
+                if sustainDown {
+                    heldAppend(
+                        packed: packed, pitch: pitch,
+                        bySustain: true, bySost: false, sendOffOnRelease: false
+                    )
+                }
+                return
+            }
             let sostDown = (state?.controllers[66] ?? 0) >= 64
             let member = sostDown && sostContains(packed)
             if sustainDown || member {
-                heldAppend(packed: packed, pitch: pitch, bySustain: sustainDown, bySost: member)
+                heldAppend(
+                    packed: packed, pitch: pitch,
+                    bySustain: sustainDown, bySost: member, sendOffOnRelease: true
+                )
             } else {
                 sendBuffers[b].append(
                     TimedBackendEvent(
@@ -1458,6 +1509,8 @@ public final class SequencerEngine: @unchecked Sendable {
             )
         }
         if controller == 66 {
+            // Real MT-32 / munt ignores CC66 (Sostenuto); do not simulate it.
+            guard !usesNativeMT32Pedals(backend: b) else { return }
             let isDown = value >= 64
             if isDown, pre66 < 64 {
                 snapshotSost(backend: b, port: destPort, channel: destChannel)
@@ -1551,6 +1604,18 @@ public final class SequencerEngine: @unchecked Sendable {
     private func parkPedals(backend b: Int, port: UInt8, channel: UInt8) {
         guard b < engines.count, b < sendBuffers.count else { return }
         guard let state = engines[b].channelState(port: port, channel: channel) else { return }
+        if usesNativeMT32Pedals(backend: b) {
+            // Real MT-32 honors CC64 only (CC66/CC69 are ignored by hardware/munt).
+            if state.controllers[64] >= 64 {
+                sendBuffers[b].append(
+                    TimedBackendEvent(
+                        sampleOffset: 0, port: port, channel: channel,
+                        event: .controlChange(controller: 64, value: 0)
+                    )
+                )
+            }
+            return
+        }
         for cc in [64, 66, 69] as [UInt8] {
             if state.controllers[Int(cc)] >= 64 {
                 sendBuffers[b].append(
@@ -1568,6 +1633,18 @@ public final class SequencerEngine: @unchecked Sendable {
         // values return to the backend, zeros are already parked.
         guard b < engines.count, b < sendBuffers.count else { return }
         guard let state = engines[b].channelState(port: port, channel: channel) else { return }
+        if usesNativeMT32Pedals(backend: b) {
+            let value = state.controllers[64]
+            if value >= 64 {
+                sendBuffers[b].append(
+                    TimedBackendEvent(
+                        sampleOffset: 0, port: port, channel: channel,
+                        event: .controlChange(controller: 64, value: value)
+                    )
+                )
+            }
+            return
+        }
         for cc in [64, 66, 69] as [UInt8] {
             let value = state.controllers[Int(cc)]
             if value >= 64 {
@@ -1581,23 +1658,30 @@ public final class SequencerEngine: @unchecked Sendable {
         }
     }
 
-    private func heldAppend(packed: UInt32, pitch: UInt8, bySustain: Bool, bySost: Bool) {
+    private func heldAppend(
+        packed: UInt32, pitch: UInt8, bySustain: Bool, bySost: Bool,
+        sendOffOnRelease: Bool
+    ) {
         guard heldCount < Self.heldCapacity else {
             // Fail open (sends through; backends steal past polyphony anyway).
-            let b = Int(packed >> 24)
-            guard b < sendBuffers.count else { return }
-            sendBuffers[b].append(
-                TimedBackendEvent(
-                    sampleOffset: 0,
-                    port: UInt8((packed >> 16) & 0xFF),
-                    channel: UInt8((packed >> 8) & 0xFF),
-                    event: .noteOff(note: pitch, velocity: 64)
+            if sendOffOnRelease {
+                let b = Int(packed >> 24)
+                guard b < sendBuffers.count else { return }
+                sendBuffers[b].append(
+                    TimedBackendEvent(
+                        sampleOffset: 0,
+                        port: UInt8((packed >> 16) & 0xFF),
+                        channel: UInt8((packed >> 8) & 0xFF),
+                        event: .noteOff(note: pitch, velocity: 64)
+                    )
                 )
-            )
+            }
             return
         }
         heldBuf[heldCount] = HeldNote(
-            packed: packed, pitch: pitch, bySustain: bySustain, bySost: bySost)
+            packed: packed, pitch: pitch, bySustain: bySustain, bySost: bySost,
+            sendOffOnRelease: sendOffOnRelease
+        )
         heldCount += 1
     }
 
@@ -1613,16 +1697,18 @@ public final class SequencerEngine: @unchecked Sendable {
                 }
                 if !heldBuf[i].bySustain, !heldBuf[i].bySost {
                     let entry = heldBuf[i]
-                    let eb = Int(entry.packed >> 24)
-                    if eb < sendBuffers.count {
-                        sendBuffers[eb].append(
-                            TimedBackendEvent(
-                                sampleOffset: 0,
-                                port: UInt8((entry.packed >> 16) & 0xFF),
-                                channel: UInt8((entry.packed >> 8) & 0xFF),
-                                event: .noteOff(note: entry.pitch, velocity: 64)
+                    if entry.sendOffOnRelease {
+                        let eb = Int(entry.packed >> 24)
+                        if eb < sendBuffers.count {
+                            sendBuffers[eb].append(
+                                TimedBackendEvent(
+                                    sampleOffset: 0,
+                                    port: UInt8((entry.packed >> 16) & 0xFF),
+                                    channel: UInt8((entry.packed >> 8) & 0xFF),
+                                    event: .noteOff(note: entry.pitch, velocity: 64)
+                                )
                             )
-                        )
+                        }
                     }
                     heldCount -= 1
                     heldBuf[i] = heldBuf[heldCount]
@@ -1636,6 +1722,7 @@ public final class SequencerEngine: @unchecked Sendable {
     private func flushHeldAll() {
         for i in 0..<heldCount {
             let entry = heldBuf[i]
+            guard entry.sendOffOnRelease else { continue }
             let b = Int(entry.packed >> 24)
             guard b < sendBuffers.count else { continue }
             sendBuffers[b].append(
@@ -1655,16 +1742,18 @@ public final class SequencerEngine: @unchecked Sendable {
         while i < heldCount {
             if matches(heldBuf[i].packed) {
                 let entry = heldBuf[i]
-                let b = Int(entry.packed >> 24)
-                if b < sendBuffers.count {
-                    sendBuffers[b].append(
-                        TimedBackendEvent(
-                            sampleOffset: 0,
-                            port: UInt8((entry.packed >> 16) & 0xFF),
-                            channel: UInt8((entry.packed >> 8) & 0xFF),
-                            event: .noteOff(note: entry.pitch, velocity: 64)
+                if entry.sendOffOnRelease {
+                    let b = Int(entry.packed >> 24)
+                    if b < sendBuffers.count {
+                        sendBuffers[b].append(
+                            TimedBackendEvent(
+                                sampleOffset: 0,
+                                port: UInt8((entry.packed >> 16) & 0xFF),
+                                channel: UInt8((entry.packed >> 8) & 0xFF),
+                                event: .noteOff(note: entry.pitch, velocity: 64)
+                            )
                         )
-                    )
+                    }
                 }
                 heldCount -= 1
                 heldBuf[i] = heldBuf[heldCount]
@@ -1891,7 +1980,7 @@ public final class SequencerEngine: @unchecked Sendable {
             let port = UInt8((packed >> 16) & 0xFF)
             let channel = UInt8((packed >> 8) & 0xFF)
             guard b < engines.count else { return }
-            let drum = engines[b].channelState(port: port, channel: channel)?.isDrum ?? false
+            let drum = engines[b].channelState(port: port, channel: channel)?.isPercussion ?? false
             addPitch(
                 backend: b, port: port, channel: channel,
                 pitch: drum ? Int(sent) : Int(sent) - Int(transpose)
@@ -1917,7 +2006,7 @@ public final class SequencerEngine: @unchecked Sendable {
                             program: state?.program ?? 0,
                             bankMSB: state?.bankMSB ?? 0,
                             bankLSB: state?.bankLSB ?? 0,
-                            isDrum: state?.isDrum ?? false,
+                            isDrum: state?.isPercussion ?? false,
                             activeMaskLo: telemetryBuckets[idx * 2],
                             activeMaskHi: telemetryBuckets[idx * 2 + 1],
                             volume: state?.controllers[7] ?? 100,
@@ -1925,7 +2014,8 @@ public final class SequencerEngine: @unchecked Sendable {
                             reverbSend: state?.controllers[91] ?? 40,
                             chorusSend: state?.controllers[93] ?? 0,
                             pitchBend: state?.pitchBend ?? 8192,
-                            lastFallback: state?.lastFallback
+                            lastFallback: state?.lastFallback,
+                            xgKitBank: state?.xgKitBank
                         )
                     )
                 }
