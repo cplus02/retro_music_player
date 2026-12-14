@@ -141,13 +141,14 @@ public struct AppleMusicWindow: View {
         }
         .sheet(item: $exportRequest) { request in
             VStack(alignment: .leading, spacing: DesignTokens.space12) {
+                Text("匯出").font(DesignTokens.songTitleFont)
+                ExportView(choices: request.choices, initialScope: request.scope, sheetSizing: true)
                 HStack {
-                    Text("匯出").font(DesignTokens.songTitleFont)
                     Spacer()
                     Button(DesignTokens.Copy.done) { exportRequest = nil }
                         .keyboardShortcut(.cancelAction)
+                        .buttonStyle(.borderedProminent)
                 }
-                ExportView(choices: request.choices, initialScope: request.scope, sheetSizing: true)
             }
             .padding(DesignTokens.panelInset)
         }
