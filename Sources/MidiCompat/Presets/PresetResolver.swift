@@ -243,9 +243,7 @@ public struct PresetResolver: Sendable {
             let lsb = query.cc32 ?? 0
             if !catalog.isXGArranged,
                 let mapped = PresetTables.xgToGSBank(xgLSB: lsb, program: program),
-                let hit = catalog.lookup(bank: mapped, program: program),
-                PresetTables.xgToGSNameKeyword(xgLSB: lsb, program: program)
-                    .map({ hit.name.localizedCaseInsensitiveContains($0) }) ?? true
+                let hit = catalog.lookup(bank: mapped, program: program)
             {
                 return selected(
                     hit, bank: mapped, program: program, query: query,

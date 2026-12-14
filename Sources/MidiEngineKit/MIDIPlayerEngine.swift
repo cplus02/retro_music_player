@@ -206,8 +206,10 @@ public actor MIDIPlayerEngine {
     private let savedOplChips = 4
     /// One line after OPL3 load failure. Cleared by a successful OPL3 build.
     private var fmFallbackNoticeStored: String?
-    /// Last transport freeze flag (fold-resume rising edge, §6.4).
-    private var lastAwaitingPacing = false
+    /// Last fold-pacing freeze ID for which a resume waiter was spawned (§6.4).
+    /// Keyed by monotonic ID (not a boolean rising edge) so consecutive fast
+    /// folds that complete and re-freeze between telemetry polls never deadlock.
+    private var handledPacingFreezeID: UInt64 = 0
     /// Render callbacks unavailable (sleep/device loss; E17): commands fail
     /// fast with audioDeviceUnavailable instead of stalling on timeouts.
     /// Cleared by wake, unload, or a successful audio start.
@@ -2178,10 +2180,12 @@ public actor MIDIPlayerEngine {
             }
         case .didWake:
             deviceDown = false
-            if lastAwaitingPacing {
+            let latest = audio.core.currentTransportUpdate()
+            if latest.awaitingPacing, latest.pacingFreezeID != 0 {
                 // A fold frozen across the sleep: re-fire its resume now
                 // that renders flow again (the gate re-evaluates the drain).
-                fireFoldResume()
+                handledPacingFreezeID = latest.pacingFreezeID
+                fireFoldResume(freezeID: latest.pacingFreezeID)
             }
         case .configurationChanged:
             // E17 paused/rebuilt/resumed gaplessly; E19 holds state. A rebuild
@@ -2196,22 +2200,23 @@ public actor MIDIPlayerEngine {
     }
 
     private func noteTransportUpdate(_ update: TransportUpdate) {
-        if state == .playing {
-            // Re-read: the delivered sample may predate a just-completed
-            // seek/replay/load (sticky ended + fresh read = race-free; those
-            // commands clear the snapshot synchronously before completing).
-            if audio.core.currentTransportUpdate().reachedEnd {
-                transition(to: .ended)
-            }
+        // Re-read: the delivered sample may predate a just-completed
+        // seek/replay/load (sticky ended + fresh read = race-free; those
+        // commands clear the snapshot synchronously before completing).
+        let latest = audio.core.currentTransportUpdate()
+        if state == .playing, latest.reachedEnd {
+            transition(to: .ended)
         }
-        // Loop-fold freeze edge (§6.4): the RT side already began the fold
-        // diff; wait the drain out, then release. Rising-edge only (one
-        // waiter per freeze); stale resumes are safe no-ops in E13.
-        let frozen = update.awaitingPacing
-        let rising = frozen && !lastAwaitingPacing
-        lastAwaitingPacing = frozen
-        if rising {
-            fireFoldResume()
+        // Loop-fold freeze (§6.4): the RT side already began the fold diff;
+        // wait the drain out, then release that exact freeze ID. Keyed by
+        // monotonic `pacingFreezeID` so consecutive folds that re-freeze
+        // within one 30 Hz/5 Hz telemetry poll never miss a trigger, and
+        // stale fold resumes can never unblock a newer fold or a seek.
+        if latest.awaitingPacing, latest.pacingFreezeID != 0,
+            latest.pacingFreezeID != handledPacingFreezeID
+        {
+            handledPacingFreezeID = latest.pacingFreezeID
+            fireFoldResume(freezeID: latest.pacingFreezeID)
         }
     }
 
@@ -2269,20 +2274,20 @@ public actor MIDIPlayerEngine {
     }
 
     /// Releases one pacing freeze once its drain completes (fold resumes).
-    private func fireFoldResume() {
+    private func fireFoldResume(freezeID: UInt64) {
         Task { [weak self] in
             guard let self else { return }
             try? await self.pacingGate.waitForDrain()
-            await self.postFoldResume()
+            await self.postFoldResume(freezeID: freezeID)
         }
     }
 
-    private func postFoldResume() {
+    private func postFoldResume(freezeID: UInt64) {
         // No callbacks, no resume (re-fired on wake if still frozen).
         guard !deviceDown else { return }
         guard
             let sequence = audio.core.commands.post(
-                .resumeFromPacing, generation: generation, timeout: 5)
+                .resumeFoldPacing(freezeID: freezeID), generation: generation, timeout: 5)
         else { return }
         // E14 1:1 protocol: consume the resume's own completion (applies next
         // render; stale resumes complete too) so its return slot releases.

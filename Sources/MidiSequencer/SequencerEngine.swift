@@ -49,6 +49,10 @@ public struct TransportUpdate: Sendable, Equatable {
     public var didLoop: Bool
     /// Frozen awaiting MT-32 pacing (level; E19 resumes when synced).
     public var awaitingPacing: Bool
+    /// Monotonic freeze ID while `awaitingPacing` is true (`0` when unfrozen).
+    /// Lets the 30 Hz/5 Hz telemetry poller distinguish consecutive folds even
+    /// when a fold resumes and the next fold freezes between two polls.
+    public var pacingFreezeID: UInt64
     /// Freeze start frame within this block, when frozen: frames before it
     /// hold valid pre-freeze audio (kept); at/after it are muted digest
     /// output. Nil when unfrozen. Seeks freeze whole blocks (offset 0 —
@@ -57,12 +61,13 @@ public struct TransportUpdate: Sendable, Equatable {
 
     public init(
         position: SongPosition, reachedEnd: Bool, didLoop: Bool, awaitingPacing: Bool,
-        muteFromFrame: Int? = nil
+        pacingFreezeID: UInt64 = 0, muteFromFrame: Int? = nil
     ) {
         self.position = position
         self.reachedEnd = reachedEnd
         self.didLoop = didLoop
         self.awaitingPacing = awaitingPacing
+        self.pacingFreezeID = pacingFreezeID
         self.muteFromFrame = muteFromFrame
     }
 }
@@ -347,6 +352,8 @@ public final class SequencerEngine: @unchecked Sendable {
     private var songEnded = false
     private var awaitingPacing = false
     private var pendingFold = false
+    /// Strictly monotonic fold-freeze counter (never reset across songs/seeks).
+    private var pacingFreezeID: UInt64 = 0
 
     /// P2-06b: bumps at every content boundary the render callback cannot see
     /// from the outside (Type 2 segment switch, fade-to-zero end, fold pacing
@@ -805,9 +812,11 @@ public final class SequencerEngine: @unchecked Sendable {
         flushApplySends()
     }
     /// Performs the fold deferred by a pacing freeze (E19-RT, pre-advance).
-    /// Stale resumes (after a seek cleared the freeze) are safe no-ops.
-    public func resumeFromPacing() {
+    /// Stale resumes (after a seek cleared the freeze, or carrying an older
+    /// `expectedFreezeID` after a newer fold began) are safe no-ops.
+    public func resumeFromPacing(expectedFreezeID: UInt64? = nil) {
         guard awaitingPacing, pendingFold else { return }
+        if let expectedFreezeID, expectedFreezeID != pacingFreezeID { return }
         awaitingPacing = false
         pendingFold = false
         hardBoundaryCount &+= 1
@@ -1228,9 +1237,7 @@ public final class SequencerEngine: @unchecked Sendable {
             return false  // unreachable (unarmed), defensive
         case .infinite:
             if needsPacing, beginFoldDiffs(song: song) {
-                awaitingPacing = true
-                pendingFold = true
-                hardBoundaryCount &+= 1
+                enterFoldPacingFreeze()
                 return false
             }
             performFold(clean: cleanFold)
@@ -1239,9 +1246,7 @@ public final class SequencerEngine: @unchecked Sendable {
             // Already fading (candidacy guarantees postlude-less): refold.
             if fading {
                 if needsPacing, beginFoldDiffs(song: song) {
-                    awaitingPacing = true
-                    pendingFold = true
-                    hardBoundaryCount &+= 1
+                    enterFoldPacingFreeze()
                     return false
                 }
                 performFold(clean: cleanFold)
@@ -1249,9 +1254,7 @@ public final class SequencerEngine: @unchecked Sendable {
             }
             if loopRound + 1 < nn {
                 if needsPacing, beginFoldDiffs(song: song) {
-                    awaitingPacing = true
-                    pendingFold = true
-                    hardBoundaryCount &+= 1
+                    enterFoldPacingFreeze()
                     return false
                 }
                 performFold(clean: cleanFold)
@@ -1265,6 +1268,14 @@ public final class SequencerEngine: @unchecked Sendable {
             // fade == 0: straight through (cursor passes; position disarms).
             return false
         }
+    }
+
+    private func enterFoldPacingFreeze() {
+        pacingFreezeID &+= 1
+        if pacingFreezeID == 0 { pacingFreezeID = 1 }
+        awaitingPacing = true
+        pendingFold = true
+        hardBoundaryCount &+= 1
     }
 
     /// True when this segment's MT-32 fold was proven clean at load time and
@@ -1904,6 +1915,7 @@ public final class SequencerEngine: @unchecked Sendable {
             reachedEnd: reachedEnd,
             didLoop: didLoop,
             awaitingPacing: awaitingPacing,
+            pacingFreezeID: awaitingPacing ? pacingFreezeID : 0,
             muteFromFrame: muteFromFrame
         )
     }

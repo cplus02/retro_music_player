@@ -251,15 +251,15 @@ private func exportFoldTrace(_ url: URL) async throws -> FoldTrace {
     return FoldTrace(resets: resets, shorts: shorts)
 }
 
-/// Plain GM fixture (notes only, 20 s): must never select MT-32. Long on
-/// purpose — the release pump outruns short songs, and post-P0 ended
+/// Plain GM fixture (notes only, 250 s): must never select MT-32. Long on
+/// purpose — the release pump runs at ~90× realtime, and post-P0 ended
 /// detection is reliable, so liveness asserts need a genuinely live song.
 private func gmSongURL() throws -> URL {
     let events: [(tick: UInt32, bytes: [UInt8])] = [
         (0, E23SMF.note(60, 90)),
-        (9600, E23SMF.off(60)),
-        (9600, E23SMF.note(64, 90)),
-        (19200, E23SMF.off(64)),
+        (120_000, E23SMF.off(60)),
+        (120_000, E23SMF.note(64, 90)),
+        (240_000, E23SMF.off(64)),
     ]
     return try writeTemp(E23SMF.file(tracks: [E23SMF.track(events)]), name: "gm")
 }
@@ -289,11 +289,19 @@ private final class E23Pump: Sendable {
     private let running = E23Lock(true)
     private let task: Task<Void, Never>
 
-    init(_ engine: MIDIPlayerEngine) {
+    init(_ engine: MIDIPlayerEngine, stopWhen: (@Sendable () -> Bool)? = nil) {
         let running = running
         task = Task {
             while running.get() {
+                if let stopWhen, stopWhen() {
+                    running.set(false)
+                    break
+                }
                 engine.pumpForTesting(frames: 4096)
+                if let stopWhen, stopWhen() {
+                    running.set(false)
+                    break
+                }
                 try? await Task.sleep(nanoseconds: 1_000_000)
             }
         }
@@ -303,6 +311,30 @@ private final class E23Pump: Sendable {
         running.set(false)
         await task.value
     }
+}
+
+private func waitUntilState(
+    _ engine: MIDIPlayerEngine, _ target: MIDIPlayerState, timeoutNS: UInt64 = 5_000_000_000
+) async -> Bool {
+    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNS
+    while DispatchTime.now().uptimeNanoseconds < deadline {
+        if await engine.currentState() == target { return true }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+    }
+    return await engine.currentState() == target
+}
+
+private func waitUntilPosition(
+    _ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 5_000_000_000,
+    matching predicate: (SongPosition) -> Bool
+) async throws -> SongPosition {
+    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNS
+    var latest = try await readPosition(engine)
+    while !predicate(latest), DispatchTime.now().uptimeNanoseconds < deadline {
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        latest = try await readPosition(engine)
+    }
+    return latest
 }
 
 private enum E23PositionError: Error {
@@ -533,8 +565,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         let pump2 = E23Pump(engine)
         defer { await pump2.stop() }
         try await engine.play()
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
-        #expect(await engine.currentState() == .ended)
+        #expect(await waitUntilState(engine, .ended))
         let position = try await readPosition(engine)
         #expect(position.songSeconds >= 0.9)  // ran 500 -> end, no drift home
         print("E23 ready-seek end=\(position.songSeconds)s sysex=\(fake.sysex.count)")
@@ -641,21 +672,21 @@ private func wavRMS16(_ url: URL) throws -> Float {
             soundFontProfile: SoundFontProfile(defaultStack: []),
             mt32EmulatorForTesting: fake, startAudio: false
         )
-        let pump = E23Pump(engine)
+        // Event-driven (P0): stop the pump on the exact block the body DT1
+        // lands so the release pump cannot overrun the 1 s fixture to `.ended`
+        // before `pump.stop()` finishes (which would park post-seek `.paused`).
+        let bodyDirty: @Sendable () -> Bool = {
+            fake.sysex.contains {
+                $0.bytes.count >= 8 && $0.bytes[5] == 0x04
+            }
+        }
+        let pump = E23Pump(engine, stopWhen: bodyDirty)
         let url = try mt32SongURL()
         defer { try? FileManager.default.removeItem(at: url) }
         var options = LoadOptions()
         options.backend = .fixed(.mt32)
         try await engine.load(url: url, options: options)
         try await engine.play()
-        // Event-driven (P0): proceed the moment the body DT1 lands. A blind
-        // sleep idles past the 1 s end under the release pump (which then
-        // parks post-seek paused instead of playing).
-        func bodyDirty() -> Bool {
-            fake.sysex.contains {
-                $0.bytes.count >= 8 && $0.bytes[5] == 0x04
-            }
-        }
         var spins = 0
         while !bodyDirty(), spins < 15_000 {
             try? await Task.sleep(nanoseconds: 1_000_000)
@@ -690,8 +721,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         // Cursor proof: the full song plays home→end with no drift.
         let pump2 = E23Pump(engine)
         defer { await pump2.stop() }
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
-        #expect(await engine.currentState() == .ended)
+        #expect(await waitUntilState(engine, .ended))
         let position = try await readPosition(engine)
         #expect(position.songSeconds >= 0.9)
         print("E23 playing-seek-reset resets=\(resets()) end=\(position.songSeconds)s")
@@ -721,16 +751,10 @@ private func wavRMS16(_ url: URL) throws -> Float {
         // …then let the monitor + gate cycle folds (each needs a ≤33 ms
         // poll round-trip plus the paced drain).
         try? await Task.sleep(nanoseconds: 2_500_000_000)
-        // Poll for a mid-play snapshot: a fixed sleep lands on fold freezes
-        // under phase shift (R2: the E14 guard moved folds by one cycle and
-        // a fixed snapshot froze at exactly tick 960 three runs straight —
-        // same folds, different phase).
-        var position = try await readPosition(engine)
-        var spins = 0
-        while position.tick >= 900 && spins < 150 {
-            try? await Task.sleep(nanoseconds: 100_000_000)
-            position = try await readPosition(engine)
-            spins += 1
+        // Poll for a mid-play snapshot: folds freeze at tick 960 while paced,
+        // so sample across telemetry ticks until one lands mid-loop.
+        let position = try await waitUntilPosition(engine, timeoutNS: 5_000_000_000) {
+            $0.tick < 900
         }
         #expect(await engine.currentState() == .playing)
         #expect(position.tick < 960)  // wrapped (infinite-loop invariant)
@@ -866,16 +890,14 @@ private func wavRMS16(_ url: URL) throws -> Float {
         options.backend = .automatic  // GM file → fluid, even with a fake ready
         try await engine.load(url: url, options: options)
         try await engine.play()
-        try? await Task.sleep(nanoseconds: 500_000_000)
-        let first = try await readPosition(engine)
+        let first = try await waitUntilPosition(engine) { $0.songSeconds > 0.05 }
         #expect(first.songSeconds > 0.05)
         // Import ROM settings mid-play: the song must not flinch.
         let romDir = try makeEmptyDir(name: "imported")
         defer { try? FileManager.default.removeItem(at: romDir) }
         await engine.setMT32ROMDirectory(romDir)
         await engine.setMT32MachineID("mt32_2_07")
-        try? await Task.sleep(nanoseconds: 500_000_000)
-        let second = try await readPosition(engine)
+        let second = try await waitUntilPosition(engine) { $0.songSeconds > first.songSeconds }
         #expect(await engine.currentState() == .playing)
         #expect(second.songSeconds > first.songSeconds)  // no reload reset
         print("E23 no-autoswitch \(first.songSeconds)s -> \(second.songSeconds)s")
@@ -893,8 +915,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         options.backend = .automatic
         try await engine.load(url: url, options: options)
         try await engine.play()
-        try? await Task.sleep(nanoseconds: 500_000_000)
-        let first = try await readPosition(engine)
+        let first = try await waitUntilPosition(engine) { $0.songSeconds > 0.05 }
         #expect(first.songSeconds > 0.05)
         let romDir = try makeEmptyDir(name: "norom")
         defer { try? FileManager.default.removeItem(at: romDir) }
@@ -905,8 +926,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         } catch let error as EngineError {
             #expect(error == .romUnavailable)
         }
-        try? await Task.sleep(nanoseconds: 500_000_000)
-        let second = try await readPosition(engine)
+        let second = try await waitUntilPosition(engine) { $0.songSeconds > first.songSeconds }
         #expect(await engine.currentState() == .playing)
         #expect(second.songSeconds > first.songSeconds)
         print("E23 setbackend-norom still playing \(second.songSeconds)s")

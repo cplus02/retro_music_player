@@ -249,24 +249,6 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
             PresetQuery(standard: .xg, cc0: 0, cc32: 41, program: 0), in: catalog
         ))
     #expect(r.bank == 0 && r.fallbackDetail?.kind == .variationToCapital)
-    // XG (LSB 64, prog 49) Velo.Str 2 → GS bank 11 only when that voice is a "Velo" one.
-    catalog = PresetCatalog(entries: [
-        entry(topSource, 11, 49, "Velo Strings"), entry(topSource, 0, 49, "Slow Strings"),
-    ])
-    r = resolved(
-        resolver.resolve(
-            PresetQuery(standard: .xg, cc0: 0, cc32: 64, program: 49), in: catalog
-        ))
-    #expect(r.bank == 11 && r.fallbackDetail?.kind == .staticTableRemap)
-    // Another font with a different voice at (11, 49): keep the capital fallback.
-    catalog = PresetCatalog(entries: [
-        entry(topSource, 11, 49, "Something Else"), entry(topSource, 0, 49, "Slow Strings"),
-    ])
-    r = resolved(
-        resolver.resolve(
-            PresetQuery(standard: .xg, cc0: 0, cc32: 64, program: 49), in: catalog
-        ))
-    #expect(r.bank == 0 && r.fallbackDetail?.kind == .variationToCapital)
 }
 
 @Test func xgMelodicNeverHijacksBank64SFXOrGSBanks() {
@@ -451,8 +433,6 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
     #expect(PresetTables.gsKitName(program: 2) == nil)
     #expect(PresetTables.xgToGSBank(xgLSB: 0, program: 5) == 0)
     #expect(PresetTables.xgToGSBank(xgLSB: 41, program: 5) == nil)
-    #expect(PresetTables.xgToGSBank(xgLSB: 64, program: 49) == 11)
-    #expect(PresetTables.xgToGSNameKeyword(xgLSB: 64, program: 49) == "velo")
     #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 32) == 122)
     #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 33) == 116)
     #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 2) == nil)

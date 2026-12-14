@@ -81,6 +81,9 @@ public enum AudioCommand: Sendable {
     /// Pacing gate release (E19 sends when E14 drained): unfreezes seeks and
     /// performs deferred foldbacks. Stale-safe (E13 guards).
     case resumeFromPacing
+    /// Fold-only pacing release tagged with the freeze's monotonic ID: never
+    /// unfreezes a newer fold or a concurrent pacing seek.
+    case resumeFoldPacing(freezeID: UInt64)
     /// Unload (E19): releases notes, stops advancing, clears the tap to the
     /// p.8 baseline flatline (pause freezes; unload goes flat — distinct).
     case unload
@@ -598,6 +601,9 @@ public final class EngineRenderCore: @unchecked Sendable {
                 }
                 // E14 1:1 protocol: the resume itself always completes too
                 // (E19 consumes both; the seek's lands first, FIFO).
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .resumeFoldPacing(let freezeID):
+                sequencer.resumeFromPacing(expectedFreezeID: freezeID)
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .transpose(let semitones):
                 sequencer.applyTranspose(semitones)

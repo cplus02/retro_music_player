@@ -222,29 +222,12 @@ public enum PresetTables {
     /// Static XG→GS melodic variation table (§5.4 XG rule, GS-compatible layout).
     ///
     /// Returns the GS bank (CC0) for an XG `(LSB, program)` voice, or nil to
-    /// continue the chain with `(CC32, program) → (0, program)`. XG and GS
-    /// variation numberings are incompatible systems, so only (a) the
-    /// structurally certain identity (`LSB 0` = Normal = bank 0) and (b)
-    /// voices verified by name against the Yamaha MU100 XG list and the
-    /// GeneralUser GS bank layout are mapped; every other bank falls through.
-    ///
-    /// Verified entries (`program` is 0-based):
-    /// - XG `(LSB 64, 49)` "Velo.Str 2" → GS `(11, 49)` "Velo Strings".
-    public static func xgToGSBank(xgLSB: UInt8, program: UInt8) -> UInt8? {
-        if xgLSB == 0 { return 0 }
-        switch (xgLSB, program) {
-        case (64, 49): return 11
-        default: return nil
-        }
-    }
-
-    /// 非 LSB 0 的對應只在目標音色名稱含此關鍵字時才採用（避免別的 SoundFont
-    /// 在同一個 bank／program 放了不同音色而誤對）；LSB 0 不需要。
-    public static func xgToGSNameKeyword(xgLSB: UInt8, program: UInt8) -> String? {
-        switch (xgLSB, program) {
-        case (64, 49): return "velo"
-        default: return nil
-        }
+    /// continue the chain with `(CC32, program) → (0, program)`. Phase 1 ships
+    /// only the structurally certain identity (`LSB 0` = Normal = bank 0);
+    /// XG and GS variation numberings are incompatible systems and no other
+    /// mapping is verified, so every other bank falls through to the chain.
+    public static func xgToGSBank(xgLSB: UInt8, program _: UInt8) -> UInt8? {
+        xgLSB == 0 ? 0 : nil
     }
 
     /// Static XG-SFX→GM approximation table (§5.4 XG SFX rule): maps a standard

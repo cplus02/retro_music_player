@@ -190,4 +190,115 @@ import Testing
         for i in 0..<512 { tail += left[i] * left[i] + right[i] * right[i] }
         #expect((tail / Float(512 * 2)).squareRoot() > 0.05)
     }
+
+    @Test func foldFreezeIDsAdvanceAndIgnoreStaleFoldResume() throws {
+        // Regression: consecutive MT-32 fold freezes must emit strictly
+        // increasing `pacingFreezeID` values so the telemetry poller never
+        // misses a back-to-back freeze, and a stale `.resumeFoldPacing` for
+        // an older freeze must never unfreeze a newer fold.
+        let fake = MT32FakeEmulator()
+        let backend = MT32Backend(emulator: fake)
+        try backend.configure(sampleRate: 48_000)
+        var arena = PayloadArena()
+        // Body DT1 at tick 100 dirties address 0x040000 on every loop round so
+        // every fold has a non-empty diff and freezes for pacing.
+        var bodyDT1: [UInt8] = [
+            0xF0, 0x41, 0x10, 0x16, 0x12, 0x04, 0x00, 0x00, 0x22, 0x33,
+        ]
+        bodyDT1.append(SysExDecoder.rolandChecksum(of: bodyDT1[5...]))
+        bodyDT1.append(0xF7)
+        let bodyHandle = SysExHandle(slice: arena.append(bodyDT1))
+        backend.setActiveArena(arena)
+        let compat = CompatEngine(
+            profiles: [
+                (
+                    standard: MIDIStandard.mt32,
+                    caps: [.masterVolume, .rawSysEx], catalogs: [:]
+                )
+            ]
+        )
+        let tempoMap = TempoMap(events: [], division: .ppq(24000), endTick: 2000)
+        let routing = makeRouting()
+        let score = ScoreTimelineBuilder.build(
+            events: [], tempoMap: tempoMap, routing: routing, standards: [.mt32],
+            arena: PayloadArena(), endTick: 2000
+        )
+        let segment = PreparedSegment(
+            index: 0, events: [], endTick: 2000, tempoMap: tempoMap,
+            loop: LoopRange(startTick: 0, endTick: 600, enabled: true),
+            loopDiagnostics: [], score: score,
+            durationSeconds: tempoMap.durationSeconds, startSeconds: 0
+        )
+        let song = PreparedSong(
+            segments: [segment], mode: .concatenate,
+            totalSeconds: tempoMap.durationSeconds
+        )
+        let on = voice(.noteOn, tick: 0, channel: 0, data1: 60, data2: 90)
+        let off = voice(.noteOff, tick: 1900, channel: 0, data1: 60)
+        let streams: [[ScheduledEvent]] = [
+            [
+                ScheduledEvent(tick: 0, input: .voice(on)),
+                ScheduledEvent(tick: 100, input: .sysExRaw(port: 0, handle: bodyHandle)),
+                ScheduledEvent(tick: 1900, input: .voice(off)),
+            ]
+        ]
+        let tracker = try scanTracker([on, off], routing: routing)
+        let fold = LoopApply(
+            events: [], calls: [],
+            mt32Writes: [MT32TargetWrite(device: 0x10, address: 0x030000, data: [1])]
+        )
+        let core = EngineRenderCore(sampleRate: 48_000)
+        core.loadSongStopped(
+            SequencerSong(
+                prepared: song, streams: streams, loopApplies: [[fold]],
+                loopNeedsPacing: [true], lyrics: [[]]
+            ),
+            backends: [backend], engines: [compat], tracker: tracker,
+            router: routing
+        )
+        _ = core.commands.post(.loopMode(.infinite), generation: 0, timeout: 5)
+        _ = core.commands.post(.play, generation: 0, timeout: 5)
+        var left = [Float](repeating: 0, count: 512)
+        var right = [Float](repeating: 0, count: 512)
+        func pump() -> TransportUpdate? {
+            left.withUnsafeMutableBufferPointer { lp in
+                right.withUnsafeMutableBufferPointer { rp in
+                    core.render(
+                        intoLeft: lp.baseAddress!, intoRight: rp.baseAddress!,
+                        frameCount: 512
+                    )
+                }
+            }
+        }
+        // First fold freezes at frame 600 (second block).
+        _ = pump()
+        let firstFreeze = pump()
+        #expect(firstFreeze?.awaitingPacing == true)
+        let firstID = firstFreeze?.pacingFreezeID ?? 0
+        #expect(firstID > 0)
+        // Drain fold #1 diff, resume with `firstID`, then pump until fold #2 freezes.
+        while backend.isMT32DiffActive || backend.pacingPendingCount > 0 { _ = pump() }
+        _ = core.commands.post(.resumeFoldPacing(freezeID: firstID), generation: 0, timeout: 5)
+        var secondFreeze: TransportUpdate?
+        for _ in 0..<64 {
+            let u = pump()
+            if u?.awaitingPacing == true {
+                secondFreeze = u
+                break
+            }
+        }
+        #expect(secondFreeze?.awaitingPacing == true)
+        let secondID = secondFreeze?.pacingFreezeID ?? 0
+        #expect(secondID > firstID)
+        // A stale resume carrying `firstID` must NOT unfreeze `secondID`.
+        _ = core.commands.post(.resumeFoldPacing(freezeID: firstID), generation: 0, timeout: 5)
+        let stillFrozen = pump()
+        #expect(stillFrozen?.awaitingPacing == true)
+        #expect(stillFrozen?.pacingFreezeID == secondID)
+        // The matching `secondID` unfreezes cleanly.
+        _ = core.commands.post(.resumeFoldPacing(freezeID: secondID), generation: 0, timeout: 5)
+        let unfrozen = pump()
+        #expect(unfrozen?.awaitingPacing == false)
+        #expect(unfrozen?.pacingFreezeID == 0)
+    }
 }
