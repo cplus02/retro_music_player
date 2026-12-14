@@ -10,7 +10,6 @@ import UniformTypeIdentifiers
 
 struct ExportView: View {
     @Environment(PlayerViewModel.self) private var player
-    @Environment(\.dismiss) private var dismiss
     private let choices: [ExportScopeChoice]
     @State private var scope: ExportScope
     @State private var mediaFormat: ExportMediaFormat = .wav
@@ -171,9 +170,6 @@ struct ExportView: View {
             } footer: {
                 Text("匯出在背景執行，關閉此視窗後仍會繼續，進度顯示於底部膠囊。")
                     .font(.caption)
-            }
-            Section {
-                Button("關閉", role: .close) { dismiss() }
             }
         }
         .formStyle(.grouped)

@@ -140,8 +140,16 @@ public struct AppleMusicWindow: View {
             Text("只會刪除播放清單「\(target.name)」，不會刪除電腦上的 MIDI 檔案。刪除後可在提示中復原。")
         }
         .sheet(item: $exportRequest) { request in
-            ExportView(choices: request.choices, initialScope: request.scope, sheetSizing: true)
-                .padding(DesignTokens.panelInset)
+            VStack(alignment: .leading, spacing: DesignTokens.space12) {
+                HStack {
+                    Text("匯出").font(DesignTokens.songTitleFont)
+                    Spacer()
+                    Button(DesignTokens.Copy.done) { exportRequest = nil }
+                        .keyboardShortcut(.cancelAction)
+                }
+                ExportView(choices: request.choices, initialScope: request.scope, sheetSizing: true)
+            }
+            .padding(DesignTokens.panelInset)
         }
         .sheet(isPresented: fileSheetBinding) {
             FileSheetView()
