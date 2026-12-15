@@ -1134,10 +1134,25 @@ private final class PumpDriver: Sendable {
             }
             // Several folds in: the loop-start chase owns the bank state.
             try? await Task.sleep(nanoseconds: 3_000_000_000)
+            // The loop is 0.5 s with a silent half and the tap holds only
+            // ~0.34 s: a single read can land in the silence (Release pumps
+            // ~90x realtime, so the phase is arbitrary). Keep the loudest of
+            // several reads so the timbre is judged on a sounding window.
             let tap = await engine.realtimePCMTap()
             var window: [Float] = []
-            tap.readLatest(&window, count: 16384)
-            return centroid(window)
+            var best: [Float] = []
+            var bestPeak: Float = 0
+            for _ in 0..<20 {
+                tap.readLatest(&window, count: 16384)
+                let peak = window.reduce(Float(0)) { max($0, abs($1)) }
+                if peak > bestPeak {
+                    bestPeak = peak
+                    best = window
+                }
+                try? await Task.sleep(nanoseconds: 17_000_000)
+            }
+            guard !best.isEmpty else { return 0 }  // silent: caller's `> 0` check fails
+            return centroid(best)
         }
         let sfx = try await steadyCentroid(overrideTo: false)
         let piano = try await steadyCentroid(overrideTo: true)
@@ -1226,6 +1241,40 @@ private final class PumpDriver: Sendable {
             }))
         #expect(
             song.loopApplies[0][0].calls.contains(.clearDrumKeyParameters(port: 0)))
+    }
+    @Test func loopFoldRewritesMTSTablesOnlyWhenLoopBodyHasMTS() async throws {
+        // P2-4 (f)：Loop 內沒有 MTS 時折回前後調律表相同，不重寫（寫表在 FluidSynth 會配置）；
+        // Loop 內有 MTS 時必須把折回點的調律表寫回去（同一份 calls 先於 events 執行）。
+        let mts: [UInt8] = [0x7F, 0x7F, 0x08, 0x02, 0x00, 0x01, 0x3C, 0x3C, 0x40, 0x00]
+        func loopCalls(mtsBeforeLoop: Bool, name: String) async throws -> [Double]? {
+            var result: [[Double]] = []
+            var body: [UInt8] = []
+            body += SMF.vlq(0) + [0xC0, 40]
+            if mtsBeforeLoop { body += SMF.vlq(0) + [0xF0, UInt8(mts.count + 1)] + mts + [0xF7] }
+            body += SMF.vlq(480) + [0xFF, 0x06] + SMF.vlq(9) + Array("LoopStart".utf8)
+            if !mtsBeforeLoop { body += SMF.vlq(0) + [0xF0, UInt8(mts.count + 1)] + mts + [0xF7] }
+            body += SMF.vlq(0) + [0x90, 60, 90]
+            body += SMF.vlq(240) + [0x80, 60, 0]
+            body += SMF.vlq(240) + [0xFF, 0x06] + SMF.vlq(7) + Array("LoopEnd".utf8)
+            body += SMF.vlq(0) + [0xFF, 0x2F, 0x00]
+            let url = try writeTemp(SMF.file(tracks: [body]), name: name)
+            let song = try await MIDIPlayerEngine.prepare(
+                url: url, options: LoadOptions(), selection: .automatic,
+                lockedStandard: nil, generation: 1,
+                profile: SoundFontProfile(defaultStack: [e19GUPath]),
+                liveBackends: nil, liveIDs: nil, liveStacks: nil,
+                liveCatalogs: nil, liveDLS: nil
+            )
+            for call in song.loopApplies[0][0].calls {
+                if case .setTuningTable(_, _, _, let cents) = call { result.append(cents) }
+            }
+            return result.count == 1 ? result[0] : (result.isEmpty ? nil : [])
+        }
+        // Loop 外（開頭）才有 MTS：折回前後相同，不重寫。
+        #expect(try await loopCalls(mtsBeforeLoop: true, name: "mtsout") == nil)
+        // Loop 內有 MTS：折回點（Loop 開頭）寫回十二平均律的 0/0 表。
+        let inside = try await loopCalls(mtsBeforeLoop: false, name: "mtsin")
+        #expect(inside?[60] == 6000)
     }
     @Test func dlsSongThenPlainDoesNotLeakDLS() async throws {
         // E19d E2E: song A (RMI + 440 Hz sine DLS on program 0) then song B

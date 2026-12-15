@@ -276,6 +276,40 @@ private func auSimilarity(_ a: [Float], _ b: [Float]) -> Float {
         #expect(auSimilarity(kit, explicitBank) > 0.95)
     }
 
+    /// P2-5 boundary: only Apple's DLSMusicDevice gets GS DT1 "Use for Rhythm
+    /// Part". Any other AU (stand-in: Apple AUMIDISynth, same manufacturer,
+    /// different subtype; a third-party plugin differs in manufacturer too)
+    /// must see Bank/Program untouched and no SysEx at all.
+    @Test(.enabled(if: AudioUnitEnumerator.musicDevices().contains { $0.name.contains("AUMIDISynth") }))
+    func nonDLSUnitPassesBankProgramThroughAndGetsNoGSRhythmDT1() throws {
+        let sequence: [TimedBackendEvent] = [
+            auTimed(.controlChange(controller: 0, value: 127), channel: 13),
+            auTimed(.controlChange(controller: 32, value: 3), channel: 13),
+            auTimed(.setDrumChannel(true), channel: 13),
+            auTimed(.programChange(25), channel: 13),
+            auTimed(.setDrumChannel(false), channel: 13),
+        ]
+        let other = AudioUnitBackend(selection: .nameContains("AUMIDISynth"))
+        try other.configure(sampleRate: 48_000)
+        auSend(other, sequence)
+        #expect(!other.appliesGSRhythmPartForTesting())
+        #expect(
+            other.queuedBytesForTesting() == [
+                [0xBD, 0, 127], [0xBD, 32, 3], [0xCD, 25],  // verbatim, in order
+            ])
+        #expect(!other.queuedBytesForTesting().contains { $0.first == 0xF0 })
+
+        // Control: the same sequence on DLSMusicDevice does add the DT1 frames.
+        let dls = AudioUnitBackend()
+        try dls.configure(sampleRate: 48_000)
+        auSend(dls, sequence)
+        #expect(dls.appliesGSRhythmPartForTesting())
+        let dlsBytes = dls.queuedBytesForTesting()
+        #expect(dlsBytes.count == 5)
+        #expect(dlsBytes.filter { $0.first == 0xF0 }.count == 2)
+        #expect(dlsBytes[2] == [0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x1D, 0x15, 0x01, 0x0D, 0xF7])
+    }
+
     @Test(arguments: [UInt8(0), 9])
     func resetRestoresDLSFactoryVoices(channel: UInt8) throws {
         func note(dirty: Bool, reset: Bool) throws -> [Float] {

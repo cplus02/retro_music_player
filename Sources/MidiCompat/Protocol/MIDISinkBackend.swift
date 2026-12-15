@@ -25,10 +25,14 @@ public protocol MIDISinkBackend: AnyObject, Sendable {
     /// Seek/fold Chase: drop the port's per-key drum overrides (no sound or
     /// effect-tail side effects). Default: nothing to clear.
     func clearDrumKeyParameters(port: UInt8)
+    /// Seek/fold Chase：把 MTS 調律表寫成指定音高（128 個音鍵的 cents）。
+    /// 預設：沒有 MTS 調律表可還原。
+    func setTuningTable(port: UInt8, bank: UInt8, program: UInt8, cents: [Double])
 }
 
 extension MIDISinkBackend {
     public func clearDrumKeyParameters(port: UInt8) {}
+    public func setTuningTable(port: UInt8, bank: UInt8, program: UInt8, cents: [Double]) {}
 }
 
 /// 軟體 PCM 合成後端（輸出至 AudioEngine 與離線 WAV 渲染器）

@@ -901,6 +901,8 @@ public final class PlayerViewModel {
         }
     }
 
+    /// 匯入的音色庫一律先以「未啟用」加入（只有預設那組維持啟用），
+    /// 避免一匯入就改變現有音色；要使用時由使用者手動開啟。
     public func importSoundFonts(_ urls: [URL], target: String) async {
         do {
             for url in urls {
@@ -920,7 +922,7 @@ public final class PlayerViewModel {
                     return resolved.resolvingSymlinksInPath().standardizedFileURL == canonical
                 }) {
                     toasts.enqueue("音色庫已存在：\(url.lastPathComponent)")
-                } else { list.append(SoundFontEntry(url: url)) }
+                } else { list.append(SoundFontEntry(url: url, isEnabled: false)) }
             }
             if target == "default" { defaults = list } else { overrides[target] = list }
             editSoundFonts(defaultStack: defaults, overrides: overrides)
@@ -1015,6 +1017,10 @@ public final class PlayerViewModel {
             try await engine.seek(to: seconds)
             analyzer.clearTransient()
             clearVoices()  // new cursor, new voices; stale ones must not linger
+            // Seeking while playing never re-enters `.playing`, so nothing
+            // would lift the suppression: without this every sweep stays
+            // dropped and the score lamps stay dark until the next pause/play.
+            if isPlaying { telemetrySuppressed = false }
         } catch {
             report(error)
         }
@@ -1768,7 +1774,8 @@ public final class PlayerViewModel {
         refreshLCDStatus()
     }
 
-    /// Clears voices and suppresses late telemetry until the next `.playing`.
+    /// Clears voices and suppresses late telemetry until the next `.playing`
+    /// (a seek that lands while already playing lifts it itself).
     private func clearVoices() {
         if !channels.isEmpty {
             silentChannels = channels.mapValues { value in

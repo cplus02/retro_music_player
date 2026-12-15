@@ -607,6 +607,41 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         // pools after warmup. Strictly asserted.
     }
 
+    // Native-parameter events (tuning select incl. an undefined table, SF2/AWE32 NRPN,
+    // clear) and port reset must stay allocation-free on the RT thread.
+    @Test func fluidNativeParameterEventsZeroAlloc() throws {
+        func measure() throws -> UInt64 {
+            let (backend, _) = try e21Fluid()
+            var scratch: [TimedBackendEvent] = []
+            scratch.reserveCapacity(8)
+            func traffic(_ step: Int) {
+                let ch = UInt8(step % 4)
+                scratch.removeAll(keepingCapacity: true)
+                for event in [
+                    BackendEvent.tuningSelect(bank: 0, program: 0),
+                    .tuningSelect(bank: 3, program: UInt8(step % 128)),  // undefined tables
+                    .sf2Generator(gen: 8, data: UInt16(8192 + step)),
+                    .sf2Generator(gen: 36, data: 9000),
+                    .awe32Parameter(gen: 21, data: UInt16(step % 128)),
+                    .nativeParametersClear,
+                ] {
+                    scratch.append(
+                        TimedBackendEvent(sampleOffset: 0, port: 1, channel: ch, event: event))
+                }
+                scratch.withUnsafeBufferPointer { backend.send($0) }
+                if step % 50 == 0 { backend.reset(port: 1, standard: .gm1) }
+            }
+            for i in 0..<100 { traffic(i) }  // warmup off-hook
+            RTAllocHook_begin()
+            for i in 0..<400 { traffic(i) }
+            return RTAllocHook_end()
+        }
+        let first = try measure()
+        let second = try measure()
+        print("E21(RT) fluid native params: first=\(first) second=\(second)")
+        #expect(first == 0 && second == 0)
+    }
+
     // Whole chain with the real synth (same harness as the strict test).
     @Test func fullChainWithFluidSynthMeasurement() throws {
         func measure() throws -> UInt64 {

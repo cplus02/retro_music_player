@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // E12: keyframes + chase consistency (§6.3, §6.4, §9.2: ChannelState ==).
 
+import Foundation
 import MidiBackends
 import MidiCompat
 import MidiEngineCore
@@ -265,6 +266,58 @@ private func livePorts(
     }
     #expect(presets.map(\.event) == [.selectPreset(source: source, bank: 126, program: 0)])
     #expect(target.ports[0].channels[0].isPercussion)
+}
+
+@Test func chaseRestoresNativeParametersAndUndoesLaterOnes() throws {
+    let source = PresetSourceID(rawValue: 1)
+    let catalog = PresetCatalog(entries: [
+        PresetEntry(source: source, bank: 0, program: 0, name: "Piano")
+    ])
+    let caps = fullCaps.union(.nativeSynthParameters)
+    let base = CompatEngine(profiles: [(standard: .gs, caps: caps, catalogs: [.gs: catalog])])
+    let arena = PayloadArena()
+    func cc(_ tick: UInt32, _ controller: UInt8, _ value: UInt8) -> RawMIDIEvent {
+        voice(.controlChange, tick: tick, channel: 0, data1: controller, data2: value)
+    }
+    let events = mergeFixture(
+        [
+            ParsedMIDIFile.Track(
+                events: [
+                    // t=100: tuning bank 2 / program 5; SF2 gen 8 = (2<<7|1); AWE32 effect 5 = 0x20.
+                    cc(100, 101, 0), cc(100, 100, 4), cc(100, 6, 2),
+                    cc(100, 100, 3), cc(100, 6, 5),
+                    cc(100, 99, 120), cc(100, 98, 8), cc(100, 38, 1), cc(100, 6, 2),
+                    cc(100, 99, 127), cc(100, 98, 5), cc(100, 38, 0x20),
+                ], endTick: 400)
+        ], arena: arena)
+    let map = TempoMap(events: events, division: .ppq(480), endTick: 400)
+    let routing = routing1to1()
+    var budget = MemoryBudget()
+    let index = try KeyframeIndex.build(
+        events: events, tempoMap: map, routing: routing, arena: arena, baseEngine: base,
+        loop: .disabled, budget: &budget)
+    func channel0(atTick tick: UInt32) -> [BackendEvent] {
+        let target = StateChaser.computeTargetState(
+            atTick: tick, events: events, keyframes: index, routing: routing, arena: arena,
+            baseEngine: base)
+        return StateChaser.applyEvents(target: target, caps: [caps]).events
+            .filter { $0.channel == 0 }.map(\.event)
+    }
+    let after = channel0(atTick: 200)
+    #expect(after.contains(.nativeParametersClear))
+    #expect(after.contains(.tuningSelect(bank: 2, program: 5)))
+    #expect(after.contains(.sf2Generator(gen: 8, data: 2 << 7 | 1)))
+    #expect(after.contains(.awe32Parameter(gen: 5, data: 0x20)))
+    // Backward seek before any of it: clear + default tuning, no generators / effects.
+    let before = channel0(atTick: 50)
+    #expect(before.contains(.nativeParametersClear))
+    #expect(before.contains(.tuningSelect(bank: 0, program: 0)))
+    #expect(
+        !before.contains(where: {
+            if case .sf2Generator = $0 { return true }
+            if case .awe32Parameter = $0 { return true }
+            return false
+        }))
 }
 
 @Test func mt32LogRetainsDevicesAndOrder() throws {
@@ -815,4 +868,266 @@ func adlChaseRestoresVibratoAndSharedSelector(afterCC121: Bool) throws {
         raw, atTick: 480, caps: [.masterVolume], catalogs: false
     )
     #expect(!native.calls.contains(.clearDrumKeyParameters(port: 0)))
+}
+
+// MARK: - P2-4 (f): MTS SysEx 的 Seek／Loop Fold Chase
+
+/// MTS 單音調律（08 02）：表 `program`、單一音鍵 `key`，音高 = `semitone` + `fine`（14 bit）。
+private func mtsNoteTune(
+    program: UInt8 = 0, key: UInt8 = 60, semitone: UInt8, fine: UInt16 = 0
+) -> [UInt8] {
+    [
+        0xF0, 0x7F, 0x7F, 0x08, 0x02, program, 0x01, key, semitone, UInt8(fine >> 7),
+        UInt8(fine & 0x7F), 0xF7,
+    ]
+}
+
+/// MTS 八度調律 1 byte（08 08），頻道遮罩 `mask`（16 bit）。
+private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 12)) -> [UInt8] {
+    [0xF0, 0x7F, 0x7F, 0x08, 0x08, UInt8((mask >> 14) & 3), UInt8((mask >> 7) & 0x7F),
+        UInt8(mask & 0x7F)] + deltas.map { UInt8($0 + 64) } + [0xF7]
+}
+
+@Test func mtsChaseFoldsPrefixAndResetsLaterTunings() throws {
+    var arena = PayloadArena()
+    let events = mergeFixture(
+        [
+            ParsedMIDIFile.Track(
+                events: [
+                    sysEx(mtsNoteTune(semitone: 60, fine: 0x2000), tick: 10, arena: &arena),  // +50c
+                    sysEx(mtsNoteTune(semitone: 61), tick: 100, arena: &arena),  // key 60 → 61 (+100c)
+                    sysEx(mtsNoteTune(program: 5, key: 61, semitone: 63), tick: 200, arena: &arena),
+                ], endTick: 400)
+        ], arena: arena)
+    func tables(_ tick: UInt32) -> [MTSTuningFold.Table] {
+        MTSTuningFold.tables(events: events, arena: arena, beforeTick: tick)
+    }
+    // t=5：兩張表都碰過但尚未被改 → 都是十二平均律（撤銷較晚的調音）。
+    let early = tables(5)
+    #expect(early.map { [$0.bank, $0.program] } == [[0, 0], [0, 5]])
+    #expect(early.allSatisfy { $0.cents == MTSTuningFold.Table.equalTemperament(bank: $0.bank, program: $0.program).cents })
+    // t=50：只有 t=10 的調音（前綴要確實重播，不是一律還原成平均律）。
+    #expect(tables(50)[0].cents[60] == 6050)
+    #expect(tables(50)[1].cents == early[1].cents)
+    // t=150：t=100 覆寫了同一音鍵；t=300：表 0/5 的第 61 鍵 +200c。
+    #expect(tables(150)[0].cents[60] == 6100)
+    #expect(tables(300)[1].cents[61] == 6300)
+    #expect(tables(300)[1].cents[60] == 6000)
+}
+
+@Test func mtsChaseIsEmptyWithoutMTSAndIgnoresBulkDump() throws {
+    var arena = PayloadArena()
+    // Bulk Dump（08 01）上游直接忽略，不算調律事件；一般 SysEx 也不算。
+    let bulk: [UInt8] = [0xF0, 0x7E, 0x7F, 0x08, 0x01, 0x00] + [UInt8](repeating: 0, count: 16 + 128 * 3) + [0x00, 0xF7]
+    let events = mergeFixture(
+        [
+            ParsedMIDIFile.Track(
+                events: [
+                    sysEx(bulk, tick: 10, arena: &arena),
+                    sysEx(gsReset, tick: 20, arena: &arena),
+                ], endTick: 400)
+        ], arena: arena)
+    #expect(MTSTuningFold.tables(events: events, arena: arena, beforeTick: 300).isEmpty)
+    #expect(!MTSTuningFold.hasApplied(events: events, arena: arena, from: 0, to: 400))
+    let target = ChaseTargetState(ports: [], mt32Writes: [])
+    #expect(target.mtsTables.isEmpty)
+}
+
+@Test func mtsChaseRejectsMalformedLikeUpstream() {
+    func parse(_ bytes: [UInt8]) -> MTSTuningFold.Operation? { MTSTuningFold.parse(bytes[...]) }
+    #expect(parse(mtsNoteTune(semitone: 60)) != nil)
+    var badLength = mtsNoteTune(semitone: 60)
+    badLength.insert(0, at: badLength.count - 1)  // 長度與 count 欄位不符
+    #expect(parse(badLength) == nil)
+    var highBit = mtsNoteTune(semitone: 60)
+    highBit[8] = 0x80
+    #expect(parse(highBit) == nil)
+    // 「不變」(7F 7F 7F) 不算調音，整則無效果。
+    #expect(parse(mtsNoteTune(semitone: 0x7F, fine: 0x3FFF)) == nil)
+}
+
+@Test func mtsOctaveTuneRewritesTableAndReattachesChannelsInOrder() throws {
+    let caps = fullCaps.union(.nativeSynthParameters).union(.mtsTuning)
+    let base = CompatEngine(profiles: [
+        (standard: .gm1, caps: caps, catalogs: [.gm1: gmCatalog()])
+    ])
+    var arena = PayloadArena()
+    func cc(_ tick: UInt32, _ controller: UInt8, _ value: UInt8) -> RawMIDIEvent {
+        voice(.controlChange, tick: tick, channel: 0, data1: controller, data2: value)
+    }
+    let select: (UInt32) -> [RawMIDIEvent] = { tick in
+        [cc(tick, 101, 0), cc(tick, 100, 4), cc(tick, 6, 3), cc(tick, 100, 3), cc(tick, 6, 5)]
+    }
+    func bankProgram(_ track: [RawMIDIEvent], at tick: UInt32) -> (UInt8, UInt8, [MTSTuningFold.Table]) {
+        let events = mergeFixture([ParsedMIDIFile.Track(events: track, endTick: 400)], arena: arena)
+        var budget = MemoryBudget()
+        let index = try! KeyframeIndex.build(
+            events: events, tempoMap: TempoMap(events: events, division: .ppq(480), endTick: 400),
+            routing: routing1to1(), arena: arena, baseEngine: base, loop: .disabled, budget: &budget)
+        let target = StateChaser.computeTargetState(
+            atTick: tick, events: events, keyframes: index, routing: routing1to1(), arena: arena,
+            baseEngine: base)
+        let channel = target.ports[0].channels[0]
+        return (channel.tuningBank, channel.tuningProgram, target.mtsTables)
+    }
+    let octave = sysEx(mtsOctave(mask: 0b1, deltas: [10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -20]), tick: 200, arena: &arena)
+    // 先 RPN 選表 (3,5)，之後八度調律把頻道接回 0/0 → 0/0。
+    let reattached = bankProgram(select(100) + [octave], at: 300)
+    #expect(reattached.0 == 0 && reattached.1 == 0)
+    // 先八度調律，之後 RPN 選表 → RPN 的表勝出。
+    let octaveFirst = sysEx(mtsOctave(mask: 0b1), tick: 100, arena: &arena)
+    let selected = bankProgram([octaveFirst] + select(200), at: 300)
+    #expect(selected.0 == 3 && selected.1 == 5)
+    // 八度調律改寫整張 0/0 表：C = +10c、B = −20c。
+    let table = reattached.2[0]
+    #expect(table.cents[60] == 6010 && table.cents[71] == 7080 && table.cents[61] == 6100)
+}
+
+@Test func chaseEmitsTuningTableCallsBeforeAnyChannelEvent() throws {
+    var arena = PayloadArena()
+    let events = mergeFixture(
+        [
+            ParsedMIDIFile.Track(
+                events: [sysEx(mtsNoteTune(semitone: 60, fine: 0x2000), tick: 100, arena: &arena)],
+                endTick: 400)
+        ], arena: arena)
+    let caps = fullCaps.union(.nativeSynthParameters).union(.mtsTuning)
+    let base = CompatEngine(profiles: [
+        (standard: .gm1, caps: caps, catalogs: [.gm1: gmCatalog()])
+    ])
+    var budget = MemoryBudget()
+    let loop = LoopRange(startTick: 0, endTick: 400, enabled: true)
+    let index = try KeyframeIndex.build(
+        events: events, tempoMap: TempoMap(events: events, division: .ppq(480), endTick: 400),
+        routing: routing1to1(), arena: arena, baseEngine: base, loop: loop, budget: &budget)
+    #expect(index.mtsInLoopBody)
+    let target = StateChaser.computeTargetState(
+        atTick: 50, events: events, keyframes: index, routing: routing1to1(), arena: arena,
+        baseEngine: base)
+    let applied = StateChaser.applyEvents(target: target, caps: [caps])
+    let tableCalls = applied.calls.compactMap { call -> [Double]? in
+        if case .setTuningTable(_, 0, 0, let cents) = call { return cents }
+        return nil
+    }
+    #expect(tableCalls.count == 1)
+    #expect(tableCalls[0][60] == 6000)  // t=100 的 +50c 被撤銷
+    // 沒宣告 mtsTuning 的後端不收調律表呼叫。
+    let noMTS = StateChaser.applyEvents(target: target, caps: [caps.subtracting(.mtsTuning)])
+    #expect(!noMTS.calls.contains { if case .setTuningTable = $0 { return true } else { return false } })
+    // Loop 內沒有 MTS：不必每圈重寫。
+    let quietLoop = try KeyframeIndex.build(
+        events: events, tempoMap: TempoMap(events: events, division: .ppq(480), endTick: 400),
+        routing: routing1to1(), arena: arena, baseEngine: base,
+        loop: LoopRange(startTick: 150, endTick: 400, enabled: true), budget: &budget)
+    #expect(!quietLoop.mtsInLoopBody)
+}
+
+/// 端到端（真的 FluidSynth）：MTS 在 t=100 改調音，Seek 回 t=50 必須回到平均律，
+/// 有 t=10 的調音時回到 t=10 的音高，往後 Seek 則重新套上。
+@Test func mtsSeekRestoresPitchOnFluidSynth() throws {
+    let (backend, catalog) = try e21Fluid()
+    let source = catalog.entries.first!.source
+    func fundamental(_ samples: [Float]) -> Double {
+        let take = min(16384, samples.count)
+        var windowed = [Double](repeating: 0, count: take)
+        for i in 0..<take {
+            windowed[i] = Double(samples[i]) * (0.5 - 0.5 * cos(2 * Double.pi * Double(i) / Double(take - 1)))
+        }
+        let n = 65536.0
+        var best = 0
+        var bestMag = -1.0
+        for k in Int(150.0 / (48_000.0 / n))...Int(400.0 / (48_000.0 / n)) {
+            var re = 0.0
+            var im = 0.0
+            for i in 0..<take {
+                let angle = 2 * Double.pi * Double(k * i) / n
+                re += windowed[i] * cos(angle)
+                im -= windowed[i] * sin(angle)
+            }
+            if re * re + im * im > bestMag {
+                bestMag = re * re + im * im
+                best = k
+            }
+        }
+        return Double(best) * 48_000.0 / n
+    }
+    func c4() -> Double {
+        let events: [TimedBackendEvent] = [
+            TimedBackendEvent(sampleOffset: 0, port: 0, channel: 0, event: .selectPreset(source: source, bank: 0, program: 0)),
+            TimedBackendEvent(sampleOffset: 0, port: 0, channel: 0, event: .noteOn(note: 60, velocity: 100)),
+        ]
+        events.withUnsafeBufferPointer { backend.send($0) }
+        var mono: [Float] = []
+        var left = [Float](repeating: 0, count: 512)
+        var right = [Float](repeating: 0, count: 512)
+        for _ in 0..<32 {
+            left.withUnsafeMutableBufferPointer { l in
+                right.withUnsafeMutableBufferPointer { r in
+                    backend.render(left: l.baseAddress!, right: r.baseAddress!, frameCount: 512)
+                }
+            }
+            mono += zip(left, right).map(+)
+        }
+        let off = [TimedBackendEvent(sampleOffset: 0, port: 0, channel: 0, event: .noteOff(note: 60, velocity: 64))]
+        off.withUnsafeBufferPointer { backend.send($0) }
+        backend.allSoundOff(port: nil)
+        return fundamental(mono)
+    }
+    var arena = PayloadArena()
+    let events = mergeFixture(
+        [
+            ParsedMIDIFile.Track(
+                events: [
+                    sysEx(mtsNoteTune(semitone: 60, fine: 0x2000), tick: 10, arena: &arena),  // +50c
+                    sysEx(mtsNoteTune(semitone: 61), tick: 100, arena: &arena),  // +100c
+                ], endTick: 400)
+        ], arena: arena)
+    let caps = backend.capabilities
+    let base = CompatEngine(
+        profiles: (0..<4).map { _ in
+            (standard: MIDIStandard.gm1, caps: caps, catalogs: [.gm1: catalog, .gs: catalog, .xg: catalog, .gm2: catalog])
+        })
+    var budget = MemoryBudget()
+    let routing = PortRouting.build(
+        sourcePortCount: 1, sourceStandards: [.gm1], backends: [4], policy: .fold)
+    let index = try KeyframeIndex.build(
+        events: events, tempoMap: TempoMap(events: events, division: .ppq(480), endTick: 400),
+        routing: routing, arena: arena, baseEngine: base, loop: .disabled, budget: &budget)
+    func seek(to tick: UInt32) {
+        let target = StateChaser.computeTargetState(
+            atTick: tick, events: events, keyframes: index, routing: routing, arena: arena,
+            baseEngine: base)
+        let applied = StateChaser.applyEvents(
+            target: target, caps: [BackendCapabilities](repeating: caps, count: 4))
+        for call in applied.calls {
+            if case .setTuningTable(let port, let bank, let program, let cents) = call {
+                backend.setTuningTable(port: port, bank: bank, program: program, cents: cents)
+            }
+        }
+        let timed = applied.events.map {
+            TimedBackendEvent(sampleOffset: 0, port: $0.port, channel: $0.channel, event: $0.event)
+        }
+        timed.withUnsafeBufferPointer { backend.send($0) }
+    }
+    // 線性播放：把 MTS 依序送給後端（與 buildStreams 相同，已是 0x7F）。
+    var linear = PayloadArena()
+    var handles: [SysExHandle] = []
+    for merged in events {
+        handles.append(SysExHandle(slice: linear.append(Array(arena[merged.event.payloadSlice!]))))
+    }
+    backend.setActiveArena(linear)
+    let plain = c4()
+    for handle in handles {
+        [TimedBackendEvent(sampleOffset: 0, port: 0, channel: 0, event: .sysEx(handle))]
+            .withUnsafeBufferPointer { backend.send($0) }
+    }
+    let tunedLinear = c4()
+    #expect(tunedLinear / plain > 1.055 && tunedLinear / plain < 1.065)  // 非空轉：+100c
+    seek(to: 5)
+    #expect(abs(c4() / plain - 1) < 0.005)  // 回到平均律
+    seek(to: 50)
+    let mid = c4()
+    #expect(mid / plain > 1.02 && mid / plain < 1.04)  // 只剩 t=10 的 +50c
+    seek(to: 150)
+    #expect(abs(c4() / tunedLinear - 1) < 0.005)
 }

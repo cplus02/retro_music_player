@@ -23,6 +23,18 @@ private func makeSnap(
 }
 
 @Suite struct PlayerViewModelLogicTests {
+    /// Polls `condition` until true or `timeout` seconds pass.
+    @MainActor private func wait(
+        _ timeout: TimeInterval, _ condition: @MainActor () -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        return condition()
+    }
+
     @Test @MainActor func autoAdvanceStopsWhenRepeatQueueIsMissing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -94,6 +106,49 @@ private func makeSnap(
         try #require(player.hasSong, "載歌失敗：\(player.toasts.toasts.map(\.text))")
         await engine.setMT32ROM(directory: directory, machineID: "new-selection")
         #expect(await engine.activeMT32ROMReport() == .fallbackMapping(requestedMachineID: "new-selection"))
+    }
+
+    /// 播放中拉進度條（seek）之後，頻道遙測必須繼續流通，總譜燈號才會再亮。
+    @Test @MainActor func seekWhilePlayingKeepsChannelTelemetryFlowing() async throws {
+        let suite = "midi-player-seek-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settings = SettingsStore(defaults: defaults)
+        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        // About real time (10 ms blocks), so the song is still playing at the seek.
+        let pump = Task.detached {
+            while !Task.isCancelled {
+                engine.pumpForTesting(frames: 512)
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        defer { pump.cancel() }
+        let player = PlayerViewModel(engine: engine, settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: directory.appendingPathComponent("lists")),
+            romLibrary: MT32ROMLibrary(directory: directory.appendingPathComponent("roms")))
+        // Channel 0, 480 ticks per quarter: a fresh 0.5 s note every half second.
+        var track: [UInt8] = []
+        for _ in 0..<12 {
+            track += [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0]
+        }
+        track += [0, 0xff, 0x2f, 0]
+        let midi = Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                         0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+        let song = directory.appendingPathComponent("song.mid")
+        try midi.write(to: song)
+        await player.load(url: song)
+        try #require(player.hasSong, "載歌失敗：\(player.toasts.toasts.map(\.text))")
+        await player.play()
+        let sounding: @MainActor () -> Bool = {
+            player.channels.values.contains { $0.activeMaskLo != 0 || $0.activeMaskHi != 0 }
+        }
+        #expect(await wait(5, sounding), "播放後應收到發聲頻道")
+        await player.seek(to: 1)  // a note starts exactly on this beat
+        #expect(await wait(2, sounding), "播放中 seek 後頻道遙測應繼續流通")
     }
 
     @Test func interpolationGlidesAndClamps() {

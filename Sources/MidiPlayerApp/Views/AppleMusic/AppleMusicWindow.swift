@@ -56,6 +56,8 @@ public struct AppleMusicWindow: View {
     @State private var naming: PlaylistNaming?
     @State private var namingText = ""
     @State private var deleteTarget: PlaylistSummary?
+    /// 雙擊清單內曲目、待播清單有內容時等待「加入／取代並播放」的選擇。
+    @State private var pendingTrackPlay: PendingTrackPlay?
     @State private var dropTargetID: UUID?
     @State private var highlightedTrack: HighlightedPlaylistTrack?
     @State private var highlightClearTask: Task<Void, Never>?
@@ -149,6 +151,22 @@ public struct AppleMusicWindow: View {
             Text("播放「\(doc.name)」會先清空目前的待播清單，再加入此清單的曲目並開始播放。")
         }
         .confirmationDialog(
+            "加入或取代待播清單？",
+            isPresented: Binding(
+                get: { pendingTrackPlay != nil },
+                set: { if !$0 { pendingTrackPlay = nil } }
+            ),
+            presenting: pendingTrackPlay
+        ) { request in
+            Button("加入待播清單") { shell.appendPlaylistTrackToQueue(request.item) }
+            Button("取代並播放", role: .destructive) {
+                Task { await shell.replaceQueueAndPlay(request.doc, at: request.index) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { request in
+            Text("「\(request.item.title)」要加到目前待播清單的尾端，還是取代整個待播清單並立即播放？")
+        }
+        .confirmationDialog(
             "刪除播放清單？", isPresented: deletePresented, presenting: deleteTarget
         ) { target in
             Button("刪除「\(target.name)」", role: .destructive) { performDelete(target) }
@@ -204,6 +222,9 @@ public struct AppleMusicWindow: View {
             Section {
                 ForEach(shell.playlistStore.summaries, id: \.id) { summary in
                     playlistSidebarRow(summary)
+                }
+                .onMove { source, destination in
+                    shell.playlistStore.moveSummaries(from: source, to: destination)
                 }
                 if shell.playlistStore.summaries.isEmpty {
                     Button { beginCreate() } label: {
@@ -554,8 +575,9 @@ public struct AppleMusicWindow: View {
                             )
                             .simultaneousGesture(
                                 TapGesture(count: 2).onEnded {
-                                    shell.openList(doc, force: true)
-                                    Task { await shell.playQueueItem(at: min(offset, shell.queue.queue.count - 1)) }
+                                    if shell.requestPlayPlaylistTrack(doc, at: offset) {
+                                        pendingTrackPlay = PendingTrackPlay(doc: doc, index: offset, item: item)
+                                    }
                                 }
                             )
                         }
@@ -1502,4 +1524,11 @@ extension AppleMusicWindow {
             }
         }
     }
+}
+
+/// 播放清單內雙擊曲目、等使用者選擇如何處理待播清單的請求。
+private struct PendingTrackPlay {
+    let doc: PlaylistDocument
+    let index: Int
+    let item: PlaylistItem
 }

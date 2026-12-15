@@ -432,4 +432,41 @@ private let adlWoplPath: String = {
         let back = adlRender(backend, seconds: 0.4).l
         #expect(maxDiff(melodic, back) == 0)
     }
+
+    // MARK: - XG Part Mode (08 pp 07) on ADLMIDI (P2-5)
+
+    /// Upstream libADLMIDI has no `43 10 4C 08 pp 07` handler (doYamahaSysEx
+    /// only knows XG System On), and ADLMIDI declares no `rawSysEx`, so the
+    /// XG Part Mode flag reaches it through the GS `40 1p 15` rhythm switch
+    /// (the only drum switch upstream honours, in any synth mode). Upstream
+    /// then re-derives that flag from every Bank Select CC outside GS mode
+    /// (`isXgPercChannel`: MSB 0x7E/0x7F only); this is NOT overridden here.
+    @Test func xgPartModeDrumOnAdlmidiSurvivesProgramChangeButNotMelodicBankSelect() throws {
+        func note(_ events: [TimedBackendEvent], channel: UInt8 = 3) throws -> [Float] {
+            let backend = ADLMIDIBackend()
+            try backend.configure(sampleRate: 48_000)
+            backend.reset(port: 0, standard: .xg)
+            adlSend(backend, events)
+            adlSend(backend, [adlTimed(.noteOn(note: 38, velocity: 100), channel: channel)])
+            return adlRender(backend, seconds: 0.4).l
+        }
+        let pc = adlTimed(.programChange(0), channel: 3)
+        let melodic = try note([pc])
+        let ch10 = try note([adlTimed(.programChange(0), channel: 9)], channel: 9)
+        // Part Mode drum then a bare Program Change: drum kit, same as ch10.
+        let partDrum = try note([adlTimed(.setDrumChannel(true), channel: 3), pc])
+        print("adl xg part-mode drum vs melodic maxDiff=\(maxDiff(melodic, partDrum))")
+        #expect(maxDiff(melodic, partDrum) > 0.01)
+        #expect(maxDiff(partDrum, ch10) <= adlPeak(ch10) * 0.1)
+        // Native XG kit bank (MSB 127) is a drum part with no Part Mode at all.
+        let kitBank = try note([cc(0, 127, channel: 3), cc(32, 0, channel: 3), pc])
+        #expect(maxDiff(kitBank, partDrum) <= adlPeak(partDrum) * 0.1)
+        // Part Mode drum followed by a melodic Bank Select (MSB 0): upstream
+        // re-derives the flag -> melodic again. Documented limitation.
+        let bankAfter = try note([
+            adlTimed(.setDrumChannel(true), channel: 3),
+            cc(0, 0, channel: 3), cc(32, 0, channel: 3), pc,
+        ])
+        #expect(maxDiff(bankAfter, melodic) == 0)
+    }
 }

@@ -10,14 +10,22 @@ import MidiEngineCore
 public struct ChaseTargetState: Sendable, Equatable {
     public var ports: [PortState]
     public var mt32Writes: [(device: UInt8, address: UInt32, data: [UInt8])]
+    /// 本段 MTS 碰過的調律表在 T 之前的最終音高（無 MTS 的曲目為空）。
+    public var mtsTables: [MTSTuningFold.Table]
 
-    public init(ports: [PortState], mt32Writes: [(device: UInt8, address: UInt32, data: [UInt8])]) {
+    public init(
+        ports: [PortState], mt32Writes: [(device: UInt8, address: UInt32, data: [UInt8])],
+        mtsTables: [MTSTuningFold.Table] = []
+    ) {
         self.ports = ports
         self.mt32Writes = mt32Writes
+        self.mtsTables = mtsTables
     }
 
     public static func == (lhs: ChaseTargetState, rhs: ChaseTargetState) -> Bool {
-        guard lhs.ports == rhs.ports, lhs.mt32Writes.count == rhs.mt32Writes.count else {
+        guard lhs.ports == rhs.ports, lhs.mtsTables == rhs.mtsTables,
+            lhs.mt32Writes.count == rhs.mt32Writes.count
+        else {
             return false
         }
         for (left, right) in zip(lhs.mt32Writes, rhs.mt32Writes) {
@@ -56,8 +64,16 @@ public enum StateChaser {
             let bytes = arena[slice]
             for decoded in SysExDecoder().decode(bytes).events {
                 switch decoded {
-                case .mtsPassthrough, .hardwareDisplay:
-                    continue  // Backend/UI-side only; no compat state.
+                case .mtsPassthrough:
+                    // 調律表本身由 MTSTuningFold 另外折算；這裡只記「八度調律把頻道接回 0/0」。
+                    if let slice = event.payloadSlice,
+                        case .octaveTune(_, let mask)? = MTSTuningFold.parse(arena[slice])
+                    {
+                        engine.activateDefaultTuning(channelMask: mask)
+                    }
+                    continue
+                case .hardwareDisplay:
+                    continue  // UI-side only; no compat state.
                 default:
                     break
                 }
@@ -68,7 +84,12 @@ public enum StateChaser {
                     )
                 }
             }
-        case .noteOn, .noteOff, .polyPressure, .channelPressure, .escape, .meta:
+        case .noteOn:
+            // Notes never replay, but the first one ends the setup window.
+            if event.data2 > 0, let dest = routing[event.port, event.channel] {
+                engine.closeSetupWindow(port: dest.port)
+            }
+        case .noteOff, .polyPressure, .channelPressure, .escape, .meta:
             break
         }
     }
@@ -116,7 +137,9 @@ public enum StateChaser {
         let mt32Writes = keyframes.mt32Log[0..<end].map {
             (device: $0.device, address: $0.address, data: $0.data)
         }
-        return ChaseTargetState(ports: ports, mt32Writes: mt32Writes)
+        return ChaseTargetState(
+            ports: ports, mt32Writes: mt32Writes,
+            mtsTables: MTSTuningFold.tables(events: events, arena: arena, beforeTick: tick))
     }
 
     /// Collects one event's MT-32 DT1 framing (recognized or not) into the
@@ -167,6 +190,17 @@ public enum StateChaser {
         precondition(target.ports.count == caps.count, "port/caps count mismatch")
         var events: [CompatEvent] = []
         var calls: [CompatBackendCall] = []
+        // MTS 調律表是整個 synth 共用的：只對第一個宣告 mtsTuning 的埠送一次，
+        // 且先於任何 tuningSelect，頻道才接得到還原後的表。順序由 SequencerEngine 保證：
+        // applySeek／performFold 都是 calls 立即執行、events 先進 sendBuffers 之後才 flush。
+        if let tablePort = caps.firstIndex(where: { $0.contains(.mtsTuning) }) {
+            for table in target.mtsTables {
+                calls.append(
+                    .setTuningTable(
+                        port: UInt8(tablePort), bank: table.bank, program: table.program,
+                        cents: table.cents))
+            }
+        }
         for port in 0..<target.ports.count {
             let state = target.ports[port]
             if caps[port].contains(.masterVolume) {
@@ -222,6 +256,11 @@ public enum StateChaser {
             emit(.controlChange(controller: 121, value: 0))
         }
         emit(.setDrumChannel(state.isDrum))
+        // Native SF2/AWE32 NRPN effects left by a later passage are dropped first;
+        // the target's own values are re-applied after the controller table below.
+        if catalog, caps.contains(.nativeSynthParameters) {
+            emit(.nativeParametersClear)
+        }
         // Voice selection.
         switch state.selection {
         case .none:
@@ -277,7 +316,7 @@ public enum StateChaser {
                 .channelFineTuning(
                     cents: Float(Int(state.fineTuning14) - 8192) * 100 / 8192
                 ))
-            emit(.channelCoarseTuning(semitones: state.coarseTuning))
+            emit(.channelCoarseTuning(semitones: state.effectiveCoarseTuning))
             emit(
                 .modDepthRange(
                     semitones: state.modDepthSemitones, cents: state.modDepthCents
@@ -374,6 +413,16 @@ public enum StateChaser {
             emit(.controlChange(controller: nrpn ? 98 : 100, value: state.rpnLSB))
         }
         emit(.pitchBend(value: state.pitchBend))
+        if catalog, caps.contains(.nativeSynthParameters) {
+            // Always re-select: a backward seek must undo a later RPN 00 03 ((0,0) = default).
+            emit(.tuningSelect(bank: state.tuningBank, program: state.tuningProgram))
+            for gen in 0..<64 where state.sf2Set & (1 << UInt64(gen)) != 0 {
+                emit(.sf2Generator(gen: UInt8(gen), data: state.sf2Generators[gen]))
+            }
+            for gen in 0..<32 where state.aweSet & (1 << UInt32(gen)) != 0 {
+                emit(.awe32Parameter(gen: UInt8(gen), data: state.aweData[gen]))
+            }
+        }
         // Octave tuning.
         if caps.contains(.octaveTuning) {
             calls.append(

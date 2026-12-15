@@ -49,6 +49,8 @@ public enum DecodedSysEx: Sendable, Equatable {
     case masterVolume(level: Float)
     case masterFineTuning(cents: Float)
     case masterCoarseTuning(semitones: Int8)
+    /// GS `40 1p 16` / XG `08 pp 0E` Part Key Shift (semitones, ±24).
+    case partCoarseTuning(channel: UInt8, semitones: Int8)
     case effect(EffectMacroEvent)
     /// Full message bytes with Device ID rewritten to 0x7F (caller arenas it).
     case mtsPassthrough(data: [UInt8])
@@ -140,6 +142,9 @@ public struct SysExDecoder: Sendable {
             data[2] = 0x7F
             return SysExDecodeResult(events: [.mtsPassthrough(data: data)])
         }
+        if at(message, 1) == 0x7F, at(message, 3) == 0x04, at(message, 4) == 0x05 {
+            return decodeGM2GlobalParameter(message)
+        }
         guard n == 8, at(message, 3) == 0x04 else { return SysExDecodeResult() }
         switch at(message, 4) {
         case 0x01:  // Master Volume (14-bit).
@@ -155,6 +160,34 @@ public struct SysExDecoder: Sendable {
         default:
             return SysExDecodeResult()
         }
+    }
+
+    /// GM2 Global Parameter Control: `F0 7F dev 04 05 sl ww pp <slot path>
+    /// (<param id> <value>)… F7`. Only the GM2 Reverb (01 01) and Chorus
+    /// (01 02) slots with one-byte ids/values are defined; anything else is
+    /// ignored (no state change).
+    private func decodeGM2GlobalParameter(_ message: ArraySlice<UInt8>) -> SysExDecodeResult {
+        let n = message.count
+        guard n >= 13, at(message, 5) == 1, at(message, 6) == 1, at(message, 7) == 1 else {
+            return SysExDecodeResult()
+        }
+        let slot = Int(at(message, 8)) << 8 | Int(at(message, 9))
+        var events: [DecodedSysEx] = []
+        var i = 10
+        while i + 1 < n - 1 {  // (id, value) pairs up to the trailing F7.
+            let id = at(message, i)
+            let value = at(message, i + 1)
+            switch (slot, id) {
+            case (0x0101, 0): events.append(.effect(.gm2ReverbType(value)))
+            case (0x0101, 1): events.append(.effect(.gm2ReverbTime(value)))
+            case (0x0102, 0): events.append(.effect(.gm2ChorusType(value)))
+            case (0x0102, 1): events.append(.effect(.gm2ChorusModRate(value)))
+            case (0x0102, 2): events.append(.effect(.gm2ChorusModDepth(value)))
+            default: break  // Feedback / send-to-reverb / unknown: not renderable.
+            }
+            i += 2
+        }
+        return SysExDecodeResult(events: events)
     }
 
     // MARK: - Roland DT1 (41 dev 42/16/45 12)
@@ -191,6 +224,15 @@ public struct SysExDecoder: Sendable {
         let bytes = Array(data)
         while i < bytes.count {
             let a = addr + i
+            // Master Tune (40 00 00): four 4-bit nibbles, 0x0400 = 0, 0.1 cent/step.
+            if a == 0x40_0000 {
+                if bytes.count - i >= 4 {
+                    events.append(.masterFineTuning(cents: nibbleMasterTune(bytes[i..<(i + 4)], limit: 100)))
+                    i += 4
+                    continue
+                }
+                break
+            }
             // Scale tuning block (40 1p 40 + 12 bytes).
             if a & 0xFFF0FF == 0x401040 {
                 if bytes.count - i >= 12 {
@@ -212,9 +254,19 @@ public struct SysExDecoder: Sendable {
             case 0x40_0133: events.append(.effect(.gsReverbLevel(value)))
             case 0x40_0134: events.append(.effect(.gsReverbTime(value)))
             case 0x40_0135: events.append(.effect(.gsReverbDelayFeedback(value)))
+            case 0x40_0005:  // Master Key Shift (0x28...0x58, 0x40 = 0).
+                events.append(.masterCoarseTuning(semitones: keyShift(value)))
             case 0x40_0138: events.append(.effect(.gsChorusMacro(value)))
             case 0x40_013A: events.append(.effect(.gsChorusLevel(value)))
             default:
+                // Part Key Shift (40 1p 16). The Fine offset (40 1p 17) is a
+                // Hz offset, not a pitch shift in cents: not modelled.
+                if a & 0xFFF0FF == 0x401016 {
+                    let part = UInt8((a >> 8) & 0x0F)
+                    events.append(
+                        .partCoarseTuning(
+                            channel: gsPartChannel(part), semitones: keyShift(value)))
+                }
                 // USE FOR RHYTHM PART (40 1p 15).
                 if a & 0xFFF0FF == 0x401015 {
                     let part = UInt8((a >> 8) & 0x0F)
@@ -300,6 +352,24 @@ public struct SysExDecoder: Sendable {
         // Master Volume (single byte).
         if addr == 0x00_0004, let first = data.first {
             events.append(.masterVolume(level: Float(first) / 127))
+            return SysExDecodeResult(events: events)
+        }
+        // Master Tune (00 00 00, four nibbles) and Master Transpose (00 00 06).
+        if addr == 0x00_0000, data.count >= 4 {
+            events.append(
+                .masterFineTuning(
+                    cents: nibbleMasterTune(data[data.startIndex..<(data.startIndex + 4)], limit: 102.4)
+                ))
+            return SysExDecodeResult(events: events)
+        }
+        if addr == 0x00_0006, let first = data.first {
+            events.append(.masterCoarseTuning(semitones: keyShift(first)))
+            return SysExDecodeResult(events: events)
+        }
+        // Part Note Shift (08 pp 0E). Detune (08 pp 0F) is Hz-based: not modelled.
+        if addr & 0xFF00FF == 0x08_000E, (addr >> 8) & 0xFF < 0x10, let first = data.first {
+            events.append(
+                .partCoarseTuning(channel: UInt8((addr >> 8) & 0xFF), semitones: keyShift(first)))
             return SysExDecodeResult(events: events)
         }
         // Display letter (start-exact).
@@ -413,6 +483,18 @@ public struct SysExDecoder: Sendable {
     }
 
     // MARK: - Helpers
+
+    /// GS/XG key shift byte (0x28...0x58, 0x40 = 0) to semitones, clamped to ±24.
+    private func keyShift(_ value: UInt8) -> Int8 {
+        Int8(min(max(Int(value) - 64, -24), 24))
+    }
+
+    /// GS/XG Master Tune: four nibbles (0x0400 = 0), 0.1 cent per step.
+    private func nibbleMasterTune(_ bytes: ArraySlice<UInt8>, limit: Float) -> Float {
+        var value = 0
+        for byte in bytes.prefix(4) { value = value << 4 | Int(byte & 0x0F) }
+        return min(max(Float(value - 1024) / 10, -limit), limit)
+    }
 
     /// GS/XG scale-tuning bytes (12, 64-center, 1 cent/step) to cents offsets.
     private func octaveTuning(_ bytes: ArraySlice<UInt8>) -> OctaveTuning {

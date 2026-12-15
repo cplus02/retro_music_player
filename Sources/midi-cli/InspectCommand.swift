@@ -219,6 +219,7 @@ enum InspectCommand {
         case .masterVolume: return "masterVolume"
         case .masterFineTuning: return "masterFineTuning"
         case .masterCoarseTuning: return "masterCoarseTuning"
+        case .partCoarseTuning: return "partCoarseTuning"
         case .effect: return "effect"
         case .mtsPassthrough: return "mts.passthrough"
         case .scaleTuning: return "scaleTuning"

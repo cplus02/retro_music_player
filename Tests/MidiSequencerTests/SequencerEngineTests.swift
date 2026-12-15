@@ -101,6 +101,9 @@ private final class LogBackend: MIDISinkBackend, @unchecked Sendable {
     }
 
     func clearDrumKeyParameters(port: UInt8) { inner.clearDrumKeyParameters(port: port) }
+    func setTuningTable(port: UInt8, bank: UInt8, program: UInt8, cents: [Double]) {
+        inner.setTuningTable(port: port, bank: bank, program: program, cents: cents)
+    }
     func allNotesOff(port: UInt8?) { inner.allNotesOff(port: port) }
     func allSoundOff(port: UInt8?) { inner.allSoundOff(port: port) }
 }
@@ -643,6 +646,9 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
         // cursor, so the rebuilt engine selects XG — the next XG reset then
         // clears to XG natively.
         var unlocked = makeEngine(standard: .gs)
+        // The rebuilt cursor sits after the tick-60 note: the setup window is
+        // closed (Chase replay signals it), so the XG reset applies natively.
+        unlocked.closeSetupWindow(port: 0)
         var output = CompatOutput()
         unlocked.process(
             .sysEx(

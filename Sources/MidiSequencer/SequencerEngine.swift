@@ -1823,6 +1823,8 @@ public final class SequencerEngine: @unchecked Sendable {
             backends[b].setOctaveTuning(port: port, channel: channel, tuning)
         case .clearDrumKeyParameters(let port):
             backends[b].clearDrumKeyParameters(port: port)
+        case .setTuningTable(let port, let bank, let program, let cents):
+            backends[b].setTuningTable(port: port, bank: bank, program: program, cents: cents)
         }
     }
 

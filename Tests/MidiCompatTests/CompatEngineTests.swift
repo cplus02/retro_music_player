@@ -85,6 +85,8 @@ private func run(
             backend.setOctaveTuning(port: port, channel: channel, tuning)
         case .clearDrumKeyParameters(let port):
             backend.clearDrumKeyParameters(port: port)
+        case .setTuningTable(let port, let bank, let program, let cents):
+            backend.setTuningTable(port: port, bank: bank, program: program, cents: cents)
         case .none:
             break
         }
@@ -261,6 +263,193 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
             if case .controlChange(121, _) = $0.event { return true }
             return false
         }))
+}
+
+@Test func setupWindowResetKeepsGSVerdictUntilFirstNote() {
+    var arena = PayloadArena()
+    var engine = makeEngine(standard: .gs)
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    run(&engine, cc(0, 7, 90), backend: backend, output: &output)
+    // Pre-scan verdict GS; head Reset XG / GM1 must not revert it (but still resets).
+    for marker in [ResetMarker.xg, ResetMarker.gm1] {
+        backend.resetRecording()
+        run(&engine, sysEx(.reset(marker), arena: &arena), backend: backend, output: &output)
+        #expect(engine.portState(port: 0)!.activeStandard == .gs)
+        #expect(backend.calls.contains(.reset(port: 0, standard: .gs)))
+        #expect(engine.channelState(port: 0, channel: 0)!.controllers[7] == 100)
+    }
+    // First Note On closes the window: a mid-song XG Reset now applies.
+    run(
+        &engine, voice(.noteOn, channel: 0, data1: 60, data2: 90), backend: backend,
+        output: &output)
+    run(&engine, sysEx(.reset(.xg), arena: &arena), backend: backend, output: &output)
+    #expect(engine.portState(port: 0)!.activeStandard == .xg)
+}
+
+@Test func setupWindowDoesNotOverrideUserLockOrNonGSVerdict() {
+    var arena = PayloadArena()
+    var locked = makeEngine(standard: .gs)
+    locked.setLockedStandard(port: 0, standard: .gm1)
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    run(&locked, sysEx(.reset(.xg), arena: &arena), backend: backend, output: &output)
+    #expect(locked.portState(port: 0)!.activeStandard == .gm1)  // user lock wins
+    var xgVerdict = makeEngine(standard: .xg)
+    run(&xgVerdict, sysEx(.reset(.gm1), arena: &arena), backend: backend, output: &output)
+    #expect(xgVerdict.portState(port: 0)!.activeStandard == .gm1)  // unprotected
+}
+
+@Test func partKeyShiftAddsToRPNCoarseAndSkipsDrums() {
+    var arena = PayloadArena()
+    var engine = makeEngine()
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    func coarseEvents(_ channel: UInt8) -> [Int8] {
+        backend.events.compactMap { event -> Int8? in
+            if case .channelCoarseTuning(let s) = event.event, event.channel == channel { return s }
+            return nil
+        }
+    }
+    // RPN 00 02 = +1 semitone, then Part Key Shift +12: effective 13; RPN and shift stay separate.
+    for input in [cc(0, 101, 0), cc(0, 100, 2), cc(0, 6, 65)] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    backend.resetRecording()
+    run(&engine, sysEx(.partCoarseTuning(channel: 0, semitones: 12), arena: &arena), backend: backend, output: &output)
+    #expect(coarseEvents(0) == [13])
+    #expect(engine.channelState(port: 0, channel: 0)!.coarseTuning == 1)
+    // A later RPN write keeps the shift.
+    backend.resetRecording()
+    for input in [cc(0, 6, 66)] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    #expect(coarseEvents(0) == [14])
+    // Drum part (Ch 10) stores the shift but plays it unshifted.
+    backend.resetRecording()
+    run(&engine, sysEx(.partCoarseTuning(channel: 9, semitones: 5), arena: &arena), backend: backend, output: &output)
+    #expect(coarseEvents(9) == [0])
+    #expect(engine.channelState(port: 0, channel: 9)!.partKeyShift == 5)
+    // System Reset clears it.
+    run(&engine, sysEx(.reset(.gs), arena: &arena), backend: backend, output: &output)
+    #expect(engine.channelState(port: 0, channel: 0)!.partKeyShift == 0)
+}
+
+private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
+
+@Test func rpnTuningSelectLatchesBankAndActivatesOnProgram() {
+    var engine = makeEngine(caps: nativeParamCaps)
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: nativeParamCaps)
+    for input in [cc(0, 101, 0), cc(0, 100, 4), cc(0, 6, 2)] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    #expect(backend.events.isEmpty)  // bank only latches
+    for input in [cc(0, 100, 3), cc(0, 6, 5)] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    #expect(backend.events.map(\.event) == [.tuningSelect(bank: 2, program: 5)])
+    let state = engine.channelState(port: 0, channel: 0)!
+    #expect(state.tuningBank == 2 && state.tuningProgram == 5)
+    // Without the capability nothing is emitted (AudioUnit / DLS paths unchanged).
+    var plain = makeEngine()
+    let plainBackend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    for input in [cc(0, 101, 0), cc(0, 100, 3), cc(0, 6, 5)] as [CompatInput] {
+        run(&plain, input, backend: plainBackend, output: &output)
+    }
+    #expect(plainBackend.events.isEmpty)
+}
+
+@Test func sf2NRPNAccumulatesAndAppliesOnDataMSB() {
+    var engine = makeEngine(caps: nativeParamCaps)
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: nativeParamCaps)
+    // Gen 8: LSB alone does nothing; MSB applies with the LSB register's value.
+    for input in [cc(0, 99, 120), cc(0, 98, 8), cc(0, 38, 1)] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    #expect(backend.events.isEmpty)
+    run(&engine, cc(0, 6, 2), backend: backend, output: &output)
+    #expect(backend.events.map(\.event) == [.sf2Generator(gen: 8, data: 2 << 7 | 1)])
+    // Selector writes clear the data registers: MSB-only write → LSB 0.
+    backend.resetRecording()
+    for input in [cc(0, 99, 120), cc(0, 98, 9), cc(0, 6, 3)] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    #expect(backend.events.map(\.event) == [.sf2Generator(gen: 9, data: 3 << 7)])
+    // Accumulator: 100 + 8 ≥ GEN_LAST is ignored; the state stays untouched.
+    backend.resetRecording()
+    for input in [cc(0, 99, 120), cc(0, 98, 100), cc(0, 98, 8), cc(0, 38, 0), cc(0, 6, 1)]
+        as [CompatInput]
+    {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    #expect(backend.events.isEmpty)
+}
+
+@Test func awe32NRPNAppliesOnEitherDataByte() {
+    var engine = makeEngine(caps: nativeParamCaps)
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: nativeParamCaps)
+    // LSB-only (ALTITUDE.MID style), then an MSB write on top (LSB register kept).
+    for input in [cc(0, 99, 127), cc(0, 98, 5), cc(0, 38, 0x20)] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    #expect(backend.events.map(\.event) == [.awe32Parameter(gen: 5, data: 0x20)])
+    backend.resetRecording()
+    run(&engine, cc(0, 6, 3), backend: backend, output: &output)
+    #expect(backend.events.map(\.event) == [.awe32Parameter(gen: 5, data: 3 << 7 | 0x20)])
+    // Effect numbers above 26 are ignored.
+    backend.resetRecording()
+    for input in [cc(0, 99, 127), cc(0, 98, 27), cc(0, 38, 1)] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    #expect(backend.events.isEmpty)
+}
+
+@Test func cc121ZeroesOnlyKeysHoldingPolyPressure() {
+    var engine = makeEngine()
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    // Keys 3 and 100 held non-zero, key 7 set then released, other channel too.
+    for input in [
+        voice(.polyPressure, channel: 0, data1: 3, data2: 40),
+        voice(.polyPressure, channel: 0, data1: 100, data2: 90),
+        voice(.polyPressure, channel: 0, data1: 7, data2: 20),
+        voice(.polyPressure, channel: 0, data1: 7, data2: 0),
+        voice(.polyPressure, channel: 1, data1: 50, data2: 10),
+    ] as [CompatInput] {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    backend.resetRecording()
+    run(&engine, cc(0, 121, 0), backend: backend, output: &output)
+    let zeroed = backend.events.compactMap { event -> UInt8? in
+        if case .polyPressure(let key, 0) = event.event, event.channel == 0 { return key }
+        return nil
+    }
+    #expect(zeroed == [3, 100])
+    #expect(backend.events.filter { if case .polyPressure = $0.event { return true }; return false }.count == 2)
+    let state = engine.channelState(port: 0, channel: 0)!
+    #expect(state.polyPressureMaskLo == 0 && state.polyPressureMaskHi == 0)
+    // A second CC121 emits no poly-pressure events; channel 1 is untouched.
+    backend.resetRecording()
+    run(&engine, cc(0, 121, 0), backend: backend, output: &output)
+    #expect(output.eventCount == 9)
+    #expect(engine.channelState(port: 0, channel: 1)!.polyPressureMaskLo != 0)
+}
+
+@Test func cc121WithAll128KeysFitsOutput() {
+    var engine = makeEngine(caps: nativeCaps)
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: nativeCaps)
+    for key in 0..<128 {
+        run(
+            &engine, voice(.polyPressure, channel: 0, data1: UInt8(key), data2: 1),
+            backend: backend, output: &output)
+    }
+    backend.resetRecording()
+    run(&engine, cc(0, 121, 0), backend: backend, output: &output)
+    #expect(output.eventCount == 128 + 10)
 }
 
 // MARK: - RPN/NRPN selector + translation

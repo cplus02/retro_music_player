@@ -294,7 +294,8 @@ public final class ADLMIDIBackend: PeakReportingBackend, @unchecked Sendable {
                 assignDrumPart(device, channel: ch, isDrum: isDrum)
             case .selectPreset, .pitchBendRange, .channelFineTuning,
                 .channelCoarseTuning, .modDepthRange, .voiceShaping,
-                .drumKeyParameter, .sysEx:
+                .drumKeyParameter, .sysEx,
+                .tuningSelect, .sf2Generator, .awe32Parameter, .nativeParametersClear:
                 break  // Unreachable: caps exclude catalog/MTS/raw paths.
             }
         }

@@ -118,6 +118,47 @@ public struct ChannelState: Sendable, Equatable {
     public var drumSet: InlineArray<8, UInt64>
     /// GS/XG scale tuning (zeros = equal temperament).
     public var octaveTuning: OctaveTuning
+    /// GS `40 1p 16` / XG `08 pp 0E` Part Key Shift in semitones (−24...+24).
+    /// Kept apart from RPN 00 02 so neither overwrites the other; melodic
+    /// parts only (rhythm parts ignore it) — see `effectiveCoarseTuning`.
+    public var partKeyShift: Int8 = 0
+
+    /// Coarse tuning actually applied to the channel: RPN 00 02 plus the Part
+    /// Key Shift (not on drum parts).
+    public var effectiveCoarseTuning: Int8 {
+        let shift = isPercussion ? 0 : Int(partKeyShift)
+        return Int8(clamping: Int(coarseTuning) + shift)
+    }
+
+    // FluidSynth-native parameters (`nativeSynthParameters` backends; RT-safe fixed storage).
+    /// RPN 00 04 value seen last (applied only by the next RPN 00 03, like upstream).
+    public var tuningPendingBank: UInt8 = 0
+    /// Tuning (bank, program) activated by the last RPN 00 03; (0, 0) = default.
+    public var tuningBank: UInt8 = 0
+    public var tuningProgram: UInt8 = 0
+    /// SF2 NRPN (MSB 120) generator accumulator (CC98 adds; CC99 / applied data clear).
+    public var sf2Select: UInt16 = 0
+    /// Last 14-bit value per SF2 generator (< 60); `sf2Set` bit g = valid.
+    public var sf2Generators: InlineArray<64, UInt16> = InlineArray(repeating: 0)
+    public var sf2Set: UInt64 = 0
+    /// Last 14-bit value per AWE32 effect (≤ 26); `aweSet` bit g = valid.
+    public var aweData: InlineArray<32, UInt16> = InlineArray(repeating: 0)
+    public var aweSet: UInt32 = 0
+
+    /// Keys with a non-zero Polyphonic Key Pressure (bit k = key k; 0...63 in
+    /// Lo, 64...127 in Hi). RP-015 CC121 zeroes exactly these keys.
+    public var polyPressureMaskLo: UInt64 = 0
+    public var polyPressureMaskHi: UInt64 = 0
+
+    /// Records the latest pressure for a key (zero clears its bit).
+    public mutating func notePolyPressure(key: UInt8, pressure: UInt8) {
+        let bit: UInt64 = 1 << UInt64(key & 63)
+        if key < 64 {
+            if pressure != 0 { polyPressureMaskLo |= bit } else { polyPressureMaskLo &= ~bit }
+        } else {
+            if pressure != 0 { polyPressureMaskHi |= bit } else { polyPressureMaskHi &= ~bit }
+        }
+    }
 
     public init() {
         bankMSB = nil
@@ -178,6 +219,8 @@ public struct ChannelState: Sendable, Equatable {
         controllers[65] = 0
         pitchBend = 8192
         selectorMode = .none
+        polyPressureMaskLo = 0
+        polyPressureMaskHi = 0
         // Preserved: program/bank, CC7/8/10/91/93/94, CC70-79,
         // RPN values, drum assignment + drum table, octave tuning.
     }
@@ -225,13 +268,24 @@ public struct ChannelState: Sendable, Equatable {
             lhs.bendRangeSemitones == rhs.bendRangeSemitones,
             lhs.bendRangeCents == rhs.bendRangeCents,
             lhs.fineTuning14 == rhs.fineTuning14,
-            lhs.coarseTuning == rhs.coarseTuning,
+            lhs.coarseTuning == rhs.coarseTuning, lhs.partKeyShift == rhs.partKeyShift,
+            lhs.polyPressureMaskLo == rhs.polyPressureMaskLo,
+            lhs.polyPressureMaskHi == rhs.polyPressureMaskHi,
+            lhs.tuningPendingBank == rhs.tuningPendingBank, lhs.tuningBank == rhs.tuningBank,
+            lhs.tuningProgram == rhs.tuningProgram, lhs.sf2Select == rhs.sf2Select,
+            lhs.sf2Set == rhs.sf2Set, lhs.aweSet == rhs.aweSet,
             lhs.modDepthSemitones == rhs.modDepthSemitones,
             lhs.modDepthCents == rhs.modDepthCents,
             lhs.octaveTuning == rhs.octaveTuning, lhs.lastFallback == rhs.lastFallback
         else { return false }
         for i in 0..<3 {
             if lhs.adlVibrato[i] != rhs.adlVibrato[i] { return false }
+        }
+        for i in 0..<64 where lhs.sf2Set & (1 << UInt64(i)) != 0 {
+            if lhs.sf2Generators[i] != rhs.sf2Generators[i] { return false }
+        }
+        for i in 0..<32 where lhs.aweSet & (1 << UInt32(i)) != 0 {
+            if lhs.aweData[i] != rhs.aweData[i] { return false }
         }
         for i in 0..<128 {
             if lhs.controllers[i] != rhs.controllers[i] { return false }
@@ -252,6 +306,11 @@ public struct PortState: Sendable, Equatable {
     public var activeStandard: MIDIStandard
     /// User override (E19): event-stream resets keep this profile (§9.2).
     public var lockedStandard: MIDIStandard?
+    /// Setup-window protection: while non-nil (until this port's first
+    /// Note On), a conflicting Reset in the file head keeps this standard
+    /// instead of reverting the pre-scan verdict (controllers/programs are
+    /// still reset). Not a user lock: unrelated to `lockedStandard`.
+    public var setupStandard: MIDIStandard?
     public var masterVolume: Float
     public var masterFineCents: Float
     public var masterCoarseSemitones: Int8
@@ -269,6 +328,10 @@ public struct PortState: Sendable, Equatable {
         channels = (0..<16).map { _ in ChannelState() }
         activeStandard = standard
         lockedStandard = nil
+        // Only a GS verdict needs protection: the pre-scan can adjudicate GS
+        // over a later XG/MT-32 Reset (§5.4 B2 / MT32_INIT_ONLY) or a
+        // folded port can carry a foreign head Reset.
+        setupStandard = standard == .gs ? .gs : nil
         masterVolume = 1.0
         masterFineCents = 0
         masterCoarseSemitones = 0

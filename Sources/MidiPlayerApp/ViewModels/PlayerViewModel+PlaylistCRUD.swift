@@ -193,6 +193,30 @@ extension PlayerViewModel {
         await playQueueItem(at: 0)
     }
 
+    /// 在播放清單明細雙擊曲目：待播清單有內容時要先問使用者（加入／取代並播放／取消），
+    /// 空的則直接取代並播放（沒有東西會被覆蓋，不必詢問）。
+    /// 回傳 true 代表需要詢問，由視窗跳出選項；false 代表已直接處理。
+    @discardableResult
+    public func requestPlayPlaylistTrack(_ doc: PlaylistDocument, at index: Int) -> Bool {
+        if queue.queue.isEmpty {
+            Task { await replaceQueueAndPlay(doc, at: index) }
+            return false
+        }
+        return true
+    }
+
+    /// 「取代並播放」：以此清單取代待播清單，並立即播放被雙擊的曲目。
+    public func replaceQueueAndPlay(_ doc: PlaylistDocument, at index: Int) async {
+        openList(doc, force: true)
+        guard !queue.queue.isEmpty else { return }
+        await playQueueItem(at: min(max(index, 0), queue.queue.count - 1))
+    }
+
+    /// 「加入待播清單」：只把該曲目附加到尾端，不動目前播放。
+    public func appendPlaylistTrackToQueue(_ item: PlaylistItem) {
+        appendItemsToQueue([item])
+    }
+
     /// 加入待播清單 for playlist rows: missing files are skipped (and said so).
     public func appendItemsToQueue(_ items: [PlaylistItem]) {
         var urls: [URL] = []

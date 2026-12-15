@@ -136,6 +136,66 @@ private final class Harness {
         #expect(p.queue.queue.map(\.title) == ["old"])
     }
 
+    @Test @MainActor func trackDoubleClickWithNonEmptyQueueAsksFirst() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("old.mid")])
+        let doc = p.createPlaylist(named: "New", items: [try h.item("a.mid"), try h.item("b.mid")])
+
+        #expect(p.requestPlayPlaylistTrack(doc, at: 1))  // 需詢問，佇列不動
+        #expect(p.queue.queue.map(\.title) == ["old"])
+    }
+
+    @Test @MainActor func trackAppendAddsToQueueEndWithoutReplacing() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("old.mid")])
+        let doc = p.createPlaylist(named: "New", items: [try h.item("a.mid"), try h.item("b.mid")])
+
+        p.appendPlaylistTrackToQueue(doc.items[1])
+        // 預設的佇列自動排序可能重排，所以不比順序；目前曲目仍是 old，沒被中斷。
+        #expect(Set(p.queue.queue.map(\.title)) == ["old", "b"])
+        #expect(p.queue.currentItem?.title == "old")
+    }
+
+    @Test @MainActor func trackReplaceAndPlayLoadsListAndSelectsTrack() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("old.mid")])
+        let doc = p.createPlaylist(named: "New", items: [try h.item("a.mid"), try h.item("b.mid")])
+
+        await p.replaceQueueAndPlay(doc, at: 1)
+        #expect(p.queue.queue.map(\.title) == ["a", "b"])
+        #expect(p.queue.currentIndex == 1)
+        #expect(p.queue.sourceListID == doc.id)
+    }
+
+    @Test @MainActor func trackCancelLeavesQueueUntouched() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.appendToQueue(urls: [try h.song("old.mid")])
+        let doc = p.createPlaylist(named: "New", items: [try h.item("a.mid")])
+
+        #expect(p.requestPlayPlaylistTrack(doc, at: 0))
+        // 使用者按取消：視窗不呼叫任何動作。
+        #expect(p.queue.queue.map(\.title) == ["old"])
+    }
+
+    @Test @MainActor func trackDoubleClickWithEmptyQueueReplacesDirectlyWithoutAsking() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        let doc = p.createPlaylist(named: "New", items: [try h.item("a.mid"), try h.item("b.mid")])
+
+        #expect(!p.requestPlayPlaylistTrack(doc, at: 1))
+        for _ in 0..<100 where p.queue.queue.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(p.queue.queue.map(\.title) == ["a", "b"])
+    }
+
     @Test @MainActor func playPlaylistWithEmptyQueueLoadsAndPlaysDirectly() async throws {
         let h = try Harness()
         defer { h.tearDown() }

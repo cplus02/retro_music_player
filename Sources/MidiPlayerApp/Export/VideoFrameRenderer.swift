@@ -300,6 +300,7 @@ public final class VideoFrameRenderer: @unchecked Sendable {
     }
 
     private func drawTitleBlock(_ ctx: CGContext) {
+        guard settings.showTitle else { return }
         let title = settings.resolvedTitle(songTitle: info.title)
         let titleFont = Self.font(size: 88 * scale, weight: .bold)
         let used = drawText(ctx, title, font: titleFont, color: Self.cg(0xFFFFFF, 0.98),

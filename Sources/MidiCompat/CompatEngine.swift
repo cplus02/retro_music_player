@@ -54,14 +54,18 @@ public enum CompatBackendCall: Sendable, Equatable {
     /// Touches no voice, reverb or sound; backends without drum-key state
     /// ignore it.
     case clearDrumKeyParameters(port: UInt8)
+    /// Seek/fold Chase（僅 mtsTuning 後端）：把整個 synth 共用的 MTS 調律表
+    /// 一次寫成指定音高（128 個音鍵的 cents）。不存在的表由後端建立；其餘後端忽略。
+    case setTuningTable(port: UInt8, bank: UInt8, program: UInt8, cents: [Double])
 }
 
-/// Fixed-size translation output (worst case: reset = 16 drum selections).
+/// Fixed-size translation output. Worst cases: reset = 16 drum selections;
+/// RP-015 CC121 = 10 controller events + up to 128 per-key poly-pressure zeroes.
 public struct CompatOutput: Sendable, Equatable {
-    public static let maxEvents = 20
+    public static let maxEvents = 144
     public static let maxCalls = 2
 
-    public var events: InlineArray<20, CompatEvent?>
+    public var events: InlineArray<144, CompatEvent?>
     public var eventCount: Int
     public var calls: InlineArray<2, CompatBackendCall?>
     public var callCount: Int
@@ -204,6 +208,8 @@ public struct CompatEngine: Sendable {
                 into: &output
             )
         case .polyPressure:
+            ports[port].channels[channel].notePolyPressure(
+                key: event.data1, pressure: event.data2)
             output.appendEvent(
                 port: event.port, channel: event.channel,
                 event: .polyPressure(note: event.data1, pressure: event.data2)
@@ -242,6 +248,7 @@ public struct CompatEngine: Sendable {
                 port: port, channel: channel, note: note, velocity: velocity, into: &output)
             return
         }
+        ports[port].setupStandard = nil  // setup window closes at the first Note On
         if isMT32Degraded(port: port) {
             let part = ports[port].mt32PartForChannel[channel]
             if part < 0 { return }  // Unassigned channel: silent like hardware.
@@ -333,6 +340,9 @@ public struct CompatEngine: Sendable {
     /// and the RP-015 set is delivered explicitly instead.
     private mutating func processCC121(port: Int, channel: Int, into output: inout CompatOutput) {
         let selectorBeforeReset = ports[port].channels[channel].selectorMode
+        // RP-015: Polyphonic Key Pressure -> 0, only for keys that hold a
+        // non-zero value (bitmask; no 128-event burst).
+        emitPolyPressureZeroing(port: port, channel: channel, into: &output)
         ports[port].channels[channel].resetControllersRP015()
         if configs[port].caps.contains(.adlParameterSemantics) {
             // Upstream CC121 resets bend range, vibrato and portamento but
@@ -360,11 +370,50 @@ public struct CompatEngine: Sendable {
         }
     }
 
+    private mutating func emitPolyPressureZeroing(
+        port: Int, channel: Int, into output: inout CompatOutput
+    ) {
+        for half in 0..<2 {
+            var bits =
+                half == 0
+                ? ports[port].channels[channel].polyPressureMaskLo
+                : ports[port].channels[channel].polyPressureMaskHi
+            while bits != 0 {
+                let key = UInt8(half * 64 + bits.trailingZeroBitCount)
+                output.appendEvent(
+                    port: UInt8(port), channel: UInt8(channel),
+                    event: .polyPressure(note: key, pressure: 0))
+                bits &= bits - 1
+            }
+        }
+    }
+
     // MARK: - RPN/NRPN selector
 
     private mutating func processSelector(
         port: Int, channel: Int, controller: UInt8, value: UInt8, into output: inout CompatOutput
     ) {
+        if configs[port].caps.contains(.nativeSynthParameters) {
+            // Upstream FluidSynth: every selector write clears the Data Entry registers;
+            // NRPN MSB also restarts the SF2 NRPN accumulator (and zeroes the LSB register)
+            // and an MSB-120 NRPN LSB adds to it. Gated: other backends are untouched.
+            ports[port].channels[channel].controllers[6] = 0
+            ports[port].channels[channel].controllers[38] = 0
+            if controller == 99 {
+                ports[port].channels[channel].sf2Select = 0
+                ports[port].channels[channel].nrpnLSB = 0
+            } else if controller == 98, ports[port].channels[channel].nrpnMSB == 120 {
+                let add: Int =
+                    switch value {
+                    case 100: 100
+                    case 101: 1000
+                    case 102: 10000
+                    default: value < 100 ? Int(value) : 0
+                    }
+                ports[port].channels[channel].sf2Select = UInt16(
+                    min(Int(ports[port].channels[channel].sf2Select) + add, 60000))
+            }
+        }
         switch controller {
         case 101:
             ports[port].channels[channel].rpnMSB = value
@@ -514,7 +563,19 @@ public struct CompatEngine: Sendable {
             if isMSB {
                 ports[port].channels[channel].coarseTuning = Int8(Int(value) - 64)
             }
-            return .channelCoarseTuning(semitones: ports[port].channels[channel].coarseTuning)
+            return .channelCoarseTuning(semitones: ports[port].channels[channel].effectiveCoarseTuning)
+        case (0, 3) where configs[port].caps.contains(.nativeSynthParameters):
+            // MIDI tuning program (data MSB only); activates the pending bank's tuning.
+            guard isMSB else { return nil }
+            ports[port].channels[channel].tuningBank =
+                ports[port].channels[channel].tuningPendingBank
+            ports[port].channels[channel].tuningProgram = min(value, 127)
+            return .tuningSelect(
+                bank: ports[port].channels[channel].tuningBank,
+                program: ports[port].channels[channel].tuningProgram)
+        case (0, 4) where configs[port].caps.contains(.nativeSynthParameters):
+            if isMSB { ports[port].channels[channel].tuningPendingBank = min(value, 127) }
+            return nil  // Bank only latches; RPN 00 03 activates (upstream).
         case (0, 5):
             if isMSB {
                 ports[port].channels[channel].modDepthSemitones = value
@@ -547,7 +608,7 @@ public struct CompatEngine: Sendable {
         case (0, 2):
             let raw = clamp7(Int(ports[port].channels[channel].coarseTuning) + 64 + delta)
             ports[port].channels[channel].coarseTuning = Int8(Int(raw) - 64)
-            return .channelCoarseTuning(semitones: ports[port].channels[channel].coarseTuning)
+            return .channelCoarseTuning(semitones: ports[port].channels[channel].effectiveCoarseTuning)
         case (0, 5):
             let next = clamp7(Int(ports[port].channels[channel].modDepthSemitones) + delta)
             ports[port].channels[channel].modDepthSemitones = next
@@ -580,6 +641,37 @@ public struct CompatEngine: Sendable {
         }
         let rawController: UInt8 =
             if let delta { delta > 0 ? 96 : 97 } else { msb ? 6 : 38 }
+        if catalog, delta == nil, configs[port].caps.contains(.nativeSynthParameters) {
+            let data =
+                UInt16(ports[port].channels[channel].controllers[6]) << 7
+                | UInt16(ports[port].channels[channel].controllers[38])
+            if msbReg == 120, lsbReg < 100 {
+                // SF2 NRPN: Data LSB alone does nothing; Data MSB (after LSB) applies.
+                if msb {
+                    let gen = ports[port].channels[channel].sf2Select
+                    if gen < 60 {
+                        ports[port].channels[channel].sf2Generators[Int(gen)] = data
+                        ports[port].channels[channel].sf2Set |= 1 << UInt64(gen)
+                        output.appendEvent(
+                            port: UInt8(port), channel: UInt8(channel),
+                            event: .sf2Generator(gen: UInt8(gen), data: data))
+                    }
+                    ports[port].channels[channel].sf2Select = 0
+                }
+                return
+            }
+            if msbReg == 127 {
+                // AWE32 NRPN: either data byte triggers it (LSB-only files exist).
+                if lsbReg <= 26 {
+                    ports[port].channels[channel].aweData[Int(lsbReg)] = data
+                    ports[port].channels[channel].aweSet |= 1 << UInt32(lsbReg)
+                    output.appendEvent(
+                        port: UInt8(port), channel: UInt8(channel),
+                        event: .awe32Parameter(gen: lsbReg, data: data))
+                }
+                return
+            }
+        }
         // Melodic NRPN 01 xx (catalog)：GS 顫音 01 08/09/0A 轉 CC76/77/78（上游
         // fluid_synth.c，synth.midi-bank-select 預設 gs）；GS 濾波／包絡
         // 01 20/21/63/64/66 轉成同義的 CC74/71/73/75/72（Data MSB 同為 64＝中心），
@@ -809,7 +901,12 @@ public struct CompatEngine: Sendable {
     ) {
         switch decoded {
         case .reset(let marker):
-            let effective = ports[port].lockedStandard ?? marker.standard
+            var effective = ports[port].lockedStandard ?? marker.standard
+            if ports[port].lockedStandard == nil, let protected = ports[port].setupStandard,
+                marker.standard != protected
+            {
+                effective = protected  // setup-window conflict: keep the pre-scan verdict
+            }
             resetState(port: port, standard: effective, into: &output)
         case .gsRhythmPart(let channel, let isDrum, let map):
             ports[port].channels[Int(channel)].gsDrumMap = isDrum ? map : 0
@@ -820,6 +917,14 @@ public struct CompatEngine: Sendable {
             setDrum(
                 port: port, channel: Int(channel), isDrum: mode.isDrum, reselect: true,
                 into: &output)
+        case .partCoarseTuning(let channel, let semitones):
+            ports[port].channels[Int(channel)].partKeyShift = semitones
+            if configs[port].caps.contains(.presetSelection) {
+                output.appendEvent(
+                    port: UInt8(port), channel: channel,
+                    event: .channelCoarseTuning(
+                        semitones: ports[port].channels[Int(channel)].effectiveCoarseTuning))
+            }
         case .masterVolume(let level):
             ports[port].masterVolume = level
             if configs[port].caps.contains(.masterVolume) {
@@ -890,6 +995,15 @@ public struct CompatEngine: Sendable {
             output.appendEvent(
                 port: UInt8(port), channel: UInt8(channel), event: .setDrumChannel(isDrum)
             )
+            if ports[port].channels[channel].partKeyShift != 0,
+                configs[port].caps.contains(.presetSelection)
+            {
+                // Rhythm parts ignore Key Shift: re-evaluate on a part-type flip.
+                output.appendEvent(
+                    port: UInt8(port), channel: UInt8(channel),
+                    event: .channelCoarseTuning(
+                        semitones: ports[port].channels[channel].effectiveCoarseTuning))
+            }
             if reselect, configs[port].caps.contains(.presetSelection) {
                 processCatalogPC(
                     port: port, channel: channel,
@@ -927,9 +1041,10 @@ public struct CompatEngine: Sendable {
                 (m == 6 || m == 7) ? .variationEffect : .chorus
             case .gsChorusLevel:
                 .chorus
-            case .xgReverbType, .xgReverbReturn:
+            case .xgReverbType, .xgReverbReturn, .gm2ReverbType, .gm2ReverbTime:
                 .reverb
-            case .xgChorusType, .xgChorusReturn:
+            case .xgChorusType, .xgChorusReturn, .gm2ChorusType, .gm2ChorusModRate,
+                .gm2ChorusModDepth:
                 .chorus
             case .xgVariationType, .xgVariationReturn:
                 .variationEffect
@@ -1040,6 +1155,25 @@ public struct CompatEngine: Sendable {
         configs[Int(port)].caps = caps
         configs[Int(port)].catalogs = catalogs
         ports[Int(port)].diagnosedCaps = 0
+    }
+
+    /// Chase：MTS 八度調律（08 08/09）會把遮罩內頻道接回 0/0 表（FluidSynth 行為，
+    /// 頻道 0–15 即 Port 0）。只更新狀態；之後的 RPN 0/3 選表仍依序覆寫。
+    public mutating func activateDefaultTuning(channelMask: UInt16) {
+        guard let first = configs.first, first.caps.contains(.nativeSynthParameters),
+            !ports.isEmpty
+        else { return }
+        for channel in 0..<16 where channelMask & (1 << channel) != 0 {
+            ports[0].channels[channel].tuningBank = 0
+            ports[0].channels[channel].tuningProgram = 0
+        }
+    }
+
+    /// Chase: a Note On before the target closed this port's setup window
+    /// (Chase replay skips notes, so it signals the window end explicitly).
+    public mutating func closeSetupWindow(port: UInt8) {
+        guard Int(port) < ports.count else { return }
+        ports[Int(port)].setupStandard = nil
     }
 
     /// Locks a port to a standard (E19 override): event-stream resets clear

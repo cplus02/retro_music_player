@@ -129,6 +129,28 @@ private func meanBrightness(_ image: CGImage) -> Double {
         #expect(levels.peaks[0] == 12 && levels.peaks[1] == 0)
     }
 
+    @Test func hidingTitleRemovesTitleAndSubtitlePixels() throws {
+        var s = VideoExportSettings()
+        s.showStandardBadge = false
+        s.showSynthSource = false
+        s.showSpectrum = false
+        s.showProgressBar = false
+        s.customSubtitle = "Subtitle"
+        let info = VideoSongInfo(title: "Song Title")
+        let size = CGSize(width: 800, height: 450)
+        let shown = try #require(VideoFrameRenderer.renderPreviewImage(settings: s, metadata: info, size: size))
+        s.showTitle = false
+        let hidden = try #require(VideoFrameRenderer.renderPreviewImage(settings: s, metadata: info, size: size))
+        s.customSubtitle = ""
+        let blank = try #require(VideoFrameRenderer.renderPreviewImage(settings: s, metadata: info, size: size))
+        #expect(pixelBytes(shown) != pixelBytes(hidden))
+        #expect(pixelBytes(hidden) == pixelBytes(blank))
+    }
+
+    private func pixelBytes(_ image: CGImage) -> Data {
+        image.dataProvider?.data as Data? ?? Data()
+    }
+
     @Test func settingsNormalizeAndResolveTitle() {
         var s = VideoExportSettings()
         s.backgroundDimOpacity = 3

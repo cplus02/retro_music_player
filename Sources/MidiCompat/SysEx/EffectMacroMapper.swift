@@ -18,6 +18,12 @@ public enum EffectMacroEvent: Sendable, Equatable {
     case xgChorusReturn(UInt8)  // 02 01 2C.
     case xgVariationType(msb: UInt8, lsb: UInt8?)  // 02 01 40 (+41 when paired).
     case xgVariationReturn(UInt8)  // 02 01 56.
+    // GM2 Global Parameter Control (7F dev 04 05), slot 01 01 reverb / 01 02 chorus.
+    case gm2ReverbType(UInt8)  // pp 00: 0-4 rooms/halls, 8 plate.
+    case gm2ReverbTime(UInt8)  // pp 01.
+    case gm2ChorusType(UInt8)  // pp 00: 0-5 (Chorus 1-4, FB Chorus, Flanger).
+    case gm2ChorusModRate(UInt8)  // pp 01: value × 0.122 Hz.
+    case gm2ChorusModDepth(UInt8)  // pp 02: (value + 1) / 3.2 ms.
 }
 
 /// Maps macro/type events onto port effect state.
@@ -79,6 +85,28 @@ public struct EffectMacroMapper: Sendable {
         case .xgVariationReturn(let value):
             var next = current
             next.delayLevel = Self.returnLevel(value)
+            return (next, nil)
+        case .gm2ReverbType(let type):
+            // GM2 0-4 share the GS macro order (Room 1-3, Hall 1-2); 8 = Plate.
+            switch type {
+            case 0...4: return (mapGSReverbType(type, onto: current, presetTime: true), nil)
+            case 8: return (mapGSReverbType(5, onto: current, presetTime: true), nil)
+            default: return (current, nil)  // Undefined type: silent no-op.
+            }
+        case .gm2ReverbTime(let value):
+            var next = current
+            next.reverbTime = Float(value) / 127
+            return (next, nil)
+        case .gm2ChorusType(let type):
+            // GM2 0-5 share the GS chorus macro order.
+            return (mapGSChorusMacro(type, onto: current), nil)
+        case .gm2ChorusModRate(let value):
+            var next = current
+            next.chorusRateHz = Float(value) * 0.122
+            return (next, nil)
+        case .gm2ChorusModDepth(let value):
+            var next = current
+            next.chorusDepthMs = (Float(value) + 1) / 3.2
             return (next, nil)
         }
     }

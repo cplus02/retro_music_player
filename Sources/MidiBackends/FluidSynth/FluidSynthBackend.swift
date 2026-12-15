@@ -64,6 +64,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public let capabilities: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
         .mtsTuning, .voiceShaping, .sampleAccurate, .masterTuning, .drumKeyParameters,
+        .nativeSynthParameters,
     ]
 
     private var synth: OpaquePointer?
@@ -82,7 +83,17 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private var masterFine: [Float] = [0, 0, 0, 0]
     private var masterCoarse: [Int8] = [0, 0, 0, 0]
     private var chanFine: [Float] = []
-    private var chanCoarse: [Int8] = []
+    private var chanCoarse: [Int8]
+    /// Channels that received SF2/AWE32 NRPN effects since the last reset / clear.
+    private var nativeParameterTouched: [Bool] = []
+    /// 0...127，`setTuningTable` 在渲染執行緒用；於 `configure()` 前就備妥，避免在 RT 上才初始化。
+    private let allKeys: [Int32] = (0..<128).map { Int32($0) }
+    /// Per channel x shaped generator: CC71–75 offset and SF2-NRPN offset. Both write the
+    /// same generators (`set_gen` is absolute), so each write applies the SUM and linear
+    /// playback and Chase agree whatever the order the two arrived in.
+    private var shapingOffset: [Float] = []
+    private var nrpnOffset: [Float] = []
+    private static let shapedGenCount = 5
     // 發送影子（setChannelSend 需三元組；E16 追蹤現值）。
     private var sendShadows: [(r: Float, c: Float, d: Float)] = []
 
@@ -126,6 +137,9 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         peaks = [(l: Float, r: Float)](repeating: (0, 0), count: Self.fluidChannels)
         chanFine = [Float](repeating: 0, count: Self.fluidChannels)
         chanCoarse = [Int8](repeating: 0, count: Self.fluidChannels)
+        nativeParameterTouched = [Bool](repeating: false, count: Self.fluidChannels)
+        shapingOffset = [Float](repeating: 0, count: Self.fluidChannels * Self.shapedGenCount)
+        nrpnOffset = [Float](repeating: 0, count: Self.fluidChannels * Self.shapedGenCount)
         sendShadows = [(r: Float, c: Float, d: Float)](
             repeating: (0, 0, 0), count: Self.fluidChannels
         )
@@ -201,6 +215,17 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         }
         self.synth = synth
         fluidInstallMemoryCallbacks(synth)
+        // Upstream default is ONE basic-channel group of all 64 channels at channel 0,
+        // so Mono/Omni CCs (124–127) on port 0 would reach every port and are
+        // rejected on every other channel. Split into one 16-channel group per
+        // port (all four: a channel in no group is disabled and drops every message).
+        _ = fluid_synth_reset_basic_channel(synth, -1)
+        for p in 0..<Self.portCount {
+            _ = fluid_synth_set_basic_channel(
+                synth, Int32(p * Self.channelsPerPort),
+                Int32(bitPattern: FLUID_CHANNEL_MODE_OMNION_POLY.rawValue),
+                Int32(Self.channelsPerPort))
+        }
         for unit in units {
             unit.configure(sampleRate: sampleRate, maxBlockFrames: Self.maxBlockFrames)
             unit.snapParameters(.powerOnDefault)
@@ -212,6 +237,9 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         masterCoarse = [0, 0, 0, 0]
         chanFine = [Float](repeating: 0, count: Self.fluidChannels)
         chanCoarse = [Int8](repeating: 0, count: Self.fluidChannels)
+        nativeParameterTouched = [Bool](repeating: false, count: Self.fluidChannels)
+        shapingOffset = [Float](repeating: 0, count: Self.fluidChannels * Self.shapedGenCount)
+        nrpnOffset = [Float](repeating: 0, count: Self.fluidChannels * Self.shapedGenCount)
         sendShadows = [(r: Float, c: Float, d: Float)](
             repeating: (0, 0, 0), count: Self.fluidChannels
         )
@@ -396,6 +424,13 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public func reset(port: UInt8, standard: MIDIStandard) {
         guard let synth, port < Self.portCount else { return }
         let pbs: Int32 = standard == .mt32 ? 12 : 2
+        // Back to Omni On / Poly for this port's group only (the group stays
+        // 16 channels wide; never fluid_synth_system_reset, which re-merges all 64).
+        let basic = Int32(port) * Int32(Self.channelsPerPort)
+        _ = fluid_synth_reset_basic_channel(synth, basic)
+        _ = fluid_synth_set_basic_channel(
+            synth, basic, Int32(bitPattern: FLUID_CHANNEL_MODE_OMNION_POLY.rawValue),
+            Int32(Self.channelsPerPort))
         for c in 0..<Self.channelsPerPort {
             let fchan = Int32(port) * 16 + Int32(c)
             _ = fluid_synth_all_sounds_off(synth, fchan)
@@ -429,6 +464,10 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             sendRPN(fchan, paramMSB: 0, paramLSB: 5, dataMSB: 0, dataLSB: 64)
             chanFine[Int(fchan)] = 0
             chanCoarse[Int(fchan)] = 0
+            clearNativeOffsets(Int(fchan))
+            // Back to the default tuning 0/0 (shared table untouched: other ports own
+            // their MTS edits; 0/0 always exists after synth creation, so no allocation).
+            _ = fluid_synth_activate_tuning(synth, fchan, 0, 0, 0)
         }
         masterFine[Int(port)] = 0
         masterCoarse[Int(port)] = 0
@@ -474,7 +513,10 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                 // 但 GS／XG／GM2 原機會改變音色（短音的起音尤其明顯），故換成 generator 偏移。
                 if let shaping = Self.shapingGen(controller: controller) {
                     let norm = Float(Int(value) - 64) / 64
-                    _ = fluid_synth_set_gen(synth, fchan, shaping.gen, norm * shaping.scale)
+                    let idx = Int(fchan) * Self.shapedGenCount + shaping.slot
+                    shapingOffset[idx] = norm * shaping.scale
+                    _ = fluid_synth_set_gen(
+                        synth, fchan, shaping.gen, shapingOffset[idx] + nrpnOffset[idx])
                 }
                 // 91/93/94 照常轉送（內建效果已關，無雙重套用；保 SF2
                 // modulator 與 CC 狀態一致）。
@@ -528,6 +570,41 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     fchan, paramMSB: 0, paramLSB: 5, dataMSB: Int32(semitones),
                     dataLSB: Int32(cents)
                 )
+            case .tuningSelect(let bank, let program):
+                // Same as upstream RPN 00 03: activate and retune sounding notes. Upstream
+                // creates a missing table here (malloc); the RT thread must not, so an
+                // undefined (bank, program) stays equal temperament instead (the table
+                // does not exist yet, so nothing to retune; a later select picks it up).
+                if fluid_synth_tuning_dump(synth, Int32(bank), Int32(program), nil, 0, nil)
+                    == FLUID_OK
+                {
+                    _ = fluid_synth_activate_tuning(
+                        synth, fchan, Int32(bank), Int32(program), 1)
+                } else {
+                    _ = fluid_synth_deactivate_tuning(synth, fchan, 1)
+                }
+            case .sf2Generator(let gen, let data):
+                nativeParameterTouched[Int(fchan)] = true
+                sendSF2NRPN(fchan, gen: Int32(gen), data: Int32(data))
+                if let slot = Self.shapedSlot(gen: Int32(gen)) {
+                    // The NRPN write replaced the generator: remember it, re-add CC71–75.
+                    let idx = Int(fchan) * Self.shapedGenCount + slot
+                    nrpnOffset[idx] = fluid_synth_get_gen(synth, fchan, Int32(gen))
+                    if shapingOffset[idx] != 0 {
+                        _ = fluid_synth_set_gen(
+                            synth, fchan, Int32(gen), shapingOffset[idx] + nrpnOffset[idx])
+                    }
+                }
+            case .awe32Parameter(let gen, let data):
+                nativeParameterTouched[Int(fchan)] = true
+                sendAWE32NRPN(fchan, gen: Int32(gen), data: Int32(data))
+            case .nativeParametersClear:
+                if nativeParameterTouched[Int(fchan)] {
+                    // Upstream CC121 wipes the channel's generator offsets; the Chase
+                    // re-sends every controller / RPN / generator after this event.
+                    cc(fchan, 121, 0)
+                    clearNativeOffsets(Int(fchan))
+                }
             case .voiceShaping, .drumKeyParameter:
                 // 事件型別保留（宣告不變），此處一律吃掉：CC71–75 在 controlChange
                 // 分支換成 generator；上游沒有鼓鍵 NRPN，顫音 NRPN 走 CC76–78。
@@ -577,6 +654,19 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
 
     public func setOctaveTuning(port: UInt8, channel: UInt8, _ tuning: OctaveTuning) {
         // 不可達（未宣告 .octaveTuning，E09 降級+診斷）；靜默 no-op。
+    }
+
+    /// Seek/fold Chase：用上游同一個 API（單音 MTS 也是走這個）把調律表整張寫成指定音高。
+    /// 表不存在時上游會新建（和線性播放時的 MTS 單音調律相同，含配置）。
+    public func setTuningTable(port: UInt8, bank: UInt8, program: UInt8, cents: [Double]) {
+        guard let synth, cents.count == 128, bank < 128, program < 128 else { return }
+        allKeys.withUnsafeBufferPointer { keys in
+            cents.withUnsafeBufferPointer { pitches in
+                _ = fluid_synth_tune_notes(
+                    synth, Int32(bank), Int32(program), 128, keys.baseAddress,
+                    pitches.baseAddress, 1)
+            }
+        }
     }
 
     public func allNotesOff(port: UInt8?) {
@@ -695,6 +785,28 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         cc(fchan, 100, 127)
     }
 
+    /// SF2 NRPN (MSB 120) generator write as one uninterrupted sequence: LSB first, MSB
+    /// applies (upstream); the closing RPN null drops `nrpn_active` again.
+    private func sendSF2NRPN(_ fchan: Int32, gen: Int32, data: Int32) {
+        cc(fchan, 99, 120)
+        cc(fchan, 98, gen)
+        cc(fchan, 38, data & 0x7F)
+        cc(fchan, 6, data >> 7)
+        cc(fchan, 101, 127)
+        cc(fchan, 100, 127)
+    }
+
+    /// AWE32 NRPN (MSB 127). Upstream applies on either data byte; MSB first (only when
+    /// non-zero), LSB last so the final call carries the full 14-bit value.
+    private func sendAWE32NRPN(_ fchan: Int32, gen: Int32, data: Int32) {
+        cc(fchan, 99, 127)
+        cc(fchan, 98, gen)
+        if data >> 7 != 0 { cc(fchan, 6, data >> 7) }
+        cc(fchan, 38, data & 0x7F)
+        cc(fchan, 101, 127)
+        cc(fchan, 100, 127)
+    }
+
     /// 頻道+master 調音相加後送出（FluidSynth 每頻道僅一組 RPN）。
     private func resendFineCoarse(fluidChannel fchan: Int) {
         let port = fchan / 16
@@ -713,14 +825,32 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
 
     /// CC71–75 → SF2 generator 偏移（norm＝(值−64)/64，乘 scale；單位為 generator 本身：
     /// 時間／頻率為 timecent／cent，共鳴為 cB）。CC76–78 顫音不換算（同上游）。
-    private static func shapingGen(controller: UInt8) -> (gen: Int32, scale: Float)? {
+    private static func shapingGen(controller: UInt8) -> (gen: Int32, scale: Float, slot: Int)? {
         switch controller {
-        case 71: (Int32(bitPattern: GEN_FILTERQ.rawValue), 200)
-        case 72: (Int32(bitPattern: GEN_VOLENVRELEASE.rawValue), 3600)
-        case 73: (Int32(bitPattern: GEN_VOLENVATTACK.rawValue), 3600)
-        case 74: (Int32(bitPattern: GEN_FILTERFC.rawValue), 9600)
-        case 75: (Int32(bitPattern: GEN_VOLENVDECAY.rawValue), 3600)
+        case 71: (Int32(bitPattern: GEN_FILTERQ.rawValue), 200, 0)
+        case 72: (Int32(bitPattern: GEN_VOLENVRELEASE.rawValue), 3600, 1)
+        case 73: (Int32(bitPattern: GEN_VOLENVATTACK.rawValue), 3600, 2)
+        case 74: (Int32(bitPattern: GEN_FILTERFC.rawValue), 9600, 3)
+        case 75: (Int32(bitPattern: GEN_VOLENVDECAY.rawValue), 3600, 4)
         default: nil
+        }
+    }
+
+    /// Shadow-table slot of a generator that CC71–75 also drives (nil = NRPN only).
+    private static func shapedSlot(gen: Int32) -> Int? {
+        for controller: UInt8 in 71...75 {
+            if let shaping = shapingGen(controller: controller), shaping.gen == gen {
+                return shaping.slot
+            }
+        }
+        return nil
+    }
+
+    private func clearNativeOffsets(_ fchan: Int) {
+        nativeParameterTouched[fchan] = false
+        for i in 0..<Self.shapedGenCount {
+            shapingOffset[fchan * Self.shapedGenCount + i] = 0
+            nrpnOffset[fchan * Self.shapedGenCount + i] = 0
         }
     }
 

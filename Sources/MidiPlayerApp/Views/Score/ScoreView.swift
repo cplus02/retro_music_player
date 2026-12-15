@@ -117,14 +117,14 @@ struct ScoreView: View {
               }
               .frame(maxWidth: .infinity, maxHeight: .infinity)
               // Keep the hint clear of the floating transport capsule.
-              .padding(.bottom, 76)
+              .padding(.bottom, DesignTokens.transportCapsuleClearance)
               .allowsHitTesting(false)
             }
           }.frame(height: max(bounds.size.height, layout.height))
         }
         // Bottom inset so the last rows scroll clear of (and behind) the
         // floating translucent transport capsule.
-        .contentMargins(.bottom, 76, for: .scrollContent)
+        .contentMargins(.bottom, DesignTokens.transportCapsuleClearance, for: .scrollContent)
         .scrollPosition($scroll)
         .onAppear {
           nav.zoom = ScoreNavigation.snapped(CGFloat(vm.settings.scoreZoom))
@@ -137,12 +137,15 @@ struct ScoreView: View {
         }
       }
       // Docked channel strip (item 16): reserves layout space, never overlays notes.
+      // Bottom clearance keeps the strip (including its close button) above the
+      // floating transport capsule instead of sliding under it.
       if vm.mode == .pro, let id = nav.selection, let index = layout.lookup[id],
         states.indices.contains(index)
       {
         Divider()
         ChannelFloatBar(state: states[index]) { nav.selection = nil }
           .padding(.horizontal, DesignTokens.space8).padding(.vertical, DesignTokens.space4)
+          .padding(.bottom, DesignTokens.transportCapsuleClearance)
           .transition(reduced ? .opacity : .move(edge: .bottom).combined(with: .opacity))
       }
     }
@@ -255,7 +258,8 @@ private struct MeasureRuler: View {
         if let s = ScoreLayoutModel.loopSeconds(r, measures: seg.measures) { out.append(s) }
       }
       if let loop = vm.loopRange, let dur = vm.durationSeconds, dur > 0 {
-        let lo = max(0, loop.lowerBound) * dur, hi = min(1, loop.upperBound) * dur
+        let lo = max(0, loop.lowerBound) * dur
+        let hi = min(1, loop.upperBound) * dur
         if hi > lo { out.append(lo...hi) }
       }
     }
@@ -358,7 +362,8 @@ private struct MeasureRuler: View {
       with: .color(Color.primary.opacity(0.05)))
     guard let seg = layout.segment else { return }
     for loop in loops {
-      let x1 = max(S.start, x(loop.lowerBound)), x2 = min(size.width, x(loop.upperBound))
+      let x1 = max(S.start, x(loop.lowerBound))
+      let x2 = min(size.width, x(loop.upperBound))
       if x2 > x1 {
         ctx.fill(
           Path(CGRect(x: x1, y: 0, width: x2 - x1, height: size.height)),
@@ -459,9 +464,11 @@ private struct NotationStatic: View, Equatable {
       guard y + row.groupHeight >= visible.minY, y - S.portHeight <= visible.maxY else { continue }
       if row.portHeading {
         let hy = y - half - S.portHeight / 2
-        labels.append((
-          Text("Port \(Int(row.id.port)+1)").font(DesignTokens.auxFont.bold()),
-          CGPoint(x: DesignTokens.space8, y: hy), .leading, false))
+        labels.append(
+          (
+            Text("Port \(Int(row.id.port)+1)").font(DesignTokens.auxFont.bold()),
+            CGPoint(x: DesignTokens.space8, y: hy), .leading, false
+          ))
         dividers.move(to: CGPoint(x: S.groupWidth, y: hy))
         dividers.addLine(to: CGPoint(x: size.width - DesignTokens.space8, y: hy))
       }
@@ -478,9 +485,11 @@ private struct NotationStatic: View, Equatable {
           p.addLine(to: CGPoint(x: bx + DesignTokens.space4, y: h))
         }
         brackets[family] = p
-        labels.append((
-          Text(row.groupName).font(DesignTokens.auxFont),
-          CGPoint(x: DesignTokens.space4, y: (top + bottom) / 2), .leading, false))
+        labels.append(
+          (
+            Text(row.groupName).font(DesignTokens.auxFont),
+            CGPoint(x: DesignTokens.space4, y: (top + bottom) / 2), .leading, false
+          ))
       }
       guard visible.minY <= y, y <= visible.maxY else { continue }
       var c = ctx
@@ -504,18 +513,22 @@ private struct NotationStatic: View, Equatable {
         }
       }
       let glyph = row.clef == .treble ? "𝄞" : row.clef == .bass ? "𝄢" : "Ⅱ"
-      labels.append((
-        Text(glyph).font(.system(size: DesignTokens.timeSize)),
-        CGPoint(x: S.start - S.clefWidth / 2, y: y), .center, state.quiet))
+      labels.append(
+        (
+          Text(glyph).font(.system(size: DesignTokens.timeSize)),
+          CGPoint(x: S.start - S.clefWidth / 2, y: y), .center, state.quiet
+        ))
       if let part = row.part,
         let mark = ScoreLayoutModel.octaveMark(
           lowPitch: part.lowPitch, highPitch: part.highPitch, clef: row.clef,
           isDrum: part.isDrum)
       {
-        labels.append((
-          Text(mark).font(.system(size: 8, weight: .semibold))
-            .foregroundStyle(Color.secondary),
-          CGPoint(x: S.start - S.clefWidth / 2 + 14, y: y - 11), .center, state.quiet))
+        labels.append(
+          (
+            Text(mark).font(.system(size: 8, weight: .semibold))
+              .foregroundStyle(Color.secondary),
+            CGPoint(x: S.start - S.clefWidth / 2 + 14, y: y - 11), .center, state.quiet
+          ))
       }
     }
     ctx.stroke(dividers, with: .color(Color.primary.opacity(0.18)), lineWidth: 1)
@@ -525,13 +538,14 @@ private struct NotationStatic: View, Equatable {
     q.opacity = S.quiet
     q.stroke(quietStaff, with: .color(ink), lineWidth: 1)
     for l in labels {
-      if l.quiet { q.draw(l.text, at: l.at, anchor: l.anchor) } else {
+      if l.quiet {
+        q.draw(l.text, at: l.at, anchor: l.anchor)
+      } else {
         ctx.draw(l.text, at: l.at, anchor: l.anchor)
       }
     }
   }
 }
-
 
 private struct Notation: View {
   typealias S = DesignTokens.Score
@@ -745,110 +759,142 @@ private struct Notation: View {
             let nx = x(now)
             if nx > startX {
               tailLit.addPath(
-                Path(roundedRect: CGRect(
-                  x: startX, y: tailY, width: max(1, min(ex, nx) - startX), height: tailH),
-                cornerRadius: tailH / 2))
+                Path(
+                  roundedRect: CGRect(
+                    x: startX, y: tailY, width: max(1, min(ex, nx) - startX), height: tailH),
+                  cornerRadius: tailH / 2))
             }
             if ex > max(nx, startX) {
               tailDim.addPath(
-                Path(roundedRect: CGRect(
-                  x: max(nx, startX), y: tailY, width: ex - max(nx, startX), height: tailH),
-                cornerRadius: tailH / 2))
+                Path(
+                  roundedRect: CGRect(
+                    x: max(nx, startX), y: tailY, width: ex - max(nx, startX), height: tailH),
+                  cornerRadius: tailH / 2))
             }
           } else if state.quiet {
             tailQuiet.addPath(
-              Path(roundedRect: CGRect(
-                x: startX, y: tailY, width: max(1, ex - startX), height: tailH),
-              cornerRadius: tailH / 2))
+              Path(
+                roundedRect: CGRect(
+                  x: startX, y: tailY, width: max(1, ex - startX), height: tailH),
+                cornerRadius: tailH / 2))
           } else {
             tailDim.addPath(
-              Path(roundedRect: CGRect(
-                x: startX, y: tailY, width: max(1, ex - startX), height: tailH),
-              cornerRadius: tailH / 2))
+              Path(
+                roundedRect: CGRect(
+                  x: startX, y: tailY, width: max(1, ex - startX), height: tailH),
+                cornerRadius: tailH / 2))
           }
         }
         // Heads, ledger lines, sharps and drum glyphs only draw while the
         // head itself is on screen; tails above already cover the rest.
         if headVisible {
-        // Overflow triangles instead of clamped wrong pitches (item 3).
-        if overflow != 0 {
-          var target = active ? accLit : (state.quiet ? accQuiet : accDim)
-          addTriangle(&target, cx: px, cy: py, r: r, up: overflow < 0)
-          if active { accLit = target } else if state.quiet { accQuiet = target } else {
-            accDim = target
-          }
-          continue
-        }
-        if isDrumRow {
-          switch drumHead {
-          case .filled:
-            addHeadTo(
-              active, state, local: local, note: n, past: &past, future: &future,
-              dimPast: &dimPast, dimFuture: &dimFuture, lit: &lit,
-              cx: px, cy: py, rx: r, ry: r * 0.7)
-          case .dot:
-            addHeadTo(
-              active, state, local: local, note: n, past: &past, future: &future,
-              dimPast: &dimPast, dimFuture: &dimFuture, lit: &lit,
-              cx: px, cy: py, rx: r * 0.55, ry: r * 0.4)
-          case .x:
-            if active { addX(&accLit, cx: px, cy: py, r: r) } else if state.quiet {
-              addX(&accQuiet, cx: px, cy: py, r: r)
-            } else { addX(&accDim, cx: px, cy: py, r: r) }
-            // Ledger for top-line cymbals.
-            if abs(Int((row.y - py) / (S.staffGap / 2))) >= 6 {
-              if active { addSeg(&accLit, px - S.head, py, px + S.head, py) } else if state.quiet {
-                addSeg(&accQuiet, px - S.head, py, px + S.head, py)
-              } else { addSeg(&accDim, px - S.head, py, px + S.head, py) }
-            }
-          case .xCircle:
+          // Overflow triangles instead of clamped wrong pitches (item 3).
+          if overflow != 0 {
+            var target = active ? accLit : (state.quiet ? accQuiet : accDim)
+            addTriangle(&target, cx: px, cy: py, r: r, up: overflow < 0)
             if active {
-              addX(&accLit, cx: px, cy: py, r: r)
-              accLit.addEllipse(in: CGRect(x: px + r + 1, y: py - r * 0.5, width: r, height: r))
+              accLit = target
             } else if state.quiet {
-              addX(&accQuiet, cx: px, cy: py, r: r)
-              accQuiet.addEllipse(in: CGRect(x: px + r + 1, y: py - r * 0.5, width: r, height: r))
+              accQuiet = target
             } else {
-              addX(&accDim, cx: px, cy: py, r: r)
-              accDim.addEllipse(in: CGRect(x: px + r + 1, y: py - r * 0.5, width: r, height: r))
+              accDim = target
             }
-          case .diamond:
-            if active { addDiamond(&accLit, cx: px, cy: py, r: r) } else if state.quiet {
-              addDiamond(&accQuiet, cx: px, cy: py, r: r)
-            } else { addDiamond(&accDim, cx: px, cy: py, r: r) }
-          case .triangle:
-            if active { addTriangle(&accLit, cx: px, cy: py, r: r, up: true) } else if state.quiet {
-              addTriangle(&accQuiet, cx: px, cy: py, r: r, up: true)
-            } else { addTriangle(&accDim, cx: px, cy: py, r: r, up: true) }
+            continue
           }
-          continue
-        }
-        // Pitched heads + ledger + sharps.
-        let pitch = max(0, min(127, Int(n.pitch) + transpose + rowShift * 12))
-        let step = pitch / 12 * 7 + Self.steps[pitch % 12]
-        let offset = (row.clef == .bass ? 29 : 41) - step
-        for k in stride(from: 6, through: abs(offset), by: 2) {
-          let h = row.y + CGFloat(k * offset.signum()) * S.staffGap / 2
-          if active { addSeg(&accLit, px - S.head, h, px + S.head, h) } else if state.quiet {
-            addSeg(&accQuiet, px - S.head, h, px + S.head, h)
-          } else { addSeg(&accDim, px - S.head, h, px + S.head, h) }
-        }
-        addHeadTo(
-          active, state, local: local, note: n, past: &past, future: &future,
-          dimPast: &dimPast, dimFuture: &dimFuture, lit: &lit,
-          cx: px, cy: py, rx: r, ry: r * 0.7)
-        // Sharps follow the transposed (sounding) pitch, matching the head.
-        let sharpPitch = UInt8(pitch)
-        if ScoreLayoutModel.showsSharp(
-          pitch: sharpPitch, isDrum: false, compact: layout.compact, zoom: nav.zoom)
-        {
-          if active { addSharp(&accLit, cx: px - r - 5, cy: py) } else if state.quiet {
-            addSharp(&accQuiet, cx: px - r - 5, cy: py)
-          } else { addSharp(&accDim, cx: px - r - 5, cy: py) }
-        } else if ScoreLayoutModel.needsSharp(pitch: sharpPitch, isDrum: false) {
-          // Compact / 50% zoom: white dot inside the head instead (item 4).
-          whiteDot.addEllipse(in: CGRect(x: px - 1.2, y: py - 1.2, width: 2.4, height: 2.4))
-        }
+          if isDrumRow {
+            switch drumHead {
+            case .filled:
+              addHeadTo(
+                active, state, local: local, note: n, past: &past, future: &future,
+                dimPast: &dimPast, dimFuture: &dimFuture, lit: &lit,
+                cx: px, cy: py, rx: r, ry: r * 0.7)
+            case .dot:
+              addHeadTo(
+                active, state, local: local, note: n, past: &past, future: &future,
+                dimPast: &dimPast, dimFuture: &dimFuture, lit: &lit,
+                cx: px, cy: py, rx: r * 0.55, ry: r * 0.4)
+            case .x:
+              if active {
+                addX(&accLit, cx: px, cy: py, r: r)
+              } else if state.quiet {
+                addX(&accQuiet, cx: px, cy: py, r: r)
+              } else {
+                addX(&accDim, cx: px, cy: py, r: r)
+              }
+              // Ledger for top-line cymbals.
+              if abs(Int((row.y - py) / (S.staffGap / 2))) >= 6 {
+                if active {
+                  addSeg(&accLit, px - S.head, py, px + S.head, py)
+                } else if state.quiet {
+                  addSeg(&accQuiet, px - S.head, py, px + S.head, py)
+                } else {
+                  addSeg(&accDim, px - S.head, py, px + S.head, py)
+                }
+              }
+            case .xCircle:
+              if active {
+                addX(&accLit, cx: px, cy: py, r: r)
+                accLit.addEllipse(in: CGRect(x: px + r + 1, y: py - r * 0.5, width: r, height: r))
+              } else if state.quiet {
+                addX(&accQuiet, cx: px, cy: py, r: r)
+                accQuiet.addEllipse(in: CGRect(x: px + r + 1, y: py - r * 0.5, width: r, height: r))
+              } else {
+                addX(&accDim, cx: px, cy: py, r: r)
+                accDim.addEllipse(in: CGRect(x: px + r + 1, y: py - r * 0.5, width: r, height: r))
+              }
+            case .diamond:
+              if active {
+                addDiamond(&accLit, cx: px, cy: py, r: r)
+              } else if state.quiet {
+                addDiamond(&accQuiet, cx: px, cy: py, r: r)
+              } else {
+                addDiamond(&accDim, cx: px, cy: py, r: r)
+              }
+            case .triangle:
+              if active {
+                addTriangle(&accLit, cx: px, cy: py, r: r, up: true)
+              } else if state.quiet {
+                addTriangle(&accQuiet, cx: px, cy: py, r: r, up: true)
+              } else {
+                addTriangle(&accDim, cx: px, cy: py, r: r, up: true)
+              }
+            }
+            continue
+          }
+          // Pitched heads + ledger + sharps.
+          let pitch = max(0, min(127, Int(n.pitch) + transpose + rowShift * 12))
+          let step = pitch / 12 * 7 + Self.steps[pitch % 12]
+          let offset = (row.clef == .bass ? 29 : 41) - step
+          for k in stride(from: 6, through: abs(offset), by: 2) {
+            let h = row.y + CGFloat(k * offset.signum()) * S.staffGap / 2
+            if active {
+              addSeg(&accLit, px - S.head, h, px + S.head, h)
+            } else if state.quiet {
+              addSeg(&accQuiet, px - S.head, h, px + S.head, h)
+            } else {
+              addSeg(&accDim, px - S.head, h, px + S.head, h)
+            }
+          }
+          addHeadTo(
+            active, state, local: local, note: n, past: &past, future: &future,
+            dimPast: &dimPast, dimFuture: &dimFuture, lit: &lit,
+            cx: px, cy: py, rx: r, ry: r * 0.7)
+          // Sharps follow the transposed (sounding) pitch, matching the head.
+          let sharpPitch = UInt8(pitch)
+          if ScoreLayoutModel.showsSharp(
+            pitch: sharpPitch, isDrum: false, compact: layout.compact, zoom: nav.zoom)
+          {
+            if active {
+              addSharp(&accLit, cx: px - r - 5, cy: py)
+            } else if state.quiet {
+              addSharp(&accQuiet, cx: px - r - 5, cy: py)
+            } else {
+              addSharp(&accDim, cx: px - r - 5, cy: py)
+            }
+          } else if ScoreLayoutModel.needsSharp(pitch: sharpPitch, isDrum: false) {
+            // Compact / 50% zoom: white dot inside the head instead (item 4).
+            whiteDot.addEllipse(in: CGRect(x: px - 1.2, y: py - 1.2, width: 2.4, height: 2.4))
+          }
         }
       }
     }
@@ -882,7 +928,9 @@ private struct Notation: View {
     if active {
       addHead(&lit, cx: cx, cy: cy, rx: rx, ry: ry)
     } else if state.quiet {
-      if local >= n.endSeconds { addHead(&dimPast, cx: cx, cy: cy, rx: rx, ry: ry) } else {
+      if local >= n.endSeconds {
+        addHead(&dimPast, cx: cx, cy: cy, rx: rx, ry: ry)
+      } else {
         addHead(&dimFuture, cx: cx, cy: cy, rx: rx, ry: ry)
       }
     } else if local >= n.endSeconds {

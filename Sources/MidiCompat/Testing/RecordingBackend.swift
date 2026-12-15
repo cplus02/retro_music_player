@@ -17,6 +17,7 @@ public final class RecordingBackend: AudioSynthBackend {
         case effectParameters(port: UInt8, params: EffectParameters)
         case octaveTuning(port: UInt8, channel: UInt8, tuning: OctaveTuning)
         case clearDrumKeyParameters(port: UInt8)
+        case tuningTable(port: UInt8, bank: UInt8, program: UInt8, cents: [Double])
         case allNotesOff(port: UInt8?)
         case allSoundOff(port: UInt8?)
         case render(frameCount: Int)
@@ -85,6 +86,10 @@ public final class RecordingBackend: AudioSynthBackend {
 
     public func clearDrumKeyParameters(port: UInt8) {
         record(.clearDrumKeyParameters(port: port))
+    }
+
+    public func setTuningTable(port: UInt8, bank: UInt8, program: UInt8, cents: [Double]) {
+        record(.tuningTable(port: port, bank: bank, program: program, cents: cents))
     }
 
     public func allNotesOff(port: UInt8?) {

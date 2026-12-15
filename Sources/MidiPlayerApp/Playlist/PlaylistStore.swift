@@ -82,10 +82,40 @@ public final class PlaylistStore {
                 sums.append(PlaylistSummary(id: UUID(), name: url.deletingPathExtension().lastPathComponent, count: 0, modifiedAt: Date(), isUnreadable: true))
             }
         }
-        sums.sort { $0.modifiedAt > $1.modifiedAt }
-        summaries = sums
+        summaries = applyingCustomOrder(to: sums)
         corruptNames = corrupt
         needsUpdateNames = needsUpdate
+    }
+
+    // MARK: - Sidebar order (user drag order)
+
+    private var orderFileURL: URL { baseDirectory.appendingPathComponent("playlist-order.order") }
+
+    private func loadCustomOrder() -> [UUID] {
+        guard let data = try? Data(contentsOf: orderFileURL),
+              let ids = try? JSONDecoder().decode([UUID].self, from: data)
+        else { return [] }
+        return ids
+    }
+
+    /// 使用者排過的清單依其順序；沒排過的（例如新建）依修改時間新到舊放在最上面。
+    /// 從沒排過序時（沒有順序檔）與舊行為相同：全部依修改時間新到舊。
+    private func applyingCustomOrder(to sums: [PlaylistSummary]) -> [PlaylistSummary] {
+        let order = loadCustomOrder()
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let unranked = sums.filter { rank[$0.id] == nil }.sorted { $0.modifiedAt > $1.modifiedAt }
+        let ranked = sums.filter { rank[$0.id] != nil }.sorted { rank[$0.id]! < rank[$1.id]! }
+        return unranked + ranked
+    }
+
+    /// 側欄拖拉排序：只改顯示順序（寫入順序檔），不動各清單內容與修改時間。
+    public func moveSummaries(from source: IndexSet, to destination: Int) {
+        var ids = summaries.map(\.id)
+        ids.move(fromOffsets: source, toOffset: destination)
+        if let data = try? JSONEncoder().encode(ids) {
+            try? atomicWrite(data, to: orderFileURL)
+        }
+        summaries = applyingCustomOrder(to: summaries)
     }
 
     private func quarantine(_ url: URL) {

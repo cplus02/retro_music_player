@@ -265,12 +265,15 @@ struct ExportView: View {
         }
 
         Section("自訂訊息") {
-            TextField("標題", text: $video.customTitle)
-            if isBatch {
-                Text("留空自動套用各曲曲名；填入則所有曲目都使用此標題。")
-                    .font(.caption).foregroundStyle(.secondary)
+            Toggle("顯示標題與副標題", isOn: $video.showTitle)
+            if video.showTitle {
+                TextField("標題", text: $video.customTitle)
+                if isBatch {
+                    Text("留空自動套用各曲曲名；填入則所有曲目都使用此標題。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                TextField("副標題／作者", text: $video.customSubtitle)
             }
-            TextField("副標題／作者", text: $video.customSubtitle)
             TextField("頁尾文字（留空則不顯示）", text: $video.customFooter)
         }
 

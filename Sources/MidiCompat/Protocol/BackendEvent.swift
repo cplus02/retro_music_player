@@ -30,6 +30,18 @@ public enum BackendEvent: Sendable, Equatable {
     /// NRPN / CC71–78 轉譯結果（正規化 -1.0...+1.0）
     case voiceShaping(VoiceShapingParameter, value: Float)
     case drumKeyParameter(key: UInt8, parameter: DrumKeyParameter, value: UInt8)
+    /// RPN 00 03/00 04 (MIDI tuning program/bank): activate that tuning on the
+    /// channel (`nativeSynthParameters` backends only).
+    case tuningSelect(bank: UInt8, program: UInt8)
+    /// SF2 NRPN (MSB 120): generator `gen` (< 60) with the 14-bit data value
+    /// (`nativeSynthParameters` backends only).
+    case sf2Generator(gen: UInt8, data: UInt16)
+    /// AWE32 NRPN (MSB 127): effect `gen` (≤ 26), 14-bit data (MSB<<7 | LSB)
+    /// (`nativeSynthParameters` backends only).
+    case awe32Parameter(gen: UInt8, data: UInt16)
+    /// Chase: forget every SF2/AWE32 NRPN effect the backend still holds on the
+    /// channel; the Chase then re-applies its target's own values.
+    case nativeParametersClear
     /// rawSysEx 後端收到原始 SysEx；mtsTuning 後端僅收到 MTS（Device ID 已改為 0x7F）
     case sysEx(SysExHandle)
 }

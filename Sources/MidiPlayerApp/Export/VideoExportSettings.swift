@@ -73,6 +73,8 @@ public struct VideoExportSettings: Equatable, Hashable, Sendable {
     public var customTitle: String = ""
     public var customSubtitle: String = ""
     public var customFooter: String = ""
+    /// false = draw no title and no subtitle at all (the title field is ignored).
+    public var showTitle = true
     public var showStandardBadge = true
     public var showSynthSource = true
     public var showSpectrum = true

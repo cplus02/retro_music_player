@@ -194,6 +194,25 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
 
     public func renderSampleTimeForTesting() -> Int64 { sampleTimeBase }
 
+    /// Whether GS DT1 "Use for Rhythm Part" is applied (only Apple's
+    /// DLSMusicDevice; every other AU receives Bank/Program untouched).
+    public func appliesGSRhythmPartForTesting() -> Bool { supportsGSRhythmPart }
+
+    /// Wire bytes of the not-yet-rendered queue (control-side test seam;
+    /// allocates, never call from the render thread). GS DT1 is returned as
+    /// the full SysEx frame.
+    public func queuedBytesForTesting() -> [[UInt8]] {
+        queue.map { item in
+            switch item.message {
+            case .voice(let length, let bytes):
+                return Array([bytes.0, bytes.1, bytes.2].prefix(Int(length)))
+            case .gsRhythmPart(let part):
+                return [0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, part.address, 0x15, part.value,
+                        part.checksum, 0xF7]
+            }
+        }
+    }
+
     // MARK: - RT side (cached C blocks only; zero alloc, no Obj-C)
 
     /// MIDI reset sequence per channel (CC120/CC123 + §5.5 defaults). NEVER
@@ -288,7 +307,8 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
                 enqueueRhythmPart(offset: offset, channel: ch, isDrum: isDrum)
             case .selectPreset, .pitchBendRange, .channelFineTuning,
                 .channelCoarseTuning, .modDepthRange, .voiceShaping,
-                .drumKeyParameter, .sysEx:
+                .drumKeyParameter, .sysEx,
+                .tuningSelect, .sf2Generator, .awe32Parameter, .nativeParametersClear:
                 break  // Unreachable: caps exclude catalog/MTS/raw paths.
             }
         }

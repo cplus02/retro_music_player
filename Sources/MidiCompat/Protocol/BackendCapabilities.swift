@@ -29,11 +29,14 @@ public struct BackendCapabilities: OptionSet, Sendable {
     public static let drumKeyParameters = BackendCapabilities(rawValue: 1 << 11)
     /// libADLMIDI: shared RPN/NRPN address and native XG vibrato parameters.
     public static let adlParameterSemantics = BackendCapabilities(rawValue: 1 << 12)
+    /// FluidSynth-native parameters the compat layer parses into structured events
+    /// (RPN 0/3-0/4 tuning select, SF2 NRPN generators, AWE32 NRPN).
+    public static let nativeSynthParameters = BackendCapabilities(rawValue: 1 << 13)
 
     /// Every capability (test doubles; extend when adding flags).
     public static let all: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
         .octaveTuning, .mtsTuning, .voiceShaping, .rawSysEx, .sampleAccurate,
-        .masterTuning, .drumKeyParameters, .adlParameterSemantics,
+        .masterTuning, .drumKeyParameters, .adlParameterSemantics, .nativeSynthParameters,
     ]
 }

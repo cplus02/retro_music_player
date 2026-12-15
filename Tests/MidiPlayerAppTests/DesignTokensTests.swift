@@ -46,6 +46,7 @@ import Testing
         #expect(DesignTokens.space32 == 32)
         #expect(DesignTokens.panelInset == 16)
         #expect(DesignTokens.blockGap == 12)
+        #expect(DesignTokens.transportCapsuleClearance == 76)
     }
 
     @Test func typeSizes() {

@@ -91,6 +91,11 @@ public enum DesignTokens {
     public static let panelInset: CGFloat = 16
     /// Block-to-block gap.
     public static let blockGap: CGFloat = 12
+    /// Bottom clearance ScoreView reserves for the floating transport
+    /// capsule (capsule height 54 + bottom margin 13 + air). The scroll
+    /// content, the empty hint, and the docked channel strip all stay
+    /// above the capsule instead of sliding under it.
+    public static let transportCapsuleClearance: CGFloat = 76
 
     // MARK: - Type (p.11; SF system)
 
@@ -352,7 +357,9 @@ public enum DesignTokens {
         /// LCD slot readout "03/15" (1-based, zero-padded to the count width).
         public static func slotReadout(_ index: Int?, _ count: Int) -> String {
             let width = max(2, String(count).count)
-            let pad = { (n: Int) in String(repeating: "0", count: max(0, width - String(n).count)) + String(n) }
+            let pad = { (n: Int) in
+                String(repeating: "0", count: max(0, width - String(n).count)) + String(n)
+            }
             return "\(index.map(pad) ?? String(repeating: "-", count: width))/\(pad(count))"
         }
 

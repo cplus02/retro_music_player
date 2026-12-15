@@ -22,6 +22,7 @@ private struct EphemeralDefaults {
         #expect(store.backendSelection == .automatic)
         #expect(store.sf2Stack.count == 1)
         #expect(store.sf2Stack[0].hasSuffix("GeneralUser-GS.sf2") || store.sf2Stack[0].isEmpty)
+        #expect(store.soundFontEntries.allSatisfy { $0.isEnabled && $0.isBundled })
         #expect(store.perStandardStacks.isEmpty)
         #expect(store.mt32ROMDirectory == nil)
         #expect(store.mt32MachineID == nil)

@@ -64,6 +64,43 @@ private actor FontSwapGate {
         let report = await engine.activeSoundFontReport()
         #expect(report?.perPort.first?.loadedPaths.map { URL(fileURLWithPath: $0).lastPathComponent } == [alternate.lastPathComponent])
     }
+    @Test @MainActor func importedSoundFontsAreNotEnabled() async throws {
+        // 手動匯入的音色庫不自動啟用；原有（預設那組）條目維持原狀。
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "font-import-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let player = PlayerViewModel(engine: engine, settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
+            romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let imported = project.appendingPathComponent("Vendor/src/fluidsynth/sf2/VintageDreamsWaves-v2.sf2")
+        let original = player.soundFontDefault
+        await player.importSoundFonts([imported], target: "gs")
+        let standard = try #require(player.soundFontOverrides["gs"])
+        try #require(standard.count == original.count + 1)
+        #expect(standard.last?.fallbackPath == imported.path)
+        #expect(standard.last?.isEnabled == false)
+        #expect(Array(standard.dropLast()) == original)
+        await player.importSoundFonts([imported], target: "default")
+        try #require(player.soundFontDefault.count == original.count + 1)
+        let added = try #require(player.soundFontDefault.last)
+        #expect(added.fallbackPath == imported.path)
+        #expect(!added.isEnabled)
+        #expect(Array(player.soundFontDefault.dropLast()) == original)
+        // 等套用流程（300ms 防抖 → setSoundFontProfile）回報完成，確認未啟用狀態有被保存。
+        let deadline = Date().addingTimeInterval(10)
+        let applied = { player.toasts.toasts.contains { $0.text == "音色庫設定已更新" } }
+        while !applied(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(applied())
+        #expect(player.soundFontDefault.last?.isEnabled == false)
+        #expect(settings.soundFontEntries.last?.isEnabled == false)
+        #expect(settings.perStandardEntries["gs"]?.last?.isEnabled == false)
+    }
     @Test @MainActor func encodingWarningsAndExport() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

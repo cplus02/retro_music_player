@@ -565,6 +565,47 @@ private func minimalDLS() -> Data {
         #expect(maxDiff(cc1On, afterReset) == 0)
     }
 
+    /// Each port is its own 16-channel basic-channel group: Mono/Omni CCs (124–127)
+    /// on one port must not reach the others, and must work on ports 1–3 too.
+    /// (Upstream default = ONE group of 64 channels at channel 0.)
+    @Test func basicChannelGroupsArePerPort() throws {
+        func chord(port: UInt8, prelude: [TimedBackendEvent]) throws -> [Float] {
+            let backend = try makeBackend()
+            let gu = try backend.loadSoundFontStack([guPath]).keys.first!
+            for p: UInt8 in 0..<4 { backend.reset(port: p, standard: .gm1) }
+            select(backend, source: gu, bank: 0, program: 0, port: port)
+            send(
+                backend,
+                [
+                    timed(.controlChange(controller: 91, value: 0), port: port),
+                    timed(.controlChange(controller: 93, value: 0), port: port),
+                ])
+            send(backend, prelude)
+            send(
+                backend,
+                [
+                    timed(.noteOn(note: 60, velocity: 100), port: port),
+                    timed(.noteOn(note: 67, velocity: 100), port: port),
+                ])
+            let out = render(backend, seconds: 0.5)
+            return zip(out.l, out.r).map(+)
+        }
+        func monoOn(port: UInt8) -> [TimedBackendEvent] {
+            [
+                timed(.controlChange(controller: 124, value: 0), port: port),
+                timed(.controlChange(controller: 126, value: 0), port: port),
+            ]
+        }
+        let poly = try chord(port: 1, prelude: [])
+        #expect(rms(poly) > 0.001)
+        // Port 0 goes Mono: port 1 stays polyphonic (bit-identical chord).
+        let afterPort0Mono = try chord(port: 1, prelude: monoOn(port: 0))
+        #expect(maxDiff(poly, afterPort0Mono) == 0)
+        // Port 1 itself goes Mono: its chord now collapses (its own group answers).
+        let port1Mono = try chord(port: 1, prelude: monoOn(port: 1))
+        #expect(maxDiff(poly, port1Mono) > 0.01 * maxAbs(poly))
+    }
+
     /// 上游 FluidSynth 沒有鼓鍵 NRPN：`.drumKeyParameter` 事件被吃掉、不改聲音
     /// （舊版以 gen_set 取代 SF2 原值：+12 半音曾使大鼓音高 ×2）。
     @Test func drumKeyParameterEventsDoNotChangeSound() throws {
@@ -791,6 +832,120 @@ private func minimalDLS() -> Data {
         let raw = try pianoC4(device: 0x10)
         print("MTS raw 0x10: plain=\(plain)Hz raw=\(raw)Hz")
         #expect(raw / plain > 1.02 && raw / plain < 1.04)
+    }
+
+    /// Piano C4 fundamental after an MTS edit of tuning 0/5 (+50 cents on key 60) and
+    /// optional extra events (RPN 00 03 style `tuningSelect`, port reset ...).
+    private func pianoC4Tuning5(
+        _ extra: [TimedBackendEvent], resetPort0: Bool = false
+    ) throws -> Double {
+        let backend = try makeBackend()
+        let gu = try backend.loadSoundFontStack([guPath]).keys.first!
+        select(backend, source: gu, bank: 0, program: 0)
+        var arena = PayloadArena()
+        let packet: [UInt8] = [0xF0, 0x7F, 0x7F, 0x08, 0x02, 0x05, 0x01, 0x3C, 0x3C, 0x40, 0x00, 0xF7]
+        let handle = SysExHandle(slice: arena.append(packet))
+        backend.setActiveArena(arena)
+        send(backend, [timed(.sysEx(handle))] + extra)
+        if resetPort0 {
+            backend.reset(port: 0, standard: .gm1)
+            select(backend, source: gu, bank: 0, program: 0)
+        }
+        send(backend, [timed(.noteOn(note: 60, velocity: 100))])
+        let out = render(backend, seconds: 1.0)
+        send(backend, [timed(.noteOff(note: 60, velocity: 64))])
+        #expect(rms(out.l) > 0.005)
+        return fundamental(zip(out.l, out.r).map(+))
+    }
+
+    /// RPN 00 03 (`tuningSelect`) attaches the edited tuning; a port reset detaches it
+    /// again (back to 0/0) without touching the shared table.
+    @Test func tuningSelectActivatesAndPortResetDetaches() throws {
+        let plain = try pianoC4(device: nil)
+        let notSelected = try pianoC4Tuning5([])
+        let selected = try pianoC4Tuning5([timed(.tuningSelect(bank: 0, program: 5))])
+        let reset = try pianoC4Tuning5(
+            [timed(.tuningSelect(bank: 0, program: 5))], resetPort0: true)
+        #expect(abs(notSelected / plain - 1) < 0.01)  // table edited, channel still on 0/0
+        #expect(selected / plain > 1.02 && selected / plain < 1.04)
+        #expect(abs(reset / plain - 1) < 0.01)
+        // Undefined table: stays equal temperament (RT must not create tables).
+        let undefined = try pianoC4Tuning5([timed(.tuningSelect(bank: 0, program: 6))])
+        #expect(abs(undefined / plain - 1) < 0.01)
+    }
+
+    /// Chase 順序（Seek／Fold）：先 `setTuningTable` 建好表，再 `tuningSelect` 才接得上；
+    /// 線性播放時若 RPN 選表早於 MTS 定義該表，後端依 (c) 維持十二平均律（兩者在此情形不同，
+    /// 見 ENGINE_SPEC「已知缺口」）。
+    @Test func tuningTableThenSelectAttachesButSelectBeforeDefinitionDoesNot() throws {
+        func c4(_ steps: (FluidSynthBackend) -> Void) throws -> Double {
+            let backend = try makeBackend()
+            let gu = try backend.loadSoundFontStack([guPath]).keys.first!
+            select(backend, source: gu, bank: 0, program: 0)
+            steps(backend)
+            send(backend, [timed(.noteOn(note: 60, velocity: 100))])
+            let out = render(backend, seconds: 1.0)
+            return fundamental(zip(out.l, out.r).map(+))
+        }
+        let plain = try pianoC4(device: nil)
+        var cents = (0..<128).map { Double($0) * 100 }
+        cents[60] += 50
+        let chase = try c4 { backend in
+            backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)  // calls 先
+            send(backend, [timed(.tuningSelect(bank: 0, program: 5))])  // events 後
+        }
+        #expect(chase / plain > 1.02 && chase / plain < 1.04)
+        let selectFirst = try c4 { backend in
+            send(backend, [timed(.tuningSelect(bank: 0, program: 5))])  // 表尚未存在
+            backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)
+        }
+        #expect(abs(selectFirst / plain - 1) < 0.01)
+        // 寫回十二平均律即可撤銷。
+        let undone = try c4 { backend in
+            backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)
+            backend.setTuningTable(
+                port: 0, bank: 0, program: 5, cents: (0..<128).map { Double($0) * 100 })
+            send(backend, [timed(.tuningSelect(bank: 0, program: 5))])
+        }
+        #expect(abs(undone / plain - 1) < 0.01)
+    }
+
+    /// SF2 NRPN (MSB 120): FILTERFC (gen 8) moves; `nativeParametersClear` wipes it;
+    /// CC74 shaping and the NRPN offset add up in either arrival order.
+    @Test func sf2GeneratorAddsToShapingAndClears() throws {
+        let backend = try makeBackend()
+        _ = try backend.loadSoundFontStack([guPath])
+        let fc = Int32(bitPattern: GEN_FILTERFC.rawValue)
+        func gen() -> Float { backend.channelGenForTesting(channel: 0, param: fc) }
+        send(backend, [timed(.sf2Generator(gen: 8, data: 8192 + 2000))])
+        let nrpnOnly = gen()
+        #expect(nrpnOnly > 0)
+        send(backend, [timed(.controlChange(controller: 74, value: 37))])
+        let shaping = Float(37 - 64) / 64 * 9600
+        #expect(abs(gen() - (nrpnOnly + shaping)) < 0.01)
+        // Opposite order: shaping first, then NRPN again.
+        send(backend, [timed(.sf2Generator(gen: 8, data: 8192 + 2000))])
+        #expect(abs(gen() - (nrpnOnly + shaping)) < 0.01)
+        send(backend, [timed(.nativeParametersClear)])
+        #expect(gen() == 0)
+        // Clearing forgets the shaping shadow too: CC74 alone is the plain shaping value.
+        send(backend, [timed(.controlChange(controller: 74, value: 37))])
+        #expect(abs(gen() - shaping) < 0.01)
+    }
+
+    /// AWE32 NRPN (MSB 127) replaces a generator's *default* (upstream
+    /// `override_gen_default`, not the NRPN offset): effect 21 = initial filter cutoff.
+    /// A low cutoff darkens the piano; `nativeParametersClear` brings the original sound back.
+    @Test func awe32ParameterChangesSoundAndClears() throws {
+        let plain = try pianoNote(prelude: [])
+        let dark = try pianoNote(prelude: [timed(.awe32Parameter(gen: 21, data: 0))])
+        let bright = try pianoNote(prelude: [timed(.awe32Parameter(gen: 21, data: 0x7F))])
+        let cleared = try pianoNote(
+            prelude: [timed(.awe32Parameter(gen: 21, data: 0)), timed(.nativeParametersClear)])
+        #expect(rms(plain) > 0.001)
+        #expect(maxDiff(plain, dark) > 0.001)
+        #expect(maxDiff(dark, bright) > 0.001)
+        #expect(maxDiff(plain, cleared) == 0)
     }
 
     // MARK: - §5 dynamic sample loading

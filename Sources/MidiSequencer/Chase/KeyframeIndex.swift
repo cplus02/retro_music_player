@@ -66,12 +66,16 @@ public struct KeyframeIndex: Sendable, Equatable {
     /// Segment-global MT-32 DT1 log, tick-ascending (E14 folds it into its
     /// shadow image and diffs at seek/foldback; targets slice tick < T).
     public var mt32Log: [MT32LogEntry]
+    /// Loop 範圍 [start, end) 內有會改調律表的 MTS。false 時 Fold 前後調律表相同，
+    /// 不必每圈重寫（寫表在 FluidSynth 會配置記憶體）。
+    public var mtsInLoopBody: Bool
 
     public init(
         keyframes: [Keyframe], loopStartState: ChaseTargetState?,
         mt32Log: [MT32LogEntry] = [], loopEndState: ChaseTargetState? = nil,
-        loopEntryState: ChaseTargetState? = nil
+        loopEntryState: ChaseTargetState? = nil, mtsInLoopBody: Bool = false
     ) {
+        self.mtsInLoopBody = mtsInLoopBody
         self.keyframes = keyframes
         self.loopStartState = loopStartState
         self.loopEndState = loopEndState
@@ -150,7 +154,9 @@ public struct KeyframeIndex: Sendable, Equatable {
                 atTick: loop.startTick, events: events, keyframes: partial,
                 routing: routing, arena: arena, baseEngine: baseEngine
             )
-            let writesBytes = target.mt32Writes.reduce(0) { $0 + $1.data.count + 9 }
+            let writesBytes =
+                target.mt32Writes.reduce(0) { $0 + $1.data.count + 9 }
+                + target.mtsTables.count * (128 * MemoryLayout<Double>.stride + 16)
             try budget.reserve(
                 snapshotBytes + writesBytes, context: "KeyframeIndex.loopStartState"
             )
@@ -178,7 +184,10 @@ public struct KeyframeIndex: Sendable, Equatable {
         }
         return KeyframeIndex(
             keyframes: keyframes, loopStartState: loopStartState, mt32Log: mt32Log,
-            loopEndState: loopEndState, loopEntryState: loopEntryState)
+            loopEndState: loopEndState, loopEntryState: loopEntryState,
+            mtsInLoopBody: loop.enabled
+                && MTSTuningFold.hasApplied(
+                    events: events, arena: arena, from: loop.startTick, to: loop.endTick))
     }
 
     /// Last keyframe whose cursor has not passed T's first event (binary

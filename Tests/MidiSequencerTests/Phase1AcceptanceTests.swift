@@ -117,6 +117,8 @@ private func p1Run(
                 backend.setOctaveTuning(port: port, channel: channel, tuning)
             case .clearDrumKeyParameters(let port):
                 backend.clearDrumKeyParameters(port: port)
+            case .setTuningTable(let port, let bank, let program, let cents):
+                backend.setTuningTable(port: port, bank: bank, program: program, cents: cents)
             }
         }
     }

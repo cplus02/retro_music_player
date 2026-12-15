@@ -1155,7 +1155,15 @@ public actor MIDIPlayerEngine {
             manualStandard: effectiveStandardOverride,
             mt32ROMDirectory: romDirectory, mt32MachineID: romMachine
         )
-        if song.backendIDs.count == 1, song.backendIDs.first == target {
+        // Relock-only keeps the loaded catalogs. A locked standard whose
+        // SoundFont stack was never resolved (e.g. GM1 lock on an XG song)
+        // has no catalog: its channels would resolve to nothing and go
+        // silent, so rebuild the backend to load that stack instead.
+        let lockNeedsStack: Bool = {
+            guard target == .fluidsynth, let locked = effectiveStandardOverride else { return false }
+            return song.resolvedStacks[locked] == nil
+        }()
+        if song.backendIDs.count == 1, song.backendIDs.first == target, !lockNeedsStack {
             try await relockCurrentSong(standard: effectiveStandardOverride)
         } else {
             try await setBackend(savedSelection, force: true, persistSelection: false)
@@ -1271,7 +1279,8 @@ public actor MIDIPlayerEngine {
         var resolutionDiagnostics: [Diagnostic] = []
         if target == .fluidsynth {
             let resolution = try Self.resolveSoundFontStacks(
-                profile: soundFontProfile, usedStandards: Self.usedStandards(for: song),
+                profile: soundFontProfile,
+                usedStandards: Self.usedStandards(for: song, locked: effectiveStandardOverride),
                 explicit: song.explicitSoundFontPaths,
                 embeddedDLS: song.embeddedDLS != nil
             )
@@ -1427,7 +1436,7 @@ public actor MIDIPlayerEngine {
         }
         let capturedEngineGeneration = generation
         let capturedSongGeneration = initial.generation
-        let used = Self.usedStandards(for: initial)
+        let used = Self.usedStandards(for: initial, locked: effectiveStandardOverride)
         let resolution = try Self.resolveSoundFontStacks(
             profile: profile, usedStandards: used,
             explicit: initial.explicitSoundFontPaths,
@@ -1459,7 +1468,7 @@ public actor MIDIPlayerEngine {
             soundFontProfile = profile
             return .savedOnly
         }
-        let liveUsed = Self.usedStandards(for: song)
+        let liveUsed = Self.usedStandards(for: song, locked: effectiveStandardOverride)
         let liveResolution = try Self.resolveSoundFontStacks(
             profile: profile, usedStandards: liveUsed,
             explicit: nil, embeddedDLS: song.embeddedDLS != nil
@@ -2470,7 +2479,9 @@ extension MIDIPlayerEngine {
         case .mt32:
             let emulator =
                 mt32EmulatorFactoryForTesting?() ?? mt32EmulatorForTesting
-            let backend = MT32Backend(emulator: emulator)
+            // Clean DAC: Accurate emulates the hardware's digital overflow, which
+            // wraps (full-scale pops) on loud notes — 30000 @1:52 (ch4 bass, vel 126).
+            let backend = MT32Backend(emulator: emulator, dacMode: .clean)
             let set: MT32ROMSet
             if let mt32ROMSetOverride {
                 set = mt32ROMSetOverride
@@ -2847,8 +2858,14 @@ extension MIDIPlayerEngine {
     }
 
     /// Standards this ActiveSong can sound, for swap comparisons.
-    static func usedStandards(for song: ActiveSong) -> Set<MIDIStandard> {
+    /// `locked`: the effective standard override. A locked standard needs its
+    /// own SoundFont stack/catalog even when the song never announces it
+    /// (otherwise its channels resolve to nothing and stay silent).
+    static func usedStandards(
+        for song: ActiveSong, locked: MIDIStandard? = nil
+    ) -> Set<MIDIStandard> {
         var used = Set(song.perSegmentSource.flatMap { $0 })
+        if let locked { used.insert(locked) }
         for segment in song.prepared.segments {
             for event in segment.events where event.event.kind == .sysEx {
                 guard let slice = event.event.payloadSlice,
@@ -3532,6 +3549,14 @@ extension MIDIPlayerEngine {
                     var foldWrites: [MT32TargetWrite] = []
                     var foldChase: [MT32ChaseShort] = []
                     var foldEvents = applied.events
+                    var foldCalls = applied.calls
+                    if !keyframes[position][backendIndex].mtsInLoopBody {
+                        // Loop 內沒有 MTS：折回前後調律表相同，略過（寫表會配置記憶體）。
+                        foldCalls.removeAll {
+                            if case .setTuningTable = $0 { return true }
+                            return false
+                        }
+                    }
                     var cleanPlan: (needsPreload: Bool, events: [CompatEvent])? = nil
                     if isMT32 {
                         cleanPlan = Self.mt32CleanFoldPlan(
@@ -3564,7 +3589,7 @@ extension MIDIPlayerEngine {
                     }
                     perEngine.append(
                         LoopApply(
-                            events: foldEvents, calls: applied.calls,
+                            events: foldEvents, calls: foldCalls,
                             mt32Writes: foldWrites, mt32ChaseShorts: foldChase,
                             mt32CleanFold: cleanPlan != nil,
                             mt32CleanNeedsPreload: cleanPlan?.needsPreload ?? false,

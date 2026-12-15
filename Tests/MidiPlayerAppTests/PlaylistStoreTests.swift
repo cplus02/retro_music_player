@@ -345,3 +345,33 @@ private func loadedCoordinator(count: Int, name: String = "L") -> (PlaybackQueue
         #expect(MIDIFileIntake.midiFiles(in: [root]).isEmpty)
     }
 }
+
+@Suite struct PlaylistSidebarOrderTests {
+    @Test @MainActor func moveSummariesPersistsAndKeepsOrderAfterEdit() {
+        let dir = tempDir()
+        let store = PlaylistStore(baseDirectory: dir)
+        let a = store.createPlaylist(named: "A")
+        let b = store.createPlaylist(named: "B")
+        let c = store.createPlaylist(named: "C")
+        // 沒排過序：修改時間新到舊（C、B、A 或同刻的穩定結果），先固定成 A、B、C。
+        store.moveSummaries(from: IndexSet(0..<3), to: 3)  // 先建立順序檔
+        let initial = store.summaries.map(\.id)
+        #expect(Set(initial) == [a.id, b.id, c.id])
+
+        // 把最後一個拖到最前面。
+        store.moveSummaries(from: IndexSet(integer: 2), to: 0)
+        let moved = store.summaries.map(\.id)
+        #expect(moved == [initial[2], initial[0], initial[1]])
+
+        // 編輯（修改時間更新）不會改變排序。
+        store.rename(id: initial[1], to: "Renamed")
+        #expect(store.summaries.map(\.id) == moved)
+
+        // 重新載入（重啟 app）仍維持。
+        #expect(PlaylistStore(baseDirectory: dir).summaries.map(\.id) == moved)
+
+        // 新建的清單排在最上面，其餘順序不變。
+        let d = store.createPlaylist(named: "D")
+        #expect(store.summaries.map(\.id) == [d.id] + moved)
+    }
+}

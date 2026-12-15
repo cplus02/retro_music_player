@@ -470,7 +470,8 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
                 break  // Rhythm routing lives in the device's channel map.
             case .selectPreset, .pitchBendRange, .channelFineTuning,
                 .channelCoarseTuning, .modDepthRange, .voiceShaping,
-                .drumKeyParameter:
+                .drumKeyParameter, .tuningSelect, .sf2Generator, .awe32Parameter,
+                .nativeParametersClear:
                 break  // Unreachable: caps exclude catalog/MTS paths.
             }
         }

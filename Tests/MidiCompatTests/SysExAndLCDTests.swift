@@ -267,6 +267,106 @@ private func effectParams() -> EffectParameters {
     #expect(next.delayLevel == 1.0)
 }
 
+// MARK: - GS/XG master & part tuning
+
+@Test func gsMasterTuneAndKeyShiftDecode() {
+    // Master Tune nibbles 0x0400 = 0; 0x0428 = +4.0 cents; 0x0018 = -100.0; below clamps.
+    #expect(
+        decoder.decode(dt1(0x10, 0x42, [0x40, 0x00, 0x00], [0, 4, 0, 0])).events
+            == [.masterFineTuning(cents: 0)])
+    #expect(
+        decoder.decode(dt1(0x10, 0x42, [0x40, 0x00, 0x00], [0, 4, 2, 8])).events
+            == [.masterFineTuning(cents: 4)])
+    #expect(
+        decoder.decode(dt1(0x10, 0x42, [0x40, 0x00, 0x00], [0, 0, 1, 8])).events
+            == [.masterFineTuning(cents: -100)])
+    #expect(
+        decoder.decode(dt1(0x10, 0x42, [0x40, 0x00, 0x00], [0, 0, 0, 0])).events
+            == [.masterFineTuning(cents: -100)])  // clamped at the GS floor
+    // Master Key Shift (0x40 = 0, clamped ±24).
+    #expect(
+        decoder.decode(dt1(0x10, 0x42, [0x40, 0x00, 0x05], [0x42])).events
+            == [.masterCoarseTuning(semitones: 2)])
+    #expect(
+        decoder.decode(dt1(0x10, 0x42, [0x40, 0x00, 0x05], [0x00])).events
+            == [.masterCoarseTuning(semitones: -24)])
+    // Part Key Shift: part 1 = Ch 1 (channel 0); part 0 = Ch 10 (channel 9).
+    #expect(
+        decoder.decode(dt1(0x10, 0x42, [0x40, 0x11, 0x16], [0x4C])).events
+            == [.partCoarseTuning(channel: 0, semitones: 12)])
+    #expect(
+        decoder.decode(dt1(0x10, 0x42, [0x40, 0x10, 0x16], [0x3C])).events
+            == [.partCoarseTuning(channel: 9, semitones: -4)])
+    // Part Pitch Offset Fine (40 1p 17, Hz): ignored.
+    #expect(decoder.decode(dt1(0x10, 0x42, [0x40, 0x11, 0x17], [0x08])).events.isEmpty)
+}
+
+@Test func xgMasterTuneTransposeAndPartNoteShiftDecode() {
+    #expect(
+        decoder.decode(xg([0x00, 0x00, 0x00], [0, 4, 3, 2])).events
+            == [.masterFineTuning(cents: 5.0)])  // 0x0432 = 1074 → +5.0 cents
+    #expect(
+        decoder.decode(xg([0x00, 0x00, 0x06], [0x46])).events
+            == [.masterCoarseTuning(semitones: 6)])
+    #expect(
+        decoder.decode(xg([0x08, 0x03, 0x0E], [0x3A])).events
+            == [.partCoarseTuning(channel: 3, semitones: -6)])
+    // Detune (08 pp 0F, Hz) ignored.
+    #expect(decoder.decode(xg([0x08, 0x03, 0x0F], [0x08, 0x00])).events.isEmpty)
+}
+
+// MARK: - GM2 Global Parameter Control
+
+@Test func gm2GlobalParameterDecodesReverbAndChorus() {
+    // Reverb type 4 (Large Hall) and time, one message each + a paired message.
+    #expect(
+        decoder.decode(universal([0x04, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x04])).events
+            == [.effect(.gm2ReverbType(4))])
+    #expect(
+        decoder.decode(universal([0x04, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x50])).events
+            == [.effect(.gm2ReverbTime(0x50))])
+    #expect(
+        decoder.decode(
+            universal([0x04, 0x05, 0x01, 0x01, 0x01, 0x01, 0x02, 0x00, 0x03, 0x01, 0x20, 0x02, 0x10])
+        ).events == [
+            .effect(.gm2ChorusType(3)), .effect(.gm2ChorusModRate(0x20)),
+            .effect(.gm2ChorusModDepth(0x10)),
+        ])
+    // Feedback (03) / send-to-reverb (04) / unknown slot / wide widths: ignored.
+    #expect(
+        decoder.decode(universal([0x04, 0x05, 0x01, 0x01, 0x01, 0x01, 0x02, 0x03, 0x10])).events
+            .isEmpty)
+    #expect(
+        decoder.decode(universal([0x04, 0x05, 0x01, 0x01, 0x01, 0x01, 0x03, 0x00, 0x01])).events
+            .isEmpty)
+    #expect(
+        decoder.decode(universal([0x04, 0x05, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00, 0x04])).events
+            .isEmpty)
+    // Non-realtime (7E) never carries it.
+    #expect(
+        decoder.decode(
+            [0xF0, 0x7E, 0x7F, 0x04, 0x05, 1, 1, 1, 1, 1, 0, 4, 0xF7][...]
+        ).events.isEmpty)
+}
+
+@Test func gm2EffectEventsMapOntoEffectParameters() {
+    let base = effectParams()
+    var (next, _) = mapper.apply(.gm2ReverbType(1), onto: base)
+    #expect(next.reverbType == .room && next.reverbTime == 0.45)
+    (next, _) = mapper.apply(.gm2ReverbType(8), onto: base)
+    #expect(next.reverbType == .plate)
+    (next, _) = mapper.apply(.gm2ReverbType(7), onto: base)  // undefined
+    #expect(next == base)
+    (next, _) = mapper.apply(.gm2ReverbTime(127), onto: base)
+    #expect(next.reverbTime == 1.0)
+    (next, _) = mapper.apply(.gm2ChorusType(5), onto: base)  // Flanger
+    #expect(next.chorusRateHz == 0.5 && next.chorusDepthMs == 1.0)
+    (next, _) = mapper.apply(.gm2ChorusModRate(10), onto: base)
+    #expect(abs(next.chorusRateHz - 1.22) < 1e-4)
+    (next, _) = mapper.apply(.gm2ChorusModDepth(31), onto: base)
+    #expect(abs(next.chorusDepthMs - 10) < 1e-4)
+}
+
 // MARK: - LCD text
 
 @Test func lcdTextDecodes() {
