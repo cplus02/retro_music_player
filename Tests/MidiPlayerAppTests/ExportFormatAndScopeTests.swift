@@ -253,6 +253,10 @@ private final class Harness {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
+        let preexisting = Set(
+            (try? FileManager.default.contentsOfDirectory(
+                atPath: FileManager.default.temporaryDirectory.path))?
+                .filter { $0.hasPrefix("midiplayer-export-") } ?? [])
         let song = try h.song("tune.mid")
         let (targets, _) = ExportTarget.resolve(items: [h.item(song)])
         for format in ExportMediaFormat.allCases where !format.isVideo {
@@ -269,11 +273,12 @@ private final class Harness {
             #expect(file.length > 0, "\(format)")
             #expect(p.toasts.toasts.contains { $0.text == "\(format.shortName) 匯出完成" }, "\(format)")
         }
-        // Temp render directories are gone.
+        // Temp render directories from this run are gone (stale orphans
+        // from killed runs may still sit in the shared temp directory).
         let leftovers =
             (try? FileManager.default.contentsOfDirectory(
                 atPath: FileManager.default.temporaryDirectory.path))?
-            .filter { $0.hasPrefix("midiplayer-export-") } ?? []
+            .filter { $0.hasPrefix("midiplayer-export-") && !preexisting.contains($0) } ?? []
         #expect(leftovers.isEmpty)
     }
 
