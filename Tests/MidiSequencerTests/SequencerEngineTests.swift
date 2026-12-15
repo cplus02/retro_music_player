@@ -773,10 +773,10 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
 
     // MARK: - P1-2: MT-32 native hardware pedal alignment
 
-    /// Minimal MT32PacingBackend spy that also models munt's POLY_Playing →
+    /// Minimal PacingBackend spy that also models munt's POLY_Playing →
     /// POLY_Held → POLY_Releasing voice-stealing priority under CC64 sustain
     /// and ignores CC66/CC69 just like real MT-32 hardware (Synth.cpp/Part.cpp).
-    private final class MT32PedalModelBackend: MT32PacingBackend, @unchecked Sendable {
+    private final class MT32PedalModelBackend: PacingBackend, @unchecked Sendable {
         enum PolyState: Equatable { case playing, held, releasing }
         struct Poly {
             var channel: UInt8
@@ -797,15 +797,15 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
 
         var pacingFramesRemaining: Int64 { 0 }
         var pacingPendingCount: Int { 0 }
-        var isMT32DiffActive: Bool { false }
+        var isDiffActive: Bool { false }
 
         init(log: SharedLog, polyCap: Int = 32) {
             self.log = log
             self.polyCap = polyCap
         }
 
-        func beginMT32Diff(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) {}
-        func beginMT32Fold(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) -> Bool {
+        func beginDiff(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) {}
+        func beginFold(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) -> Bool {
             false
         }
         func reset(port: UInt8, standard: MIDIStandard) {}

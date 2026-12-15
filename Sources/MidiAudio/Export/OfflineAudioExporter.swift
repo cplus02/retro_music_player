@@ -8,7 +8,6 @@
 // write error, or 4 GiB breach — existing targets stay byte-identical.
 
 import Foundation
-import MidiBackends
 import MidiCompat
 import MidiEngineCore
 import MidiSequencer
@@ -195,9 +194,11 @@ public enum OfflineAudioExporter {
                 }
                 var frames = blockFrames
                 if let update, update.awaitingPacing {
-                    // Frozen MT-32 fold: muted zeros are the honest output
+                    // Frozen pacing fold: muted zeros are the honest output
                     // (realtime matches). Resume once drained.
-                    if !resumePosted, MT32SilentDrive.drained(audioBackends) {
+                    if !resumePosted,
+                        audioBackends.allSatisfy({ ($0 as? any PacingBackend)?.isDrained ?? true })
+                    {
                         _ = core.commands.post(
                             .resumeFromPacing, generation: 0, timeout: 5
                         )

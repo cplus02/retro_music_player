@@ -811,7 +811,7 @@ private func mt32DriveIdle(
     var right = [Float](repeating: 0, count: frames)
     var blocks = 0
     while blocks < maxBlocks {
-        if !backend.isMT32DiffActive, backend.pacingPendingCount == 0 {
+        if !backend.isDiffActive, backend.pacingPendingCount == 0 {
             return blocks
         }
         blocks += 1
@@ -905,15 +905,15 @@ private func mt32DriveIdle(
             mt32MakeWrite(address: 0x030000, data: [1, 2]),
             mt32MakeWrite(address: 0x030010, data: [3, 4]),
         ]
-        backend.beginMT32Diff(writes: writes, chaseShorts: [])
-        #expect(backend.isMT32DiffActive)
+        backend.beginDiff(writes: writes, chaseShorts: [])
+        #expect(backend.isDiffActive)
         let blocks = mt32DriveIdle(backend)
-        #expect(!backend.isMT32DiffActive)
+        #expect(!backend.isDiffActive)
         #expect(backend.pacingFramesRemaining == 0)
         #expect(fake.sysex.count == 2)  // two non-contiguous runs
         #expect(mt32Parse(fake.sysex[0].bytes)?.data == [1, 2])
         #expect(mt32Parse(fake.sysex[1].bytes)?.data == [3, 4])
-        backend.beginMT32Diff(writes: writes, chaseShorts: [])  // same target: shadowed, silent
+        backend.beginDiff(writes: writes, chaseShorts: [])  // same target: shadowed, silent
         _ = mt32DriveIdle(backend)
         #expect(fake.sysex.count == 2)
         print("E23 diffBlocks=\(blocks)")
@@ -925,7 +925,7 @@ private func mt32DriveIdle(
             mt32MakeWrite(address: 0x030010, data: [3, 4]),
         ]
         let (fresh, freshFake) = mt32Backend()
-        fresh.beginMT32Diff(writes: target, chaseShorts: [])
+        fresh.beginDiff(writes: target, chaseShorts: [])
         _ = mt32DriveIdle(fresh)
         let (primed, primedFake) = mt32Backend()
         var arena = PayloadArena()  // live-send A first: shadows it
@@ -934,7 +934,7 @@ private func mt32DriveIdle(
         primed.setActiveArena(arena)
         mt32Send(primed, [.sysEx(handleA)])
         _ = mt32DriveIdle(primed)  // live A lands + shadows before the diff
-        primed.beginMT32Diff(writes: target, chaseShorts: [])
+        primed.beginDiff(writes: target, chaseShorts: [])
         _ = mt32DriveIdle(primed)
         #expect(freshFake.sysex.count == 2)
         #expect(primedFake.sysex.count == 2)  // live A + diffed B only
@@ -942,7 +942,7 @@ private func mt32DriveIdle(
 
     @Test func resetOrdersLevelRestoreWithoutOverwritingLiveExpressionOrBend() {
         let (backend, fake) = mt32Backend()
-        backend.beginMT32Diff(
+        backend.beginDiff(
             writes: [mt32MakeWrite(address: 0x030000, data: [7])], chaseShorts: [])
         _ = mt32DriveIdle(backend, frames: 4096)  // clear the prior DT1's guard gap
         #expect(fake.sysex.count == 1)
@@ -973,14 +973,14 @@ private func mt32DriveIdle(
         // own CC7/CC10 shorts changed patch-temp behind the image (dirty,
         // no target value), so the diff first restores true defaults with
         // one more All-Parameters-Reset, then re-sends the write.
-        backend.beginMT32Diff(
+        backend.beginDiff(
             writes: [mt32MakeWrite(address: 0x030000, data: [7])], chaseShorts: [])
         _ = mt32DriveIdle(backend)
         #expect(fake.sysex.count == 4)
         #expect(mt32Parse(fake.sysex[2].bytes)?.address == 0x7F0000)
         #expect(mt32Parse(fake.sysex[3].bytes)?.address == 0x030000)
         // …and that settles it: the next identical diff is silent.
-        backend.beginMT32Diff(
+        backend.beginDiff(
             writes: [mt32MakeWrite(address: 0x030000, data: [7])], chaseShorts: [])
         _ = mt32DriveIdle(backend)
         #expect(fake.sysex.count == 4)
@@ -992,7 +992,7 @@ private func mt32DriveIdle(
         // no reset DT1, no CC/pitch-bend restore, shadow memory untouched.
         let (backend, fake) = mt32Backend()
         let write = mt32MakeWrite(address: 0x030000, data: [7])
-        backend.beginMT32Diff(writes: [write], chaseShorts: [])
+        backend.beginDiff(writes: [write], chaseShorts: [])
         _ = mt32DriveIdle(backend)
         #expect(fake.sysex.count == 1)
         backend.reset(port: 0, standard: standard)
@@ -1001,7 +1001,7 @@ private func mt32DriveIdle(
         #expect(fake.sysex.count == 1)
         #expect(fake.messages.isEmpty)
         // Shadow intact: the identical target stays silent (no re-send).
-        backend.beginMT32Diff(writes: [write], chaseShorts: [])
+        backend.beginDiff(writes: [write], chaseShorts: [])
         _ = mt32DriveIdle(backend)
         #expect(fake.sysex.count == 1)
         #expect(fake.messages.isEmpty)
@@ -1016,7 +1016,7 @@ private func mt32DriveIdle(
         ]
         func run() -> [(frame: Int64, bytes: [UInt8])] {
             let (backend, fake) = mt32Backend()
-            backend.beginMT32Diff(writes: writes, chaseShorts: [])
+            backend.beginDiff(writes: writes, chaseShorts: [])
             _ = mt32DriveIdle(backend, frames: 4096)
             return fake.sysex.map { ($0.frame, $0.bytes) }
         }
@@ -1064,13 +1064,13 @@ private func mt32DriveIdle(
 
     @Test func diffChaseBlockSizeParity() {
         // R4 gap ① repro (verbatim): ONE 11-byte DT1 (0x030000, [1]) plus
-        // ONE PC (C0 05) through beginMT32Diff — not pre-enqueued. Both
+        // ONE PC (C0 05) through beginDiff — not pre-enqueued. Both
         // block sizes must deliver at identical absolute frames ([0, 2089]:
         // 11B wire 169 + 40 ms gap 1920, then the 3-byte PC). Pre-fix this
         // read [512, 2601] vs [4096, 8192] (outer-block quantization).
         func run(frames: Int) -> (sysex: [(Int64, [UInt8])], msgs: [(Int64, UInt32)]) {
             let (backend, fake) = mt32Backend()
-            backend.beginMT32Diff(
+            backend.beginDiff(
                 writes: [mt32MakeWrite(address: 0x030000, data: [1])],
                 chaseShorts: [MT32ChaseShort(status: 0xC0, data1: 5, data2: 0)]
             )
@@ -1102,7 +1102,7 @@ private func mt32DriveIdle(
         // identical absolute frames throughout.
         func run(frames: Int) -> (sysex: [(Int64, [UInt8])], msgs: [(Int64, UInt32)]) {
             let (backend, fake) = mt32Backend()
-            backend.beginMT32Diff(
+            backend.beginDiff(
                 writes: [mt32MakeWrite(address: 0x030000, data: [9, 9, 9, 9])],
                 chaseShorts: []
             )
@@ -1113,7 +1113,7 @@ private func mt32DriveIdle(
             let t0 = fake.sampleClock
             let sysexBase = fake.sysex.count
             let msgBase = fake.messages.count
-            backend.beginMT32Diff(
+            backend.beginDiff(
                 writes: [mt32MakeWrite(address: 0x040000, data: [7, 7])],
                 chaseShorts: [
                     MT32ChaseShort(status: 0xC0, data1: 5, data2: 0),
@@ -1198,7 +1198,7 @@ private func mt32DriveIdle(
             MT32ChaseShort(status: 0xB0, data1: 7, data2: 80),
             MT32ChaseShort(status: 0xC0, data1: 5, data2: 0),
         ]
-        backend.beginMT32Diff(writes: writes, chaseShorts: chase)
+        backend.beginDiff(writes: writes, chaseShorts: chase)
         _ = mt32DriveIdle(backend)
         // Raw mode: reset + 2 replayed writes, then the 2 chase shorts.
         #expect(fake.sysex.count == 3)
@@ -1234,7 +1234,7 @@ private func mt32DriveIdle(
             .init(status: 0xB0, data1: 38, data2: 9),  // prune (ignored)
             .init(status: 0xB0, data1: 96, data2: 1),  // prune (ignored)
         ]
-        backend.beginMT32Diff(
+        backend.beginDiff(
             writes: [mt32MakeWrite(address: 0x030000, data: [1])],
             chaseShorts: chase
         )
@@ -1262,12 +1262,12 @@ private func mt32DriveIdle(
         mt32Send(backend, [.sysEx(handleA)])
         _ = mt32DriveIdle(backend)
         #expect(fake.sysex.count == 1)
-        let freeze = backend.beginMT32Fold(
+        let freeze = backend.beginFold(
             writes: [mt32MakeWrite(address: 0x030000, data: [1, 2])],
             chaseShorts: []
         )
         #expect(!freeze)
-        #expect(!backend.isMT32DiffActive)
+        #expect(!backend.isDiffActive)
         #expect(backend.pacingPendingCount == 0)
         _ = mt32DriveIdle(backend)
         #expect(fake.sysex.count == 1)  // silent
@@ -1275,7 +1275,7 @@ private func mt32DriveIdle(
 
     @Test func foldVerdictFreezesDirtyFolds() {
         let (backend, fake) = mt32Backend()
-        let freeze = backend.beginMT32Fold(
+        let freeze = backend.beginFold(
             writes: [mt32MakeWrite(address: 0x030000, data: [1])],
             chaseShorts: []
         )
@@ -1293,7 +1293,7 @@ private func mt32DriveIdle(
         mt32Send(backend, [.sysEx(handleA)])
         _ = mt32DriveIdle(backend)
         // Silent diff, but held chase still needs the freeze + delivery.
-        let freeze = backend.beginMT32Fold(
+        let freeze = backend.beginFold(
             writes: [mt32MakeWrite(address: 0x030000, data: [1, 2])],
             chaseShorts: [MT32ChaseShort(status: 0xB0, data1: 7, data2: 80)]
         )
@@ -1551,7 +1551,7 @@ private func mt32DriveIdle(
             // advance both block sizes to the same song frame (4096) so the
             // prior DT1's 40 ms guard gap is identical before the mid-song burst.
             let oldTimbre = [UInt8](repeating: 0x11, count: 64)
-            backend.beginMT32Diff(
+            backend.beginDiff(
                 writes: [mt32MakeWrite(address: 0x083200, data: oldTimbre)],
                 chaseShorts: []
             )

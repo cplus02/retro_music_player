@@ -18,7 +18,6 @@
 // - Initial state: E19's first load calls `loadSongStopped` (control side),
 //   then commands; every later song arrives via `.commitSong` at a boundary.
 import Foundation
-import MidiBackends
 import MidiCompat
 import MidiEngineCore
 import MidiSequencer

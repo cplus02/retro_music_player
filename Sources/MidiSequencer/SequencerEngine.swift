@@ -584,9 +584,9 @@ public final class SequencerEngine: @unchecked Sendable {
             // MT-32 diffs begin on RT (ordered with the chase application,
             // never raced from control-side): the target rides in the package.
             if b < package.mt32Writes.count,
-                let mt32 = backends[b] as? MT32PacingBackend
+                let pacing = backends[b] as? PacingBackend
             {
-                mt32.beginMT32Diff(
+                pacing.beginDiff(
                     writes: package.mt32Writes[b],
                     chaseShorts: b < package.mt32ChaseShorts.count
                         ? package.mt32ChaseShorts[b] : []
@@ -933,8 +933,8 @@ public final class SequencerEngine: @unchecked Sendable {
             if tailActive, !awaitingPacing {
                 var mt32Pending = false
                 for b in 0..<backends.count {
-                    if let mt32 = backends[b] as? MT32PacingBackend,
-                        mt32.pacingPendingCount > 0 || mt32.isMT32DiffActive
+                    if let pacing = backends[b] as? PacingBackend,
+                        pacing.pacingPendingCount > 0 || pacing.isDiffActive
                     {
                         mt32Pending = true
                         break
@@ -1164,7 +1164,7 @@ public final class SequencerEngine: @unchecked Sendable {
             handleOutput(
                 backend: b, output: compatOutput,
                 srcPort: srcPort, srcChannel: UInt8(ch), sourceKey: 0, pre66: 0,
-                dropSysExSend: skipSetupSend && backends[b] is MT32PacingBackend
+                dropSysExSend: skipSetupSend && backends[b] is PacingBackend
             )
         }
     }
@@ -1289,12 +1289,12 @@ public final class SequencerEngine: @unchecked Sendable {
         let applies = song.loopApplies[segPos]
         var sawMT32 = false
         for b in 0..<min(backends.count, applies.count) {
-            guard let mt32 = backends[b] as? MT32PacingBackend else { continue }
+            guard let pacing = backends[b] as? PacingBackend else { continue }
             sawMT32 = true
             let apply = applies[b]
             guard apply.mt32CleanFold,
                 !apply.mt32CleanNeedsPreload || song.mt32SetupPreloaded,
-                !mt32.isMT32DiffActive, mt32.pacingPendingCount == 0
+                !pacing.isDiffActive, pacing.pacingPendingCount == 0
             else { return false }
         }
         return sawMT32
@@ -1309,9 +1309,9 @@ public final class SequencerEngine: @unchecked Sendable {
         let applies = song.loopApplies[segPos]
         var freeze = false
         for b in 0..<min(backends.count, applies.count) {
-            if let mt32 = backends[b] as? MT32PacingBackend {
+            if let pacing = backends[b] as? PacingBackend {
                 freeze =
-                    mt32.beginMT32Fold(
+                    pacing.beginFold(
                         writes: applies[b].mt32Writes,
                         chaseShorts: applies[b].mt32ChaseShorts
                     ) || freeze
@@ -1423,7 +1423,7 @@ public final class SequencerEngine: @unchecked Sendable {
     /// Real MT-32 / munt handles CC64 (Hold Pedal) natively with hardware
     /// POLY_Playing → POLY_Held voice-stealing priority and ignores CC66/CC69.
     private func usesNativeMT32Pedals(backend b: Int) -> Bool {
-        b < backends.count && backends[b] is MT32PacingBackend
+        b < backends.count && backends[b] is PacingBackend
     }
 
     private func emitNoteOff(

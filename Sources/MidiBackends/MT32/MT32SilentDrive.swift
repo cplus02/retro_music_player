@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E23: control-side silent pacing drive (§6.3 ready/no-callback rule). E19
-// uses this pre-adopt at load (the candidate is exclusive by construction)
-// and the offline exporter uses it pre-roll (it owns the render loop, so no
-// callback can race). Renders go to thread-local temp buffers and are
-// discarded; only the pacer's sample clock matters. Bounded: returns false
-// when the budget runs out (callers proceed ungated + diagnose).
+// Control-side silent pacing drive for load-time setup: the facade uses
+// this pre-adopt (the candidate is exclusive by construction). Renders go
+// to temp buffers and are discarded; only the pacer's sample clock
+// matters. Bounded: returns false when the budget runs out (callers
+// proceed ungated + diagnose).
 
 import MidiCompat
 import MidiEngineCore
@@ -13,20 +12,18 @@ import MidiEngineCore
 public enum MT32SilentDrive {
     public static let blockFrames = 4096
 
-    /// Every MT-32 backend idle (diff done AND wire empty); non-MT32 skipped.
+    /// Every pacing backend idle (diff done AND wire empty); others skipped.
     public static func drained(_ backends: [any AudioSynthBackend]) -> Bool {
         for backend in backends {
-            if let mt32 = backend as? MT32PacingBackend {
-                if mt32.isMT32DiffActive || mt32.pacingPendingCount > 0 {
-                    return false
-                }
+            if let pacing = backend as? PacingBackend, !pacing.isDrained {
+                return false
             }
         }
         return true
     }
 
-    /// Begins `writes[b]` (+ `chase[b]`) on every MT32PacingBackend and renders
-    /// (discarded) until all drain or `maxFrames` elapse. Non-MT32 backends
+    /// Begins `writes[b]` (+ `chase[b]`) on every PacingBackend and renders
+    /// (discarded) until all drain or `maxFrames` elapse. Other backends
     /// untouched.
     @discardableResult
     public static func drive(
@@ -35,10 +32,10 @@ public enum MT32SilentDrive {
         chaseShorts: [[MT32ChaseShort]] = [],
         maxFrames: Int64 = MT32Backend.maxSilentDriveFrames
     ) -> Bool {
-        var paced: [(pacing: MT32PacingBackend, audio: any AudioSynthBackend)] = []
+        var paced: [(pacing: PacingBackend, audio: any AudioSynthBackend)] = []
         for (index, backend) in backends.enumerated() {
-            if let pacing = backend as? MT32PacingBackend {
-                pacing.beginMT32Diff(
+            if let pacing = backend as? PacingBackend {
+                pacing.beginDiff(
                     writes: index < writes.count ? writes[index] : [],
                     chaseShorts: index < chaseShorts.count ? chaseShorts[index] : []
                 )
@@ -50,9 +47,7 @@ public enum MT32SilentDrive {
         var right = [Float](repeating: 0, count: blockFrames)
         var frames: Int64 = 0
         while frames < maxFrames {
-            if paced.allSatisfy({
-                $0.pacing.isMT32DiffActive == false && $0.pacing.pacingPendingCount == 0
-            }) {
+            if paced.allSatisfy({ $0.pacing.isDrained }) {
                 return true
             }
             left.withUnsafeMutableBufferPointer { lp in
@@ -67,8 +62,6 @@ public enum MT32SilentDrive {
             }
             frames += Int64(blockFrames)
         }
-        return paced.allSatisfy {
-            $0.pacing.isMT32DiffActive == false && $0.pacing.pacingPendingCount == 0
-        }
+        return paced.allSatisfy { $0.pacing.isDrained }
     }
 }

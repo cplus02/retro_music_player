@@ -93,7 +93,7 @@ let package = Package(
         .target(
             name: "MidiAudio",
             dependencies: [
-                "MidiEngineCore", "MidiCompat", "MidiSequencer", "MidiBackends",
+                "MidiEngineCore", "MidiCompat", "MidiSequencer",
             ],
             swiftSettings: releaseExclusivity
         ),

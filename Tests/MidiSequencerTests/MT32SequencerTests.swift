@@ -277,7 +277,7 @@ import Testing
         let firstID = firstFreeze?.pacingFreezeID ?? 0
         #expect(firstID > 0)
         // Drain fold #1 diff, resume with `firstID`, then pump until fold #2 freezes.
-        while backend.isMT32DiffActive || backend.pacingPendingCount > 0 { _ = pump() }
+        while backend.isDiffActive || backend.pacingPendingCount > 0 { _ = pump() }
         _ = core.commands.post(.resumeFoldPacing(freezeID: firstID), generation: 0, timeout: 5)
         var secondFreeze: TransportUpdate?
         for _ in 0..<64 {
@@ -378,7 +378,7 @@ import Testing
                 songSeconds: Double(2400) / 24000 * 0.5, tick: 2400
             ))
         // The seek lands immediately and the diff is queued, not dumped.
-        #expect(backend.isMT32DiffActive)
+        #expect(backend.isDiffActive)
         // (Pacer pending fills on the first render feed; the diff is
         // already active and position has jumped — asserted below.)
         var left = [Float](repeating: 0, count: 512)
@@ -404,12 +404,12 @@ import Testing
         #expect(first.position.tick >= 2400)
         #expect(fake.sysex.count < writes.count)  // paced, not dumped at once
         var blocks = 0
-        while (backend.isMT32DiffActive || backend.pacingPendingCount > 0) && blocks < 2000 {
+        while (backend.isDiffActive || backend.pacingPendingCount > 0) && blocks < 2000 {
             _ = pump()
             blocks += 1
         }
         #expect(blocks < 2000)
-        #expect(!backend.isMT32DiffActive)
+        #expect(!backend.isDiffActive)
         let lastSysexFrame = fake.sysex.last?.frame ?? -1
         #expect(fake.sysex.count == writes.count)
         // Chase shorts arrive only after the diff has landed.

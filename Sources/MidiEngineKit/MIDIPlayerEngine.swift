@@ -610,7 +610,7 @@ public actor MIDIPlayerEngine {
     /// the real drain; everything else resumes immediately). The pump lets
     /// ready/no-callback seeks drive renders themselves (device untouched).
     private func adoptPacingGate(for backends: [any AudioSynthBackend]) {
-        guard backends.contains(where: { $0 is MT32PacingBackend }) else {
+        guard backends.contains(where: { $0 is PacingBackend }) else {
             pacingGate = ImmediatePacingGate()
             return
         }

@@ -385,7 +385,7 @@ struct SoundStageChainTests {
 
     @Test("pacing mute point (fold freeze + resume): old tail cut at freeze, resumed audio clean")
     func foldPacingMuteCut() throws {
-        final class PacingToneBackend: AudioSynthBackend, MT32PacingBackend, @unchecked Sendable {
+        final class PacingToneBackend: AudioSynthBackend, PacingBackend, @unchecked Sendable {
             let inner = TestToneBackend()
             var id: String { inner.id }
             var displayName: String { inner.displayName }
@@ -422,9 +422,9 @@ struct SoundStageChainTests {
             }
             var pacingFramesRemaining: Int64 { 0 }
             var pacingPendingCount: Int { 0 }
-            var isMT32DiffActive: Bool { false }
-            func beginMT32Diff(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) {}
-            func beginMT32Fold(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) -> Bool {
+            var isDiffActive: Bool { false }
+            func beginDiff(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) {}
+            func beginFold(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) -> Bool {
                 true
             }
         }

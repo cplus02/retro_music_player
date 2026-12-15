@@ -188,10 +188,10 @@ public final class LibMT32EmuEngine: MT32Emulator, @unchecked Sendable {
 // MARK: - Backend
 
 /// MT-32 backend: single 16-channel port, native MIDI in, paced SysEx.
-/// Control-side: init/loadROMs/configure/setActiveArena/beginMT32Diff are
+/// Control-side: init/loadROMs/configure/setActiveArena/beginDiff are
 /// called pre-adopt or through RT commands (never raced). RT: send/render/
 /// reset/allNotesOff/allSoundOff/setMasterVolume are zero-alloc, lock-free.
-public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
+public final class MT32Backend: PeakReportingBackend, PacingBackend,
     ArenaConsumingBackend, @unchecked Sendable
 {
     public static let portCount = 1
@@ -302,7 +302,7 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
         self.arena = arena
     }
 
-    // MARK: - MT32PacingBackend
+    // MARK: - PacingBackend
 
     public var pacingFramesRemaining: Int64 {
         pacingRemaining.load(ordering: .relaxed)
@@ -311,9 +311,9 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
     public var pacingPendingCount: Int {
         pacingPending.load(ordering: .relaxed)
     }
-    public var isMT32DiffActive: Bool { diffActiveFlag.load(ordering: .relaxed) }
+    public var isDiffActive: Bool { diffActiveFlag.load(ordering: .relaxed) }
 
-    public func beginMT32Diff(
+    public func beginDiff(
         writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]
     ) {
         pacer.invalidate()
@@ -324,7 +324,7 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
         pacingRemaining.store(0, ordering: .relaxed)
     }
 
-    public func beginMT32Fold(
+    public func beginFold(
         writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]
     ) -> Bool {
         pacer.invalidate()

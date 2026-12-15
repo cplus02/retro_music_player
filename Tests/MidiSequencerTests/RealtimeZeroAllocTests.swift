@@ -438,7 +438,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         #expect(wrapCount == 0)
 
         // Part C: backend diff path (dirty-shadow Reset + DT1 + PC/CC
-        // chase through beginMT32Diff, driven to idle at both sizes).
+        // chase through beginDiff, driven to idle at both sizes).
         for frames in [512, 4096] {
             let null = R4NullEmulator()
             let backend = MT32Backend(
@@ -458,9 +458,9 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                 MT32ChaseShort(status: 0xB0, data1: 7, data2: 80),
             ]
             RTAllocHook_begin()
-            backend.beginMT32Diff(writes: writes1, chaseShorts: [])
+            backend.beginDiff(writes: writes1, chaseShorts: [])
             var guardA = 0
-            while backend.isMT32DiffActive || backend.pacingPendingCount > 0,
+            while backend.isDiffActive || backend.pacingPendingCount > 0,
                 guardA < 10_000
             {
                 guardA += 1
@@ -473,9 +473,9 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                     }
                 }
             }
-            backend.beginMT32Diff(writes: writes2, chaseShorts: chase)
+            backend.beginDiff(writes: writes2, chaseShorts: chase)
             var guardB = 0
-            while backend.isMT32DiffActive || backend.pacingPendingCount > 0,
+            while backend.isDiffActive || backend.pacingPendingCount > 0,
                 guardB < 10_000
             {
                 guardB += 1
