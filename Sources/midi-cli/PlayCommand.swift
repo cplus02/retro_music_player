@@ -6,6 +6,7 @@ import Foundation
 import MidiEngineCore
 import MidiEngineKit
 import MidiSequencer
+import Synchronization
 
 enum PlayCommand {
     static func run(_ args: [String]) async -> Int32 {
@@ -69,11 +70,18 @@ enum PlayCommand {
                     + "\(metadata.trackCount) tracks"
             )
         }
-        // Graceful Ctrl-C (flag polled by the status loop).
-        let stopRequested = AtomicFlag()
-        signal(SIGINT) { _ in AtomicFlag.shared?.set() }
-        AtomicFlag.shared = stopRequested
-        defer { AtomicFlag.shared = nil }
+        // Graceful Ctrl-C (flag polled by the status loop). A dispatch
+        // source consumes the signal: nothing but SIG_IGN runs in signal
+        // context, so no lock is ever taken there.
+        signal(SIGINT, SIG_IGN)
+        let stopRequested = Atomic<Bool>(false)
+        let interruptSource = DispatchSource.makeSignalSource(
+            signal: SIGINT, queue: .global(qos: .userInitiated))
+        interruptSource.setEventHandler { @Sendable in
+            stopRequested.store(true, ordering: .relaxed)
+        }
+        interruptSource.resume()
+        defer { interruptSource.cancel() }
         do {
             try await engine.play()
         } catch {
@@ -105,7 +113,7 @@ enum PlayCommand {
             }
         }
         for await update in positionStream {
-            if stopRequested.value {
+            if stopRequested.load(ordering: .relaxed) {
                 break
             }
             let second = Int(update.payload.songSeconds)
@@ -133,24 +141,5 @@ enum PlayCommand {
     private static func formatTime(_ seconds: Double) -> String {
         let total = Int(seconds)
         return String(format: "%d:%02d", total / 60, total % 60)
-    }
-}
-
-/// Signal-safe flag (SIGINT handler only sets; the loop polls).
-private final class AtomicFlag: @unchecked Sendable {
-    nonisolated(unsafe) static var shared: AtomicFlag?
-    private let lock = NSLock()
-    private var _value = false
-
-    var value: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return _value
-    }
-
-    func set() {
-        lock.lock()
-        _value = true
-        lock.unlock()
     }
 }
