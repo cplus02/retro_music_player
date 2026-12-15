@@ -46,4 +46,16 @@ private func makePlayer() throws -> PlayerViewModel {
         #expect(box.get(), "exportProgress did not invalidate observers on write")
         #expect(player.exports.exportProgress == 0.5)
     }
+
+    @Test @MainActor func soundFontDefaultInvalidatesOnWrite() throws {
+        let player = try makePlayer()
+        let box = FlagBox()
+        withObservationTracking {
+            _ = player.soundFontEditor.soundFontDefault
+        } onChange: {
+            box.set()
+        }
+        player.soundFontEditor.soundFontDefault = []
+        #expect(box.get(), "soundFontDefault did not invalidate observers on write")
+    }
 }

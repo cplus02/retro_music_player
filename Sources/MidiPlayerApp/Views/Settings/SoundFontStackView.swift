@@ -15,10 +15,10 @@ struct SoundFontStackView: View {
     private let standards: [(String, String)] = [
         ("gm1", "GM"), ("gm2", "GM2"), ("gs", "GS"), ("xg", "XG"), ("mt32", "MT-32 降級"),
     ]
-    private var isCustom: Bool { target == "default" || player.soundFontOverrides[target] != nil }
+    private var isCustom: Bool { target == "default" || player.soundFontEditor.soundFontOverrides[target] != nil }
     private var entries: [SoundFontEntry] {
         target == "default"
-            ? player.soundFontDefault : player.soundFontOverrides[target] ?? player.soundFontDefault
+            ? player.soundFontEditor.soundFontDefault : player.soundFontEditor.soundFontOverrides[target] ?? player.soundFontEditor.soundFontDefault
     }
     var body: some View {
         Form {
@@ -35,28 +35,28 @@ struct SoundFontStackView: View {
                             player.toasts.enqueue("找不到內建音色庫")
                             return
                         }
-                        var list = player.soundFontDefault
+                        var list = player.soundFontEditor.soundFontDefault
                         if let index = list.firstIndex(where: \.isBundled) {
                             list[index].isEnabled = true
                         } else {
                             list.append(
                                 SoundFontEntry(url: URL(fileURLWithPath: path), isBundled: true))
                         }
-                        player.editSoundFonts(
-                            defaultStack: list, overrides: player.soundFontOverrides)
+                        player.soundFontEditor.editSoundFonts(
+                            defaultStack: list, overrides: player.soundFontEditor.soundFontOverrides)
                     }
                     if target != "default" {
                         Button(isCustom ? "恢復沿用預設" : "自訂") {
-                            var overrides = player.soundFontOverrides
-                            overrides[target] = isCustom ? nil : player.soundFontDefault
-                            player.editSoundFonts(
-                                defaultStack: player.soundFontDefault, overrides: overrides)
+                            var overrides = player.soundFontEditor.soundFontOverrides
+                            overrides[target] = isCustom ? nil : player.soundFontEditor.soundFontDefault
+                            player.soundFontEditor.editSoundFonts(
+                                defaultStack: player.soundFontEditor.soundFontDefault, overrides: overrides)
                         }
                     }
                     Spacer(minLength: 0)
-                    if player.soundFontApplying { ProgressView().controlSize(.small) }
+                    if player.soundFontEditor.soundFontApplying { ProgressView().controlSize(.small) }
                 }
-                if player.soundFontReport?.embeddedDLSOnTop == true {
+                if player.soundFontEditor.soundFontReport?.embeddedDLSOnTop == true {
                     Text("曲目內嵌 DLS（僅本曲）").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -97,7 +97,7 @@ struct SoundFontStackView: View {
                 Text("由上往下套用，支援拖放 .sf2／.sf3／.dls 匯入與排序。")
                     .font(.caption)
             }
-            if let report = player.soundFontReport {
+            if let report = player.soundFontEditor.soundFontReport {
                 Section("目前生效") {
                     ForEach(report.perPort, id: \.destinationPort) { port in
                         LabeledContent("Port \(port.destinationPort + 1)") {
@@ -209,14 +209,14 @@ struct SoundFontStackView: View {
         apply(list)
     }
     private func apply(_ list: [SoundFontEntry]) {
-        var defaults = player.soundFontDefault
-        var overrides = player.soundFontOverrides
+        var defaults = player.soundFontEditor.soundFontDefault
+        var overrides = player.soundFontEditor.soundFontOverrides
         if target == "default" {
             defaults = list
         } else {
             overrides[target] = list.isEmpty ? nil : list
         }
-        player.editSoundFonts(defaultStack: defaults, overrides: overrides)
+        player.soundFontEditor.editSoundFonts(defaultStack: defaults, overrides: overrides)
     }
     private func chooseFiles() {
         let panel = NSOpenPanel()
@@ -228,7 +228,7 @@ struct SoundFontStackView: View {
     }
     private func add(_ urls: [URL]) async {
         let destination = target
-        await player.importSoundFonts(urls, target: destination)
+        await player.soundFontEditor.importSoundFonts(urls, target: destination)
     }
     private func relink(_ index: Int) {
         let original = entries[index]
@@ -241,8 +241,8 @@ struct SoundFontStackView: View {
         Task {
             do {
                 _ = try await player.inspectSoundFont(at: url)
-                var defaults = player.soundFontDefault
-                var overrides = player.soundFontOverrides
+                var defaults = player.soundFontEditor.soundFontDefault
+                var overrides = player.soundFontEditor.soundFontOverrides
                 var list = destination == "default" ? defaults : overrides[destination] ?? defaults
                 guard let found = list.firstIndex(where: { $0.id == original.id }) else { return }
                 list[found] = SoundFontEntry(
@@ -252,7 +252,7 @@ struct SoundFontStackView: View {
                 } else {
                     overrides[destination] = list
                 }
-                player.editSoundFonts(defaultStack: defaults, overrides: overrides)
+                player.soundFontEditor.editSoundFonts(defaultStack: defaults, overrides: overrides)
             } catch { player.toasts.enqueue("音色庫無效：\(error.localizedDescription)") }
         }
     }

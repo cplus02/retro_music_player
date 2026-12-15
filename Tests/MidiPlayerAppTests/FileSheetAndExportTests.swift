@@ -59,7 +59,7 @@ private actor FontSwapGate {
             "Vendor/src/fluidsynth/sf2/VintageDreamsWaves-v2.sf2")
         let gate = FontSwapGate()
         await engine.testHooks.setSoundFontSwapGate { await gate.wait() }
-        player.editSoundFonts(defaultStack: [SoundFontEntry(url: alternate)], overrides: [:])
+        player.soundFontEditor.editSoundFonts(defaultStack: [SoundFontEntry(url: alternate)], overrides: [:])
         let deadline = Date().addingTimeInterval(15)
         while !(await gate.entered) && Date() < deadline {
             try await Task.sleep(for: .milliseconds(10))
@@ -73,10 +73,10 @@ private actor FontSwapGate {
         await engine.testHooks.setSoundFontSwapGate(nil)
         await gate.release()
         let completed = Date().addingTimeInterval(20)
-        while player.soundFontApplying && Date() < completed {
+        while player.soundFontEditor.soundFontApplying && Date() < completed {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(!player.soundFontApplying)
+        #expect(!player.soundFontEditor.soundFontApplying)
         let report = await engine.activeSoundFontReport()
         #expect(
             report?.perPort.first?.loadedPaths.map { URL(fileURLWithPath: $0).lastPathComponent }
@@ -101,25 +101,25 @@ private actor FontSwapGate {
             .deletingLastPathComponent().deletingLastPathComponent()
         let imported = project.appendingPathComponent(
             "Vendor/src/fluidsynth/sf2/VintageDreamsWaves-v2.sf2")
-        let original = player.soundFontDefault
-        await player.importSoundFonts([imported], target: "gs")
-        let standard = try #require(player.soundFontOverrides["gs"])
+        let original = player.soundFontEditor.soundFontDefault
+        await player.soundFontEditor.importSoundFonts([imported], target: "gs")
+        let standard = try #require(player.soundFontEditor.soundFontOverrides["gs"])
         try #require(standard.count == original.count + 1)
         #expect(standard.last?.fallbackPath == imported.path)
         #expect(standard.last?.isEnabled == false)
         #expect(Array(standard.dropLast()) == original)
-        await player.importSoundFonts([imported], target: "default")
-        try #require(player.soundFontDefault.count == original.count + 1)
-        let added = try #require(player.soundFontDefault.last)
+        await player.soundFontEditor.importSoundFonts([imported], target: "default")
+        try #require(player.soundFontEditor.soundFontDefault.count == original.count + 1)
+        let added = try #require(player.soundFontEditor.soundFontDefault.last)
         #expect(added.fallbackPath == imported.path)
         #expect(!added.isEnabled)
-        #expect(Array(player.soundFontDefault.dropLast()) == original)
+        #expect(Array(player.soundFontEditor.soundFontDefault.dropLast()) == original)
         // 等套用流程（300ms 防抖 → setSoundFontProfile）回報完成，確認未啟用狀態有被保存。
         let deadline = Date().addingTimeInterval(10)
         let applied = { player.toasts.toasts.contains { $0.text == "音色庫設定已更新" } }
         while !applied(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(applied())
-        #expect(player.soundFontDefault.last?.isEnabled == false)
+        #expect(player.soundFontEditor.soundFontDefault.last?.isEnabled == false)
         #expect(settings.soundFontEntries.last?.isEnabled == false)
         #expect(settings.perStandardEntries["gs"]?.last?.isEnabled == false)
     }
@@ -179,20 +179,20 @@ private actor FontSwapGate {
             #expect(bytes[34] == bits)
             #expect(player.toasts.toasts.contains { $0.text == "WAV 匯出完成" })
         }
-        let original = player.soundFontDefault
+        let original = player.soundFontEditor.soundFontDefault
         let invalid = root.appendingPathComponent("invalid.sf2")
         try Data("not a soundfont".utf8).write(to: invalid)
-        await player.importSoundFonts([invalid], target: "default")
-        #expect(player.soundFontDefault == original)
+        await player.soundFontEditor.importSoundFonts([invalid], target: "default")
+        #expect(player.soundFontEditor.soundFontDefault == original)
         #expect(player.toasts.toasts.contains { $0.text.contains("音色庫無效") })
-        player.editSoundFonts(
+        player.soundFontEditor.editSoundFonts(
             defaultStack: [SoundFontEntry(url: root.appendingPathComponent("missing.sf2"))],
             overrides: [:])
         let rollbackDeadline = Date().addingTimeInterval(10)
-        while player.soundFontDefault != original && Date() < rollbackDeadline {
+        while player.soundFontEditor.soundFontDefault != original && Date() < rollbackDeadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(player.soundFontDefault == original)
+        #expect(player.soundFontEditor.soundFontDefault == original)
         #expect(settings.soundFontEntries == original)
         let cancelled = root.appendingPathComponent("cancelled.wav")
         player.exports.exportWAV(to: cancelled, format: .float32, rounds: 99, fade: 0, limit: 120)

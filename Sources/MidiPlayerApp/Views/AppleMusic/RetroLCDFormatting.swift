@@ -298,10 +298,10 @@ extension PlayerViewModel {
         input.displaySource = lcdDisplaySource
         input.backend = activeBackendID
         input.romReport = activeROMReport
-        if let path = soundFontReport?.perPort.first?.loadedPaths.first {
+        if let path = soundFontEditor.soundFontReport?.perPort.first?.loadedPaths.first {
             input.soundFontName = URL(fileURLWithPath: path).lastPathComponent
         }
-        input.embeddedDLSOnTop = soundFontReport?.embeddedDLSOnTop ?? false
+        input.embeddedDLSOnTop = soundFontEditor.soundFontReport?.embeddedDLSOnTop ?? false
         input.formatDescription = songMetadata?.formatDescription
         input.container = songMetadata?.container
         input.standards = songMetadata?.standards ?? []

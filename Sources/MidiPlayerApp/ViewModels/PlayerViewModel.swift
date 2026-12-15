@@ -173,15 +173,9 @@ public final class PlayerViewModel {
     public let romLibrary: MT32ROMLibrary
     public let demoDirectory: URL
     private var romSetupTask: Task<Void, Never>?
-    public var soundFontDefault: [SoundFontEntry]
-    public var soundFontOverrides: [String: [SoundFontEntry]]
-    public private(set) var soundFontApplying = false
     public private(set) var backendChanging = false
-    public private(set) var soundFontReport: ActiveSoundFontReport?
-    private var soundFontCommitted: [SoundFontEntry]
-    private var soundFontOverridesCommitted: [String: [SoundFontEntry]]
-    private var soundFontRevision = 0
-    private var soundFontTask: Task<Void, Never>?
+    /// SoundFont stack editing (debounced apply + rollback); views read it directly.
+    public let soundFontEditor: SoundFontEditor
 
     // MARK: Overlays (migrated from U02 ShellState)
 
@@ -395,12 +389,6 @@ public final class PlayerViewModel {
             ?? AppPaths.applicationSupportDirectory
             .appendingPathComponent("MIDIPlayer/Demos", isDirectory: true)
         let initialProfile = settings.soundFontProfile()
-        let initialFonts = settings.soundFontEntries
-        let initialOverrides = settings.perStandardEntries
-        self.soundFontDefault = initialFonts
-        self.soundFontOverrides = initialOverrides
-        self.soundFontCommitted = initialFonts
-        self.soundFontOverridesCommitted = initialOverrides
         self.playlistStore = playlistStore ?? PlaylistStore(health: persistenceHealth)
         // Same rule for the library index: a headless-engine (test) view
         // model must never file its temp files in the user's real library.json.
@@ -417,9 +405,14 @@ public final class PlayerViewModel {
         self.standardOverride = MIDIStandard(rawValue: settings.standardRaw)
         self.analyzer = SpectrumAnalyzer()
         self.soundStage = settings.soundStage
+        self.soundFontEditor = SoundFontEditor(
+            engine: self.engine, settings: settings, toasts: toasts)
         self.exports = ExportCoordinator(
             engine: self.engine, settings: settings, toasts: toasts,
             songPreferences: self.songPreferences)
+        self.romSetupTask = Task { [weak self] in
+            await self?.prepareROMLibrary()
+        }
         self.exports.contextProvider = { [weak self] in
             guard let self else { return ExportCoordinator.Context() }
             return ExportCoordinator.Context(
@@ -431,7 +424,7 @@ public final class PlayerViewModel {
                 effectiveStandardOverride: effectiveStandardOverride,
                 standardOverrideByPath: standardOverrideByPath,
                 activeBackendID: activeBackendID, backendName: backendName,
-                soundFontReport: soundFontReport,
+                soundFontReport: soundFontEditor.soundFontReport,
                 mt32Title: BackendChoices.mt32Title(self),
                 romAvailable: !self.romLibrary.inspection.complete.isEmpty)
         }
@@ -439,8 +432,8 @@ public final class PlayerViewModel {
             self?.flushPendingStandardSave()
         }
         self.exports.reportErrorAction = { [weak self] error in self?.report(error) }
-        self.romSetupTask = Task { [weak self] in
-            await self?.prepareROMLibrary()
+        self.soundFontEditor.isBackendChanging = { [weak self] in
+            self?.backendChanging ?? false
         }
         if let session = self.playlistStore.loadSession(), !session.items.isEmpty {
             let sourceName = session.sourceListID.flatMap {
@@ -649,7 +642,7 @@ public final class PlayerViewModel {
             lyricTimeline = await engine.currentLyricsTimeline() ?? LyricsTimeline()
             scoreSnapshot = await engine.currentScoreSnapshot()
             loopRanges = await engine.currentLoopRanges()
-            soundFontReport = await engine.activeSoundFontReport()
+            soundFontEditor.soundFontReport = await engine.activeSoundFontReport()
             activeROMReport = await engine.activeMT32ROMReport()
             songTitle = songMetadata?.title
             durationSeconds = songMetadata?.durationSeconds
@@ -706,7 +699,7 @@ public final class PlayerViewModel {
 
     public func applyMT32Selection() async {
         guard !backendChanging else { return }
-        await waitForSoundFontEdits()
+        await soundFontEditor.waitForSoundFontEdits()
         guard !backendChanging else { return }
         backendChanging = true
         defer { backendChanging = false }
@@ -729,81 +722,6 @@ public final class PlayerViewModel {
 
     /// 匯入的音色庫一律先以「未啟用」加入（只有預設那組維持啟用），
     /// 避免一匯入就改變現有音色；要使用時由使用者手動開啟。
-    public func importSoundFonts(_ urls: [URL], target: String) async {
-        do {
-            for url in urls {
-                guard SoundFontFile.extensions.contains(url.pathExtension.lowercased()) else {
-                    throw EngineError.fileReadFailed("不支援的音色庫格式")
-                }
-                _ = try await MIDIPlayerEngine.inspectSoundFont(at: url)
-            }
-            var defaults = soundFontDefault
-            var overrides = soundFontOverrides
-            var list = target == "default" ? defaults : overrides[target] ?? defaults
-            for url in urls {
-                let canonical = url.resolvingSymlinksInPath().standardizedFileURL
-                if list.contains(where: { item in
-                    var copy = item
-                    let resolved =
-                        settings.resolveSoundFont(&copy) ?? URL(fileURLWithPath: item.fallbackPath)
-                    return resolved.resolvingSymlinksInPath().standardizedFileURL == canonical
-                }) {
-                    toasts.enqueue("音色庫已存在：\(url.lastPathComponent)")
-                } else {
-                    list.append(SoundFontEntry(url: url, isEnabled: false))
-                }
-            }
-            if target == "default" { defaults = list } else { overrides[target] = list }
-            editSoundFonts(defaultStack: defaults, overrides: overrides)
-        } catch { toasts.enqueue("音色庫無效：\(error.localizedDescription)") }
-    }
-
-    public func editSoundFonts(
-        defaultStack: [SoundFontEntry], overrides: [String: [SoundFontEntry]]
-    ) {
-        soundFontDefault = defaultStack
-        soundFontOverrides = overrides.filter { !$0.value.isEmpty }
-        settings.soundFontEntries = soundFontDefault
-        settings.perStandardEntries = soundFontOverrides
-        soundFontRevision += 1
-        let revision = soundFontRevision
-        soundFontTask?.cancel()
-        soundFontTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: .milliseconds(300))
-                guard let self, revision == soundFontRevision else { return }
-                while backendChanging {
-                    try await Task.sleep(for: .milliseconds(20))
-                    guard revision == soundFontRevision else { return }
-                }
-                soundFontApplying = true
-                var result = try await engine.setSoundFontProfile(settings.soundFontProfile())
-                if result == .cancelledBySongChange, revision == soundFontRevision {
-                    result = try await engine.setSoundFontProfile(settings.soundFontProfile())
-                }
-                guard revision == soundFontRevision else { return }
-                guard result != .cancelledBySongChange else { throw EngineError.cancelled }
-                soundFontCommitted = settings.soundFontEntries
-                soundFontOverridesCommitted = settings.perStandardEntries
-                soundFontDefault = soundFontCommitted
-                soundFontOverrides = soundFontOverridesCommitted
-                soundFontReport = await engine.activeSoundFontReport()
-                soundFontApplying = false
-                toasts.enqueue("音色庫設定已更新")
-            } catch {
-                guard let self, revision == soundFontRevision else { return }
-                soundFontDefault = soundFontCommitted
-                soundFontOverrides = soundFontOverridesCommitted
-                settings.soundFontEntries = soundFontCommitted
-                settings.perStandardEntries = soundFontOverridesCommitted
-                soundFontApplying = false
-                if !(error is CancellationError) {
-                    toasts.enqueue("音色庫套用失敗：\(error.localizedDescription)")
-                }
-            }
-        }
-    }
-
     public func play() async {
         // Queue/engine sync (清空後加歌仍播舊歌)：沒有載入歌曲但佇列有歌時，
         // 先載入佇列目前曲目再播，避免殘留舊引擎狀態或空播。
@@ -1076,7 +994,7 @@ public final class PlayerViewModel {
     public func setBackend(_ selection: BackendSelection) async {
         await romSetupTask?.value
         guard !backendChanging else { return }
-        await waitForSoundFontEdits()
+        await soundFontEditor.waitForSoundFontEdits()
         guard !backendChanging else { return }
         backendChanging = true
         defer { backendChanging = false }
@@ -1085,7 +1003,7 @@ public final class PlayerViewModel {
             try await engine.setBackend(selection)
             scoreSnapshot = await engine.currentScoreSnapshot()
             activeROMReport = await engine.activeMT32ROMReport()
-            soundFontReport = await engine.activeSoundFontReport()
+            soundFontEditor.soundFontReport = await engine.activeSoundFontReport()
             if case .fixed = selection, let live = await engine.liveBackendID() {
                 backendSelection = .fixed(live)
             } else {
@@ -1152,14 +1070,6 @@ public final class PlayerViewModel {
             if let fallbackToast { toasts.enqueue(fallbackToast) }
         } else if let fallbackToast {
             toasts.enqueue(fallbackToast)
-        }
-    }
-
-    private func waitForSoundFontEdits() async {
-        while let task = soundFontTask {
-            let revision = soundFontRevision
-            await task.value
-            if revision == soundFontRevision { return }
         }
     }
 
