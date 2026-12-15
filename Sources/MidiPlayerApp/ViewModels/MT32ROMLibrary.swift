@@ -21,8 +21,7 @@ public final class MT32ROMLibrary {
     ) {
         self.directory =
             directory
-            ?? (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first ?? URL(fileURLWithPath: NSTemporaryDirectory()))
+            ?? AppPaths.applicationSupportDirectory
             .appendingPathComponent("MIDIPlayer/MT32ROMs", isDirectory: true)
         self.scan = scanner
     }

@@ -116,12 +116,8 @@ public final class LibraryStore {
     private var missingTask: Task<Void, Never>?
 
     public static func defaultDirectory() -> URL {
-        let fm = FileManager.default
-        if let app = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            return app.appendingPathComponent("MIDIPlayer", isDirectory: true)
-        }
-        return URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(
-            "MIDIPlayer", isDirectory: true)
+        AppPaths.applicationSupportDirectory
+            .appendingPathComponent("MIDIPlayer", isDirectory: true)
     }
 
     /// - Parameter persists: false keeps the index in memory only (`library.json`

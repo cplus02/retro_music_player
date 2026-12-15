@@ -92,11 +92,9 @@ public final class SongPreferencesStore: @unchecked Sendable {
     /// The app's database in Application Support (in-memory when it cannot
     /// be opened, so per-song settings simply do not persist).
     public static func standard() -> SongPreferencesStore {
-        let fm = FileManager.default
-        let base =
-            fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        let url = base.appendingPathComponent("MIDIPlayer/song_prefs.sqlite")
+        let url =
+            AppPaths.applicationSupportDirectory
+            .appendingPathComponent("MIDIPlayer/song_prefs.sqlite")
         if let store = try? SongPreferencesStore(url: url) { return store }
         return inMemory()
     }

@@ -40,12 +40,8 @@ public final class PlaylistStore {
     private var metadataTasks: [UUID: Task<Void, Never>] = [:]
 
     public static func defaultBaseDirectory() -> URL {
-        let fm = FileManager.default
-        if let app = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            return app.appendingPathComponent("MIDIPlayer/Playlists", isDirectory: true)
-        }
-        return URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(
-            "MIDIPlayerPlaylists", isDirectory: true)
+        AppPaths.applicationSupportDirectory
+            .appendingPathComponent("MIDIPlayer/Playlists", isDirectory: true)
     }
 
     public init(

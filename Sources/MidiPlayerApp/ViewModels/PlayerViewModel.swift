@@ -392,8 +392,7 @@ public final class PlayerViewModel {
         self.romLibrary = romLibrary ?? MT32ROMLibrary()
         self.demoDirectory =
             demoDirectory
-            ?? (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first ?? URL(fileURLWithPath: NSTemporaryDirectory()))
+            ?? AppPaths.applicationSupportDirectory
             .appendingPathComponent("MIDIPlayer/Demos", isDirectory: true)
         let initialProfile = settings.soundFontProfile()
         let initialFonts = settings.soundFontEntries
