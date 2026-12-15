@@ -17,7 +17,7 @@
 // of crossfade / engage ramp), so the output does not depend on how the
 // caller partitions the blocks.
 import Foundation
-import MidiBackends
+import MidiEngineCore
 
 public final class MasterFXChain: @unchecked Sendable {
     /// Preset / seat crossfade (equal-power).

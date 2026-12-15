@@ -7,6 +7,7 @@
 import Foundation
 import MidiBackends
 import MidiCompat
+import MidiEngineCore
 import Testing
 
 private let rate = 48_000.0

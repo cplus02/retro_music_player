@@ -24,6 +24,7 @@
 
 import Foundation
 import MidiCompat
+import MidiEngineCore
 
 public final class PortEffectsUnit: @unchecked Sendable {
     // MARK: - Private processors (clean-room Schroeder-Moorer structures)

@@ -15,7 +15,7 @@
 // oscillators, fixed initial phases, no wall clock/RNG), so any block
 // partition of the same input is bit-identical and real-time matches offline.
 import Foundation
-import MidiBackends
+import MidiEngineCore
 
 /// Resolved, POD configuration for one Bank (seat applied, linear gains).
 public struct SoundStageBankConfig: Sendable, Equatable {

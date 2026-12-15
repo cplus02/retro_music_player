@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E15: de-zippering linear gain smoother (5 ms default, §5.2 item 3).
+// De-zippering linear gain smoother (5 ms default).
 //
 // Sample-exact linear ramps: `setTarget` retriggers from the current value
 // (never jumps), `advance` fast-forwards silent owners by whole blocks, and

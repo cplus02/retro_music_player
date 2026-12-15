@@ -18,7 +18,7 @@
 // (j ∈ [i-N, i] ⇒ [j-N, j] ∋ i-N), so every hold ≤ req[i-N] and the mean is
 // too: |d|×gain ≤ 1 (release only lowers gain further — the safe direction).
 import Foundation
-import MidiBackends
+import MidiEngineCore
 import Synchronization
 
 /// Lookahead peak limiter. RT-exclusive after `init` (E17 owns one);
