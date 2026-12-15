@@ -171,6 +171,14 @@ public actor MIDIPlayerEngine {
     /// Sendable; the pump must not serialize behind actor work — completions
     /// flow from render, so an isolated pump deadlocks `load` headless).
     private nonisolated let unsafeCore: EngineRenderCore
+    /// Runs this actor's isolated code on its own thread: `runCommand` waits
+    /// synchronously for the render thread, and that wait must never occupy
+    /// a cooperative-pool thread (see DedicatedThreadExecutor).
+    private let executor = DedicatedThreadExecutor()
+    public nonisolated var unownedExecutor: UnownedSerialExecutor {
+        executor.asUnownedSerialExecutor()
+    }
+    deinit { executor.stop() }
 
     private var state: MIDIPlayerState = .idle
     private var generation: UInt64 = 0
@@ -767,6 +775,9 @@ public actor MIDIPlayerEngine {
     /// Posts one command and awaits its sequenced completion (E14 1:1).
     /// Device-down and timed-out commands throw audioDeviceUnavailable —
     /// never silently stall or desync the return protocol.
+    /// The wait blocks this actor's dedicated thread (never a cooperative-
+    /// pool thread); callers stay non-reentrant, which the multi-step
+    /// commit/handoff sequences rely on.
     private func runCommand(_ command: AudioCommand, timeout: TimeInterval = 5) throws {
         if deviceDown {
             throw EngineError.audioDeviceUnavailable
