@@ -72,12 +72,12 @@ private final class ExportHarness {
         let p = h.player
         let a = try h.song("aaa_playing.mid")
         let b = try h.song("bbb_other.mid")
-        p.appendToQueue(urls: [a, b])
-        await p.playQueueItem(at: 0)
+        p.queueCoordinator.appendToQueue(urls: [a, b])
+        await p.queueCoordinator.playQueueItem(at: 0)
         try #require(p.hasSong)
         let playingURL = p.songMetadata?.url
 
-        let items = [p.queue.queue[1]]
+        let items = [p.queueCoordinator.queue.queue[1]]
         let (targets, skipped) = ExportTarget.resolve(items: items)
         #expect(skipped == 0)
         #expect(targets.count == 1)
@@ -143,8 +143,8 @@ private final class ExportHarness {
         for i in 0..<4 {
             urls.append(try h.song("long\(i).mid"))
         }
-        p.appendToQueue(urls: urls)
-        let (targets, _) = ExportTarget.resolve(items: p.queue.queue)
+        p.queueCoordinator.appendToQueue(urls: urls)
+        let (targets, _) = ExportTarget.resolve(items: p.queueCoordinator.queue.queue)
         #expect(targets.count == 4)
         let outDir = h.root.appendingPathComponent("cancelOut", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)

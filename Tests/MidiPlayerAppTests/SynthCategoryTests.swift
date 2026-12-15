@@ -348,7 +348,7 @@ private final class Detected: @unchecked Sendable {
 
         player.playlistStore.createPlaylist(
             named: "我的清單", items: [player.playlistStore.makeItem(for: listed)])
-        player.queue.appendItems([player.playlistStore.makeItem(for: queued)])
+        player.queueCoordinator.queue.appendItems([player.playlistStore.makeItem(for: queued)])
         #expect(library.entries.isEmpty)  // nothing indexed yet
 
         player.syncPlaylistStandardsToInspector()
@@ -376,7 +376,7 @@ private final class Detected: @unchecked Sendable {
         let root = try tempDir()
         let library = LibraryStore(directory: root, inspector: { _ in throw CancellationError() })
         let player = try makePlayer(library: library, root: root)
-        player.queue.appendItems([player.playlistStore.makeItem(for: one)])
+        player.queueCoordinator.queue.appendItems([player.playlistStore.makeItem(for: one)])
         player.refreshSynthCatalog()
         #expect(player.synthCount(for: .unidentified) == 1)
         #expect(player.synthEntries(for: .unidentified).first?.item.title == "one")
@@ -389,7 +389,7 @@ private final class Detected: @unchecked Sendable {
         let detected = Detected(.gm1)
         let library = LibraryStore(directory: root, inspector: { detected.inspect($0) })
         let player = try makePlayer(library: library, root: root)
-        player.queue.appendItems([player.playlistStore.makeItem(for: one)])
+        player.queueCoordinator.queue.appendItems([player.playlistStore.makeItem(for: one)])
         player.syncPlaylistStandardsToInspector()
         #expect(await wait { library.entries.count == 1 })
         #expect(await library.waitForInspection())
@@ -413,7 +413,7 @@ private final class Detected: @unchecked Sendable {
         let prefs = try SongPreferencesStore(url: nil)
         let player = try makePlayer(
             library: library, root: root, songPreferences: prefs)
-        player.queue.appendItems([player.playlistStore.makeItem(for: one)])
+        player.queueCoordinator.queue.appendItems([player.playlistStore.makeItem(for: one)])
         player.syncPlaylistStandardsToInspector()
         #expect(await wait { library.entries.count == 1 })
         #expect(await library.waitForInspection())
@@ -445,16 +445,16 @@ private final class Detected: @unchecked Sendable {
         let root = try tempDir()
         let library = LibraryStore(directory: root, inspector: { Detected(.gs).inspect($0) })
         let player = try makePlayer(library: library, root: root)
-        player.queue.appendItems([player.playlistStore.makeItem(for: a)])
+        player.queueCoordinator.queue.appendItems([player.playlistStore.makeItem(for: a)])
         player.playlistStore.createPlaylist(
             named: "L",
             items: [player.playlistStore.makeItem(for: a), player.playlistStore.makeItem(for: b)])
         player.refreshSynthCatalog()
         #expect(player.synthEntries.count == 2)
         player.appendSynthEntriesToQueue(player.synthEntries)
-        #expect(player.queue.queue.count == 2)  // a was already queued
+        #expect(player.queueCoordinator.queue.queue.count == 2)  // a was already queued
         let paths = Set(
-            player.queue.queue.map { SynthTrackCatalog.normalizedPath($0.fallbackPath) })
+            player.queueCoordinator.queue.queue.map { SynthTrackCatalog.normalizedPath($0.fallbackPath) })
         #expect(paths == Set([a, b].map { SynthTrackCatalog.normalizedPath($0.path) }))
     }
 }

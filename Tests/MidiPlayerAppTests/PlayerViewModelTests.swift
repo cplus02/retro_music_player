@@ -51,16 +51,16 @@ private func makeSnap(
             engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("playlists")),
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
-        player.appendToQueue(urls: [
+        player.queueCoordinator.appendToQueue(urls: [
             root.appendingPathComponent("missing1.mid"),
             root.appendingPathComponent("missing2.mid"),
         ])
-        player.queue.play(at: 0)
-        player.cycleQueueRepeat()  // all
-        await player.autoAdvance()
+        player.queueCoordinator.queue.play(at: 0)
+        player.queueCoordinator.cycleQueueRepeat()  // all
+        await player.queueCoordinator.autoAdvance()
         #expect(player.toasts.toasts.contains { $0.text.contains("找不到") })
-        player.cycleQueueRepeat()  // one
-        await player.autoAdvance()
+        player.queueCoordinator.cycleQueueRepeat()  // one
+        await player.queueCoordinator.autoAdvance()
         #expect(player.toasts.toasts.contains { $0.text.contains("找不到") })
     }
     @Test func standardVocab() {

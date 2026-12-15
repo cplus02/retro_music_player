@@ -137,14 +137,14 @@ public struct AppleMusicWindow: View {
         .alert(
             "清空待播清單？",
             isPresented: Binding(
-                get: { shell.pendingPlayDoc != nil },
-                set: { if !$0 { shell.pendingPlayDoc = nil } }
+                get: { shell.queueCoordinator.pendingPlayDoc != nil },
+                set: { if !$0 { shell.queueCoordinator.pendingPlayDoc = nil } }
             ),
-            presenting: shell.pendingPlayDoc
+            presenting: shell.queueCoordinator.pendingPlayDoc
         ) { doc in
             Button("清空並播放", role: .destructive) {
                 selection = .nowPlaying
-                Task { await shell.confirmPlayPlaylist(doc) }
+                Task { await shell.queueCoordinator.confirmPlayPlaylist(doc) }
             }
             Button("取消", role: .cancel) {}
         } message: { doc in
@@ -158,9 +158,9 @@ public struct AppleMusicWindow: View {
             ),
             presenting: pendingTrackPlay
         ) { request in
-            Button("加入待播清單") { shell.appendPlaylistTrackToQueue(request.item) }
+            Button("加入待播清單") { shell.queueCoordinator.appendPlaylistTrackToQueue(request.item) }
             Button("取代並播放", role: .destructive) {
-                Task { await shell.replaceQueueAndPlay(request.doc, at: request.index) }
+                Task { await shell.queueCoordinator.replaceQueueAndPlay(request.doc, at: request.index) }
             }
             Button("取消", role: .cancel) {}
         } message: { request in
@@ -270,7 +270,7 @@ public struct AppleMusicWindow: View {
 
     private var synthSignature: SynthCatalogSignature {
         SynthCatalogSignature(
-            queueIDs: Set(shell.queue.queue.map(\.id)),
+            queueIDs: Set(shell.queueCoordinator.queue.queue.map(\.id)),
             lists: shell.playlistStore.summaries,
             libraryRevision: shell.library.revision)
     }
@@ -588,7 +588,7 @@ public struct AppleMusicWindow: View {
                                 )
                                 .simultaneousGesture(
                                     TapGesture(count: 2).onEnded {
-                                        if shell.requestPlayPlaylistTrack(doc, at: offset) {
+                                        if shell.queueCoordinator.requestPlayPlaylistTrack(doc, at: offset) {
                                             pendingTrackPlay = PendingTrackPlay(
                                                 doc: doc, index: offset, item: item)
                                         }
@@ -599,7 +599,7 @@ public struct AppleMusicWindow: View {
                             .onMove(
                                 perform: query.isEmpty
                                     ? { source, destination in
-                                        shell.movePlaylistItems(
+                                        shell.queueCoordinator.movePlaylistItems(
                                             from: source, to: destination, in: id)
                                     }
                                     : nil)
@@ -673,7 +673,7 @@ public struct AppleMusicWindow: View {
                     .fixedSize()
             }
             Button {
-                shell.pickFilesForPlaylist(listID: doc.id)
+                shell.queueCoordinator.pickFilesForPlaylist(listID: doc.id)
             } label: {
                 Image(systemName: "plus")
             }
@@ -688,7 +688,7 @@ public struct AppleMusicWindow: View {
             .help("播放此清單")
             .accessibilityLabel("播放")
             Button {
-                shell.appendListToQueue(id: doc.id)
+                shell.queueCoordinator.appendListToQueue(id: doc.id)
             } label: {
                 Image(systemName: "text.badge.plus")
             }
@@ -720,7 +720,7 @@ public struct AppleMusicWindow: View {
                 .font(DesignTokens.bodyFont)
                 .foregroundStyle(Color.secondary)
                 .multilineTextAlignment(.center)
-            Button("新增曲目…") { shell.pickFilesForPlaylist(listID: id) }
+            Button("新增曲目…") { shell.queueCoordinator.pickFilesForPlaylist(listID: id) }
                 .buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, DesignTokens.space32)
@@ -733,18 +733,18 @@ public struct AppleMusicWindow: View {
     private func playlistItemMenu(ids: Set<UUID>, in doc: PlaylistDocument) -> some View {
         let picked = doc.items.filter { ids.contains($0.id) }
         if picked.isEmpty {
-            Button("新增曲目…") { shell.pickFilesForPlaylist(listID: doc.id) }
+            Button("新增曲目…") { shell.queueCoordinator.pickFilesForPlaylist(listID: doc.id) }
         } else {
             if picked.count == 1, let item = picked.first,
                 let index = doc.items.firstIndex(where: { $0.id == item.id })
             {
                 Button("播放") {
-                    shell.openList(doc, force: true)
-                    Task { await shell.playQueueItem(at: min(index, shell.queue.queue.count - 1)) }
+                    shell.queueCoordinator.openList(doc, force: true)
+                    Task { await shell.queueCoordinator.playQueueItem(at: min(index, shell.queueCoordinator.queue.queue.count - 1)) }
                 }
             }
             standardOverrideMenu(for: picked)
-            Button("加入待播清單") { shell.appendItemsToQueue(picked) }
+            Button("加入待播清單") { shell.queueCoordinator.appendItemsToQueue(picked) }
             addToPlaylistMenu(picked, excluding: doc.id, title: "加入到其他播放清單")
             Divider()
             if picked.count == 1, let item = picked.first {
@@ -754,7 +754,7 @@ public struct AppleMusicWindow: View {
             }
             Divider()
             Button("從此播放清單移除", role: .destructive) {
-                shell.removeItemsFromPlaylist(ids: Set(picked.map(\.id)), listID: doc.id)
+                shell.queueCoordinator.removeItemsFromPlaylist(ids: Set(picked.map(\.id)), listID: doc.id)
                 selectedIDs.subtract(picked.map(\.id))
             }
         }
@@ -777,7 +777,7 @@ public struct AppleMusicWindow: View {
     private func removeSelected(from doc: PlaylistDocument) {
         let ids = selectedIDs.intersection(doc.items.map(\.id))
         guard !ids.isEmpty else { return }
-        shell.removeItemsFromPlaylist(ids: ids, listID: doc.id)
+        shell.queueCoordinator.removeItemsFromPlaylist(ids: ids, listID: doc.id)
         selectedIDs.subtract(ids)
     }
 
@@ -798,7 +798,7 @@ public struct AppleMusicWindow: View {
     @ViewBuilder
     private func autoSortOption(_ title: String, _ mode: QueueAutoSort) -> some View {
         Button {
-            shell.setQueueAutoSort(mode)
+            shell.queueCoordinator.setQueueAutoSort(mode)
         } label: {
             if shell.settings.queueAutoSort == mode {
                 Label(title, systemImage: "checkmark")
@@ -813,7 +813,7 @@ public struct AppleMusicWindow: View {
             HStack(spacing: DesignTokens.space8) {
                 Text("待播清單")
                     .font(DesignTokens.bodyFont.weight(.semibold))
-                Text("\(shell.queue.queue.count) 首")
+                Text("\(shell.queueCoordinator.queue.queue.count) 首")
                     .font(DesignTokens.auxFont)
                     .foregroundStyle(Color.secondary)
                 Spacer()
@@ -824,16 +824,16 @@ public struct AppleMusicWindow: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(
-                    shell.queue.queue.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor
+                    shell.queueCoordinator.queue.queue.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor
                 )
-                .disabled(shell.queue.queue.isEmpty)
+                .disabled(shell.queueCoordinator.queue.queue.isEmpty)
                 .help("將待播清單存成播放清單…")
                 .accessibilityLabel("存成播放清單")
                 Menu {
-                    Button("依名稱 A → Z") { shell.sortQueue(ascending: true) }
-                        .disabled(shell.queue.queue.count < 2)
-                    Button("依名稱 Z → A") { shell.sortQueue(ascending: false) }
-                        .disabled(shell.queue.queue.count < 2)
+                    Button("依名稱 A → Z") { shell.queueCoordinator.sortQueue(ascending: true) }
+                        .disabled(shell.queueCoordinator.queue.queue.count < 2)
+                    Button("依名稱 Z → A") { shell.queueCoordinator.sortQueue(ascending: false) }
+                        .disabled(shell.queueCoordinator.queue.queue.count < 2)
                     Divider()
                     Section("新增檔案後自動排序") {
                         autoSortOption("A → Z（預設）", .ascending)
@@ -849,18 +849,18 @@ public struct AppleMusicWindow: View {
                 .fixedSize()
                 .help("排序待播清單")
                 Button("清空") {
-                    Task { await shell.clearQueue() }
+                    Task { await shell.queueCoordinator.clearQueue() }
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(
-                    shell.queue.queue.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor
+                    shell.queueCoordinator.queue.queue.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor
                 )
-                .disabled(shell.queue.queue.isEmpty)
+                .disabled(shell.queueCoordinator.queue.queue.isEmpty)
             }
             .padding(.horizontal, DesignTokens.space12)
             .padding(.vertical, DesignTokens.space8)
             Divider()
-            if shell.queue.queue.isEmpty {
+            if shell.queueCoordinator.queue.queue.isEmpty {
                 VStack(spacing: DesignTokens.space8) {
                     Image(systemName: "music.note.list")
                         .foregroundStyle(Color.secondary)
@@ -872,11 +872,11 @@ public struct AppleMusicWindow: View {
             } else {
                 let durationOf = shell.library.durationLookup()
                 List(selection: $queueSelectedIDs) {
-                    ForEach(Array(shell.queue.queue.enumerated()), id: \.element.id) {
+                    ForEach(Array(shell.queueCoordinator.queue.queue.enumerated()), id: \.element.id) {
                         index, item in
                         QueueRow(
                             item: item, index: index,
-                            isCurrent: shell.queue.currentIndex == index,
+                            isCurrent: shell.queueCoordinator.queue.currentIndex == index,
                             isMissing: shell.playlistStore.isMissing(item),
                             scannedDuration: durationOf(item)
                         )
@@ -884,24 +884,24 @@ public struct AppleMusicWindow: View {
                         .contentShape(Rectangle())
                         .simultaneousGesture(
                             TapGesture(count: 2).onEnded {
-                                Task { await shell.playQueueItem(at: index) }
+                                Task { await shell.queueCoordinator.playQueueItem(at: index) }
                             }
                         )
                     }
                     .onMove { source, destination in
-                        shell.moveQueue(from: source, to: destination)
+                        shell.queueCoordinator.moveQueue(from: source, to: destination)
                     }
                     .onDelete { offsets in
-                        shell.removeQueue(at: offsets)
+                        shell.queueCoordinator.removeQueue(at: offsets)
                     }
                 }
                 .listStyle(.plain)
                 .contextMenu(forSelectionType: UUID.self) { ids in
-                    let picked = shell.queue.queue.filter { ids.contains($0.id) }
+                    let picked = shell.queueCoordinator.queue.queue.filter { ids.contains($0.id) }
                     if picked.count == 1, let item = picked.first,
-                        let idx = shell.queue.queue.firstIndex(where: { $0.id == item.id })
+                        let idx = shell.queueCoordinator.queue.queue.firstIndex(where: { $0.id == item.id })
                     {
-                        Button("播放") { Task { await shell.playQueueItem(at: idx) } }
+                        Button("播放") { Task { await shell.queueCoordinator.playQueueItem(at: idx) } }
                         Button("匯出…") { prepareExport(items: [item]) }
                     } else if picked.count > 1 {
                         Button("匯出已選的 \(picked.count) 首…") { prepareExport(items: picked) }
@@ -911,9 +911,9 @@ public struct AppleMusicWindow: View {
                     Button("從待播清單移除", role: .destructive) {
                         let offsets = IndexSet(
                             picked.compactMap { item in
-                                shell.queue.queue.firstIndex(where: { $0.id == item.id })
+                                shell.queueCoordinator.queue.queue.firstIndex(where: { $0.id == item.id })
                             })
-                        if !offsets.isEmpty { shell.removeQueue(at: offsets) }
+                        if !offsets.isEmpty { shell.queueCoordinator.removeQueue(at: offsets) }
                     }
                     .disabled(picked.isEmpty)
                 }
@@ -924,7 +924,7 @@ public struct AppleMusicWindow: View {
             Task {
                 let urls = await MIDIFileIntake.urls(from: providers)
                 let midis = MIDIFileIntake.midiFiles(in: urls)
-                if !midis.isEmpty { shell.appendToQueue(urls: midis) }
+                if !midis.isEmpty { shell.queueCoordinator.appendToQueue(urls: midis) }
             }
             return true
         }
@@ -949,7 +949,7 @@ public struct AppleMusicWindow: View {
 
     private func selectedQueueItems() -> [PlaylistItem] {
         guard !queueSelectedIDs.isEmpty else { return [] }
-        return shell.queue.queue.filter { queueSelectedIDs.contains($0.id) }
+        return shell.queueCoordinator.queue.queue.filter { queueSelectedIDs.contains($0.id) }
     }
 
     private var isListPage: Bool {
@@ -961,7 +961,7 @@ public struct AppleMusicWindow: View {
 
     /// Toolbar/menu can open the sheet when anything could be exported.
     private var canExport: Bool {
-        shell.hasSong || !shell.queue.queue.isEmpty || !mainItems().isEmpty
+        shell.hasSong || !shell.queueCoordinator.queue.queue.isEmpty || !mainItems().isEmpty
     }
 
     /// Selection that export follows (main list first, then the queue).
@@ -975,7 +975,7 @@ public struct AppleMusicWindow: View {
     private func presentExport(_ scope: ExportScope, selected: [PlaylistItem]? = nil) {
         let choices = ExportScopePlanner.choices(
             currentTitle: shell.songTitle, currentURL: shell.songMetadata?.url,
-            queue: shell.queue.queue, selected: selected ?? effectiveSelection(),
+            queue: shell.queueCoordinator.queue.queue, selected: selected ?? effectiveSelection(),
             listItems: isListPage ? mainItems() : nil)
         guard let chosen = choices.first(where: { $0.scope == scope }), chosen.isAvailable else {
             let skipped = choices.first(where: { $0.scope == scope })?.skipped ?? 0
@@ -1001,7 +1001,7 @@ public struct AppleMusicWindow: View {
         }
         let choices = ExportScopePlanner.choices(
             currentTitle: shell.songTitle, currentURL: shell.songMetadata?.url,
-            queue: shell.queue.queue, selected: [],
+            queue: shell.queueCoordinator.queue.queue, selected: [],
             listItems: doc.items, listName: doc.name)
         guard let chosen = choices.first(where: { $0.scope == .wholeList }), chosen.isAvailable
         else {
@@ -1038,7 +1038,7 @@ public struct AppleMusicWindow: View {
     /// selection and page list below when they exist.
     private var exportMenu: some View {
         let selected = effectiveSelection()
-        let queueCount = shell.queue.queue.count
+        let queueCount = shell.queueCoordinator.queue.queue.count
         let list = isListPage ? mainItems() : []
         return Menu {
             Button(shell.hasSong ? "當前曲目（\(shell.songTitle ?? "MIDI")）…" : "當前曲目…") {
@@ -1139,11 +1139,11 @@ private struct TransportCapsule: View {
     private var capsuleContent: some View {
         HStack(spacing: DesignTokens.space12) {
             HStack(spacing: DesignTokens.space4) {
-                capsuleButton(icon: "shuffle", selected: shell.queue.shuffleEnabled, label: "隨機") {
-                    shell.toggleShuffle()
+                capsuleButton(icon: "shuffle", selected: shell.queueCoordinator.queue.shuffleEnabled, label: "隨機") {
+                    shell.queueCoordinator.toggleShuffle()
                 }
                 capsuleButton(icon: "backward.fill", tint: transportTint, label: "上一首") {
-                    Task { await shell.stepPrevious() }
+                    Task { await shell.queueCoordinator.stepPrevious() }
                 }
                 Button {
                     Task { await shell.transport.togglePlay() }
@@ -1155,18 +1155,18 @@ private struct TransportCapsule: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!shell.hasSong && shell.queue.queue.isEmpty && !shell.transport.isPlaying)
+                .disabled(!shell.hasSong && shell.queueCoordinator.queue.queue.isEmpty && !shell.transport.isPlaying)
                 .accessibilityLabel(
                     shell.transport.isPlaying ? DesignTokens.Copy.pause : DesignTokens.Copy.play)
                 capsuleButton(icon: "forward.fill", tint: transportTint, label: "下一首") {
-                    Task { await shell.stepNext() }
+                    Task { await shell.queueCoordinator.stepNext() }
                 }
-                let mode = shell.queue.repeatMode
+                let mode = shell.queueCoordinator.queue.repeatMode
                 capsuleButton(
                     icon: mode == .one ? "repeat.1" : "repeat",
                     selected: mode != .off, label: "重複"
                 ) {
-                    shell.cycleQueueRepeat()
+                    shell.queueCoordinator.cycleQueueRepeat()
                 }
                 capsuleButton(icon: "rectangle.on.rectangle", label: "迷你播放器") {
                     MiniPlayerMode.enter(openWindow: openWindow)
@@ -1278,7 +1278,7 @@ private struct CapsuleVolumeControl: View {
 extension AppleMusicWindow {
     /// 播放此清單：直接開始播就切到「正在播放」；要確認時等使用者同意後才切。
     private func playPlaylistAndShowNowPlaying(id: UUID) {
-        if shell.playPlaylist(id: id) { selection = .nowPlaying }
+        if shell.queueCoordinator.playPlaylist(id: id) { selection = .nowPlaying }
     }
 
     private func playlistSidebarRow(_ summary: PlaylistSummary) -> some View {
@@ -1291,7 +1291,7 @@ extension AppleMusicWindow {
                 }
                 .contextMenu {
                     Button("播放此清單") { playPlaylistAndShowNowPlaying(id: summary.id) }
-                    Button("加入待播清單") { shell.appendListToQueue(id: summary.id) }
+                    Button("加入待播清單") { shell.queueCoordinator.appendListToQueue(id: summary.id) }
                     Divider()
                     playlistManageItems(id: summary.id, name: summary.name)
                 }
@@ -1302,10 +1302,10 @@ extension AppleMusicWindow {
     @ViewBuilder
     func playlistManageItems(id: UUID, name: String) -> some View {
         Button("重新命名…") { beginRename(id) }
-        Button("複製播放清單") { shell.duplicatePlaylist(id: id) }
+        Button("複製播放清單") { shell.queueCoordinator.duplicatePlaylist(id: id) }
         Button("匯出全部曲目…") { presentPlaylistExport(id: id) }
             .disabled(isPlaylistEmptyOrUnreadable(id))
-        Button("匯出清單為 M3U…") { shell.exportPlaylistM3U(id: id) }
+        Button("匯出清單為 M3U…") { shell.queueCoordinator.exportPlaylistM3U(id: id) }
         Divider()
         Button("刪除播放清單…", role: .destructive) {
             deleteTarget = shell.playlistStore.summaries.first { $0.id == id }
@@ -1331,7 +1331,7 @@ extension AppleMusicWindow {
             }
             Menu(title) {
                 ForEach(targets, id: \.id) { summary in
-                    Button(summary.name) { shell.addItemsToPlaylist(items, listID: summary.id) }
+                    Button(summary.name) { shell.queueCoordinator.addItemsToPlaylist(items, listID: summary.id) }
                 }
                 if !targets.isEmpty { Divider() }
                 Button("新建播放清單並加入…") { beginCreate(items: items) }
@@ -1352,7 +1352,7 @@ extension AppleMusicWindow {
     func handlePlaylistDrop(_ providers: [NSItemProvider], listID: UUID) -> Bool {
         Task { @MainActor in
             let urls = await MIDIFileIntake.urls(from: providers)
-            shell.addFilesToPlaylist(urls, listID: listID)
+            shell.queueCoordinator.addFilesToPlaylist(urls, listID: listID)
         }
         return true
     }
@@ -1370,8 +1370,8 @@ extension AppleMusicWindow {
     }
 
     func beginSaveQueue() {
-        guard !shell.queue.queue.isEmpty else { return }
-        namingText = shell.queue.sourceListName.map { "\($0) 複本" } ?? ""
+        guard !shell.queueCoordinator.queue.queue.isEmpty else { return }
+        namingText = shell.queueCoordinator.queue.sourceListName.map { "\($0) 複本" } ?? ""
         naming = .saveQueue
     }
 
@@ -1401,28 +1401,28 @@ extension AppleMusicWindow {
         case .create(let items):
             items.isEmpty ? "輸入新播放清單的名稱。" : "輸入名稱，建立後會加入已選的 \(items.count) 首。"
         case .rename: "輸入新的名稱。"
-        case .saveQueue: "將目前的待播清單（\(shell.queue.queue.count) 首）存成新的播放清單。"
+        case .saveQueue: "將目前的待播清單（\(shell.queueCoordinator.queue.queue.count) 首）存成新的播放清單。"
         }
     }
 
     func commitNaming(_ request: PlaylistNaming) {
         switch request {
         case .create(let items):
-            let doc = shell.createPlaylist(named: namingText, items: items)
+            let doc = shell.queueCoordinator.createPlaylist(named: namingText, items: items)
             if items.isEmpty { selection = .playlist(doc.id) }
         case .rename(let id):
-            if !shell.renamePlaylist(id: id, to: namingText) {
+            if !shell.queueCoordinator.renamePlaylist(id: id, to: namingText) {
                 shell.toasts.enqueue("播放清單名稱不能是空白")
             }
         case .saveQueue:
-            shell.saveQueueAsPlaylist(named: namingText)
+            shell.queueCoordinator.saveQueueAsPlaylist(named: namingText)
         }
         namingText = ""
     }
 
     func performDelete(_ target: PlaylistSummary) {
         if selection == .playlist(target.id) { selection = .nowPlaying }
-        shell.deletePlaylist(id: target.id)
+        shell.queueCoordinator.deletePlaylist(id: target.id)
     }
 
     // MARK: - Search (saved playlists + the songs inside them)

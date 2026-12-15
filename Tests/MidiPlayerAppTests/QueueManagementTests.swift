@@ -66,45 +66,45 @@ private final class Harness {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.appendToQueue(urls: try ["a.mid", "b.mid", "c.mid", "d.mid"].map { try h.song($0) })
-        p.queue.play(at: 1)
-        p.playNext(at: 3)
-        #expect(p.queue.queue.map(\.title) == ["a", "b", "d", "c"])
-        #expect(p.queue.currentIndex == 1 && p.queue.currentItem?.title == "b")
-        #expect(p.queue.isDirty)
-        #expect(p.queueIndex == 2 && p.queueCount == 4)
+        p.queueCoordinator.appendToQueue(urls: try ["a.mid", "b.mid", "c.mid", "d.mid"].map { try h.song($0) })
+        p.queueCoordinator.queue.play(at: 1)
+        p.queueCoordinator.playNext(at: 3)
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["a", "b", "d", "c"])
+        #expect(p.queueCoordinator.queue.currentIndex == 1 && p.queueCoordinator.queue.currentItem?.title == "b")
+        #expect(p.queueCoordinator.queue.isDirty)
+        #expect(p.queueCoordinator.queueIndex == 2 && p.queueCoordinator.queueCount == 4)
     }
 
     @Test @MainActor func sortQueueAlphabeticalKeepsCurrentSong() throws {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.setQueueAutoSort(.off)  // 這個測試要的是「手動排序」，加歌時不要先自動排
-        p.appendToQueue(
+        p.queueCoordinator.setQueueAutoSort(.off)  // 這個測試要的是「手動排序」，加歌時不要先自動排
+        p.queueCoordinator.appendToQueue(
             urls: try ["track 10.mid", "Banana.mid", "track 2.mid", "apple.mid", "Cherry.mid"].map {
                 try h.song($0)
             })
-        p.queue.play(at: 2)  // "track 2"
-        p.sortQueue(ascending: true)
-        #expect(p.queue.queue.map(\.title) == ["apple", "Banana", "Cherry", "track 2", "track 10"])
-        #expect(p.queue.currentItem?.title == "track 2" && p.queue.currentIndex == 3)
-        #expect(p.queue.isDirty)
-        #expect(p.queueIndex == 4 && p.queueCount == 5)
-        p.sortQueue(ascending: false)
-        #expect(p.queue.queue.map(\.title) == ["track 10", "track 2", "Cherry", "Banana", "apple"])
-        #expect(p.queue.currentItem?.title == "track 2" && p.queue.currentIndex == 1)
+        p.queueCoordinator.queue.play(at: 2)  // "track 2"
+        p.queueCoordinator.sortQueue(ascending: true)
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["apple", "Banana", "Cherry", "track 2", "track 10"])
+        #expect(p.queueCoordinator.queue.currentItem?.title == "track 2" && p.queueCoordinator.queue.currentIndex == 3)
+        #expect(p.queueCoordinator.queue.isDirty)
+        #expect(p.queueCoordinator.queueIndex == 4 && p.queueCoordinator.queueCount == 5)
+        p.queueCoordinator.sortQueue(ascending: false)
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["track 10", "track 2", "Cherry", "Banana", "apple"])
+        #expect(p.queueCoordinator.queue.currentItem?.title == "track 2" && p.queueCoordinator.queue.currentIndex == 1)
     }
 
     @Test @MainActor func sortQueueAlreadySortedStaysCleanAndEmptyIsSafe() throws {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.sortQueue()  // empty: must not crash
-        p.appendToQueue(urls: try ["a.mid", "b.mid"].map { try h.song($0) })
-        p.queue.markSaved(sourceID: nil, name: nil)
-        p.sortQueue(ascending: true)
-        #expect(p.queue.queue.map(\.title) == ["a", "b"])
-        #expect(!p.queue.isDirty)
+        p.queueCoordinator.sortQueue()  // empty: must not crash
+        p.queueCoordinator.appendToQueue(urls: try ["a.mid", "b.mid"].map { try h.song($0) })
+        p.queueCoordinator.queue.markSaved(sourceID: nil, name: nil)
+        p.queueCoordinator.sortQueue(ascending: true)
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["a", "b"])
+        #expect(!p.queueCoordinator.queue.isDirty)
     }
 
     @Test @MainActor func addingFilesAutoSortsAZByDefault() throws {
@@ -112,26 +112,26 @@ private final class Harness {
         defer { h.tearDown() }
         let p = h.player
         #expect(p.settings.queueAutoSort == .ascending)
-        p.appendToQueue(urls: try ["c.mid", "a.mid"].map { try h.song($0) })
-        #expect(p.queue.queue.map(\.title) == ["a", "c"])
-        #expect(p.queue.currentIndex == 0 && p.queue.currentItem?.title == "a")  // 空清單加歌：目前曲目是排序後第一首
-        p.queue.play(at: 1)  // "c"
-        p.appendToQueue(urls: try ["b.mid", "10.mid", "2.mid"].map { try h.song($0) })
-        #expect(p.queue.queue.map(\.title) == ["2", "10", "a", "b", "c"])
-        #expect(p.queue.currentItem?.title == "c")  // 正在播的歌位置跟著走
+        p.queueCoordinator.appendToQueue(urls: try ["c.mid", "a.mid"].map { try h.song($0) })
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["a", "c"])
+        #expect(p.queueCoordinator.queue.currentIndex == 0 && p.queueCoordinator.queue.currentItem?.title == "a")  // 空清單加歌：目前曲目是排序後第一首
+        p.queueCoordinator.queue.play(at: 1)  // "c"
+        p.queueCoordinator.appendToQueue(urls: try ["b.mid", "10.mid", "2.mid"].map { try h.song($0) })
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["2", "10", "a", "b", "c"])
+        #expect(p.queueCoordinator.queue.currentItem?.title == "c")  // 正在播的歌位置跟著走
     }
 
     @Test @MainActor func autoSortOffKeepsAppendOrderAndDescendingWorks() throws {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.setQueueAutoSort(.off)
-        p.appendToQueue(urls: try ["c.mid", "a.mid", "b.mid"].map { try h.song($0) })
-        #expect(p.queue.queue.map(\.title) == ["c", "a", "b"])
-        p.setQueueAutoSort(.descending)  // 切換時立刻套用
-        #expect(p.queue.queue.map(\.title) == ["c", "b", "a"])
-        p.appendToQueue(urls: try ["d.mid"].map { try h.song($0) })
-        #expect(p.queue.queue.map(\.title) == ["d", "c", "b", "a"])
+        p.queueCoordinator.setQueueAutoSort(.off)
+        p.queueCoordinator.appendToQueue(urls: try ["c.mid", "a.mid", "b.mid"].map { try h.song($0) })
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["c", "a", "b"])
+        p.queueCoordinator.setQueueAutoSort(.descending)  // 切換時立刻套用
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["c", "b", "a"])
+        p.queueCoordinator.appendToQueue(urls: try ["d.mid"].map { try h.song($0) })
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["d", "c", "b", "a"])
     }
 
     @Test func tempoPresetsAreHalfToTwoInQuarterSteps() {
@@ -145,24 +145,24 @@ private final class Harness {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.setQueueAutoSort(.off)
+        p.queueCoordinator.setQueueAutoSort(.off)
         let gone = h.root.appendingPathComponent("gone.mid")  // never created
         let b = try h.song("b.mid")
-        p.appendToQueue(urls: [gone, b])
-        let item = p.queue.queue[0]
+        p.queueCoordinator.appendToQueue(urls: [gone, b])
+        let item = p.queueCoordinator.queue.queue[0]
         #expect(p.playlistStore.isMissing(item))
 
         let newURL = try h.song("renamed.mid")
-        p.relinkQueueItem(item, to: newURL)
-        let fixed = p.queue.queue[0]
-        #expect(p.queue.queue.count == 2)
+        p.queueCoordinator.relinkQueueItem(item, to: newURL)
+        let fixed = p.queueCoordinator.queue.queue[0]
+        #expect(p.queueCoordinator.queue.queue.count == 2)
         #expect(fixed.id == item.id)
         #expect(fixed.title == item.title)  // relink keeps the song's title
         #expect(fixed.fallbackPath == newURL.path)
         #expect(fixed.fallbackPath != item.fallbackPath)
         #expect(!p.playlistStore.isMissing(fixed))
-        #expect(p.queue.queue[1].title == "b")
-        #expect(p.queue.isDirty)
+        #expect(p.queueCoordinator.queue.queue[1].title == "b")
+        #expect(p.queueCoordinator.queue.isDirty)
     }
 
     @Test @MainActor func relinkAlsoFixesSourceList() throws {
@@ -172,38 +172,38 @@ private final class Harness {
         let gone = h.root.appendingPathComponent("gone.mid")
         let item = p.playlistStore.makeItem(for: gone)
         let doc = p.playlistStore.createPlaylist(named: "清單", items: [item])
-        p.openList(doc)
-        #expect(p.queue.sourceListID == doc.id)
+        p.queueCoordinator.openList(doc)
+        #expect(p.queueCoordinator.queue.sourceListID == doc.id)
         let newURL = try h.song("found.mid")
-        p.relinkQueueItem(item, to: newURL)
+        p.queueCoordinator.relinkQueueItem(item, to: newURL)
         let saved = try #require(p.playlistStore.loadDocument(id: doc.id))
         #expect(saved.items.first?.id == item.id)
         #expect(saved.items.first?.fallbackPath == newURL.path)
-        #expect(p.queue.sourceListID == doc.id)
+        #expect(p.queueCoordinator.queue.sourceListID == doc.id)
         // Written back to the list already: titles match, queue stays clean.
-        #expect(saved.items.first?.title == p.queue.queue.first?.title)
-        #expect(!p.queue.isDirty)
+        #expect(saved.items.first?.title == p.queueCoordinator.queue.queue.first?.title)
+        #expect(!p.queueCoordinator.queue.isDirty)
     }
 
     @Test @MainActor func appendListToQueueAppendsWithoutReplacing() throws {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.appendToQueue(urls: [try h.song("x.mid")])
+        p.queueCoordinator.appendToQueue(urls: [try h.song("x.mid")])
         let listItems = try ["l1.mid", "l2.mid"].map {
             p.playlistStore.makeItem(for: try h.song($0))
         }
         let doc = p.playlistStore.createPlaylist(named: "L", items: listItems)
 
-        p.appendListToQueue(id: doc.id)
-        #expect(p.queue.queue.map(\.title) == ["l1", "l2", "x"])  // 加入後套用預設 A→Z
-        #expect(p.queue.currentItem?.title == "x")  // 目前曲目跟著移動
-        #expect(p.queue.sourceListID == nil)  // not replaced by the list
-        #expect(p.queue.isDirty)
+        p.queueCoordinator.appendListToQueue(id: doc.id)
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["l1", "l2", "x"])  // 加入後套用預設 A→Z
+        #expect(p.queueCoordinator.queue.currentItem?.title == "x")  // 目前曲目跟著移動
+        #expect(p.queueCoordinator.queue.sourceListID == nil)  // not replaced by the list
+        #expect(p.queueCoordinator.queue.isDirty)
         #expect(p.toasts.toasts.contains { $0.text == DesignTokens.Copy.addedToQueue(2) })
 
-        p.appendListToQueue(id: UUID())  // unknown list
-        #expect(p.queue.queue.count == 3)
+        p.queueCoordinator.appendListToQueue(id: UUID())  // unknown list
+        #expect(p.queueCoordinator.queue.queue.count == 3)
         #expect(p.toasts.toasts.contains { $0.text == DesignTokens.Copy.listUnreadable })
     }
 
@@ -233,12 +233,12 @@ private final class Harness {
         let doc = p.playlistStore.createPlaylist(named: "D", items: items)
         #expect(library.entries.isEmpty)
 
-        p.openList(doc)
-        #expect(p.queue.queue.count == 2)
+        p.queueCoordinator.openList(doc)
+        #expect(p.queueCoordinator.queue.queue.count == 2)
         #expect(library.entries.count == 2)
         #expect(await library.waitForInspection())
         let lookup = p.library.durationLookup()
-        for item in p.queue.queue {
+        for item in p.queueCoordinator.queue.queue {
             #expect(lookup(item) == 83)
         }
     }
@@ -254,20 +254,20 @@ private final class Harness {
         #expect(FileManager.default.fileExists(atPath: file.path))
         #expect(store.summaries.contains { $0.id == doc.id })
 
-        p.deleteList(id: doc.id)
+        p.queueCoordinator.deleteList(id: doc.id)
         #expect(!FileManager.default.fileExists(atPath: file.path))
         #expect(store.loadDocument(id: doc.id) == nil)
         #expect(!store.summaries.contains { $0.id == doc.id })
-        #expect(p.recentlyDeletedList?.id == doc.id)
+        #expect(p.queueCoordinator.recentlyDeletedList?.id == doc.id)
 
-        p.restoreDeletedList()
-        #expect(p.recentlyDeletedList == nil)
+        p.queueCoordinator.restoreDeletedList()
+        #expect(p.queueCoordinator.recentlyDeletedList == nil)
         let back = try #require(store.loadDocument(id: doc.id))
         #expect(back.name == "要刪的")
         #expect(back.items.map(\.id) == items.map(\.id))
         #expect(store.summaries.contains { $0.id == doc.id && $0.name == "要刪的" && $0.count == 2 })
 
-        p.restoreDeletedList()  // nothing pending: no-op
+        p.queueCoordinator.restoreDeletedList()  // nothing pending: no-op
         #expect(store.summaries.filter { $0.id == doc.id }.count == 1)
     }
 
@@ -275,7 +275,7 @@ private final class Harness {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.appendToQueue(urls: [try h.song("x.mid")])
+        p.queueCoordinator.appendToQueue(urls: [try h.song("x.mid")])
         let folder = h.root.appendingPathComponent("folder", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         _ = try h.song("b.mid", in: folder)
@@ -284,9 +284,9 @@ private final class Harness {
             to: folder.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
 
         await p.open(urls: [folder])
-        #expect(p.queue.queue.map(\.title) == ["a", "b", "x"])  // 資料夾加入後套用預設 A→Z
-        #expect(p.queue.currentItem?.title == "x")
-        #expect(p.queue.isDirty)
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["a", "b", "x"])  // 資料夾加入後套用預設 A→Z
+        #expect(p.queueCoordinator.queue.currentItem?.title == "x")
+        #expect(p.queueCoordinator.queue.isDirty)
         // No toast assertion here: open() then loads the first song, which
         // can outlast the toast lifetime (timing-dependent).
     }
@@ -295,69 +295,69 @@ private final class Harness {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.appendToQueue(urls: [try h.song("x.mid"), try h.song("y.mid")])
-        #expect(p.queue.isDirty)
+        p.queueCoordinator.appendToQueue(urls: [try h.song("x.mid"), try h.song("y.mid")])
+        #expect(p.queueCoordinator.queue.isDirty)
         let song = try h.song("z.mid")
         let m3u = h.root.appendingPathComponent("in.m3u8")
         try "#EXTM3U\n\(song.path)\n".write(to: m3u, atomically: true, encoding: .utf8)
 
         await p.open(urls: [m3u])
-        #expect(p.pendingListDoc != nil)
-        #expect(p.queue.queue.map(\.title) == ["x", "y"])
+        #expect(p.queueCoordinator.pendingListDoc != nil)
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["x", "y"])
     }
 
     @Test @MainActor func openingOneFileWithQueueKeepsQueueAndPlayerInSync() async throws {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.appendToQueue(urls: [try h.song("a.mid"), try h.song("b.mid"), try h.song("c.mid")])
-        p.queue.play(at: 0)
+        p.queueCoordinator.appendToQueue(urls: [try h.song("a.mid"), try h.song("b.mid"), try h.song("c.mid")])
+        p.queueCoordinator.queue.play(at: 0)
         let other = try h.song("other.mid")
 
         await p.open(urls: [other])
-        let current = try #require(p.queue.currentItem)
+        let current = try #require(p.queueCoordinator.queue.currentItem)
         #expect(
             BookmarkResolver.resolve(current).url?.standardizedFileURL == other.standardizedFileURL)
         #expect(p.songMetadata?.url?.standardizedFileURL == other.standardizedFileURL)
-        #expect(p.queue.queue.map(\.title) == ["a", "other", "b", "c"])
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["a", "other", "b", "c"])
     }
 
     @Test @MainActor func clearEmptiesQueueAndUndoRestores() throws {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.appendToQueue(urls: [try h.song("a.mid"), try h.song("b.mid")])
-        p.queue.play(at: 1)
-        p.queue.setShuffle(true)
+        p.queueCoordinator.appendToQueue(urls: [try h.song("a.mid"), try h.song("b.mid")])
+        p.queueCoordinator.queue.play(at: 1)
+        p.queueCoordinator.queue.setShuffle(true)
 
-        p.queue.clear()
-        #expect(p.queue.queue.isEmpty)
-        #expect(p.queue.currentIndex == nil)
-        #expect(!p.queue.shuffleEnabled)
-        #expect(p.queue.canUndo)
+        p.queueCoordinator.queue.clear()
+        #expect(p.queueCoordinator.queue.queue.isEmpty)
+        #expect(p.queueCoordinator.queue.currentIndex == nil)
+        #expect(!p.queueCoordinator.queue.shuffleEnabled)
+        #expect(p.queueCoordinator.queue.canUndo)
 
-        p.queue.undoRemove()
-        #expect(p.queue.queue.map(\.title) == ["a", "b"])
-        #expect(p.queue.currentIndex == 1)
-        #expect(p.queue.shuffleEnabled)
-        #expect(!p.queue.canUndo)
+        p.queueCoordinator.queue.undoRemove()
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["a", "b"])
+        #expect(p.queueCoordinator.queue.currentIndex == 1)
+        #expect(p.queueCoordinator.queue.shuffleEnabled)
+        #expect(!p.queueCoordinator.queue.canUndo)
     }
 
     @Test @MainActor func clearQueueUnloadsSongAndOffersUndo() async throws {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.appendToQueue(urls: [try h.song("a.mid"), try h.song("b.mid")])
-        await p.playQueueItem(at: 0)
+        p.queueCoordinator.appendToQueue(urls: [try h.song("a.mid"), try h.song("b.mid")])
+        await p.queueCoordinator.playQueueItem(at: 0)
         #expect(p.hasSong)
 
-        await p.clearQueue()
-        #expect(p.queue.queue.isEmpty)
+        await p.queueCoordinator.clearQueue()
+        #expect(p.queueCoordinator.queue.queue.isEmpty)
         #expect(!p.hasSong)
         #expect(p.toasts.toasts.contains { $0.text == "已清空待播清單" && $0.action == .undoQueue })
 
-        p.undoQueueRemove()
-        #expect(p.queue.queue.map(\.title) == ["a", "b"])
+        p.queueCoordinator.undoQueueRemove()
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["a", "b"])
     }
 
     @Test @MainActor func clearThenAddPlaysNewSongNotOld() async throws {
@@ -365,37 +365,37 @@ private final class Harness {
         defer { h.tearDown() }
         let p = h.player
         let a = try h.song("old.mid")
-        p.appendToQueue(urls: [a])
-        await p.playQueueItem(at: 0)
+        p.queueCoordinator.appendToQueue(urls: [a])
+        await p.queueCoordinator.playQueueItem(at: 0)
         try #require(p.hasSong)
 
-        await p.clearQueue()
+        await p.queueCoordinator.clearQueue()
         #expect(!p.hasSong)
 
         let b = try h.song("new.mid")
-        p.appendToQueue(urls: [b])
+        p.queueCoordinator.appendToQueue(urls: [b])
         // 播放鍵 fallback：沒有載入歌曲但佇列有歌時，先載入目前曲目再播。
         await p.transport.play()
         try #require(p.hasSong)
         #expect(p.songMetadata?.url?.standardizedFileURL == b.standardizedFileURL)
-        #expect(p.queue.currentItem?.title == "new")
+        #expect(p.queueCoordinator.queue.currentItem?.title == "new")
     }
 
     @Test @MainActor func removeAllViaDeleteUnloadsStaleSong() async throws {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.appendToQueue(urls: [try h.song("a.mid")])
-        await p.playQueueItem(at: 0)
+        p.queueCoordinator.appendToQueue(urls: [try h.song("a.mid")])
+        await p.queueCoordinator.playQueueItem(at: 0)
         try #require(p.hasSong)
 
         // 全選刪除（不走清空鈕）也要卸載，否則加新歌後播放鍵續播舊歌。
-        p.removeQueue(at: IndexSet(integersIn: 0..<p.queue.queue.count))
-        #expect(p.queue.queue.isEmpty)
+        p.queueCoordinator.removeQueue(at: IndexSet(integersIn: 0..<p.queueCoordinator.queue.queue.count))
+        #expect(p.queueCoordinator.queue.queue.isEmpty)
         #expect(!p.hasSong)
 
         let b = try h.song("b.mid")
-        p.appendToQueue(urls: [b])
+        p.queueCoordinator.appendToQueue(urls: [b])
         await p.transport.play()
         try #require(p.hasSong)
         #expect(p.songMetadata?.url?.standardizedFileURL == b.standardizedFileURL)
@@ -407,9 +407,9 @@ private final class Harness {
         let p = h.player
         let a = try h.song("a.mid")
         let b = try h.song("b.mid")
-        p.appendToQueue(urls: [a, b])
+        p.queueCoordinator.appendToQueue(urls: [a, b])
         // 直接點播第二首（雙擊路徑）：載入後要自動播，不只停在 ready。
-        await p.playQueueItem(at: 1)
+        await p.queueCoordinator.playQueueItem(at: 1)
         try #require(p.hasSong)
         #expect(p.songMetadata?.url?.standardizedFileURL == b.standardizedFileURL)
         // playbackState 經 stateChangesStream 非同步送達，等一下再斷言。
@@ -422,13 +422,13 @@ private final class Harness {
         let p = h.player
         let a = try h.song("a.mid")
         let b = try h.song("b.mid")
-        p.appendToQueue(urls: [a, b])
-        await p.playQueueItem(at: 0)
+        p.queueCoordinator.appendToQueue(urls: [a, b])
+        await p.queueCoordinator.playQueueItem(at: 0)
         try #require(p.hasSong)
         try #require(await waitForPlaying(p))
 
         // 播放狀態下按下一首：要自動播下一首，不停在 ready。
-        await p.stepNext()
+        await p.queueCoordinator.stepNext()
         try #require(p.hasSong)
         #expect(p.songMetadata?.url?.standardizedFileURL == b.standardizedFileURL)
         #expect(await waitForPlaying(p))

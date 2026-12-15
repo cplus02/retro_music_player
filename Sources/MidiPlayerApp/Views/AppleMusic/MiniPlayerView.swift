@@ -87,7 +87,7 @@ public struct MiniPlayerView: View {
     public init() {}
 
     private var canPlay: Bool {
-        shell.hasSong || !shell.queue.queue.isEmpty || shell.transport.isPlaying
+        shell.hasSong || !shell.queueCoordinator.queue.queue.isEmpty || shell.transport.isPlaying
     }
 
     public var body: some View {
@@ -137,7 +137,7 @@ public struct MiniPlayerView: View {
     // MARK: Top strip (status in the middle, tools fade in on hover)
 
     private var statusLine: String {
-        guard let i = shell.queueIndex, let n = shell.queueCount else { return "" }
+        guard let i = shell.queueCoordinator.queueIndex, let n = shell.queueCoordinator.queueCount else { return "" }
         return "\(i) / \(n)"
     }
 
@@ -159,12 +159,12 @@ public struct MiniPlayerView: View {
                     // Same box, swapped content: hover tools replace the status.
                     HStack(spacing: DesignTokens.space4) {
                         stripButton(
-                            "shuffle", on: shell.queue.shuffleEnabled, label: "隨機"
-                        ) { shell.toggleShuffle() }
+                            "shuffle", on: shell.queueCoordinator.queue.shuffleEnabled, label: "隨機"
+                        ) { shell.queueCoordinator.toggleShuffle() }
                         stripButton(
-                            shell.queue.repeatMode == .one ? "repeat.1" : "repeat",
-                            on: shell.queue.repeatMode != .off, label: "重複"
-                        ) { shell.cycleQueueRepeat() }
+                            shell.queueCoordinator.queue.repeatMode == .one ? "repeat.1" : "repeat",
+                            on: shell.queueCoordinator.queue.repeatMode != .off, label: "重複"
+                        ) { shell.queueCoordinator.cycleQueueRepeat() }
                     }
                     .fixedSize()
                     .opacity(hovering ? 1 : 0)
@@ -226,10 +226,10 @@ public struct MiniPlayerView: View {
 
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if shell.hasSong || !shell.queue.queue.isEmpty {
+            if shell.hasSong || !shell.queueCoordinator.queue.queue.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     MarqueeLabel(
-                        text: shell.songTitle ?? shell.queue.currentItem?.title ?? "未載入歌曲",
+                        text: shell.songTitle ?? shell.queueCoordinator.queue.currentItem?.title ?? "未載入歌曲",
                         font: DesignTokens.bodyFont.weight(.semibold))
                     if let tag = standardTag {
                         Text(tag)
@@ -271,7 +271,7 @@ public struct MiniPlayerView: View {
     private var transport: some View {
         HStack(spacing: DesignTokens.space4) {
             transportButton("backward.fill", size: 14, label: DesignTokens.Copy.previous) {
-                Task { await shell.stepPrevious() }
+                Task { await shell.queueCoordinator.stepPrevious() }
             }
             transportButton(
                 shell.transport.isPlaying ? "pause.fill" : "play.fill", size: 22,
@@ -280,7 +280,7 @@ public struct MiniPlayerView: View {
                 Task { await shell.transport.togglePlay() }
             }
             transportButton("forward.fill", size: 14, label: DesignTokens.Copy.next) {
-                Task { await shell.stepNext() }
+                Task { await shell.queueCoordinator.stepNext() }
             }
         }
         .disabled(!canPlay)
@@ -306,8 +306,8 @@ public struct MiniPlayerView: View {
     @ViewBuilder private var menu: some View {
         Button(pinned ? "取消置頂" : "保持在最上層") { pinned.toggle() }
         Divider()
-        Button(shell.queue.shuffleEnabled ? "關閉隨機" : "隨機播放") { shell.toggleShuffle() }
-        Button("切換重複模式") { shell.cycleQueueRepeat() }
+        Button(shell.queueCoordinator.queue.shuffleEnabled ? "關閉隨機" : "隨機播放") { shell.queueCoordinator.toggleShuffle() }
+        Button("切換重複模式") { shell.queueCoordinator.cycleQueueRepeat() }
         Divider()
         Button("開啟檔案…") { Task { await shell.openDocument() } }
         Button("返回主視窗") { MiniPlayerMode.exit(openWindow: openWindow) }

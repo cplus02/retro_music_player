@@ -284,7 +284,7 @@ private struct RecentFileRow: View {
                 icon: "text.badge.plus", label: DesignTokens.Copy.addToQueue,
                 tip: DesignTokens.Copy.addToQueue, disabled: !exists
             ) {
-                player.appendToQueue(urls: [url])
+                player.queueCoordinator.appendToQueue(urls: [url])
                 player.toasts.enqueue(DesignTokens.Copy.addedToQueue(1))
             }
         }

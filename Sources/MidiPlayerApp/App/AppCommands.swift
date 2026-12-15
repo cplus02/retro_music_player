@@ -34,17 +34,17 @@ struct AppCommands: Commands {
             .keyboardShortcut("o", modifiers: [.command, .shift])
             Divider()
             Button(DesignTokens.Copy.saveList) {
-                Task { [viewModel] in await viewModel?.saveQueue() }
+                Task { [viewModel] in await viewModel?.queueCoordinator.saveQueue() }
             }
             .keyboardShortcut("s", modifiers: .command)
-            .disabled(viewModel?.queue.queue.isEmpty != false)
+            .disabled(viewModel?.queueCoordinator.queue.queue.isEmpty != false)
             Button(DesignTokens.Copy.saveListAs) {
                 Task { [viewModel] in
-                    await viewModel?.saveQueueAs(name: viewModel?.queue.sourceListName ?? "未命名清單")
+                    await viewModel?.queueCoordinator.saveQueueAs(name: viewModel?.queueCoordinator.queue.sourceListName ?? "未命名清單")
                 }
             }
             .keyboardShortcut("s", modifiers: [.command, .shift])
-            .disabled(viewModel?.queue.queue.isEmpty != false)
+            .disabled(viewModel?.queueCoordinator.queue.queue.isEmpty != false)
         }
         // App menu: system Settings scene owns ⌘, (Safari-style window).
         CommandMenu(DesignTokens.Copy.menuPlayback) {
@@ -53,19 +53,19 @@ struct AppCommands: Commands {
                 Task { [viewModel] in await viewModel?.transport.togglePlay() }
             }
             .keyboardShortcut(.space, modifiers: [])
-            .disabled(viewModel?.hasSong != true && (viewModel?.queue.queue.isEmpty ?? true))
+            .disabled(viewModel?.hasSong != true && (viewModel?.queueCoordinator.queue.queue.isEmpty ?? true))
             Button(DesignTokens.Copy.stop) {
                 Task { [viewModel] in await viewModel?.transport.stop() }
             }
-            .disabled(viewModel?.hasSong != true && (viewModel?.queue.queue.isEmpty ?? true))
+            .disabled(viewModel?.hasSong != true && (viewModel?.queueCoordinator.queue.queue.isEmpty ?? true))
             Divider()
             Button(DesignTokens.Copy.previous) {
-                Task { [viewModel] in await viewModel?.stepPrevious() }
+                Task { [viewModel] in await viewModel?.queueCoordinator.stepPrevious() }
             }
             .keyboardShortcut(.leftArrow, modifiers: .command)
             .disabled(viewModel?.canStep != true)
             Button(DesignTokens.Copy.next) {
-                Task { [viewModel] in await viewModel?.stepNext() }
+                Task { [viewModel] in await viewModel?.queueCoordinator.stepNext() }
             }
             .keyboardShortcut(.rightArrow, modifiers: .command)
             .disabled(viewModel?.canStep != true)

@@ -154,7 +154,7 @@ struct MidiPlayerApp: App {
             let batch = OpenBridge.pendingURLs
             OpenBridge.pendingURLs = []
             guard !batch.isEmpty else { return }
-            _ = await viewModel.handleSystemOpen(urls: batch)
+            _ = await viewModel.queueCoordinator.handleSystemOpen(urls: batch)
         }
     }
 

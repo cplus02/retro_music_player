@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 合成器種類: glue between the saved playlists / queue, the background
+// 合成器種類: glue between the saved playlists / queueCoordinator.queue, the background
 // library scan (static inspectSong preflight, playback-safe) and the sidebar.
 
 import MidiEngineKit
@@ -45,10 +45,10 @@ extension PlayerViewModel {
         for doc in playlists {
             for item in doc.items { paths.insert(SynthTrackCatalog.key(for: item)) }
         }
-        for item in queue.queue { paths.insert(SynthTrackCatalog.key(for: item)) }
+        for item in queueCoordinator.queue.queue { paths.insert(SynthTrackCatalog.key(for: item)) }
         let overrides = songPreferences.standardOverridesByPath(Array(paths))
         let entries = SynthTrackCatalog.build(
-            playlists: playlists, queue: queue.queue,
+            playlists: playlists, queue: queueCoordinator.queue.queue,
             inspectedByPath: library.entriesByNormalizedPath(),
             overridesByPath: overrides)
         var counts: [SynthCategory: Int] = [:]
@@ -140,7 +140,7 @@ extension PlayerViewModel {
 
     // MARK: - Background detection
 
-    /// Hands every playlist / queue song the index does not know yet to the
+    /// Hands every playlist / queueCoordinator.queue song the index does not know yet to the
     /// library's background scanner (static preflight: no synth, no audio, the
     /// playing song is never touched). Cheap when nothing is new.
     /// Foreground refresh for the memory-only missing-file caches. Runs the
@@ -148,7 +148,7 @@ extension PlayerViewModel {
     func refreshMissingCaches() {
         var seen = Set<UUID>()
         var items: [PlaylistItem] = []
-        for item in queue.queue where seen.insert(item.id).inserted {
+        for item in queueCoordinator.queue.queue where seen.insert(item.id).inserted {
             items.append(item)
         }
         for doc in cachedSavedPlaylists() {
@@ -174,7 +174,7 @@ extension PlayerViewModel {
         }
     }
 
-    /// Files of all saved playlists + the queue that are not in the index yet.
+    /// Files of all saved playlists + the queueCoordinator.queue that are not in the index yet.
     func unindexedSynthURLs() -> [URL] {
         let known = library.entriesByNormalizedPath()
         var seen = Set<String>()
@@ -192,7 +192,7 @@ extension PlayerViewModel {
             }
         }
         for doc in cachedSavedPlaylists() { doc.items.forEach(consider) }
-        queue.queue.forEach(consider)
+        queueCoordinator.queue.queue.forEach(consider)
         return urls
     }
 
@@ -210,15 +210,15 @@ extension PlayerViewModel {
         requestSynthRefresh()
     }
 
-    // MARK: - Playback / queue actions
+    // MARK: - Playback / queueCoordinator.queue actions
 
-    /// Double-click: plays the song. A song already in the queue just jumps
+    /// Double-click: plays the song. A song already in the queueCoordinator.queue just jumps
     /// there (no duplicate); otherwise it plays like a library song.
     public func playSynthEntry(_ entry: SynthTrackEntry) async {
-        if let idx = queue.queue.firstIndex(where: {
+        if let idx = queueCoordinator.queue.queue.firstIndex(where: {
             SynthTrackCatalog.key(for: $0) == entry.normalizedPath
         }) {
-            await playQueueItem(at: idx)
+            await queueCoordinator.playQueueItem(at: idx)
             return
         }
         guard let url = BookmarkResolver.resolve(entry.item).url else {
@@ -228,10 +228,10 @@ extension PlayerViewModel {
         await playNow(url: url)
     }
 
-    /// Adds songs to the end of the queue; songs already queued and missing
+    /// Adds songs to the end of the queueCoordinator.queue; songs already queued and missing
     /// files are skipped (and said so).
     public func appendSynthEntriesToQueue(_ entries: [SynthTrackEntry]) {
-        let queued = Set(queue.queue.map { SynthTrackCatalog.key(for: $0) })
+        let queued = Set(queueCoordinator.queue.queue.map { SynthTrackCatalog.key(for: $0) })
         var urls: [URL] = []
         var alreadyQueued = 0
         var missing = 0
@@ -252,7 +252,7 @@ extension PlayerViewModel {
             }
             return
         }
-        appendToQueue(urls: urls)
+        queueCoordinator.appendToQueue(urls: urls)
         var note = DesignTokens.Copy.addedToQueue(urls.count)
         if alreadyQueued > 0 { note += "（\(alreadyQueued) 首已在待播清單）" }
         if missing > 0 { note += "（\(missing) 首找不到，已略過）" }

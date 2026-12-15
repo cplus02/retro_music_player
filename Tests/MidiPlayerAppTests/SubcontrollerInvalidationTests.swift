@@ -75,4 +75,17 @@ private func makePlayer() throws -> PlayerViewModel {
         player.transport.tempoScale = 1.25
         #expect(player.transport.tempoIsCustom)
     }
+
+    @Test @MainActor func queueCountInvalidatesOnWrite() throws {
+        let player = try makePlayer()
+        let box = FlagBox()
+        withObservationTracking {
+            _ = player.queueCoordinator.queueCount
+        } onChange: {
+            box.set()
+        }
+        player.queueCoordinator.queueCount = 3
+        #expect(box.get(), "queueCount did not invalidate observers on write")
+        #expect(player.canStep)
+    }
 }

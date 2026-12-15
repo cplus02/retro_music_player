@@ -99,8 +99,8 @@ public struct ToastHost: View {
                             case .openSoundFont:
                                 player.settingsScrollTarget = "soundfonts"
                                 player.settingsPinned = true
-                            case .undoDeleteList: player.restoreDeletedList()
-                            case .undoQueue: player.undoQueueRemove()
+                            case .undoDeleteList: player.queueCoordinator.restoreDeletedList()
+                            case .undoQueue: player.queueCoordinator.undoQueueRemove()
                             }
                         }
                     }

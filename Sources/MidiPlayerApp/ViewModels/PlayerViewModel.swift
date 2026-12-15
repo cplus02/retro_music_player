@@ -237,19 +237,19 @@ public final class PlayerViewModel {
     var lastBackendHintKey: String?
     public private(set) var activeROMReport: MT32ROMActiveReport = .notInUse
     public var romMigrationWarning: String?
-    public var queueIndex: Int?
-    public var queueCount: Int?
     public private(set) var recentFiles: [URL] = []
     /// Export flow (progress + rendering); views read it directly.
     public let exports: ExportCoordinator
     /// Playback commands and per-song performance parameters; views read it directly.
     public let transport: TransportController
-    // MARK: - Playlist queue (U09–U10)
+    /// Queue and saved-playlist coordination; views read it directly.
+    public let queueCoordinator: QueueCoordinator
+    // MARK: - Playlist queueCoordinator.queue (U09–U10)
 
     public let playlistStore: PlaylistStore
     /// E29 song index (paths + bookmarks only; files are never copied).
     public let library: LibraryStore
-    /// 合成器種類 catalog: every song of the saved playlists + the queue,
+    /// 合成器種類 catalog: every song of the saved playlists + the queueCoordinator.queue,
     /// grouped by detected standard (rebuilt by `refreshSynthCatalog()`).
     public internal(set) var synthEntries: [SynthTrackEntry] = []
     public internal(set) var synthCounts: [SynthCategory: Int] = [:]
@@ -261,23 +261,16 @@ public final class PlayerViewModel {
     var synthSyncSkipped: Set<String> = []
     var synthRefreshTask: Task<Void, Never>?
     var synthSyncTask: Task<Void, Never>?
-    public let queue = PlaybackQueueCoordinator()
     /// Pending list awaiting save/discard/cancel confirmation.
-    public var pendingListDoc: PlaylistDocument?
-    /// 播放此清單 awaiting 「清空待播清單」confirmation (queue was not empty).
-    public var pendingPlayDoc: PlaylistDocument?
-    /// Pending Finder-open URLs awaiting dirty-queue confirmation (U12 D8).
-    public var pendingSystemOpenURLs: [URL]?
+    /// 播放此清單 awaiting 「清空待播清單」confirmation (queueCoordinator.queue was not empty).
+    /// Pending Finder-open URLs awaiting dirty-queueCoordinator.queue confirmation (U12 D8).
     /// Last deleted saved list (restored by the toast's 復原 action).
-    public private(set) var recentlyDeletedList: PlaylistDocument?
-    /// Last deleted queue item (10s undo toast window).
-    var queueUndoDeadline: Date?
+    /// Last deleted queueCoordinator.queue item (10s undo toast window).
     /// Source used when ⌘S has no origin (created on demand).
-    public var queueIndexMirrorNote = ""
     /// Source keys (port << 8 | channel) muted/soloed this song.
 
     public var hasSong: Bool { songMetadata != nil }
-    public var canStep: Bool { queueCount != nil }
+    public var canStep: Bool { queueCoordinator.queueCount != nil }
     public var lcdTint: DesignTokens.LCDTint {
         DesignTokens.LCDTint(rawValue: settings.lcdTintRaw) ?? .green
     }
@@ -378,6 +371,9 @@ public final class PlayerViewModel {
             engine: self.engine, settings: settings, toasts: toasts,
             analyzer: self.analyzer, persistenceHealth: persistenceHealth,
             songPreferences: self.songPreferences)
+        self.queueCoordinator = QueueCoordinator(
+            playlistStore: self.playlistStore, library: self.library,
+            engine: self.engine, settings: settings, toasts: toasts)
         self.soundFontEditor = SoundFontEditor(
             engine: self.engine, settings: settings, toasts: toasts)
         self.exports = ExportCoordinator(
@@ -408,9 +404,9 @@ public final class PlayerViewModel {
         self.soundFontEditor.isBackendChanging = { [weak self] in
             self?.backendChanging ?? false
         }
-        self.transport.currentQueueItem = { [weak self] in self?.queue.currentItem }
+        self.transport.currentQueueItem = { [weak self] in self?.queueCoordinator.queue.currentItem }
         self.transport.loadQueueItemAction = { [weak self] item in
-            await self?.loadQueueItem(item)
+            await self?.queueCoordinator.loadQueueItem(item)
         }
         self.transport.hasSongProvider = { [weak self] in self?.hasSong ?? false }
         self.transport.currentSongURL = { [weak self] in self?.songMetadata?.url }
@@ -425,16 +421,44 @@ public final class PlayerViewModel {
         self.transport.refreshEngineLineAction = { [weak self] in self?.refreshEngineLine() }
         self.transport.refreshSynthCatalogAction = { [weak self] in self?.refreshSynthCatalog() }
         self.transport.onEndedAction = { [weak self] in
-            Task { [weak self] in await self?.autoAdvance() }
+            Task { [weak self] in await self?.queueCoordinator.autoAdvance() }
+        }
+        self.queueCoordinator.loadSongAction = { [weak self] url in
+            await self?.load(url: url)
+        }
+        self.queueCoordinator.playAction = { [weak self] in
+            await self?.transport.play()
+        }
+        self.queueCoordinator.hasSongProvider = { [weak self] in self?.hasSong ?? false }
+        self.queueCoordinator.currentSongURLProvider = { [weak self] in self?.songMetadata?.url }
+        self.queueCoordinator.resetSongStateAction = { [weak self] in self?.resetSongState() }
+        self.queueCoordinator.clearVoicesAction = { [weak self] in self?.clearVoices() }
+        self.queueCoordinator.syncPlaylistStandardsAction = { [weak self] in
+            self?.syncPlaylistStandardsToInspector()
+        }
+        self.queueCoordinator.refreshSynthCatalogAction = { [weak self] in
+            self?.refreshSynthCatalog()
+        }
+        self.queueCoordinator.requestSynthRefreshAction = { [weak self] in
+            self?.requestSynthRefresh()
+        }
+        self.queueCoordinator.closePlaylistAction = { [weak self] in
+            self?.playlistVisible = false
+        }
+        self.queueCoordinator.openURLsAction = { [weak self] urls in
+            await self?.open(urls: urls)
+        }
+        self.queueCoordinator.playNowAction = { [weak self] url in
+            await self?.playNow(url: url)
         }
         if let session = self.playlistStore.loadSession(), !session.items.isEmpty {
             let sourceName = session.sourceListID.flatMap {
                 self.playlistStore.loadDocument(id: $0)?.name
             }
-            self.queue.restore(session: session, sourceListName: sourceName)
-            syncQueueState()
+            self.queueCoordinator.queue.restore(session: session, sourceListName: sourceName)
+            self.queueCoordinator.syncQueueState()
         }
-        // Songs of older saved lists / the restored queue that the index has
+        // Songs of older saved lists / the restored queueCoordinator.queue that the index has
         // never scanned get their synth category in the background.
         syncPlaylistStandardsToInspector()
         startStreams()
@@ -532,12 +556,12 @@ public final class PlayerViewModel {
             toasts.enqueue(DesignTokens.Copy.noMIDIFound)
             return
         }
-        appendToQueue(urls: midis)
+        queueCoordinator.appendToQueue(urls: midis)
         toasts.enqueue(DesignTokens.Copy.addedToQueue(midis.count))
     }
 
     /// Shared ⌘O / file-sheet behavior: one .m3u8 imports as a list; one
-    /// MIDI file plays now; several files or folders join the queue and the
+    /// MIDI file plays now; several files or folders join the queueCoordinator.queue and the
     /// first starts only when nothing is loaded yet.
     public func open(urls: [URL]) async {
         guard !urls.isEmpty else { return }
@@ -553,40 +577,40 @@ public final class PlayerViewModel {
         if midis.count == 1, urls.count == 1, !urls[0].hasDirectoryPath {
             await playNow(url: midis[0])
         } else {
-            appendToQueue(urls: midis)
+            queueCoordinator.appendToQueue(urls: midis)
             toasts.enqueue(DesignTokens.Copy.addedToQueue(midis.count))
-            if let first = queue.currentItem, !hasSong { await loadQueueItem(first) }
+            if let first = queueCoordinator.queue.currentItem, !hasSong { await queueCoordinator.loadQueueItem(first) }
         }
     }
 
     /// Plays one file immediately (main-panel drop, recent file ▶). An empty
-    /// queue adopts it as a one-song queue; otherwise the queue is untouched.
+    /// queueCoordinator.queue adopts it as a one-song queueCoordinator.queue; otherwise the queueCoordinator.queue is untouched.
     public func playNow(url: URL) async {
         library.add(urls: [url])
         let item = playlistStore.makeItem(for: url)
-        if queue.queue.isEmpty {
-            queue.loadSingle(item)
-            syncQueueState()
+        if queueCoordinator.queue.queue.isEmpty {
+            queueCoordinator.queue.loadSingle(item)
+            self.queueCoordinator.syncQueueState()
             await load(url: url)
             if hasSong { await transport.play() }
         } else {
-            // Keep queue and player in sync: the song joins right after the
-            // current one (queue shows ●) and plays from there.
-            queue.appendItems([item])
-            queue.moveToPlayNext(from: queue.queue.count - 1)
-            guard let idx = queue.queue.firstIndex(where: { $0.id == item.id }) else { return }
-            await playQueueItem(at: idx)
+            // Keep queueCoordinator.queue and player in sync: the song joins right after the
+            // current one (queueCoordinator.queue shows ●) and plays from there.
+            queueCoordinator.queue.appendItems([item])
+            queueCoordinator.queue.moveToPlayNext(from: queueCoordinator.queue.queue.count - 1)
+            guard let idx = queueCoordinator.queue.queue.firstIndex(where: { $0.id == item.id }) else { return }
+            await queueCoordinator.playQueueItem(at: idx)
         }
     }
 
-    /// Imports an .m3u8/.m3u as a new saved list and loads it as the queue.
-    /// A dirty queue asks 儲存／不儲存／取消 first (same gate as the library).
+    /// Imports an .m3u8/.m3u as a new saved list and loads it as the queueCoordinator.queue.
+    /// A dirty queueCoordinator.queue asks 儲存／不儲存／取消 first (same gate as the library).
     public func importPlaylist(from url: URL) async {
         let (doc, missing) = playlistStore.importM3U(from: url)
         toasts.enqueue(DesignTokens.Copy.importedList(doc.items.count, missing: missing))
-        openList(doc)
-        guard pendingListDoc == nil else { return }
-        if let first = queue.currentItem { await loadQueueItem(first) }
+        queueCoordinator.openList(doc)
+        guard queueCoordinator.pendingListDoc == nil else { return }
+        if let first = queueCoordinator.queue.currentItem { await queueCoordinator.loadQueueItem(first) }
     }
 
     public func load(url: URL) async {
@@ -845,355 +869,6 @@ public final class PlayerViewModel {
             try await engine.setMasterGainDB(Float(db))
             settings.masterGainDB = db
         } catch { report(error) }
-    }
-
-    // MARK: - Queue / playlist coordination (U09–U10)
-
-    func syncQueueState() {
-        if queue.queue.isEmpty {
-            queueIndex = nil
-            queueCount = nil
-        } else {
-            queueCount = queue.queue.count
-            if let cur = queue.currentIndex {
-                queueIndex = cur + 1  // 1-based display ("3 / 12")
-            } else {
-                queueIndex = nil
-            }
-        }
-        playlistStore.saveSession(queue.snapshot())
-    }
-
-    public func openList(_ doc: PlaylistDocument, force: Bool = false) {
-        indexDocumentFilesForDurationScan(doc)
-        if force {
-            queue.forceLoad(doc)
-        } else if queue.loadListCopy(doc) == .needsConfirm {
-            pendingListDoc = doc
-            return
-        }
-        syncQueueState()
-    }
-
-    public func confirmPendingList(saveFirst: Bool?) async {
-        guard let doc = pendingListDoc else { return }
-        pendingListDoc = nil
-        if saveFirst == true {
-            await saveQueue()
-        }
-        queue.forceLoad(doc)
-        syncQueueState()
-    }
-
-    /// 載入播放清單時，把它的曲目送進曲庫背景掃描：沒掃過的檔案不會有時長，
-    /// 掃描完成後佇列與清單明細都經由 durationLookup 補上顯示。
-    private func indexDocumentFilesForDurationScan(_ doc: PlaylistDocument) {
-        let urls = doc.items.compactMap { BookmarkResolver.resolve($0).url }
-        guard !urls.isEmpty else { return }
-        library.add(urls: urls)
-    }
-
-    public func playQueueItem(at index: Int) async {
-        queue.play(at: index)
-        syncQueueState()
-        guard let item = queue.currentItem else { return }
-        // 記下期望的 URL：載入失敗或缺檔時不續播舊歌（loadQueueItem 缺檔會先卸載）。
-        let expected = BookmarkResolver.resolve(item).url?.standardizedFileURL
-        await loadQueueItem(item)
-        if hasSong, let expected, songMetadata?.url?.standardizedFileURL == expected {
-            await transport.play()
-        }
-    }
-
-    public func stepNext() async {
-        guard let nxt = queue.nextIndex(auto: false) else { return }
-        await playQueueItem(at: nxt)
-    }
-
-    public func stepPrevious() async {
-        guard let prev = queue.previousIndex() else { return }
-        await playQueueItem(at: prev)
-    }
-
-    public func toggleShuffle() {
-        queue.setShuffle(!queue.shuffleEnabled)
-        syncQueueState()
-    }
-
-    public func cycleQueueRepeat() {
-        queue.cycleRepeat()
-        syncQueueState()
-    }
-
-    /// Re-sorts the queue after files were added, per the 自動排序 setting
-    /// (default A → Z). 播放中的歌曲位置指標由 coordinator 追蹤。
-    /// `wasEmpty`: the queue had no songs before this add (current = new first).
-    func applyAutoSort(wasEmpty: Bool = false) {
-        switch settings.queueAutoSort {
-        case .off: return
-        case .ascending: queue.sort(ascending: true, selectFirst: wasEmpty)
-        case .descending: queue.sort(ascending: false, selectFirst: wasEmpty)
-        }
-    }
-
-    public func appendToQueue(urls: [URL], listID: UUID? = nil) {
-        library.add(urls: urls)
-        let items = urls.map { playlistStore.makeItem(for: $0) }
-        if let listID, playlistStore.loadDocument(id: listID) != nil {
-            playlistStore.addFiles(urls, to: listID)
-            if queue.sourceListID == listID {
-                let wasEmpty = queue.queue.isEmpty
-                queue.appendItems(items)
-                applyAutoSort(wasEmpty: wasEmpty)
-                syncQueueState()
-            }
-        } else {
-            let wasEmpty = queue.queue.isEmpty
-            queue.appendItems(items)
-            applyAutoSort(wasEmpty: wasEmpty)
-            playlistStore.refreshMissing(for: queue.queue)
-            syncQueueState()
-        }
-        if urls.count == 1, queue.queue.count == 1 {
-            playlistVisible = false
-        }
-        syncPlaylistStandardsToInspector()
-        // 不在此自動載入：載入是 latest-wins，一個 fire-and-forget 的背景載入會
-        // 與隨後的 playQueueItem/transport.play() 互cancel（測試與快速連點都會遇到）。
-        // 清空後加歌的情境由 transport.play() 的 fallback（awaited）負責載入目前曲目。
-    }
-
-    // MARK: - Library index playback (E29)
-
-    /// Opens the file/folder picker from a library page; picked songs join
-    /// the queue (single file plays now) and are indexed automatically.
-    public func addLibraryFiles() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = true
-        panel.allowedContentTypes = MIDIFileIntake.contentTypes(includePlaylists: false)
-        guard panel.runModal() == .OK else { return }
-        Task { await open(urls: panel.urls) }
-    }
-
-    /// Double-click in the library: plays now, stays in the index.
-    public func playLibraryEntry(_ entry: LibraryEntry) async {
-        guard let url = BookmarkResolver.resolve(entry.item).url else {
-            toasts.enqueue(DesignTokens.Copy.missingFile)
-            return
-        }
-        await playNow(url: url)
-    }
-
-    /// Adds indexed songs to the end of the queue (missing files skipped).
-    public func appendLibraryEntriesToQueue(_ entries: [LibraryEntry]) {
-        let urls = entries.compactMap { BookmarkResolver.resolve($0.item).url }
-        let missing = entries.count - urls.count
-        guard !urls.isEmpty else {
-            toasts.enqueue(missing > 0 ? "找不到檔案，已略過 \(missing) 首" : DesignTokens.Copy.noMIDIFound)
-            return
-        }
-        appendToQueue(urls: urls)
-        var note = DesignTokens.Copy.addedToQueue(urls.count)
-        if missing > 0 { note += "（\(missing) 首找不到，已略過）" }
-        toasts.enqueue(note)
-    }
-
-    public func saveQueue() async {
-        defer { syncPlaylistStandardsToInspector() }
-        if let sid = queue.sourceListID,
-            var doc = playlistStore.loadDocument(id: sid)
-        {
-            doc.items = queue.queue
-            playlistStore.save(doc)
-            queue.markSaved(sourceID: doc.id, name: doc.name)
-        } else {
-            let doc = playlistStore.createPlaylist(
-                named: queue.sourceListName ?? "未命名清單", items: queue.queue)
-            queue.markSaved(sourceID: doc.id, name: doc.name)
-        }
-        syncQueueState()
-    }
-
-    public func saveQueueAs(name: String) async {
-        defer { syncPlaylistStandardsToInspector() }
-        let doc = playlistStore.createPlaylist(named: name, items: queue.queue)
-        queue.markSaved(sourceID: doc.id, name: doc.name)
-        syncQueueState()
-    }
-
-    public func playNext(at index: Int) {
-        queue.moveToPlayNext(from: index)
-        syncQueueState()
-    }
-
-    public func moveQueue(from source: IndexSet, to destination: Int) {
-        queue.move(from: source, to: destination)
-        syncQueueState()
-    }
-
-    /// Sets the auto-sort applied whenever files are added (A→Z by default).
-    public func setQueueAutoSort(_ mode: QueueAutoSort) {
-        settings.queueAutoSort = mode
-        // 切換到 A→Z／Z→A 時立刻套用一次，讓畫面與選擇一致。
-        if mode != .off {
-            applyAutoSort()
-            syncQueueState()
-        }
-    }
-
-    /// Sorts the whole queue (alphabetical by title). The playing song keeps
-    /// playing; only its position in the list changes.
-    public func sortQueue(by key: QueueSortKey = .title, ascending: Bool = true) {
-        guard queue.queue.count > 1 else { return }
-        queue.sort(by: key, ascending: ascending)
-        syncQueueState()
-    }
-
-    /// Relinks one queue track to a new file, keeping its place and title
-    /// (same as the saved list's relink). When the source list holds the
-    /// track it is fixed there too, so the queue stays clean.
-    public func relinkQueueItem(_ item: PlaylistItem, to url: URL) {
-        guard let idx = queue.queue.firstIndex(where: { $0.id == item.id }) else { return }
-        let fixed = BookmarkResolver.relinked(item, newURL: url)
-        var syncedToSource = false
-        if let sid = queue.sourceListID {
-            let inList =
-                playlistStore.loadDocument(id: sid)?.items.contains { $0.id == item.id } == true
-            playlistStore.relink(item, in: sid, to: url)  // no-op when not in the list
-            syncedToSource = inList && !queue.isDirty
-        }
-        queue.replaceItem(at: idx, with: fixed, markDirty: !syncedToSource)
-        playlistStore.refreshMissing(for: [fixed])
-        syncQueueState()
-        toasts.enqueue(DesignTokens.Copy.relinked)
-    }
-
-    /// Appends a saved list's tracks to the end of the queue (no replace).
-    public func appendListToQueue(id: UUID) {
-        guard let doc = playlistStore.loadDocument(id: id) else {
-            toasts.enqueue(DesignTokens.Copy.listUnreadable)
-            return
-        }
-        let wasEmpty = queue.queue.isEmpty
-        queue.appendItems(doc.items)
-        applyAutoSort(wasEmpty: wasEmpty)
-        playlistStore.refreshMissing(for: doc.items)
-        syncQueueState()
-        syncPlaylistStandardsToInspector()
-        toasts.enqueue(DesignTokens.Copy.addedToQueue(doc.items.count))
-    }
-
-    /// Deletes a saved list; the toast offers 復原 (restores the same file).
-    public func deleteList(id: UUID) {
-        guard let doc = playlistStore.delete(id: id) else { return }
-        recentlyDeletedList = doc
-        toasts.enqueue(DesignTokens.Copy.deletedList(doc.name), action: .undoDeleteList)
-    }
-
-    public func restoreDeletedList() {
-        guard let doc = recentlyDeletedList else { return }
-        playlistStore.restore(doc)
-        recentlyDeletedList = nil
-        toasts.enqueue(DesignTokens.Copy.restoredList(doc.name))
-    }
-
-    public func removeQueue(at offsets: IndexSet) {
-        queue.remove(at: offsets)
-        queueUndoDeadline = Date().addingTimeInterval(10)
-        syncQueueState()
-        // 全刪成空佇列時比照清空：卸載引擎、清除殘留歌曲，避免播放鍵續播舊歌。
-        // Task 內再檢查一次 isEmpty：若使用者已緊接著加入新歌，就不再卸載。
-        if queue.queue.isEmpty {
-            resetSongState()
-            clearVoices()
-            Task { [weak self] in
-                guard let self else { return }
-                guard self.queue.queue.isEmpty else { return }
-                await self.engine.unload()
-            }
-        }
-    }
-
-    public func undoQueueRemove() {
-        queue.undoRemove()
-        syncQueueState()
-        // 不在此自動載入（同 appendToQueue 的 latest-wins 考量）；
-        // 復原後按播放會由 transport.play() fallback 載入目前曲目。
-    }
-
-    /// Clears the whole pending queue: keeps an undo snapshot, saves the
-    /// empty session, stops/unloads the current song (so nothing keeps
-    /// sounding in the background), and shows an undoable toast.
-    public func clearQueue() async {
-        guard !queue.queue.isEmpty else {
-            toasts.enqueue("待播清單本來就是空的")
-            return
-        }
-        queue.clear()
-        syncQueueState()
-        await engine.unload()
-        resetSongState()
-        clearVoices()
-        toasts.enqueue("已清空待播清單", action: .undoQueue)
-    }
-
-    public func removeMissingTracks() {
-        queue.removeMissing { playlistStore.isMissing($0) }
-        syncQueueState()
-        if queue.queue.isEmpty {
-            resetSongState()
-            clearVoices()
-            Task { [weak self] in
-                guard let self else { return }
-                guard self.queue.queue.isEmpty else { return }
-                await self.engine.unload()
-            }
-        }
-    }
-
-    func loadQueueItem(_ item: PlaylistItem) async {
-        let resolved = BookmarkResolver.resolve(item)
-        guard let url = resolved.url else {
-            toasts.enqueue("\(DesignTokens.Copy.missingFile)：\(item.title)")
-            // 缺檔時卸載舊歌：否則佇列已指到新歌，播放鍵卻續播舊歌。
-            await engine.unload()
-            resetSongState()
-            clearVoices()
-            return
-        }
-        await load(url: url)
-        // Refresh stale bookmark silently (path fallback hit).
-        if resolved.isStale, let sid = queue.sourceListID {
-            playlistStore.relink(item, in: sid, to: url)
-        }
-    }
-
-    /// Ended auto-advance: skips missing/corrupt files (one toast), wraps
-    /// only when Repeat all/one; otherwise stops at the tail.
-    func autoAdvance() async {
-        var skipped = 0
-        var visited = Set<Int>()
-        while let nxt = queue.nextIndex(auto: skipped == 0), visited.insert(nxt).inserted {
-            queue.play(at: nxt)
-            syncQueueState()
-            guard let item = queue.currentItem else { return }
-            let resolved = BookmarkResolver.resolve(item)
-            guard let url = resolved.url else {
-                skipped += 1
-                continue
-            }
-            await load(url: url)
-            // Only auto-transport.play when the load actually produced a song.
-            if hasSong { await transport.play() }
-            if skipped > 0 {
-                toasts.enqueue("已跳過 \(skipped) 首找不到的曲目")
-            }
-            return
-        }
-        if skipped > 0 { toasts.enqueue("已跳過 \(skipped) 首找不到的曲目") }
-        // Tail with Repeat off: stay at the end (engine already ended).
-        syncQueueState()
     }
 
     func report(_ error: Error) {
