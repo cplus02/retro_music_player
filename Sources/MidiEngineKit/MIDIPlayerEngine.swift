@@ -256,20 +256,15 @@ public actor MIDIPlayerEngine {
     private var mt32SwapGateForTesting: (@Sendable () async -> Void)?
     private var soundFontSwapBudgetLimitForTesting: Int?
     private var mt32HandoffFailureForTesting = false
-    /// Test seam: MT32Backend builds on this emulator instead of the real
-    /// lib (ROM-free E23 integration tests; production always leaves nil).
-    private let mt32EmulatorForTesting: (any MT32Emulator)?
-    /// Optional per-candidate factory (rollback tests need independent
-    /// emulators; production builds a fresh real engine per backend).
-    private let mt32EmulatorFactoryForTesting: (@Sendable () -> any MT32Emulator)?
+    /// Backend construction (live by default; tests inject a factory
+    /// carrying a fake MT-32 emulator — ROM-free E23 integration tests).
+    private let backendFactory: any BackendFactory
 
     /// - Parameter startAudio: false keeps AVAudioEngine untouched (headless
     ///   tests pump `core` manually; production always passes true).
     public init(
         soundFontProfile: SoundFontProfile = SoundFontProfile(defaultStack: []),
         pacingGate: (any PacingGate)? = nil,
-        mt32EmulatorForTesting: (any MT32Emulator)? = nil,
-        mt32EmulatorFactoryForTesting: (@Sendable () -> any MT32Emulator)? = nil,
         startAudio: Bool = true
     ) {
         self.audio = AudioEngine()
@@ -277,8 +272,26 @@ public actor MIDIPlayerEngine {
         self.publisher = TelemetryPublisher(core: audio.core)
         self.soundFontProfile = soundFontProfile
         self.pacingGate = pacingGate ?? ImmediatePacingGate()
-        self.mt32EmulatorForTesting = mt32EmulatorForTesting
-        self.mt32EmulatorFactoryForTesting = mt32EmulatorFactoryForTesting
+        self.backendFactory = LiveBackendFactory()
+        self.startAudio = startAudio
+        Task { await publisher.start() }
+        audio.onDeviceEvent = { [weak self] event in
+            Task { await self?.noteDeviceEvent(event) }
+        }
+    }
+
+    init(
+        soundFontProfile: SoundFontProfile = SoundFontProfile(defaultStack: []),
+        pacingGate: (any PacingGate)? = nil,
+        backendFactory: any BackendFactory,
+        startAudio: Bool = true
+    ) {
+        self.audio = AudioEngine()
+        self.unsafeCore = audio.core
+        self.publisher = TelemetryPublisher(core: audio.core)
+        self.soundFontProfile = soundFontProfile
+        self.pacingGate = pacingGate ?? ImmediatePacingGate()
+        self.backendFactory = backendFactory
         self.startAudio = startAudio
         Task { await publisher.start() }
         audio.onDeviceEvent = { [weak self] event in
@@ -355,8 +368,7 @@ public actor MIDIPlayerEngine {
                 liveDLS: liveDLS, gate: prepareGateForTesting,
                 mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                 mt32ExplicitROMOverride: mt32ExplicitROMOverride,
-                mt32EmulatorForTesting: mt32EmulatorForTesting,
-                mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting,
+                backendFactory: backendFactory,
                 oplChips: oplChips, oplSmart: oplSmart,
                 oplHonkyTrim: oplHonky, oplModTremoloTrim: oplTrem
             )
@@ -396,8 +408,7 @@ public actor MIDIPlayerEngine {
                     liveDLS: liveDLS, gate: nil,
                     mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                     mt32ExplicitROMOverride: mt32ExplicitROMOverride,
-                    mt32EmulatorForTesting: mt32EmulatorForTesting,
-                    mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting,
+                    backendFactory: backendFactory,
                     oplChips: oplChips, oplSmart: oplSmart,
                     oplHonkyTrim: oplHonky, oplModTremoloTrim: oplTrem
                 )
@@ -487,8 +498,7 @@ public actor MIDIPlayerEngine {
             mt32MachineID: loadOptions.mt32MachineID ?? savedMT32MachineID,
             mt32ExplicitROMOverride:
                 loadOptions.mt32ROMDirectory != nil || loadOptions.mt32MachineID != nil,
-            mt32EmulatorForTesting: mt32EmulatorForTesting,
-            mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting,
+            backendFactory: backendFactory,
             oplChips: savedOplChips, oplSmart: savedOplSmart,
             oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem
         )
@@ -1309,8 +1319,7 @@ public actor MIDIPlayerEngine {
                     {
                         return
                     }
-                } else if mt32EmulatorForTesting != nil
-                    || mt32EmulatorFactoryForTesting != nil,
+                } else if backendFactory.hasInjectedMT32Emulator,
                     currentSet.machineID == (romMachine ?? "test")
                 {
                     return
@@ -1338,14 +1347,13 @@ public actor MIDIPlayerEngine {
         }
         // Candidate first (control-side; any failure leaves the old backend
         // playing — nothing live was touched yet).
-        let built = try Self.buildBackend(
-            target, stackPaths: wantedStack, dls: song.embeddedDLS,
-            auUnit: song.auUnit,
-            mt32ROMDirectory: romDirectory, mt32MachineID: romMachine,
-            mt32EmulatorForTesting: mt32EmulatorForTesting,
-            mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting,
-            oplChips: savedOplChips, oplSmart: savedOplSmart,
-            oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem
+        let built = try backendFactory.build(
+            target,
+            context: BackendBuildContext(
+                stackPaths: wantedStack, dls: song.embeddedDLS, auUnit: song.auUnit,
+                mt32ROMDirectory: romDirectory, mt32MachineID: romMachine,
+                oplChips: savedOplChips, oplSmart: savedOplSmart,
+                oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem)
         )
         let resolvedID = built.resolvedID
         if resolvedID != target {
@@ -1536,6 +1544,7 @@ public actor MIDIPlayerEngine {
         let candidate = try await Self.buildFontSwapCandidate(
             song: song, profile: profile, resolved: liveResolution.stacks,
             lockedStandard: effectiveStandardOverride,
+            backendFactory: backendFactory,
             budgetLimit: soundFontSwapBudgetLimitForTesting
         )
         guard myEdit == soundFontEditGeneration else {
@@ -1686,6 +1695,7 @@ public actor MIDIPlayerEngine {
     static func buildFontSwapCandidate(
         song: ActiveSong, profile: SoundFontProfile,
         resolved: ResolvedSoundFontStacks, lockedStandard: MIDIStandard?,
+        backendFactory: any BackendFactory = LiveBackendFactory(),
         budgetLimit: Int?
     ) async throws -> FontSwapCandidate {
         var budget = MemoryBudget(limit: budgetLimit ?? (1 << 30))
@@ -1697,9 +1707,10 @@ public actor MIDIPlayerEngine {
         if let dls = song.embeddedDLS {
             try budget.reserve(dls.count, context: "embedded DLS")
         }
-        let built = try Self.buildBackend(
-            .fluidsynth, stackPaths: resolved.union, dls: song.embeddedDLS,
-            auUnit: song.auUnit
+        let built = try backendFactory.build(
+            .fluidsynth,
+            context: BackendBuildContext(
+                stackPaths: resolved.union, dls: song.embeddedDLS, auUnit: song.auUnit)
         )
         let catalogsByStandard = Self.catalogsByStandard(
             resolved: resolved, catalogs: built.catalogs,
@@ -1885,9 +1896,7 @@ public actor MIDIPlayerEngine {
             directory: savedMT32ROMDirectory, machineID: savedMT32MachineID)
         {
             wantedSet = resolved
-        } else if mt32EmulatorForTesting != nil
-            || mt32EmulatorFactoryForTesting != nil
-        {
+        } else if backendFactory.hasInjectedMT32Emulator {
             wantedSet = Self.syntheticMT32Set(
                 directory: savedMT32ROMDirectory, machineID: savedMT32MachineID)
         } else {
@@ -1933,13 +1942,13 @@ public actor MIDIPlayerEngine {
             return .cancelledBySongChange
         }
         guard let stillLive = current else { throw EngineError.cancelled }
-        let built = try Self.buildBackend(
-            .mt32, stackPaths: [], dls: nil, auUnit: stillLive.auUnit,
-            mt32ROMDirectory: wantedSet.directory,
-            mt32MachineID: wantedSet.machineID,
-            mt32ROMSetOverride: wantedSet,
-            mt32EmulatorForTesting: mt32EmulatorForTesting,
-            mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting
+        let built = try backendFactory.build(
+            .mt32,
+            context: BackendBuildContext(
+                auUnit: stillLive.auUnit,
+                mt32ROMDirectory: wantedSet.directory,
+                mt32MachineID: wantedSet.machineID,
+                mt32ROMSetOverride: wantedSet)
         )
         var bases: [[CompatEngine]] = []
         for initials in stillLive.perSegmentStandards {
@@ -2477,8 +2486,7 @@ extension MIDIPlayerEngine {
         manualStandard: MIDIStandard? = nil,
         mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil
     ) -> BackendID {
-        let hasFakeMT32 =
-            mt32EmulatorForTesting != nil || mt32EmulatorFactoryForTesting != nil
+        let hasFakeMT32 = backendFactory.hasInjectedMT32Emulator
         switch selection {
         case .automatic:
             // A manual standard overrides the detected one; only MT-32 asks
@@ -2509,7 +2517,7 @@ extension MIDIPlayerEngine {
     /// Resolves one loadable ROM set: explicit/manual choice, else priority
     /// best (CM-32L > MT-32 New > MT-32 Old). Directory: explicit > saved >
     /// MIDI_PLAYER_MT32_ROM (the saved leg is folded in by callers).
-    fileprivate static func resolveMT32ROMSet(
+    static func resolveMT32ROMSet(
         directory: URL?, machineID: String?
     ) throws -> MT32ROMSet {
         guard let directory = directory ?? mt32ROMDirectoryFromEnvironment() else {
@@ -2541,107 +2549,6 @@ extension MIDIPlayerEngine {
             !path.isEmpty
         else { return nil }
         return URL(fileURLWithPath: path)
-    }
-
-    fileprivate struct BuiltBackend: Sendable {
-        var backend: any AudioSynthBackend
-        var catalogs: [PresetSourceID: PresetCatalog]
-        /// The ROM set an MT32Backend actually loaded (nil for other backends).
-        var mt32ROMSet: MT32ROMSet?
-        /// The backend that was actually built. OPL3 load failure resolves
-        /// to libADLMIDI and sets `fmNotice`.
-        var resolvedID: BackendID
-        var fmNotice: String?
-    }
-
-    /// Builds + configures one backend (control-side; throws before anything
-    /// goes live, so failures never disturb the current song).
-    fileprivate static func buildBackend(
-        _ target: BackendID, stackPaths: [String], dls: Data?,
-        auUnit: AudioUnitSelection = .default,
-        mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil,
-        mt32ROMSetOverride: MT32ROMSet? = nil,
-        mt32EmulatorForTesting: (any MT32Emulator)? = nil,
-        mt32EmulatorFactoryForTesting: (@Sendable () -> any MT32Emulator)? = nil,
-        oplChips: Int = 4, oplSmart: Float = 0,
-        oplHonkyTrim: Bool = true, oplModTremoloTrim: Bool = true
-    ) throws -> BuiltBackend {
-        switch target {
-        case .fluidsynth:
-            let backend = FluidSynthBackend()
-            // §5：App 一律走動態取樣載入（載歌時先 pin 歌用到的 preset）。
-            // 環境變數僅供離線位元比對／診斷強制回靜態，預設為動態。
-            let dynamic =
-                ProcessInfo.processInfo.environment["MIDI_PLAYER_DYNAMIC_SF"] != "0"
-            try backend.configure(
-                sampleRate: 48_000, dynamicSampleLoading: dynamic)
-            var catalogs = try backend.loadSoundFontStack(stackPaths)
-            if let dls, !dls.isEmpty {
-                if let loaded = try backend.loadMemoryDLS(dls) {
-                    catalogs[loaded.source] = loaded.catalog
-                }
-            }
-            return BuiltBackend(
-                backend: backend, catalogs: catalogs, mt32ROMSet: nil,
-                resolvedID: .fluidsynth, fmNotice: nil)
-        case .mt32:
-            let emulator =
-                mt32EmulatorFactoryForTesting?() ?? mt32EmulatorForTesting
-            // Clean DAC: Accurate emulates the hardware's digital overflow, which
-            // wraps (full-scale pops) on loud notes — 30000 @1:52 (ch4 bass, vel 126).
-            let backend = MT32Backend(emulator: emulator, dacMode: .clean)
-            let set: MT32ROMSet
-            if let mt32ROMSetOverride {
-                set = mt32ROMSetOverride
-            } else if emulator != nil {
-                // Fake-emulator tests need no copyrighted bytes; use a real
-                // set when one happens to resolve so reports stay honest.
-                if let resolved = try? resolveMT32ROMSet(
-                    directory: mt32ROMDirectory, machineID: mt32MachineID)
-                {
-                    set = resolved
-                } else {
-                    set = syntheticMT32Set(
-                        directory: mt32ROMDirectory, machineID: mt32MachineID)
-                }
-            } else {
-                set = try resolveMT32ROMSet(
-                    directory: mt32ROMDirectory, machineID: mt32MachineID)
-            }
-            try backend.loadROMs(set)
-            try backend.configure(sampleRate: 48_000)
-            return BuiltBackend(
-                backend: backend, catalogs: [:], mt32ROMSet: set,
-                resolvedID: .mt32, fmNotice: nil)
-        case .adlmidi:
-            let backend = ADLMIDIBackend()
-            try backend.configure(sampleRate: 48_000)
-            return BuiltBackend(
-                backend: backend, catalogs: [:], mt32ROMSet: nil,
-                resolvedID: .adlmidi, fmNotice: nil)
-        case .opl3:
-            let made = OPL3Backend.make(
-                sampleRate: 48_000, chips: oplChips, smart: oplSmart,
-                honky: oplHonkyTrim, modTremolo: oplModTremoloTrim)
-            return BuiltBackend(
-                backend: made.backend, catalogs: [:], mt32ROMSet: nil,
-                resolvedID: made.fellBack ? .adlmidi : .opl3,
-                fmNotice: made.fellBack ? OPL3Backend.fallbackNotice : nil)
-        case .opna:
-            let backend = OPNABackend()
-            try backend.configure(sampleRate: 48_000)
-            return BuiltBackend(
-                backend: backend, catalogs: [:], mt32ROMSet: nil,
-                resolvedID: .opna, fmNotice: nil)
-        case .audiounit:
-            let backend = AudioUnitBackend(selection: auUnit)
-            try backend.configure(sampleRate: 48_000)
-            return BuiltBackend(
-                backend: backend, catalogs: [:], mt32ROMSet: nil,
-                resolvedID: .audiounit, fmNotice: nil)
-        case .coremidi:
-            throw EngineError.backendInitFailed("CoreMIDI backend is Phase 2 (P2-01)")
-        }
     }
 
     /// CompatEngines for adopted backends. E26: each standard's own ordered
@@ -3001,14 +2908,13 @@ extension MIDIPlayerEngine {
         liveDLS: Data?, gate: (@Sendable () async -> Void)? = nil,
         mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil,
         mt32ExplicitROMOverride: Bool = false,
-        mt32EmulatorForTesting: (any MT32Emulator)? = nil,
-        mt32EmulatorFactoryForTesting: (@Sendable () -> any MT32Emulator)? = nil,
+        backendFactory: any BackendFactory = LiveBackendFactory(),
         oplChips: Int = 4, oplSmart: Float = 0,
         oplHonkyTrim: Bool = true, oplModTremoloTrim: Bool = true,
-        budgetLimitForTesting: Int? = nil
+        budgetLimit: Int? = nil
     ) async throws -> ActiveSong {
         await gate?()
-        var budget = MemoryBudget(limit: budgetLimitForTesting ?? (1 << 30))
+        var budget = MemoryBudget(limit: budgetLimit ?? (1 << 30))
         // Entry pre-check: reserve the input BEFORE reading it, so an
         // over-budget file is refused without touching its bytes at all.
         // (Unstattable paths fall through — the read below reports those.)
@@ -3095,8 +3001,7 @@ extension MIDIPlayerEngine {
             }
         }
         if usedStandards.isEmpty { usedStandards.insert(.gm1) }
-        let hasFakeMT32 =
-            mt32EmulatorForTesting != nil || mt32EmulatorFactoryForTesting != nil
+        let hasFakeMT32 = backendFactory.hasInjectedMT32Emulator
         let detectedMT32 =
             !perSegmentSource.isEmpty
             && perSegmentSource.allSatisfy({ $0.allSatisfy({ $0 == .mt32 }) })
@@ -3169,13 +3074,13 @@ extension MIDIPlayerEngine {
             // render would race; E19d forbids it structurally).
             catalogs = liveCatalogs
         } else {
-            let built = try buildBackend(
-                target, stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
-                mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
-                mt32EmulatorForTesting: mt32EmulatorForTesting,
-                mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting,
-                oplChips: oplChips, oplSmart: oplSmart,
-                oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim
+            let built = try backendFactory.build(
+                target,
+                context: BackendBuildContext(
+                    stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
+                    mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
+                    oplChips: oplChips, oplSmart: oplSmart,
+                    oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim)
             )
             backends = [built.backend]
             catalogs = built.catalogs
@@ -3279,15 +3184,13 @@ extension MIDIPlayerEngine {
             {
                 // Pin coverage misses: rebuild the candidate (cheap under
                 // dynamic loading) rather than touch the live synth.
-                let rebuilt = try buildBackend(
-                    target, stackPaths: wanted, dls: embeddedDLS,
-                    auUnit: options.auUnit,
-                    mt32ROMDirectory: mt32ROMDirectory,
-                    mt32MachineID: mt32MachineID,
-                    mt32EmulatorForTesting: mt32EmulatorForTesting,
-                    mt32EmulatorFactoryForTesting: mt32EmulatorFactoryForTesting,
-                    oplChips: oplChips, oplSmart: oplSmart,
-                    oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim
+                let rebuilt = try backendFactory.build(
+                    target,
+                    context: BackendBuildContext(
+                        stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
+                        mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
+                        oplChips: oplChips, oplSmart: oplSmart,
+                        oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim)
                 )
                 backends = [rebuilt.backend]
                 catalogs = rebuilt.catalogs

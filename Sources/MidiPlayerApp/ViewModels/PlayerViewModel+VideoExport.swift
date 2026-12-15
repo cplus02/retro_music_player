@@ -47,16 +47,22 @@ extension PlayerViewModel {
         }
     }
 
+    /// Label for one fixed backend: ROM-backed engines show their ROM-set
+    /// title, SoundFont engines append the stack name, the rest are plain.
+    private func sourceLabel(for id: BackendID) -> String {
+        let descriptor = id.descriptor
+        if descriptor.usesROMSetTitle { return BackendChoices.mt32Title(self) }
+        if descriptor.usesSoundFontStack {
+            return [descriptor.displayName, soundFontName()].compactMap { $0 }.joined(
+                separator: " · ")
+        }
+        return descriptor.displayName
+    }
+
     /// What is really sounding now.
     private func currentSourceLabel() -> String? {
         guard let id = activeBackendID else { return backendName }
-        switch id {
-        case .mt32: return BackendChoices.mt32Title(self)
-        case .fluidsynth:
-            return [displayName(for: id), soundFontName()].compactMap { $0 }.joined(
-                separator: " · ")
-        default: return displayName(for: id)
-        }
+        return sourceLabel(for: id)
     }
 
     /// Other songs: a fixed backend is exact; in automatic mode this is an
@@ -65,14 +71,7 @@ extension PlayerViewModel {
     private func estimatedSourceLabel(category: SynthCategory?) -> String? {
         switch backendSelection {
         case .fixed(let id):
-            switch id {
-            case .mt32: return BackendChoices.mt32Title(self)
-            case .fluidsynth:
-                return [displayName(for: id), soundFontName()].compactMap { $0 }.joined(
-                    separator: " · ")
-            default:
-                return displayName(for: id)
-            }
+            return sourceLabel(for: id)
         case .automatic:
             if category == .play5 { return displayName(for: .opna) }
             if category == .mt32, !romLibrary.inspection.complete.isEmpty {

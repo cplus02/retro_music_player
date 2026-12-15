@@ -34,11 +34,11 @@ public enum ChannelPartMeter {
     public static func targetDb(for snapshot: ChannelTelemetrySnapshot) -> Float {
         let hasNotes = snapshot.activeMaskLo != 0 || snapshot.activeMaskHi != 0
         let peak = max(snapshot.peakL, snapshot.peakR)
-        switch snapshot.key.backend {
-        case .fluidsynth:
+        switch snapshot.key.backend.descriptor.channelPeakKind {
+        case .perChannelPeak:
             guard hasNotes else { return -.infinity }
             return max(db(peak), activeMinimumDB)
-        case .mt32, .adlmidi, .opl3, .audiounit, .opna:
+        case .mixedPeak:
             guard hasNotes || peak > 0 else { return -.infinity }
             let active = Float(
                 snapshot.activeMaskLo.nonzeroBitCount
@@ -47,7 +47,7 @@ public enum ChannelPartMeter {
             let activityGain = min(1.0, 0.55 + 0.15 * active)
             let weighted = db(peak * volumeGain * activityGain)
             return hasNotes ? max(weighted, activeMinimumDB) : weighted
-        case .coremidi:
+        case .volumeOnly:
             guard hasNotes else { return -.infinity }
             let t = Float(min(snapshot.volume, 127)) / 127.0
             return coreMIDIRangeDB.lowerBound

@@ -10,7 +10,7 @@ import MidiAudio
 import MidiBackends
 import MidiCompat
 import MidiEngineCore
-import MidiEngineKit
+@testable import MidiEngineKit
 import MidiSequencer
 import Testing
 
@@ -309,7 +309,7 @@ private enum X28Timeout: Error { case tooSlow }
             let fake = MT32FakeEmulator()
             let engine = MIDIPlayerEngine(
                 soundFontProfile: SoundFontProfile(defaultStack: []),
-                mt32EmulatorForTesting: fake, startAudio: false
+                backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
             )
             let url = try x28ScaleSongURL(notes: [60])
             defer { try? FileManager.default.removeItem(at: url) }

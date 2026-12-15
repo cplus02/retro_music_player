@@ -851,7 +851,7 @@ private final class PumpDriver: Sendable {
                 profile: SoundFontProfile(defaultStack: [e19GUPath]),
                 liveBackends: nil, liveIDs: nil, liveStacks: nil,
                 liveCatalogs: nil, liveDLS: nil,
-                budgetLimitForTesting: 64
+                budgetLimit: 64
             )
             Issue.record("expected limitExceeded")
         } catch EngineError.limitExceeded {

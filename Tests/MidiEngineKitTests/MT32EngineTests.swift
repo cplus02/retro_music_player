@@ -9,7 +9,7 @@ import MidiAudio
 import MidiBackends
 import MidiCompat
 import MidiEngineCore
-import MidiEngineKit
+@testable import MidiEngineKit
 import MidiSequencer
 import Testing
 
@@ -225,7 +225,7 @@ private func exportFoldTrace(_ url: URL) async throws -> FoldTrace {
     let fake = MT32FakeEmulator()
     let engine = MIDIPlayerEngine(
         soundFontProfile: SoundFontProfile(defaultStack: []),
-        mt32EmulatorForTesting: fake, startAudio: false
+        backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
     )
     var options = LoadOptions()
     options.backend = .fixed(.mt32)
@@ -469,7 +469,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let pump = E23Pump(engine)
         defer { await pump.stop() }
@@ -512,7 +512,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let pump = E23Pump(engine)
         defer { await pump.stop() }
@@ -544,7 +544,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let pump = E23Pump(engine)
         let url = try mt32SongURL()
@@ -585,7 +585,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let pump = E23Pump(engine)
         defer { await pump.stop() }
@@ -627,7 +627,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let pump = E23Pump(engine)
         var options = LoadOptions()
@@ -653,7 +653,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let pump = E23Pump(engine)
         defer { await pump.stop() }
@@ -681,7 +681,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         // Event-driven (P0): stop the pump on the exact block the body DT1
         // lands so the release pump cannot overrun the 1 s fixture to `.ended`
@@ -742,7 +742,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let pump = E23Pump(engine)
         defer { await pump.stop() }
@@ -785,7 +785,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let pump = E23Pump(engine)
         defer { await pump.stop() }
@@ -866,7 +866,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let url = try mt32LoopSongURL()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -891,7 +891,7 @@ private func wavRMS16(_ url: URL) throws -> Float {
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: [e23GUPath]),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let pump = E23Pump(engine)
         defer { await pump.stop() }
@@ -1044,7 +1044,7 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let pump = E23Pump(engine)
         defer { await pump.stop() }
@@ -1097,7 +1097,7 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let pump = E23Pump(engine)
         defer { await pump.stop() }
@@ -1123,7 +1123,7 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let url = try k2LikeSongURL()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -1156,7 +1156,7 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: fake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false
         )
         let pump = E23Pump(engine)
         defer { await pump.stop() }
@@ -1227,7 +1227,7 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         let liveFake = MT32FakeEmulator()
         let liveEngine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: liveFake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: liveFake), startAudio: false
         )
         let pump = E23Pump(liveEngine)
         defer { await pump.stop() }
@@ -1242,7 +1242,7 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         let exportFake = MT32FakeEmulator()
         let exportEngine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
-            mt32EmulatorForTesting: exportFake, startAudio: false
+            backendFactory: LiveBackendFactory(mt32Emulator: exportFake), startAudio: false
         )
         let out = FileManager.default.temporaryDirectory
             .appendingPathComponent("e23-kqv-\(UInt64.random(in: 0...UInt64.max)).wav")
@@ -1277,7 +1277,7 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
     private func makeEngine(_ fake: MT32FakeEmulator) -> MIDIPlayerEngine {
         MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: [e23GUPath]),
-            mt32EmulatorForTesting: fake, startAudio: false)
+            backendFactory: LiveBackendFactory(mt32Emulator: fake), startAudio: false)
     }
 
     @Test func automaticUsesSongStandardOverDetection() async throws {

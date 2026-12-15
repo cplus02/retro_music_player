@@ -193,7 +193,7 @@ private struct OPL3SettingsPage: View {
     private var currentSourceName: String {
         switch player.backendSelection {
         case .automatic: "自動"
-        case .fixed(let id): displayName(for: id == .opl3 ? .adlmidi : id)
+        case .fixed(let id): displayName(for: id.descriptor.menuRowID)
         }
     }
 }

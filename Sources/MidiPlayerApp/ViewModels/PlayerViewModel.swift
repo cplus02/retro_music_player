@@ -26,16 +26,9 @@ public func displayName(for standard: MIDIStandard) -> String {
 }
 
 /// Fixed vocab (p.13): FluidSynth / OPL3 / MT-32 / AU (/ CoreMIDI).
+/// The names themselves live in `BackendDescriptor` (MidiEngineKit).
 public func displayName(for backend: BackendID) -> String {
-    switch backend {
-    case .fluidsynth: "FluidSynth"
-    case .adlmidi: "OPL3"
-    case .opl3: "自製 OPL3"
-    case .mt32: "MT-32"
-    case .audiounit: "AU"
-    case .opna: "OPNA (PLAY5)"
-    case .coremidi: "CoreMIDI"
-    }
+    backend.descriptor.displayName
 }
 
 /// Interpolated 1.0x song seconds between 30 Hz corrections.
@@ -1312,7 +1305,7 @@ public final class PlayerViewModel {
 
     public func setFMEngine(_ choice: FMEngineChoice) async {
         settings.fmEngine = choice
-        guard case .fixed(let id) = backendSelection, id == .adlmidi || id == .opl3 else {
+        guard case .fixed(let id) = backendSelection, id.descriptor.isFMEngine else {
             await pushOplControls()
             return
         }

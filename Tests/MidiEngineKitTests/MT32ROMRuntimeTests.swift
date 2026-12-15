@@ -17,8 +17,10 @@ private func makeE27Engine(
     factory: (@Sendable () -> any MT32Emulator)? = nil
 ) -> MIDIPlayerEngine {
     MIDIPlayerEngine(
-        soundFontProfile: profile, mt32EmulatorForTesting: fake,
-        mt32EmulatorFactoryForTesting: factory, startAudio: false
+        soundFontProfile: profile,
+        backendFactory: LiveBackendFactory(
+            mt32Emulator: fake, mt32EmulatorFactory: factory),
+        startAudio: false
     )
 }
 

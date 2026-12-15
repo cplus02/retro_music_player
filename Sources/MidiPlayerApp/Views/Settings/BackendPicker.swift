@@ -25,7 +25,7 @@ enum BackendChoices {
             get: {
                 switch player.backendSelection {
                 case .automatic: "auto"
-                case .fixed(let id): (id == .opl3 ? BackendID.adlmidi : id).rawValue
+                case .fixed(let id): id.descriptor.menuRowID.rawValue
                 }
             },
             set: { raw in
@@ -44,10 +44,16 @@ enum BackendChoices {
 
     @ViewBuilder static func options(_ player: PlayerViewModel) -> some View {
         Text("自動").tag("auto")
-        Text("FluidSynth").tag(BackendID.fluidsynth.rawValue)
-        Text("OPL3").tag(BackendID.adlmidi.rawValue)
-        Text(mt32Title(player)).tag(BackendID.mt32.rawValue)
-        Text("AU（DLS 備援）").tag(BackendID.audiounit.rawValue)
+        ForEach(
+            BackendID.allCases.filter { $0.descriptor.menuTitle != nil }, id: \.self
+        ) { id in
+            let descriptor = id.descriptor
+            Text(
+                descriptor.usesROMSetTitle
+                    ? mt32Title(player)
+                    : (descriptor.menuTitle ?? descriptor.displayName)
+            ).tag(id.rawValue)
+        }
     }
 
     static func mt32Title(_ player: PlayerViewModel) -> String {
@@ -90,7 +96,8 @@ struct BackendMenu: View {
     /// when nothing is loaded.
     private var currentlyUsing: String? {
         guard player.hasSong, let name = player.backendName else { return nil }
-        return player.activeBackendID == .mt32 ? BackendChoices.mt32Title(player) : name
+        return player.activeBackendID?.descriptor.usesROMSetTitle == true
+            ? BackendChoices.mt32Title(player) : name
     }
 
     var body: some View {

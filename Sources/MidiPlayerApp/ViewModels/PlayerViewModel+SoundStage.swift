@@ -43,6 +43,6 @@ extension PlayerViewModel {
     /// notice only appears when a different backend is really active.
     public var songReverbAdjustable: Bool {
         guard let id = activeBackendID else { return true }
-        return id == .fluidsynth
+        return id.descriptor.canLowerOwnReverb
     }
 }

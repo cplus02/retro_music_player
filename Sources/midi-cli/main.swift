@@ -125,12 +125,11 @@ enum CLIFlags {
         _ flags: [String: String], to backend: BackendSelection?
     ) -> BackendSelection? {
         guard let fm = fmEngine(flags) else { return backend }
-        switch backend {
-        case nil, .fixed(.adlmidi), .fixed(.opl3):
+        if backend == nil { return .fixed(fm) }
+        if case .fixed(let id) = backend, id.descriptor.isFMEngine {
             return .fixed(fm)
-        default:
-            return backend
         }
+        return backend
     }
 
     /// AU component override (--au <name substring>; absent = DLS default).
@@ -142,7 +141,9 @@ enum CLIFlags {
     /// FluidSynth — and .automatic, which resolves to it — does).
     static func needsSoundFontStack(_ selection: BackendSelection?) -> Bool {
         guard let selection else { return true }
-        if case .fixed(let id) = selection, id != .fluidsynth { return false }
+        if case .fixed(let id) = selection, !id.descriptor.usesSoundFontStack {
+            return false
+        }
         return true
     }
 

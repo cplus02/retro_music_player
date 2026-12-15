@@ -11,10 +11,10 @@ struct FMEngineSettings: View {
     @State private var smartTask: Task<Void, Never>?
 
     static func isVisible(_ player: PlayerViewModel) -> Bool {
-        switch player.backendSelection {
-        case .fixed(.adlmidi), .fixed(.opl3): true
-        case .automatic, .fixed: false
+        if case .fixed(let id) = player.backendSelection {
+            return id.descriptor.isFMEngine
         }
+        return false
     }
 
     var body: some View {

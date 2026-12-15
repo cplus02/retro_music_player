@@ -159,26 +159,17 @@ public enum RetroLCDFormatting {
         case .notInUse:
             break
         }
-        switch input.backend {
-        case .fluidsynth:
-            var bank = input.soundFontName.map(soundFontLabel) ?? ""
-            if input.embeddedDLSOnTop { bank = bank.isEmpty ? "EMBEDDED DLS" : "DLS+" + bank }
-            return bank.isEmpty ? "FLUIDSYNTH" : "FLUIDSYNTH" + separator + bank
-        case .adlmidi:
-            return "ADLMIDI" + separator + "OPL3"
-        case .opl3:
-            return "自製 OPL3"
-        case .opna:
-            return "OPNA" + separator + "PLAY5"
-        case .audiounit:
-            return "APPLE AUDIO UNIT"
-        case .coremidi:
-            return "COREMIDI"
-        case .mt32:
-            return "MT-32"
-        case nil:
+        guard let backend = input.backend else {
             return "MIDI PLAYER" + separator + "--"
         }
+        let descriptor = backend.descriptor
+        var segments = descriptor.lcdLabelSegments
+        if descriptor.usesSoundFontStack {
+            var bank = input.soundFontName.map(soundFontLabel) ?? ""
+            if input.embeddedDLSOnTop { bank = bank.isEmpty ? "EMBEDDED DLS" : "DLS+" + bank }
+            if !bank.isEmpty { segments.append(bank) }
+        }
+        return segments.joined(separator: separator)
     }
 
     public static func headerRight(_ input: RetroLCDInput) -> String {
