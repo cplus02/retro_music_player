@@ -5,7 +5,7 @@
 
 import Foundation
 
-public enum SongContainer: Sendable, Equatable {
+public enum SongContainer: Sendable, Equatable, Codable {
     case smf
     case rmi
     case play5

@@ -68,7 +68,7 @@ private func scanned(
     @Test func play5FormatWinsOverFallbackGM() {
         let track = item("PLAY5", path: "/m/entry_21.M", standard: "GM")
         let entry = LibraryEntry(
-            item: track, folderName: "m", formatDescription: "PLAY5/Type 1",
+            item: track, folderName: "m", formatDescription: "PLAY5/Type 1", container: .play5,
             standards: ["gm1"], inspected: true)
         #expect(SynthTrackCatalog.category(for: track, inspected: entry) == .play5)
         #expect(entry.primaryStandardLabel == "PLAY5")
@@ -187,7 +187,8 @@ private final class Detected: @unchecked Sendable {
             count += 1
             return SongMetadata(
                 title: url.lastPathComponent, url: url, formatDescription: "SMF Type 1",
-                durationSeconds: 5, segmentCount: 1, trackCount: 1, standards: [standard])
+                container: .smf, durationSeconds: 5, segmentCount: 1, trackCount: 1,
+                standards: [standard])
         }
     }
 }

@@ -24,7 +24,7 @@ extension PlayerViewModel {
         if isCurrent, let meta = songMetadata {
             info.durationSeconds = meta.durationSeconds ?? 0
             info.standardBadge =
-                meta.formatDescription.hasPrefix("PLAY5/")
+                meta.container == .play5
                 ? "PLAY5"
                 : (override.map { displayName(for: $0) }
                     ?? VideoSongInfo.badge(for: meta.standards))

@@ -148,7 +148,7 @@ public struct FileSheetView: View {
                     LabeledContent("Port", value: "\(metadata.standards.count)")
                     LabeledContent(
                         "偵測標準",
-                        value: metadata.formatDescription.hasPrefix("PLAY5/")
+                        value: metadata.container == .play5
                             ? "PLAY5" : metadata.standards.map(displayName).joined(separator: " / ")
                     )
                     LabeledContent(

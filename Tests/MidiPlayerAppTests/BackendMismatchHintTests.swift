@@ -67,7 +67,7 @@ private final class Harness {
 @Suite struct BackendMismatchHintStateTests {
     static func metadata(_ standards: [MIDIStandard], strict: Bool) -> SongMetadata {
         SongMetadata(
-            title: "t", formatDescription: "SMF Type 0", durationSeconds: 1,
+            title: "t", formatDescription: "SMF Type 0", container: .smf, durationSeconds: 1,
             segmentCount: 1, trackCount: 1, standards: standards, allSegmentsMT32: strict)
     }
 

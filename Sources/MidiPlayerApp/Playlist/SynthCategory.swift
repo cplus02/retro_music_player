@@ -123,7 +123,7 @@ public enum SynthTrackCatalog {
         for item: PlaylistItem, inspected: LibraryEntry?,
         standardOverride: MIDIStandard? = nil
     ) -> SynthCategory {
-        if inspected?.formatDescription?.hasPrefix("PLAY5/") == true { return .play5 }
+        if inspected?.container == .play5 { return .play5 }
         if let standardOverride {
             let found = SynthCategory.parse(standardOverride.rawValue)
             if found != .unidentified { return found }

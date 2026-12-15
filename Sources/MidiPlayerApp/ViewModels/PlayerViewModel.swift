@@ -264,7 +264,7 @@ public final class PlayerViewModel {
     }
     /// The detector's answer for the current song (most specific).
     public var detectedStandard: MIDIStandard? {
-        if songMetadata?.formatDescription.hasPrefix("PLAY5/") == true { return nil }
+        if songMetadata?.container == .play5 { return nil }
         let rank: [MIDIStandard] = [.mt32, .xg, .gs, .gm2, .gm1]
         guard let standards = songMetadata?.standards else { return nil }
         return rank.first { standards.contains($0) }
@@ -1861,7 +1861,7 @@ public final class PlayerViewModel {
         }
         let standards = Array(Set(metadata.standards.map(displayName))).sorted()
         let standardText =
-            metadata.formatDescription.hasPrefix("PLAY5/")
+            metadata.container == .play5
             ? "PLAY5"
             : (effectiveStandardOverride.map(displayName)
                 ?? standards.joined(separator: DesignTokens.Copy.listSeparator))
@@ -1888,7 +1888,7 @@ public final class PlayerViewModel {
         }
         let standards = Array(Set((songMetadata?.standards ?? []).map(displayName))).sorted()
         let standardText =
-            songMetadata?.formatDescription.hasPrefix("PLAY5/") == true
+            songMetadata?.container == .play5
             ? "PLAY5"
             : (effectiveStandardOverride.map(displayName)
                 ?? standards.joined(separator: "/"))

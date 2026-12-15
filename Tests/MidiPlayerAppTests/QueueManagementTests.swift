@@ -217,6 +217,7 @@ private final class Harness {
             inspector: { url in
                 SongMetadata(
                     title: url.lastPathComponent, url: url, formatDescription: "SMF Type 0",
+                    container: .smf,
                     durationSeconds: 83, segmentCount: 1, trackCount: 1, standards: [.gm1])
             })
         let h = try Harness(library: library)

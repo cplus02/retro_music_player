@@ -1603,6 +1603,13 @@ public actor MIDIPlayerEngine {
         }.value
     }
 
+    /// Display label for a container + SMF type ("PLAY5/Type 1", ...).
+    /// Logic must use `SongMetadata.container`, never this string.
+    private static func formatLabel(container: SongContainer, file: ParsedMIDIFile) -> String {
+        (container == .rmi ? "RMI/" : container == .play5 ? "PLAY5/" : "")
+            + (file.format == .type0 ? "Type 0" : file.format == .type1 ? "Type 1" : "Type 2")
+    }
+
     /// Synchronous core of `inspectSong` (runs inside the detached task).
     static func inspectSongSync(
         url: URL, forcedEncoding: String.Encoding?
@@ -1659,12 +1666,10 @@ public actor MIDIPlayerEngine {
         )
         let detection = try EncodingDetector(forcedEncoding: forcedEncoding).detect(
             file: file, riffInfo: riffInfo, budget: &budget)
-        let formatLabel =
-            (intake.container == .rmi ? "RMI/" : intake.container == .play5 ? "PLAY5/" : "")
-            + (file.format == .type0 ? "Type 0" : file.format == .type1 ? "Type 1" : "Type 2")
         return SongMetadata(
             title: url.deletingPathExtension().lastPathComponent, url: url,
-            formatDescription: formatLabel, durationSeconds: prepared.totalSeconds,
+            formatDescription: Self.formatLabel(container: intake.container, file: file),
+            container: intake.container, durationSeconds: prepared.totalSeconds,
             segmentCount: prepared.segments.count, trackCount: file.tracks.count,
             standards: standards,
             encodingName: EncodingDetector.encodingName(detection.detection.encoding)
@@ -3349,12 +3354,10 @@ extension MIDIPlayerEngine {
             file: file, prepared: prepared, encoding: detection.detection.encoding
         )
         let score = buildScore(prepared: prepared)
-        let formatLabel =
-            (intake.container == .rmi ? "RMI/" : intake.container == .play5 ? "PLAY5/" : "")
-            + (file.format == .type0 ? "Type 0" : file.format == .type1 ? "Type 1" : "Type 2")
         let metadata = SongMetadata(
             title: url.deletingPathExtension().lastPathComponent, url: url,
-            formatDescription: formatLabel, durationSeconds: prepared.totalSeconds,
+            formatDescription: Self.formatLabel(container: intake.container, file: file),
+            container: intake.container, durationSeconds: prepared.totalSeconds,
             segmentCount: prepared.segments.count, trackCount: file.tracks.count,
             standards: standards,
             allSegmentsMT32: !perSegmentSource.isEmpty

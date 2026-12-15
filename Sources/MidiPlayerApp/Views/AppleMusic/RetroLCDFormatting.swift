@@ -24,6 +24,8 @@ public struct RetroLCDInput: Equatable, Sendable {
     public var embeddedDLSOnTop = false
     /// "SMF Type 1", "RMI", "KAR", …
     public var formatDescription: String?
+    /// Typed container (PLAY5 detection uses this, not the label).
+    public var container: SongContainer?
     public var standards: [MIDIStandard] = []
     /// Global standard lock.
     public var standardOverride: MIDIStandard?
@@ -129,7 +131,7 @@ public enum RetroLCDFormatting {
     /// Effective standard for the readout: song override, then the user lock,
     /// otherwise the most specific detected standard (MT-32 > XG > GS > GM2 > GM).
     public static func standardName(_ input: RetroLCDInput) -> String? {
-        if input.formatDescription?.hasPrefix("PLAY5/") == true { return "PLAY5" }
+        if input.container == .play5 { return "PLAY5" }
         if let song = input.songStandard { return displayName(for: song) }
         if let lock = input.standardOverride { return displayName(for: lock) }
         return detectedStandardName(input)
@@ -137,7 +139,7 @@ public enum RetroLCDFormatting {
 
     /// What the detector said, ignoring manual standards.
     public static func detectedStandardName(_ input: RetroLCDInput) -> String? {
-        if input.formatDescription?.hasPrefix("PLAY5/") == true { return "PLAY5" }
+        if input.container == .play5 { return "PLAY5" }
         let rank: [MIDIStandard] = [.mt32, .xg, .gs, .gm2, .gm1]
         for standard in rank where input.standards.contains(standard) {
             return displayName(for: standard)
@@ -312,6 +314,7 @@ extension PlayerViewModel {
         }
         input.embeddedDLSOnTop = soundFontReport?.embeddedDLSOnTop ?? false
         input.formatDescription = songMetadata?.formatDescription
+        input.container = songMetadata?.container
         input.standards = songMetadata?.standards ?? []
         input.standardOverride = standardOverride
         input.songStandard = songStandardOverride

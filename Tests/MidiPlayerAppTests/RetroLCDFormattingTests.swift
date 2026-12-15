@@ -150,6 +150,7 @@ import Testing
     @Test func play5IsNotReportedAsGM() {
         var input = song([.gm1])
         input.formatDescription = "PLAY5/Type 1"
+        input.container = .play5
         #expect(RetroLCDFormatting.telemetry(input).standard == "PLAY5")
         #expect(RetroLCDFormatting.detectedStandardName(input) == "PLAY5")
     }

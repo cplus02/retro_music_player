@@ -330,6 +330,9 @@ public struct SongMetadata: Sendable, Equatable {
     public var url: URL?
     /// Container + type ("SMF Type 1", "RMI", "KAR", …).
     public var formatDescription: String
+    /// Typed container parsed from the file. Logic must use this, not
+    /// `formatDescription` (a display label).
+    public var container: SongContainer
     /// Full-song 1.0x seconds (concatenated when Type 2).
     public var durationSeconds: Double
     public var segmentCount: Int
@@ -344,13 +347,15 @@ public struct SongMetadata: Sendable, Equatable {
     public var encodingName: String?
 
     public init(
-        title: String, url: URL? = nil, formatDescription: String, durationSeconds: Double,
+        title: String, url: URL? = nil, formatDescription: String, container: SongContainer,
+        durationSeconds: Double,
         segmentCount: Int, trackCount: Int, standards: [MIDIStandard],
         allSegmentsMT32: Bool = false, encodingName: String? = nil
     ) {
         self.title = title
         self.url = url
         self.formatDescription = formatDescription
+        self.container = container
         self.durationSeconds = durationSeconds
         self.segmentCount = segmentCount
         self.trackCount = trackCount

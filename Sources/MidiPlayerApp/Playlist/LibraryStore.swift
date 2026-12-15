@@ -4,6 +4,7 @@
 // via the static inspectSong preflight (no engine, no audio, playback-safe).
 
 import Foundation
+import MidiEngineCore
 import MidiEngineKit
 
 /// One indexed song (the PlaylistItem stays the queue-compatible reference).
@@ -12,6 +13,9 @@ public struct LibraryEntry: Sendable, Codable, Equatable, Identifiable {
     public var item: PlaylistItem
     public var folderName: String
     public var formatDescription: String?
+    /// Typed container from the latest inspection (nil before the first
+    /// scan, or for rows scanned by an older inspector generation).
+    public var container: SongContainer?
     public var durationSeconds: Double?
     /// Detected standards as raw values (`mt32`, `gs`, `xg`, `gm2`, `gm1`).
     public var standards: [String]
@@ -20,13 +24,15 @@ public struct LibraryEntry: Sendable, Codable, Equatable, Identifiable {
 
     public init(
         id: UUID = UUID(), item: PlaylistItem, folderName: String,
-        formatDescription: String? = nil, durationSeconds: Double? = nil,
+        formatDescription: String? = nil, container: SongContainer? = nil,
+        durationSeconds: Double? = nil,
         standards: [String] = [], addedAt: Date = Date(), inspected: Bool = false
     ) {
         self.id = id
         self.item = item
         self.folderName = folderName
         self.formatDescription = formatDescription
+        self.container = container
         self.durationSeconds = durationSeconds
         self.standards = standards
         self.addedAt = addedAt
@@ -35,7 +41,7 @@ public struct LibraryEntry: Sendable, Codable, Equatable, Identifiable {
 
     /// Badge + grouping label for the primary detected standard.
     public var primaryStandardLabel: String {
-        if formatDescription?.hasPrefix("PLAY5/") == true { return "PLAY5" }
+        if container == .play5 { return "PLAY5" }
         return Self.displayName(for: standards.first)
     }
 
@@ -93,7 +99,7 @@ public final class LibraryStore {
 
     /// Bump when the detection logic (PreScanner / SysEx rules) changes: rows
     /// scanned by an older generation are scanned again in the background.
-    public static let currentInspectorVersion = 2
+    public static let currentInspectorVersion = 3
 
     public let directory: URL
     private var fileURL: URL { directory.appendingPathComponent("library.json") }
@@ -297,6 +303,7 @@ public final class LibraryStore {
             guard let meta = try? await inspector(url) else { continue }
             if Task.isCancelled { return }
             entry.formatDescription = meta.formatDescription
+            entry.container = meta.container
             entry.durationSeconds = meta.durationSeconds
             entry.standards = meta.standards.map(\.rawValue)
             var item = entry.item
