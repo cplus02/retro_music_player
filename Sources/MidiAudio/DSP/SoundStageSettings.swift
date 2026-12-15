@@ -272,7 +272,8 @@ public struct SoundStageSettings: Codable, Equatable, Sendable {
         let dryDB = bank != nil ? SoundStageTuning.seat(seat).dryDB : 0
         return SoundStageRT(
             enabled: enabled, bank: bank?.config, spaceAmount: bank != nil ? amount : 0,
-            dryGain: Float(pow(10, dryDB / 20)), stereoWidth: width, eqGainsDB: gainVec,
+            dryGain: Float(AudioMath.linearGain(fromDB: dryDB)), stereoWidth: width,
+            eqGainsDB: gainVec,
             eqHeadroomDB: headroom, outputTrimDB: min(0, max(trimDB, -24)),
             songReverbScale: songScale, generation: generation)
     }
