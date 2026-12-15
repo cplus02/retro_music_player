@@ -64,13 +64,25 @@ public final class SongPreferencesStore: @unchecked Sendable {
         case unreadable(String)
     }
 
-    /// The app's database in Application Support (nil when it cannot be opened).
+    /// The app's database in Application Support (in-memory when it cannot
+    /// be opened, so per-song settings simply do not persist).
     public static func standard() -> SongPreferencesStore {
-        let base = FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let fm = FileManager.default
+        let base =
+            fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
         let url = base.appendingPathComponent("MIDIPlayer/song_prefs.sqlite")
         if let store = try? SongPreferencesStore(url: url) { return store }
-        return (try? SongPreferencesStore(url: nil))!  // in-memory cannot fail to open
+        return inMemory()
+    }
+
+    /// In-memory database (tests/headless use, and the fallback above).
+    /// Opening `:memory:` touches no filesystem; the only throwing steps are
+    /// the pragma/migration on a fresh database. If SQLite refuses even
+    /// that, there is no fallback left, so this traps in one documented
+    /// place instead of force-unwrapping at every call site.
+    public static func inMemory() -> SongPreferencesStore {
+        try! SongPreferencesStore(url: nil)
     }
 
     // MARK: - Public API

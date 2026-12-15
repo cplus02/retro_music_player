@@ -46,7 +46,11 @@ struct MidiPlayerApp: App {
             let root = URL(fileURLWithPath: args[index + 1], isDirectory: true)
             let suite =
                 "MIDIPlayer.Acceptance.\(root.deletingLastPathComponent().lastPathComponent)"
-            let settings = SettingsStore(defaults: UserDefaults(suiteName: suite)!)
+            guard let acceptanceDefaults = UserDefaults(suiteName: suite) else {
+                // Acceptance mode must never fall back to the user's real defaults.
+                fatalError("--acceptance-root: invalid defaults suite \(suite)")
+            }
+            let settings = SettingsStore(defaults: acceptanceDefaults)
             if let fontIndex = args.firstIndex(of: "--acceptance-soundfont"),
                 fontIndex + 1 < args.count
             {

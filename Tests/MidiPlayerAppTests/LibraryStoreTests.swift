@@ -181,4 +181,20 @@ import Testing
         let after = try? Data(contentsOf: realLibrary)
         #expect(after == before)
     }
+
+    /// A failed index write must be recorded, not silently swallowed:
+    /// making the library directory read-only forces `save()` to fail.
+    @Test func saveFailureIsRecordedInsteadOfSwallowed() throws {
+        let dir = try makeLibraryDir()
+        let store = LibraryStore(directory: dir)
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+        store.add(urls: [try makeMusicDir()])
+        #expect(store.entries.count == 2)
+        #expect(store.lastPersistenceError != nil)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        store.add(urls: [try makeMusicDir()])
+        #expect(store.lastPersistenceError == nil)
+    }
 }

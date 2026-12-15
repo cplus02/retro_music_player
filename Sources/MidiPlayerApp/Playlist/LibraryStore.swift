@@ -96,6 +96,9 @@ public final class LibraryStore {
     /// Bumps on every change of the index (add / remove / scan result), so a
     /// view can react without comparing whole entry arrays.
     public private(set) var revision = 0
+    /// Most recent index-write failure (nil once a write succeeds again).
+    /// Surfaced instead of silently losing index changes.
+    public private(set) var lastPersistenceError: String?
 
     /// Bump when the detection logic (PreScanner / SysEx rules) changes: rows
     /// scanned by an older generation are scanned again in the background.
@@ -347,8 +350,13 @@ public final class LibraryStore {
         guard persists else { return }
         let file = LibraryFile(
             inspectorVersion: Self.currentInspectorVersion, entries: entries)
-        guard let data = try? JSONEncoder().encode(file) else { return }
-        try? atomicWriteLibrary(data, to: fileURL)
+        do {
+            let data = try JSONEncoder().encode(file)
+            try atomicWriteLibrary(data, to: fileURL)
+            lastPersistenceError = nil
+        } catch {
+            lastPersistenceError = error.localizedDescription
+        }
     }
 
     private func knownPaths() -> Set<String> {

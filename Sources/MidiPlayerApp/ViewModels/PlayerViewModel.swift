@@ -388,11 +388,12 @@ public final class PlayerViewModel {
         self.songPreferences =
             songPreferences
             ?? (engine == nil
-                ? SongPreferencesStore.standard() : (try? SongPreferencesStore(url: nil))!)
+                ? SongPreferencesStore.standard() : SongPreferencesStore.inMemory())
         self.romLibrary = romLibrary ?? MT32ROMLibrary()
         self.demoDirectory =
             demoDirectory
-            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            ?? (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first ?? URL(fileURLWithPath: NSTemporaryDirectory()))
             .appendingPathComponent("MIDIPlayer/Demos", isDirectory: true)
         let initialProfile = settings.soundFontProfile()
         let initialFonts = settings.soundFontEntries

@@ -28,6 +28,9 @@ public final class PlaylistStore {
     public private(set) var needsUpdateNames: [String] = []
     /// Item id -> missing flag (bookmark + fallback both failed).
     public private(set) var missingIDs: Set<UUID> = []
+    /// Most recent persistence failure (nil once a write succeeds again).
+    /// Surfaced instead of silently losing playlist/order changes.
+    public private(set) var lastPersistenceError: String?
 
     public let baseDirectory: URL
     private let metadataProvider: (@Sendable (URL) -> TrackHeaderInfo)?
@@ -130,15 +133,23 @@ public final class PlaylistStore {
     public func moveSummaries(from source: IndexSet, to destination: Int) {
         var ids = summaries.map(\.id)
         ids.move(fromOffsets: source, toOffset: destination)
-        if let data = try? JSONEncoder().encode(ids) {
-            try? atomicWrite(data, to: orderFileURL)
+        do {
+            let data = try JSONEncoder().encode(ids)
+            try atomicWrite(data, to: orderFileURL)
+            lastPersistenceError = nil
+        } catch {
+            lastPersistenceError = error.localizedDescription
         }
         summaries = applyingCustomOrder(to: summaries)
     }
 
     private func quarantine(_ url: URL) {
         let dest = url.appendingPathExtension("corrupt")
-        try? FileManager.default.moveItem(at: url, to: dest)
+        do {
+            try FileManager.default.moveItem(at: url, to: dest)
+        } catch {
+            lastPersistenceError = error.localizedDescription
+        }
     }
 
     // MARK: - CRUD
@@ -351,8 +362,12 @@ public final class PlaylistStore {
         var s = session
         s.schemaVersion = 1
         let url = baseDirectory.appendingPathComponent("queue-session.json")
-        if let data = try? JSONEncoder().encode(s) {
-            try? atomicWrite(data, to: url)
+        do {
+            let data = try JSONEncoder().encode(s)
+            try atomicWrite(data, to: url)
+            lastPersistenceError = nil
+        } catch {
+            lastPersistenceError = error.localizedDescription
         }
     }
 
