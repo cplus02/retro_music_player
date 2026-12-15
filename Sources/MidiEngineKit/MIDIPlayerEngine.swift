@@ -239,6 +239,12 @@ public actor MIDIPlayerEngine {
     private var mt32EditGeneration: UInt64 = 0
     /// §5 dynamic SoundFont fallback: one control-side pin/apply at a time.
     private var servicingPendingPresets = false
+    /// Slot-0 synth a failed preset service left released while the device
+    /// was down; re-acquired on the next device-back event.
+    private var pendingReacquire: (backend: FluidSynthBackend, songGeneration: UInt64)?
+    /// Test seam: fails the preset service right after the synth was
+    /// released, so the diagnostic + re-acquire path is testable.
+    private var presetServiceFailureForTesting = false
     private let soundFontSwapLock = SoundFontSwapLock()
     private let mt32SwapLock = SoundFontSwapLock()
     private var soundFontSwapGateForTesting: (@Sendable () async -> Void)?
@@ -2129,6 +2135,13 @@ public actor MIDIPlayerEngine {
         mt32HandoffFailureForTesting = enabled
     }
 
+    /// Test seam: the next `applyPendingPresetRequests` runs even with
+    /// nothing queued and fails right after the synth was released, so the
+    /// diagnostic + re-acquire path is testable.
+    public func setPresetServiceFailureForTesting(_ enabled: Bool) {
+        presetServiceFailureForTesting = enabled
+    }
+
     /// Internal counters for gated latest-wins tests.
     func soundFontEditCountForTesting() -> UInt64 { soundFontEditGeneration }
     func mt32EditCountForTesting() -> UInt64 { mt32EditGeneration }
@@ -2209,6 +2222,7 @@ public actor MIDIPlayerEngine {
             }
         case .didWake:
             deviceDown = false
+            retryReacquireSlot0()
             let latest = audio.core.currentTransportUpdate()
             if latest.awaitingPacing, latest.pacingFreezeID != 0 {
                 // A fold frozen across the sleep: re-fire its resume now
@@ -2221,6 +2235,7 @@ public actor MIDIPlayerEngine {
             // that succeeds after an earlier failure is the device coming
             // back: reconnect by itself (stays paused — never auto-sounds).
             deviceDown = false
+            retryReacquireSlot0()
             if state == .failed(.audioDeviceUnavailable), current != nil {
                 _ = try? runCommand(.pause, timeout: 2)
                 transition(to: .paused)
@@ -2273,7 +2288,7 @@ public actor MIDIPlayerEngine {
             let song = current, song.backendIDs == [.fluidsynth],
             let fluid = song.backends.first as? FluidSynthBackend
         else { return }
-        guard fluid.pendingApproxCount > 0 else { return }
+        guard fluid.pendingApproxCount > 0 || presetServiceFailureForTesting else { return }
         servicingPendingPresets = true
         defer { servicingPendingPresets = false }
         try await performPendingPresetService(
@@ -2287,6 +2302,8 @@ public actor MIDIPlayerEngine {
         guard current?.generation == songGeneration,
             let live = current?.backends.first, live === fluid
         else { return }
+        // Nobody rethrows here: `performPendingPresetService` itself records
+        // the failure as a diagnostic and puts the synth back.
         try? await performPendingPresetService(
             fluid: fluid, songGeneration: songGeneration)
     }
@@ -2297,9 +2314,66 @@ public actor MIDIPlayerEngine {
         guard current?.generation == songGeneration,
             let live = current?.backends.first, live === fluid
         else { return }
-        try runCommand(.releaseBackend(0))
-        fluid.servicePendingPresetRequests()
-        try runCommand(.acquireBackend(0, backend: fluid))
+        do {
+            try runCommand(.releaseBackend(0))
+            if presetServiceFailureForTesting {
+                throw EngineError.backendInitFailed("injected preset service failure")
+            }
+            fluid.servicePendingPresetRequests()
+            try runCommand(.acquireBackend(0, backend: fluid))
+        } catch {
+            noteFailedPresetService(error, fluid: fluid, songGeneration: songGeneration)
+            throw error
+        }
+    }
+
+    /// A failed service may have released slot 0 without re-acquiring it
+    /// (device outage or a timed-out wait between the two commands): the
+    /// song would then play on in silence. Record why, and put the synth
+    /// back — now while the device is up, otherwise on the next
+    /// device-back event.
+    private func noteFailedPresetService(
+        _ error: Error, fluid: FluidSynthBackend, songGeneration: UInt64
+    ) {
+        var outcome = "synth re-acquired"
+        if current?.generation == songGeneration,
+            let live = current?.backends.first, live === fluid
+        {
+            if !reacquireSlot0(fluid, songGeneration: songGeneration) {
+                outcome = "synth returns once the audio device is back"
+            }
+        }
+        guard var song = current else { return }
+        song.diagnostics.append(
+            Diagnostic(
+                severity: .warning, code: .presetServiceFailed,
+                message: "SoundFont preset update failed (\(error)); \(outcome)"))
+        current = song
+    }
+
+    /// True once slot 0 holds `fluid` again; false when the device is down
+    /// and the re-acquire was deferred to the next device-back event.
+    private func reacquireSlot0(
+        _ fluid: FluidSynthBackend, songGeneration: UInt64
+    ) -> Bool {
+        if !deviceDown {
+            do {
+                try runCommand(.acquireBackend(0, backend: fluid))
+                return true
+            } catch {}
+        }
+        pendingReacquire = (fluid, songGeneration)
+        return false
+    }
+
+    /// Device is back: finish a re-acquire the failed service had to defer.
+    private func retryReacquireSlot0() {
+        guard let deferred = pendingReacquire else { return }
+        pendingReacquire = nil
+        guard current?.generation == deferred.songGeneration,
+            let live = current?.backends.first, live === deferred.backend
+        else { return }
+        _ = reacquireSlot0(deferred.backend, songGeneration: deferred.songGeneration)
     }
 
     /// Releases one pacing freeze once its drain completes (fold resumes).

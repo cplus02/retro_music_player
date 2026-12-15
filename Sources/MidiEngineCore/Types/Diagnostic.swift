@@ -79,6 +79,10 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     /// A PLAY5 (.M) sequence was converted at load. OPNA reproduces the
     /// original driver; any other backend plays plain MIDI notes.
     case play5Sequence
+    /// A queued SoundFont preset update failed between releasing and
+    /// re-acquiring the synth; the engine re-acquired it (or does so once the
+    /// audio device is back) instead of leaving the song silent.
+    case presetServiceFailed
 }
 
 /// Optional source location of a diagnostic.

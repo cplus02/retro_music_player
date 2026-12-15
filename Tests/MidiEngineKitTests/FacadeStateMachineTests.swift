@@ -1388,6 +1388,65 @@ private final class PumpDriver: Sendable {
         #expect(Date().timeIntervalSince(start) < 4.0)
         #expect(await engine.currentState() == .idle)
     }
+    // MARK: - P0: a failed preset service never leaves the synth released
+
+    /// Regression (architecture review P0 #2): the FluidSynth preset service
+    /// releases slot 0 and re-acquires it; a failure in between used to be
+    /// swallowed by `try?`, leaving the song playing on in silence. The engine
+    /// must record a diagnostic and put the synth back: at once while the
+    /// device is up, otherwise on the next device-back event.
+    @Test func failedPresetServiceRestoresSynthAndRecordsDiagnostic() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let url = try writeTemp(SMF.file(tracks: [SMF.track(noteLength: 5760)]), name: "svc")
+        func pianoHz() async throws -> Double {
+            let tap = await engine.realtimePCMTap()
+            let base = tap.totalWritten
+            var spins = 0
+            while tap.totalWritten - base < 40000 && spins < 150 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                spins += 1
+            }
+            var window: [Float] = []
+            tap.readLatest(&window, count: 16384)
+            return mtsFundamental(window, lo: 200, hi: 600)
+        }
+        func assertPiano(_ hz: Double, _ label: String) {
+            print("preset-service: \(label)=\(hz)Hz")
+            #expect(hz / 261.63 > 0.97 && hz / 261.63 < 1.03)
+        }
+        try await engine.load(url: url)
+        try await engine.play()
+        assertPiano(try await pianoHz(), "before")
+
+        // Device up: the restore lands at once.
+        await engine.setPresetServiceFailureForTesting(true)
+        try await engine.pause()
+        await #expect(throws: EngineError.self) {
+            try await engine.applyPendingPresetRequests()
+        }
+        let live = await engine.diagnosticsSummary()
+        #expect(live.diagnostics.contains {
+            $0.code == .presetServiceFailed && $0.message.contains("synth re-acquired")
+        })
+        try await engine.play()
+        assertPiano(try await pianoHz(), "after-restore")
+
+        // Device down: the release itself is refused, so the restore is
+        // deferred until the device reports back.
+        await engine.simulateDeviceLossForTesting()
+        await #expect(throws: EngineError.self) {
+            try await engine.applyPendingPresetRequests()
+        }
+        let deferred = await engine.diagnosticsSummary()
+        #expect(deferred.diagnostics.contains {
+            $0.code == .presetServiceFailed && $0.message.contains("device is back")
+        })
+        await engine.simulateConfigurationChangeForTesting()
+        try await engine.play()
+        assertPiano(try await pianoHz(), "after-device-back")
+    }
 }
 
 // MARK: - Minimal DLS + RMI fixtures (E19d; byte-identical to E16's packer)
