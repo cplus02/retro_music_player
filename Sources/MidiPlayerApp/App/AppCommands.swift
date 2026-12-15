@@ -1,10 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // U02/U04/U10: every shortcut bound (Space, ⌘O, ⇧⌘O, ⌘,, ⌥⌘L, ⌘S, ⇧⌘S,
-// ⌘←, ⌘→, ⌘1, ⌘2, ←/→, ⇧←/⇧→) to the PlayerViewModel. Queue undo (⌘Z) lives
-// in the drawer List focus.
+// ⌘←, ⌘→, ←/→, ⇧←/⇧→) to the PlayerViewModel.
 
 import MidiPlayerAppKit
 import SwiftUI
+
+/// Focused-value bridge so AppCommands reach the window's view model.
+public struct PlayerViewModelKey: FocusedValueKey {
+    public typealias Value = PlayerViewModel
+}
+
+extension FocusedValues {
+    public var playerViewModel: PlayerViewModel? {
+        get { self[PlayerViewModelKey.self] }
+        set { self[PlayerViewModelKey.self] = newValue }
+    }
+}
 
 struct AppCommands: Commands {
     @FocusedValue(\.playerViewModel) private var viewModel
@@ -82,15 +93,6 @@ struct AppCommands: Commands {
                 viewModel?.togglePlaylist()
             }
             .keyboardShortcut("l", modifiers: [.command, .option])
-            Divider()
-            Button(DesignTokens.Copy.modePro) {
-                viewModel?.setMode(.pro)
-            }
-            .keyboardShortcut("1", modifiers: .command)
-            Button(DesignTokens.Copy.modeSimple) {
-                viewModel?.setMode(.simple)
-            }
-            .keyboardShortcut("2", modifiers: .command)
             Divider()
             Button("迷你播放器") {
                 MiniPlayerMode.toggle(openWindow: openWindow)

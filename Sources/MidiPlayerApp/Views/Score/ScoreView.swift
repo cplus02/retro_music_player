@@ -61,15 +61,12 @@ struct ScoreView: View {
   }
 
   var body: some View {
-    let states =
-      vm.mode == .simple
-      ? []
-      : layout.rows.map {
-        StaffState(
-          $0, playing: vm.isPlaying, mutedSources: vm.mutedSources,
-          soloedSources: vm.soloedSources,
-          sources: $0.key.flatMap { rowSources[$0] } ?? [])
-      }
+    let states = layout.rows.map {
+      StaffState(
+        $0, playing: vm.isPlaying, mutedSources: vm.mutedSources,
+        soloedSources: vm.soloedSources,
+        sources: $0.key.flatMap { rowSources[$0] } ?? [])
+    }
     // No song (or nothing to show): no staff lines, no ruler, just the hint.
     let showsScore = vm.hasSong && !states.isEmpty
     // Only build native buttons for the viewport and one overscan row.
@@ -77,13 +74,13 @@ struct ScoreView: View {
     let first = states.firstIndex { $0.row.y >= visibleY.minY - padding } ?? 0
     let end = states[first...].firstIndex { $0.row.y > visibleY.maxY + padding } ?? states.count
     VStack(spacing: 0) {
-      if vm.mode == .pro && showsScore {
+      if showsScore {
         MeasureRuler(layout: layout, nav: nav)
       }
       GeometryReader { bounds in
         ScrollView {
           ZStack(alignment: .topLeading) {
-            if vm.mode == .pro && showsScore {
+            if showsScore {
               NotationStatic(
                 layout: layout, states: states, selection: nav.selection, clip: visibleY,
                 version: layoutVersion
@@ -139,7 +136,7 @@ struct ScoreView: View {
       // Docked channel strip (item 16): reserves layout space, never overlays notes.
       // Bottom clearance keeps the strip (including its close button) above the
       // floating transport capsule instead of sliding under it.
-      if vm.mode == .pro, let id = nav.selection, let index = layout.lookup[id],
+      if let id = nav.selection, let index = layout.lookup[id],
         states.indices.contains(index)
       {
         Divider()

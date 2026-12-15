@@ -18,7 +18,6 @@ private struct EphemeralDefaults {
         let ephemeral = EphemeralDefaults()
         defer { ephemeral.scrub() }
         let store = SettingsStore(defaults: ephemeral.defaults)
-        #expect(store.displayMode == .pro)
         #expect(store.backendSelection == .automatic)
         #expect(store.sf2Stack.count == 1)
         #expect(store.sf2Stack[0].hasSuffix("GeneralUser-GS.sf2") || store.sf2Stack[0].isEmpty)
@@ -38,7 +37,6 @@ private struct EphemeralDefaults {
         let ephemeral = EphemeralDefaults()
         defer { ephemeral.scrub() }
         let store = SettingsStore(defaults: ephemeral.defaults)
-        store.displayMode = .simple
         store.backendSelection = .fixed(.mt32)
         store.sf2Stack = ["/a.sf2", "/b.sf2"]
         store.perStandardStacks = ["gs": ["/gs.sf2"]]
@@ -51,7 +49,6 @@ private struct EphemeralDefaults {
         store.showEmptyChannels = true
         store.encodingRegion = "Big5"
         let reloaded = SettingsStore(defaults: ephemeral.defaults)
-        #expect(reloaded.displayMode == .simple)
         #expect(reloaded.backendSelection == .fixed(.mt32))
         #expect(reloaded.sf2Stack == ["/a.sf2", "/b.sf2"])
         #expect(reloaded.perStandardStacks == ["gs": ["/gs.sf2"]])

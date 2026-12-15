@@ -281,8 +281,6 @@ public enum DesignTokens {
     // Program, SoundFont, ROM, LCD — never translated or re-coined)
 
     public enum Copy {
-        public static let modePro = "專業"
-        public static let modeSimple = "欣賞"
         public static let playlist = "播放清單"
         public static let file = "檔案"
         public static let settings = "設定"

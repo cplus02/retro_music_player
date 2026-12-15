@@ -164,16 +164,10 @@ public func sanitizedExportBaseName(_ raw: String) -> String {
 
 // MARK: - ViewModel
 
-/// Display mode (D2): pro panel vs pure listening.
 /// Playlist drawer tabs.
 public enum DrawerTab: Hashable, Sendable {
     case queue
     case library
-}
-
-public enum DisplayMode: String, Sendable {
-    case pro
-    case simple
 }
 
 @MainActor
@@ -197,8 +191,6 @@ public final class PlayerViewModel {
     private var soundFontTask: Task<Void, Never>?
 
     // MARK: Overlay + mode (migrated from U02 ShellState)
-
-    public var mode: DisplayMode
 
     /// Drawer open (never persisted; always starts closed).
     public var playlistVisible = false
@@ -418,7 +410,6 @@ public final class PlayerViewModel {
                 soundFontProfile: initialProfile, startAudio: true
             )
         }
-        self.mode = settings.displayMode
         self.recentFiles = settings.recentFilePaths.map { URL(fileURLWithPath: $0) }
         self.backendSelection = settings.backendSelection
         self.standardOverride = MIDIStandard(rawValue: settings.standardRaw)
@@ -497,11 +488,6 @@ public final class PlayerViewModel {
     public func toggleSettings() {
         playlistVisible = false
         settingsPinned.toggle()
-    }
-
-    public func setMode(_ mode: DisplayMode) {
-        self.mode = mode  // playback untouched
-        settings.displayMode = mode
     }
 
     // MARK: - Transport (set-after-success; errors toast + log)

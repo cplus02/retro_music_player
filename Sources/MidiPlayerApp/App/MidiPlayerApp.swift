@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // U02/U04/U12: app entry — window sizing (1180x760 default, 960x620 min,
-// fullscreen), mode root, view-model environment + focused-value bridge.
+// fullscreen), view-model environment + focused-value bridge.
 // U12: single-window system open handling (.onOpenURL + AppDelegate
 // application(_:open:)) reuses the one main window + same PlayerViewModel /
 // MIDIPlayerEngine; dev-run loads the freshly rendered AppIcon for preview.

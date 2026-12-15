@@ -102,8 +102,6 @@ import Testing
     }
 
     @Test func copyTableVerbatim() {
-        #expect(DesignTokens.Copy.modePro == "專業")
-        #expect(DesignTokens.Copy.modeSimple == "欣賞")
         #expect(DesignTokens.Copy.playlist == "播放清單")
         #expect(DesignTokens.Copy.file == "檔案")
         #expect(DesignTokens.Copy.settings == "設定")

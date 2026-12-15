@@ -49,7 +49,6 @@ public enum FMEngineChoice: String, Sendable, CaseIterable {
 public final class SettingsStore {
     private let defaults: UserDefaults
     private enum Key {
-        static let displayMode = "displayMode"
         static let backend = "backendSelection"
         static let sf2Stack = "soundFontStack"
         static let perStandard = "perStandardStacks"
@@ -82,15 +81,6 @@ public final class SettingsStore {
     /// Stored (not computed) so SwiftUI menus that show it refresh on change.
     public var queueAutoSort: QueueAutoSort = .ascending {
         didSet { defaults.set(queueAutoSort.rawValue, forKey: Key.queueAutoSort) }
-    }
-
-    public var displayMode: DisplayMode {
-        get {
-            DisplayMode(
-                rawValue: defaults.string(forKey: Key.displayMode) ?? ""
-            ) ?? .pro
-        }
-        set { defaults.set(newValue.rawValue, forKey: Key.displayMode) }
     }
 
     /// "auto" or a BackendID raw value.

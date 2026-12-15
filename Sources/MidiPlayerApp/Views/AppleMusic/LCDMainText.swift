@@ -1,39 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U03: LCDPanel — opaque deep-ground hardware inset (never inverts), ~34pt
-// monospaced main text (32 chars fit; longer scrolls, never truncates),
-// permanent ≥64pt 16x16 dot reserve, status microline, green/amber tint.
-// Text comes only from engine/song state; fabricated retro lines are banned.
+// LCDMainText — LCD main text line (fit → scale ≥30 → marquee; reduced-motion: hand scroll).
 
 import SwiftUI
-
-public struct LCDPanel: View {
-    @Environment(PlayerViewModel.self) private var shell
-
-    public init() {}
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.blockGap) {
-            LCDMainText(
-                text: shell.lcdText ?? shell.songTitle ?? shell.backendName
-                    ?? DesignTokens.Copy.lcdReady,
-                tint: shell.lcdTint.color
-            )
-            if let status = shell.lcdStatus {
-                Text(status)
-                    .font(DesignTokens.lcdStatusFont)
-                    .foregroundStyle(shell.lcdTint.color.opacity(DesignTokens.lcdStatusOpacity))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .accessibilityLabel(status)
-            }
-        }
-        .padding(DesignTokens.panelInset)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .glassPanel(.hardwareInset)
-        .accessibilityElement(children: .contain)
-    }
-}
-
-// MARK: - Main text (fit → scale ≥30 → marquee; reduced-motion: hand scroll)
 
 struct LCDMainText: View {
     let text: String

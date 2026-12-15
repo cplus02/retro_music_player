@@ -111,18 +111,6 @@ import Testing
     #expect(TelemetryPublisher.cadence(displayActive: false, isPlaying: false) == 5)
   }
 
-  @Test func mouseAndKeyboard() {
-    var idle = ControlIdle()
-    let t = Date()
-    idle.mouse(at: t)
-    #expect(!idle.hidden(at: t + 2.999))
-    #expect(idle.hidden(at: t + 3))
-    idle.mouse(at: t + 4)
-    #expect(!idle.hidden(at: t + 4))
-    idle.keyboard()
-    #expect(!idle.hidden(at: t + 60))
-  }
-
   @Test func fullScoreFrameBudget() {
     let seg = segment(64, bars: 1024)
     var checksum = 0
