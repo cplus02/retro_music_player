@@ -168,7 +168,7 @@ enum SongPreparer {
         // backend load, per-standard catalogs and the UI report.
         let resolved: ResolvedSoundFontStacks
         if target == .fluidsynth {
-            let resolution = try MIDIPlayerEngine.resolveSoundFontStacks(
+            let resolution = try SoundFontManager.resolveSoundFontStacks(
                 profile: profile, usedStandards: usedStandards,
                 explicit: options.soundFonts, embeddedDLS: embeddedDLS != nil
             )
@@ -222,7 +222,7 @@ enum SongPreparer {
         {
             catalogs = (try? fluid.loadSoundFontStack(wanted)) ?? [:]
         }
-        var catalogsByStandard = MIDIPlayerEngine.catalogsByStandard(
+        var catalogsByStandard = SoundFontManager.catalogsByStandard(
             resolved: resolved, catalogs: catalogs,
             dls: catalogs[FluidSynthBackend.memoryDLSSource],
             dlsOnTop: embeddedDLS != nil
@@ -319,7 +319,7 @@ enum SongPreparer {
                 backends = [rebuilt.backend]
                 catalogs = rebuilt.catalogs
                 reuseFluid = false
-                catalogsByStandard = MIDIPlayerEngine.catalogsByStandard(
+                catalogsByStandard = SoundFontManager.catalogsByStandard(
                     resolved: resolved, catalogs: catalogs,
                     dls: catalogs[FluidSynthBackend.memoryDLSSource],
                     dlsOnTop: embeddedDLS != nil)
@@ -418,7 +418,7 @@ enum SongPreparer {
             missingStacks: resolved.missingByStandard,
             stackIdentities: resolved.identities,
             soundFontReport: target == .fluidsynth
-                ? MIDIPlayerEngine.soundFontReport(
+                ? SoundFontManager.soundFontReport(
                     routing: routing, resolved: resolved,
                     embeddedDLS: embeddedDLS != nil)
                 : nil,

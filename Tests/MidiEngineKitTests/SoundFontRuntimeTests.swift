@@ -512,7 +512,7 @@ private func waitUntil(
             byStandard: [.gm1: [a.path]], missingByStandard: [:],
             union: [a.path], identities: [:]
         )
-        let catalogs = MIDIPlayerEngine.catalogsByStandard(
+        let catalogs = SoundFontManager.catalogsByStandard(
             resolved: resolved,
             catalogs: [
                 PresetSourceID(rawValue: 1): stackCatalog,
