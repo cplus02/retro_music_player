@@ -124,14 +124,6 @@ private final class SoundFontSwapLock: @unchecked Sendable {
     }
 }
 
-private struct MuteKey: Hashable, Sendable {
-    var sourcePort: UInt8
-    var sourceChannel: UInt8
-    var destBackend: Int
-    var destPort: UInt8
-    var destChannel: UInt8
-}
-
 public actor MIDIPlayerEngine {
     private let audio: AudioEngine
     private let publisher: TelemetryPublisher
@@ -210,8 +202,8 @@ public actor MIDIPlayerEngine {
     private var soundStageGeneration: UInt32 = 0
     /// Orphan completions skipped by `awaitCompletion` (test visibility).
     private var staleCompletionsDiscarded = 0
-    private var mutedKeys: Set<MuteKey> = []
-    private var soloKeys: Set<MuteKey> = []
+    /// Channel mute/solo state (value on the actor; see `Mixer.swift`).
+    private var mixer = Mixer()
     /// E26/E27 hot-swap coordination (latest-wins + serialized handoff).
     private var soundFontEditGeneration: UInt64 = 0
     private var mt32EditGeneration: UInt64 = 0
@@ -425,8 +417,7 @@ public actor MIDIPlayerEngine {
         generation += 1
         candidateTask?.cancel()
         candidateTask = nil
-        mutedKeys = []
-        soloKeys = []
+        mixer.clear()
         if !deviceDown {
             if let sequence = audio.core.commands.post(
                 .unload, generation: generation, timeout: 5)
@@ -554,28 +545,13 @@ public actor MIDIPlayerEngine {
         try runCommand(.loopMode(savedLoopMode))
         // Mutes/solos clear on song change (destinations may differ): unmute
         // whatever the previous song muted, then drop the sets.
-        for key in mutedKeys {
-            try runCommand(
-                .mute(
-                    ChannelMute(
-                        sourcePort: key.sourcePort, sourceChannel: key.sourceChannel,
-                        destBackend: key.destBackend, destPort: key.destPort,
-                        destChannel: key.destChannel, enabled: false
-                    ))
-            )
+        for key in mixer.mutedKeys {
+            try runCommand(.mute(Mixer.channelMute(from: key, enabled: false)))
         }
-        for key in soloKeys {
-            try runCommand(
-                .solo(
-                    ChannelMute(
-                        sourcePort: key.sourcePort, sourceChannel: key.sourceChannel,
-                        destBackend: key.destBackend, destPort: key.destPort,
-                        destChannel: key.destChannel, enabled: false
-                    ))
-            )
+        for key in mixer.soloKeys {
+            try runCommand(.solo(Mixer.channelMute(from: key, enabled: false)))
         }
-        mutedKeys = []
-        soloKeys = []
+        mixer.clear()
         // Retire the previous generation (its payload drops control-side only
         // after RT confirms — no array storage deallocs on RT, by protocol).
         if current != nil {
@@ -1082,14 +1058,14 @@ public actor MIDIPlayerEngine {
     // MARK: - Mixer + settings (§2.3 matrix, literal)
 
     public func setTempoScale(_ scale: Double) throws {
-        let clamped = min(4, max(0.25, scale))
+        let clamped = Mixer.clampedTempoScale(scale)
         savedTempoScale = clamped
         guard current != nil else { return }  // idle/loading: saved for next load
         try runCommand(.tempoScale(clamped))
     }
 
     public func setTranspose(_ semitones: Int8) throws {
-        let clamped = min(12, max(-12, semitones))
+        let clamped = Mixer.clampedTranspose(semitones)
         savedTranspose = clamped
         guard current != nil else { return }
         try runCommand(.transpose(clamped))
@@ -1105,52 +1081,30 @@ public actor MIDIPlayerEngine {
         guard let song = current else {
             throw EngineError.invalidStateTransition(from: "\(state)", action: "setMute")
         }
-        guard let dest = song.routing[sourcePort, sourceChannel] else {
+        guard
+            let target = Mixer.muteTarget(
+                routing: song.routing, sourcePort: sourcePort, sourceChannel: sourceChannel,
+                enabled: muted)
+        else {
             return  // dropped channel: no-op success (nothing to mute)
         }
-        let key = MuteKey(
-            sourcePort: sourcePort, sourceChannel: sourceChannel,
-            destBackend: Int(dest.backend), destPort: dest.port, destChannel: dest.channel
-        )
-        if muted {
-            mutedKeys.insert(key)
-        } else {
-            mutedKeys.remove(key)
-        }
-        try runCommand(
-            .mute(
-                ChannelMute(
-                    sourcePort: sourcePort, sourceChannel: sourceChannel,
-                    destBackend: Int(dest.backend), destPort: dest.port,
-                    destChannel: dest.channel, enabled: muted
-                ))
-        )
+        mixer.setMuted(muted, key: target.key)
+        try runCommand(.mute(target.command))
     }
 
     public func setSolo(sourcePort: UInt8, sourceChannel: UInt8, soloed: Bool) throws {
         guard let song = current else {
             throw EngineError.invalidStateTransition(from: "\(state)", action: "setSolo")
         }
-        guard let dest = song.routing[sourcePort, sourceChannel] else {
+        guard
+            let target = Mixer.muteTarget(
+                routing: song.routing, sourcePort: sourcePort, sourceChannel: sourceChannel,
+                enabled: soloed)
+        else {
             return
         }
-        let key = MuteKey(
-            sourcePort: sourcePort, sourceChannel: sourceChannel,
-            destBackend: Int(dest.backend), destPort: dest.port, destChannel: dest.channel
-        )
-        if soloed {
-            soloKeys.insert(key)
-        } else {
-            soloKeys.remove(key)
-        }
-        try runCommand(
-            .solo(
-                ChannelMute(
-                    sourcePort: sourcePort, sourceChannel: sourceChannel,
-                    destBackend: Int(dest.backend), destPort: dest.port,
-                    destChannel: dest.channel, enabled: soloed
-                ))
-        )
+        mixer.setSoloed(soloed, key: target.key)
+        try runCommand(.solo(target.command))
     }
 
     public func setStandardOverride(_ standard: MIDIStandard?) async throws {
@@ -1608,14 +1562,14 @@ public actor MIDIPlayerEngine {
     public func setOplControls(
         smart: Float, honky: Bool, modTremolo: Bool
     ) {
-        savedOplSmart = min(1, max(0, smart.isFinite ? smart : 0))
+        savedOplSmart = Mixer.clampedOplSmart(smart)
         savedOplHonky = honky
         savedOplModTrem = modTremolo
     }
 
     /// Live during playback. The engine slews a sounding note over about 30 ms.
     public func setOplSmartClarity(_ amount: Float) throws {
-        let clamped = min(1, max(0, amount.isFinite ? amount : 0))
+        let clamped = Mixer.clampedOplSmart(amount)
         savedOplSmart = clamped
         guard current?.backendIDs.contains(.opl3) == true, audio.isRunning else { return }
         try runCommand(
