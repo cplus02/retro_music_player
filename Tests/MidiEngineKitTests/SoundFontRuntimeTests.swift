@@ -552,13 +552,17 @@ private func waitUntil(
             SoundFontProfile(defaultStack: [c.path]),
             SoundFontProfile(defaultStack: [c.path, a.path]),
         ]
-        let tasks = profiles.map { profile in
-            Task { try await engine.setSoundFontProfile(profile) }
+        // Launch one at a time, confirming each edit entered before the
+        // next: actor arrival order is otherwise scheduling-dependent, and
+        // "latest" (highest entry sequence) must be profiles[4].
+        var tasks: [Task<SoundFontApplyResult, Error>] = []
+        for (index, profile) in profiles.enumerated() {
+            tasks.append(Task { try await engine.setSoundFontProfile(profile) })
+            let entered = await waitUntil {
+                await engine.soundFontEditCountForTesting() >= baseline + UInt64(index) + 1
+            }
+            #expect(entered)
         }
-        let allEntered = await waitUntil {
-            await engine.soundFontEditCountForTesting() >= baseline + 5
-        }
-        #expect(allEntered)
         gate.open()
         var cancelled = 0
         var applied = 0
