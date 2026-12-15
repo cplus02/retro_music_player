@@ -362,3 +362,44 @@ private func makeV1Database(
         #expect(store.rowCount() == 2)
     }
 }
+
+@Suite struct SongPreferencesDegradedTests {
+    /// Degraded mode (no database): reads degrade to no-value, writes
+    /// throw `StoreError.unavailable`, and nothing traps.
+    @Test func degradedStoreFailsSoft() {
+        let store = SongPreferencesStore(degraded: true)
+        #expect(store.isDegraded)
+        #expect(store.tempoScale(forHash: "deadbeef") == nil)
+        #expect(store.standardOverride(forHash: "deadbeef") == nil)
+        #expect(store.rowCount() == 0)
+        #expect(store.userVersion() == 0)
+        do {
+            try store.setTempoScale(1.5, forHash: "deadbeef")
+            Issue.record("degraded tempo write should throw")
+        } catch let error as SongPreferencesStore.StoreError {
+            #expect(error == .unavailable)
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        do {
+            try store.setStandardOverride(.gm1, forHash: "deadbeef")
+            Issue.record("degraded standard write should throw")
+        } catch let error as SongPreferencesStore.StoreError {
+            #expect(error == .unavailable)
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        // The normal in-memory path still opens a real (non-degraded) store.
+        #expect(!SongPreferencesStore.inMemory().isDegraded)
+    }
+
+    /// sqlite errors surface as their message, not an enum reflection.
+    @Test func storeErrorDescriptionsAreReadable() {
+        #expect(
+            SongPreferencesStore.StoreError.sqlite("disk I/O error").localizedDescription
+                == "disk I/O error")
+        #expect(
+            SongPreferencesStore.StoreError.unavailable.localizedDescription
+                == "歌曲設定儲存未啟用")
+    }
+}

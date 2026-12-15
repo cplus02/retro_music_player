@@ -56,12 +56,37 @@ public final class SongPreferencesStore: @unchecked Sendable {
             throw error
         }
     }
+    /// Degraded store: no database behind it. `degraded: true` is the only
+    /// accepted value; reads return nothing and writes throw
+    /// `StoreError.unavailable` (see `isDegraded`).
+    init(degraded: Bool) {
+        precondition(degraded)
+        db = nil
+    }
+
+    /// True when this store has no database behind it (degraded mode):
+    /// per-song settings are not remembered for this launch.
+    public var isDegraded: Bool { db == nil }
 
     deinit { sqlite3_close(db) }
 
-    public enum StoreError: Error, Equatable {
+    public enum StoreError: Error, Equatable, LocalizedError {
         case sqlite(String)
         case unreadable(String)
+
+        /// No database behind this store (degraded mode, see `isDegraded`):
+        /// reads degrade to no-value, writes throw this.
+        case unavailable
+        public var errorDescription: String? {
+            switch self {
+            case .sqlite(let message):
+                return message
+            case .unreadable(let path):
+                return "無法讀取檔案：\(path)"
+            case .unavailable:
+                return "歌曲設定儲存未啟用"
+            }
+        }
     }
 
     /// The app's database in Application Support (in-memory when it cannot
@@ -77,12 +102,11 @@ public final class SongPreferencesStore: @unchecked Sendable {
     }
 
     /// In-memory database (tests/headless use, and the fallback above).
-    /// Opening `:memory:` touches no filesystem; the only throwing steps are
-    /// the pragma/migration on a fresh database. If SQLite refuses even
-    /// that, there is no fallback left, so this traps in one documented
-    /// place instead of force-unwrapping at every call site.
+    /// Opening `:memory:` touches no filesystem; if SQLite refuses even
+    /// that, returns a degraded store (`isDegraded`) instead of trapping:
+    /// reads return nothing and writes throw `StoreError.unavailable`.
     public static func inMemory() -> SongPreferencesStore {
-        try! SongPreferencesStore(url: nil)
+        (try? SongPreferencesStore(url: nil)) ?? SongPreferencesStore(degraded: true)
     }
 
     // MARK: - Public API
@@ -391,6 +415,7 @@ public final class SongPreferencesStore: @unchecked Sendable {
     private func query(
         _ sql: String, bind: (OpaquePointer) -> Void, row: (OpaquePointer) -> Void
     ) throws {
+        guard db != nil else { throw StoreError.unavailable }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
             throw StoreError.sqlite(String(cString: sqlite3_errmsg(db)))
@@ -414,6 +439,7 @@ public final class SongPreferencesStore: @unchecked Sendable {
     }
 
     private func exec(_ sql: String) throws {
+        guard db != nil else { throw StoreError.unavailable }
         var error: UnsafeMutablePointer<CChar>?
         guard sqlite3_exec(db, sql, nil, nil, &error) == SQLITE_OK else {
             let message = error.map { String(cString: $0) } ?? "exec failed"
