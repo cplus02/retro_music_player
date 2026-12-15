@@ -593,10 +593,11 @@ public final class SequencerEngine: @unchecked Sendable {
             // Pacing diffs begin on RT (ordered with the chase application,
             // never raced from control-side): the target rides in the package.
             if b < package.pacingRestores.count,
-                let plan = package.pacingRestores[b],
                 let pacing = backends[b] as? PacingBackend
             {
-                pacing.beginDiff(writes: plan.writes, chaseShorts: plan.chaseShorts)
+                let plan = package.pacingRestores[b]
+                pacing.beginDiff(
+                    writes: plan?.writes ?? [], chaseShorts: plan?.chaseShorts ?? [])
             }
         }
         flushApplySends()
@@ -1315,11 +1316,11 @@ public final class SequencerEngine: @unchecked Sendable {
         let applies = song.loopApplies[segPos]
         var freeze = false
         for b in 0..<min(backends.count, applies.count) {
-            if let pacing = backends[b] as? PacingBackend,
+            if let pacing = backends[b] as? PacingBackend {
                 let plan = applies[b].pacingRestore
-            {
                 freeze =
-                    pacing.beginFold(writes: plan.writes, chaseShorts: plan.chaseShorts)
+                    pacing.beginFold(
+                        writes: plan?.writes ?? [], chaseShorts: plan?.chaseShorts ?? [])
                     || freeze
             }
         }
