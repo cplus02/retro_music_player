@@ -12,6 +12,7 @@ import MidiAudio
 import MidiBackends
 import MidiCompat
 import MidiEngineCore
+@_spi(Testing) import MidiEngineKit
 import MidiSequencer
 import Testing
 
@@ -282,7 +283,7 @@ private func pumpUntilDone(
     }
     var spins = 0
     while !done.value {
-        engine.pumpForTesting(frames: 512)
+        engine.testHooks.pump(frames: 512)
         try await Task.sleep(nanoseconds: 500_000)
         spins += 1
         if spins > 20_000 {
@@ -318,7 +319,7 @@ private final class PumpDriver: Sendable {
         let running = running
         task = Task {
             while running.value {
-                engine.pumpForTesting(frames: 4096)
+                engine.testHooks.pump(frames: 4096)
                 try? await Task.sleep(nanoseconds: 1_000_000)
             }
         }
@@ -363,7 +364,7 @@ private final class PumpDriver: Sendable {
         #expect(await engine.currentState() == .paused)
         try await engine.pause()  // paused -> paused no-ops
         #expect(await engine.currentState() == .paused)
-        await engine.simulateDeviceLossForTesting()
+        await engine.testHooks.simulateDeviceLoss()
         #expect(await engine.currentState() == .failed(.audioDeviceUnavailable))
         await #expect(throws: EngineError.self) { try await engine.stop() }
     }
@@ -377,7 +378,7 @@ private final class PumpDriver: Sendable {
         let urlA = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "a")
         let urlB = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "b")
         let entered = LockIsolated(false)
-        await engine.setPrepareGateForTesting {
+        await engine.testHooks.setPrepareGate {
             entered.setValue(true)
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
@@ -386,7 +387,7 @@ private final class PumpDriver: Sendable {
         while !entered.value {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
-        await engine.setPrepareGateForTesting(nil)
+        await engine.testHooks.setPrepareGate(nil)
         try await engine.load(url: urlB)
         await #expect(throws: EngineError.cancelled) { try await taskA.value }
         #expect(await engine.currentSongMetadata()?.url == urlB)
@@ -398,7 +399,7 @@ private final class PumpDriver: Sendable {
         defer { await pump.stop() }
         let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "gated")
         let entered = LockIsolated(false)
-        await engine.setPrepareGateForTesting {
+        await engine.testHooks.setPrepareGate {
             entered.setValue(true)
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
@@ -407,7 +408,7 @@ private final class PumpDriver: Sendable {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
         await engine.unload()
-        await engine.setPrepareGateForTesting(nil)
+        await engine.testHooks.setPrepareGate(nil)
         await #expect(throws: EngineError.cancelled) { try await task.value }
         #expect(await engine.currentState() == .idle)
         #expect(await engine.currentSongMetadata() == nil)
@@ -519,7 +520,7 @@ private final class PumpDriver: Sendable {
         let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "fail")
         try await engine.load(url: url)
         try await engine.play()
-        await engine.simulateDeviceLossForTesting()
+        await engine.testHooks.simulateDeviceLoss()
         #expect(await engine.currentState() == .failed(.audioDeviceUnavailable))
         // R3: recovery requires the cause to clear first (§2.3: play() retries
         // after the cause clears — commands fail fast while down).
@@ -529,7 +530,7 @@ private final class PumpDriver: Sendable {
         } catch let error as EngineError {
             #expect(error == .audioDeviceUnavailable)
         }
-        await engine.simulateDeviceRestoredForTesting()
+        await engine.testHooks.simulateDeviceRestored()
         try await engine.play()
         #expect(await engine.currentState() == .playing)
     }
@@ -637,17 +638,17 @@ private final class PumpDriver: Sendable {
         #expect(await engine.currentState() == .ready)
         try await pumpUntilDone(engine) { try await engine.play() }
         #expect(await engine.currentState() == .playing)
-        for _ in 0..<10 { engine.pumpForTesting(frames: 512) }
+        for _ in 0..<10 { engine.testHooks.pump(frames: 512) }
         let tap = await engine.realtimePCMTap()
         #expect(tap.totalWritten > 0)  // playing wrote PCM
         try await pumpUntilDone(engine) { try await engine.stop() }
         #expect(await engine.currentState() == .ready)
         let frozen = tap.totalWritten
-        for _ in 0..<8 { engine.pumpForTesting(frames: 512) }
+        for _ in 0..<8 { engine.testHooks.pump(frames: 512) }
         #expect(tap.totalWritten == frozen)
         // 80 more blocks (0.85 s of render) move nothing: the 0.65 s song
         // would have ended long ago if RT were still playing.
-        for _ in 0..<80 { engine.pumpForTesting(frames: 512) }
+        for _ in 0..<80 { engine.testHooks.pump(frames: 512) }
         #expect(tap.totalWritten == frozen)
         try await Task.sleep(nanoseconds: 300_000_000)  // publisher chain lag
         #expect(await engine.currentState() == .ready)
@@ -668,7 +669,7 @@ private final class PumpDriver: Sendable {
         await pump.stop()  // …and RT stopped too (manual pumps prove it).
         let tap = await engine.realtimePCMTap()
         let frozen = tap.totalWritten
-        for _ in 0..<8 { engine.pumpForTesting(frames: 512) }
+        for _ in 0..<8 { engine.testHooks.pump(frames: 512) }
         #expect(tap.totalWritten == frozen)
     }
 
@@ -987,12 +988,12 @@ private final class PumpDriver: Sendable {
         let url = try writeTemp(SMF.file(tracks: [body]), name: "orphan")
         try await engine.load(url: url)
         try await engine.play()
-        engine.postOrphanCommandsForTesting(count: 6)
+        engine.testHooks.postOrphanCommands(count: 6)
         try await engine.setBackend(.fixed(.audiounit))
         try await engine.setBackend(.fixed(.fluidsynth))
         #expect(await engine.currentState() == .playing)
         // All six orphans were skipped, none mistaken for a command's own.
-        #expect(await engine.staleCompletionsDiscardedForTesting() == 6)
+        #expect(await engine.testHooks.staleCompletionsDiscardedCount() == 6)
         let tap = await engine.realtimePCMTap()
         var spins = 0
         let start = tap.totalWritten
@@ -1012,11 +1013,11 @@ private final class PumpDriver: Sendable {
         let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "reconnect")
         try await engine.load(url: url)
         try await engine.play()
-        await engine.simulateDeviceLossForTesting()
+        await engine.testHooks.simulateDeviceLoss()
         #expect(await engine.currentState() == .failed(.audioDeviceUnavailable))
         // A later successful rebuild is the device coming back: no manual
         // retry needed, commands work again and the song waits paused.
-        await engine.simulateConfigurationChangeForTesting()
+        await engine.testHooks.simulateConfigurationChange()
         #expect(await engine.currentState() == .paused)
         try await engine.play()
         #expect(await engine.currentState() == .playing)
@@ -1341,7 +1342,7 @@ private final class PumpDriver: Sendable {
         try await engine.load(url: url)
         try await engine.play()
         #expect(await engine.currentState() == .playing)
-        await engine.simulateSleepForTesting()
+        await engine.testHooks.simulateSleep()
         #expect(await engine.currentState() == .paused)
         // The buffered newest state change is the pause (published async).
         try? await Task.sleep(nanoseconds: 200_000_000)
@@ -1351,7 +1352,7 @@ private final class PumpDriver: Sendable {
         #expect(first?.payload == .paused)
         let summary = await engine.diagnosticsSummary()
         #expect(summary.diagnostics.contains(where: { $0.code == .audioSessionInterrupted }))
-        await engine.simulateWakeForTesting()
+        await engine.testHooks.simulateWake()
         #expect(await engine.currentState() == .paused)  // wake stays paused
     }
 
@@ -1365,7 +1366,7 @@ private final class PumpDriver: Sendable {
         let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "down")
         try await engine.load(url: url)
         try await engine.play()
-        await engine.simulateDeviceLossForTesting()
+        await engine.testHooks.simulateDeviceLoss()
         #expect(await engine.currentState() == .failed(.audioDeviceUnavailable))
         let start = Date()
         do {
@@ -1395,7 +1396,7 @@ private final class PumpDriver: Sendable {
         defer { await pump.stop() }
         let url = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "undown")
         try await engine.load(url: url)
-        await engine.simulateDeviceLossForTesting()
+        await engine.testHooks.simulateDeviceLoss()
         let start = Date()
         await engine.unload()
         #expect(Date().timeIntervalSince(start) < 4.0)
@@ -1434,7 +1435,7 @@ private final class PumpDriver: Sendable {
         assertPiano(try await pianoHz(), "before")
 
         // Device up: the restore lands at once.
-        await engine.setPresetServiceFailureForTesting(true)
+        await engine.testHooks.setPresetServiceFailure(true)
         try await engine.pause()
         await #expect(throws: EngineError.self) {
             try await engine.applyPendingPresetRequests()
@@ -1449,7 +1450,7 @@ private final class PumpDriver: Sendable {
 
         // Device down: the release itself is refused, so the restore is
         // deferred until the device reports back.
-        await engine.simulateDeviceLossForTesting()
+        await engine.testHooks.simulateDeviceLoss()
         await #expect(throws: EngineError.self) {
             try await engine.applyPendingPresetRequests()
         }
@@ -1458,7 +1459,7 @@ private final class PumpDriver: Sendable {
             deferred.diagnostics.contains {
                 $0.code == .presetServiceFailed && $0.message.contains("device is back")
             })
-        await engine.simulateConfigurationChangeForTesting()
+        await engine.testHooks.simulateConfigurationChange()
         try await engine.play()
         assertPiano(try await pianoHz(), "after-device-back")
     }

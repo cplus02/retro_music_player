@@ -6,6 +6,7 @@ import AVFoundation
 import Foundation
 import MidiAudio
 import MidiEngineKit
+@_spi(Testing) import MidiEngineKit
 import Testing
 import UniformTypeIdentifiers
 
@@ -37,7 +38,7 @@ private final class Harness {
             soundFontProfile: settings.soundFontProfile(), startAudio: false)
         pump = Task.detached {
             while !Task.isCancelled {
-                engine.pumpForTesting(frames: 4096)
+                engine.testHooks.pump(frames: 4096)
                 try? await Task.sleep(for: .milliseconds(2))
             }
         }

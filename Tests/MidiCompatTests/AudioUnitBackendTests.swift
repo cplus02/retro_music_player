@@ -6,10 +6,11 @@
 // (UMP) path and, via the preferLegacyMIDI seam, the raw-bytes path.
 
 import Foundation
-import MidiBackends
 import MidiCompat
 import MidiEngineCore
 import Testing
+
+@testable import MidiBackends
 
 private func auTimed(
     _ event: BackendEvent, channel: UInt8 = 0, offset: Int32 = 0

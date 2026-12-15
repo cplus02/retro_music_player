@@ -7,10 +7,11 @@
 
 import CFluidSynth
 import Foundation
-import MidiBackends
 import MidiCompat
 import MidiEngineCore
 import Testing
+
+@testable import MidiBackends
 
 private let guPath: String = {
     let here = URL(fileURLWithPath: #filePath)

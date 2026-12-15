@@ -8,6 +8,7 @@ import MidiBackends
 import MidiCompat
 import MidiEngineCore
 import MidiEngineKit
+@_spi(Testing) import MidiEngineKit
 import MidiSequencer
 import Testing
 
@@ -263,7 +264,7 @@ private final class X28PumpBridge: Sendable {
         let running = running
         task = Task {
             while running.get() {
-                engine.pumpForTesting(frames: 4096)
+                engine.testHooks.pump(frames: 4096)
                 try? await Task.sleep(nanoseconds: 1_000_000)
             }
         }

@@ -3,10 +3,11 @@
 
 import COPL3
 import Foundation
-import MidiBackends
 import MidiCompat
 import MidiEngineCore
 import Testing
+
+@testable import MidiBackends
 
 private func oplTimed(
     _ event: BackendEvent, channel: UInt8 = 0

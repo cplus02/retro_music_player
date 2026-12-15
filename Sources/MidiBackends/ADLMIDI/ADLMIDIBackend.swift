@@ -164,21 +164,21 @@ public final class ADLMIDIBackend: PeakReportingBackend, @unchecked Sendable {
     }
 
     /// Test seams (control-side; strings allocate — never call on RT).
-    public func emulatorNameForTesting() -> String {
+    func emulatorNameForTesting() -> String {
         guard let device, let name = adl_chipEmulatorName(device) else { return "" }
         return String(cString: name)
     }
 
-    public func numChipsForTesting() -> Int {
+    func numChipsForTesting() -> Int {
         guard let device else { return 0 }
         return Int(adl_getNumChipsObtained(device))
     }
 
-    public func bankCountForTesting() -> Int {
+    func bankCountForTesting() -> Int {
         Int(adl_getBanksCount())
     }
 
-    public func bankNamesForTesting() -> [String] {
+    func bankNamesForTesting() -> [String] {
         guard let names = adl_getBankNames() else { return [] }
         let count = Int(adl_getBanksCount())
         var out: [String] = []

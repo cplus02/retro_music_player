@@ -6,10 +6,11 @@
 // garbage/empty inputs; valid-ROM paths guard-skip when absent).
 
 import Foundation
-import MidiBackends
 import MidiCompat
 import MidiEngineCore
 import Testing
+
+@testable import MidiBackends
 
 // MARK: - Shared helpers
 

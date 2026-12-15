@@ -10,9 +10,11 @@ import MidiAudio
 import MidiBackends
 import MidiCompat
 import MidiEngineCore
-@testable import MidiEngineKit
+@_spi(Testing) import MidiEngineKit
 import MidiSequencer
 import Testing
+
+@testable import MidiEngineKit
 
 private let x28GUPath: String = {
     let here = URL(fileURLWithPath: #filePath)
@@ -206,7 +208,7 @@ private final class X28Pump: Sendable {
         let running = running
         task = Task {
             while running.get() {
-                engine.pumpForTesting(frames: 4096)
+                engine.testHooks.pump(frames: 4096)
                 try? await Task.sleep(nanoseconds: 1_000_000)
             }
         }

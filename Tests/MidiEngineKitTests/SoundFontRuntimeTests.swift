@@ -6,6 +6,7 @@ import Foundation
 import MidiBackends
 import MidiCompat
 import MidiEngineCore
+@_spi(Testing) import MidiEngineKit
 import MidiSequencer
 import Testing
 
@@ -401,16 +402,16 @@ private func waitUntil(
         }
         #expect(await engine.currentState() == .playing)
         #expect(await engine.activeSoundFontReport()?.perPort.first?.loadedPaths == [a.path])
-        #expect(await engine.soundFontProfileForTesting().defaultStack == [a.path])
+        #expect(await engine.testHooks.currentSoundFontProfile().defaultStack == [a.path])
 
-        await engine.setSoundFontSwapBudgetLimitForTesting(1)
+        await engine.testHooks.setSoundFontSwapBudgetLimit(1)
         await #expect(throws: EngineError.self) {
             try await engine.setSoundFontProfile(
                 SoundFontProfile(defaultStack: [b.path]))
         }
         #expect(await engine.activeSoundFontReport()?.perPort.first?.loadedPaths == [a.path])
-        #expect(await engine.soundFontProfileForTesting().defaultStack == [a.path])
-        await engine.setSoundFontSwapBudgetLimitForTesting(nil)
+        #expect(await engine.testHooks.currentSoundFontProfile().defaultStack == [a.path])
+        await engine.testHooks.setSoundFontSwapBudgetLimit(nil)
     }
 
     @Test func explicitStackAndNonFluidSaveOnly() async throws {
@@ -434,7 +435,7 @@ private func waitUntil(
             SoundFontProfile(defaultStack: [b.path]))
         #expect(result == .savedOnly)
         #expect(await engine.activeSoundFontReport()?.perPort.first?.loadedPaths == [a.path])
-        #expect(await engine.soundFontProfileForTesting().defaultStack == [b.path])
+        #expect(await engine.testHooks.currentSoundFontProfile().defaultStack == [b.path])
     }
 
     @Test func setBackendToFluidUsesLatestProfile() async throws {
@@ -543,8 +544,8 @@ private func waitUntil(
         defer { try? FileManager.default.removeItem(at: url) }
         try await engine.load(url: url)
         let gate = RuntimeGate()
-        await engine.setSoundFontSwapGateForTesting { await gate.wait() }
-        let baseline = await engine.soundFontEditCountForTesting()
+        await engine.testHooks.setSoundFontSwapGate { await gate.wait() }
+        let baseline = await engine.testHooks.soundFontEditCount()
         let profiles = [
             SoundFontProfile(defaultStack: [b.path]),
             SoundFontProfile(defaultStack: [b.path, a.path]),
@@ -559,7 +560,7 @@ private func waitUntil(
         for (index, profile) in profiles.enumerated() {
             tasks.append(Task { try await engine.setSoundFontProfile(profile) })
             let entered = await waitUntil {
-                await engine.soundFontEditCountForTesting() >= baseline + UInt64(index) + 1
+                await engine.testHooks.soundFontEditCount() >= baseline + UInt64(index) + 1
             }
             #expect(entered)
         }
@@ -603,7 +604,7 @@ private func waitUntil(
         }
         try await engine.load(url: first)
         let gate = RuntimeGate()
-        await engine.setSoundFontSwapGateForTesting { await gate.wait() }
+        await engine.testHooks.setSoundFontSwapGate { await gate.wait() }
         let swap = Task {
             try await engine.setSoundFontProfile(
                 SoundFontProfile(defaultStack: [b.path]))
@@ -623,7 +624,7 @@ private func waitUntil(
             return
         }
         #expect(await engine.currentSongMetadata()?.url == second)
-        await engine.setSoundFontSwapGateForTesting(nil)
+        await engine.testHooks.setSoundFontSwapGate(nil)
     }
 
     @Test func unloadDuringGatedSwapCancels() async throws {
@@ -642,7 +643,7 @@ private func waitUntil(
         defer { try? FileManager.default.removeItem(at: url) }
         try await engine.load(url: url)
         let gate = RuntimeGate()
-        await engine.setSoundFontSwapGateForTesting { await gate.wait() }
+        await engine.testHooks.setSoundFontSwapGate { await gate.wait() }
         let swap = Task {
             try await engine.setSoundFontProfile(
                 SoundFontProfile(defaultStack: [b.path]))
@@ -654,7 +655,7 @@ private func waitUntil(
         await #expect(throws: EngineError.cancelled) { try await swap.value }
         #expect(await engine.currentState() == .idle)
         #expect(await engine.currentSongMetadata() == nil)
-        await engine.setSoundFontSwapGateForTesting(nil)
+        await engine.testHooks.setSoundFontSwapGate(nil)
     }
 
     @Test func profileEditDuringGatedLoadRePrepares() async throws {
@@ -672,7 +673,7 @@ private func waitUntil(
         let url = try e26GMSong()
         defer { try? FileManager.default.removeItem(at: url) }
         let gate = RuntimeGate()
-        await engine.setPrepareGateForTesting { await gate.wait() }
+        await engine.testHooks.setPrepareGate { await gate.wait() }
         let load = Task { try await engine.load(url: url) }
         let gated = await waitUntil { gate.enteredCount >= 1 }
         #expect(gated)
@@ -685,6 +686,6 @@ private func waitUntil(
         #expect(
             await engine.activeSoundFontReport()?.perPort.first?.loadedPaths
                 == [b.path])
-        await engine.setPrepareGateForTesting(nil)
+        await engine.testHooks.setPrepareGate(nil)
     }
 }

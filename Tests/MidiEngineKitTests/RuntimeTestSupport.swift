@@ -6,6 +6,7 @@ import Foundation
 import MidiCompat
 import MidiEngineCore
 import MidiEngineKit
+@_spi(Testing) import MidiEngineKit
 import Synchronization
 import Testing
 
@@ -383,7 +384,7 @@ final class RuntimePump: Sendable {
         let flag = flag
         task = Task {
             while flag.running.load(ordering: .relaxed) {
-                engine.pumpForTesting(frames: 4096)
+                engine.testHooks.pump(frames: 4096)
                 try? await Task.sleep(nanoseconds: 2_000_000)
             }
         }

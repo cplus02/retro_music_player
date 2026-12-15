@@ -5,6 +5,7 @@ import Foundation
 import MidiBackends
 import MidiCompat
 import MidiEngineCore
+@_spi(Testing) import MidiEngineKit
 import MidiSequencer
 import Synchronization
 import Testing
@@ -274,7 +275,7 @@ private final class E27FakeBox: @unchecked Sendable {
         #expect(box.count >= 1)
 
         await engine.setMT32ROM(directory: dir, machineID: "mt32_1_07")
-        await engine.setMT32HandoffFailureForTesting(true)
+        await engine.testHooks.setMT32HandoffFailure(true)
         await #expect(throws: EngineError.self) {
             try await engine.applyMT32ROMSelection()
         }
@@ -285,7 +286,7 @@ private final class E27FakeBox: @unchecked Sendable {
         }
         #expect(afterFailure.machineID == "cm32l_1_02")
 
-        await engine.setMT32HandoffFailureForTesting(false)
+        await engine.testHooks.setMT32HandoffFailure(false)
         let retried = try await engine.applyMT32ROMSelection()
         guard case .applied(let applied) = retried else {
             Issue.record("expected retry .applied, got \(retried)")
@@ -342,8 +343,8 @@ private final class E27FakeBox: @unchecked Sendable {
         await engine.setMT32ROM(directory: dir, machineID: "cm32l_1_02")
         try await engine.load(url: url)
         let gate = RuntimeGate()
-        await engine.setMT32SwapGateForTesting { await gate.wait() }
-        let baseline = await engine.mt32EditCountForTesting()
+        await engine.testHooks.setMT32SwapGate { await gate.wait() }
+        let baseline = await engine.testHooks.mt32EditCount()
 
         await engine.setMT32ROM(directory: dir, machineID: "mt32_1_04")
         let first = Task { try await engine.applyMT32ROMSelection() }
@@ -354,7 +355,7 @@ private final class E27FakeBox: @unchecked Sendable {
         await engine.setMT32ROM(directory: dir, machineID: "mt32_1_07")
         let third = Task { try await engine.applyMT32ROMSelection() }
         let allEntered = await waitUntilE27 {
-            await engine.mt32EditCountForTesting() >= baseline + 3
+            await engine.testHooks.mt32EditCount() >= baseline + 3
         }
         #expect(allEntered)
         gate.open()
@@ -376,7 +377,7 @@ private final class E27FakeBox: @unchecked Sendable {
             return
         }
         #expect(info.machineID == "mt32_1_07")
-        await engine.setMT32SwapGateForTesting(nil)
+        await engine.testHooks.setMT32SwapGate(nil)
     }
 
     @Test func loadDuringGatedApplyCancelsBySongChange() async throws {
@@ -395,7 +396,7 @@ private final class E27FakeBox: @unchecked Sendable {
         await engine.setMT32ROM(directory: dir, machineID: "cm32l_1_02")
         try await engine.load(url: mt32)
         let gate = RuntimeGate()
-        await engine.setMT32SwapGateForTesting { await gate.wait() }
+        await engine.testHooks.setMT32SwapGate { await gate.wait() }
         await engine.setMT32ROM(directory: dir, machineID: "mt32_1_07")
         let apply = Task { try await engine.applyMT32ROMSelection() }
         let gated = await waitUntilE27 { gate.enteredCount >= 1 }
@@ -405,7 +406,7 @@ private final class E27FakeBox: @unchecked Sendable {
         let result = try await apply.value
         #expect(result == .cancelledBySongChange)
         #expect(await engine.currentSongMetadata()?.url == gm)
-        await engine.setMT32SwapGateForTesting(nil)
+        await engine.testHooks.setMT32SwapGate(nil)
     }
 
     @Test func unloadDuringGatedApplyCancels() async throws {
@@ -420,7 +421,7 @@ private final class E27FakeBox: @unchecked Sendable {
         await engine.setMT32ROM(directory: dir, machineID: "cm32l_1_02")
         try await engine.load(url: url)
         let gate = RuntimeGate()
-        await engine.setMT32SwapGateForTesting { await gate.wait() }
+        await engine.testHooks.setMT32SwapGate { await gate.wait() }
         await engine.setMT32ROM(directory: dir, machineID: "mt32_1_07")
         let apply = Task { try await engine.applyMT32ROMSelection() }
         let gated = await waitUntilE27 { gate.enteredCount >= 1 }
@@ -430,6 +431,6 @@ private final class E27FakeBox: @unchecked Sendable {
         await #expect(throws: EngineError.cancelled) { try await apply.value }
         #expect(await engine.currentState() == .idle)
         #expect(await engine.currentSongMetadata() == nil)
-        await engine.setMT32SwapGateForTesting(nil)
+        await engine.testHooks.setMT32SwapGate(nil)
     }
 }

@@ -188,20 +188,20 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
     }
 
     /// Test seams (scalars only; safe anywhere).
-    public func midiPathForTesting() -> String {
+    func midiPathForTesting() -> String {
         useLegacyMIDI ? "legacyEvent" : "eventList"
     }
 
-    public func renderSampleTimeForTesting() -> Int64 { sampleTimeBase }
+    func renderSampleTimeForTesting() -> Int64 { sampleTimeBase }
 
     /// Whether GS DT1 "Use for Rhythm Part" is applied (only Apple's
     /// DLSMusicDevice; every other AU receives Bank/Program untouched).
-    public func appliesGSRhythmPartForTesting() -> Bool { supportsGSRhythmPart }
+    func appliesGSRhythmPartForTesting() -> Bool { supportsGSRhythmPart }
 
     /// Wire bytes of the not-yet-rendered queue (control-side test seam;
     /// allocates, never call from the render thread). GS DT1 is returned as
     /// the full SysEx frame.
-    public func queuedBytesForTesting() -> [[UInt8]] {
+    func queuedBytesForTesting() -> [[UInt8]] {
         queue.map { item in
             switch item.message {
             case .voice(let length, let bytes):

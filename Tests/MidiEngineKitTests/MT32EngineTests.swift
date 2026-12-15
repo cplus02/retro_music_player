@@ -9,9 +9,11 @@ import MidiAudio
 import MidiBackends
 import MidiCompat
 import MidiEngineCore
-@testable import MidiEngineKit
+@_spi(Testing) import MidiEngineKit
 import MidiSequencer
 import Testing
+
+@testable import MidiEngineKit
 
 private let e23GUPath: String = {
     let here = URL(fileURLWithPath: #filePath)
@@ -297,7 +299,7 @@ private final class E23Pump: Sendable {
                     running.set(false)
                     break
                 }
-                engine.pumpForTesting(frames: 4096)
+                engine.testHooks.pump(frames: 4096)
                 if let stopWhen, stopWhen() {
                     running.set(false)
                     break

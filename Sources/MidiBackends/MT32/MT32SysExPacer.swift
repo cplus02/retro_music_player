@@ -69,8 +69,8 @@ public struct MT32SysExPacer: Sendable {
 
     /// Test seams: fixed-buffer capacities (constant for life — any growth
     /// is an RT-allocation regression; see the sustained non-empty test).
-    public func headerCapacityForTesting() -> Int { headers.capacity }
-    public func arenaCapacityForTesting() -> Int { arena.capacity }
+    func headerCapacityForTesting() -> Int { headers.capacity }
+    func arenaCapacityForTesting() -> Int { arena.capacity }
 
     /// Frames to transmit `byteCount` bytes on the wire (ceiling-exact).
     public static func transmitFrames(byteCount: Int) -> Int64 {

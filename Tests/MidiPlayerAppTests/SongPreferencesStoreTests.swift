@@ -6,6 +6,7 @@
 import Foundation
 import MidiEngineCore
 import MidiEngineKit
+@_spi(Testing) import MidiEngineKit
 import SQLite3
 import Testing
 
@@ -120,7 +121,7 @@ private func tempDir() throws -> URL {
                 soundFontProfile: settings.soundFontProfile(), startAudio: false)
             pump = Task.detached {
                 while !Task.isCancelled {
-                    engine.pumpForTesting(frames: 4096)
+                    engine.testHooks.pump(frames: 4096)
                     try? await Task.sleep(for: .milliseconds(2))
                 }
             }

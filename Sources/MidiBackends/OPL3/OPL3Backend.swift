@@ -201,7 +201,7 @@ public final class OPL3Backend: PeakReportingBackend, BackendParameterConfigurab
         return false
     }
 
-    public func numChipsForTesting() -> Int { numChips }
+    func numChipsForTesting() -> Int { numChips }
 
     public func reset(port: UInt8, standard: MIDIStandard) {
         guard let device, port == 0 else { return }
@@ -329,7 +329,7 @@ public final class OPL3Backend: PeakReportingBackend, BackendParameterConfigurab
     }
 
     /// Fat Man bank bytes, for tests that compare against a raw `opl_render`.
-    public static func fatManBankForTesting() throws -> Data {
+    static func fatManBankForTesting() throws -> Data {
         try bundledBank()
     }
 

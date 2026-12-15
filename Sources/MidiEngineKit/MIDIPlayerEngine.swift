@@ -192,7 +192,7 @@ public actor MIDIPlayerEngine {
     private var candidateGeneration: UInt64 = 0
     private var updateHandlerSet = false
     /// Test seam: awaited at prepare start (revoke-timing tests hold it).
-    private var prepareGateForTesting: (@Sendable () async -> Void)?
+    private var prepareGate: (@Sendable () async -> Void)?
 
     // Retained settings (spec matrix: these survive across songs).
     private var savedSelection: BackendSelection = .automatic
@@ -249,13 +249,13 @@ public actor MIDIPlayerEngine {
     private var pendingReacquire: (backend: FluidSynthBackend, songGeneration: UInt64)?
     /// Test seam: fails the preset service right after the synth was
     /// released, so the diagnostic + re-acquire path is testable.
-    private var presetServiceFailureForTesting = false
+    private var presetServiceFailure = false
     private let soundFontSwapLock = SoundFontSwapLock()
     private let mt32SwapLock = SoundFontSwapLock()
-    private var soundFontSwapGateForTesting: (@Sendable () async -> Void)?
-    private var mt32SwapGateForTesting: (@Sendable () async -> Void)?
-    private var soundFontSwapBudgetLimitForTesting: Int?
-    private var mt32HandoffFailureForTesting = false
+    private var soundFontSwapGate: (@Sendable () async -> Void)?
+    private var mt32SwapGate: (@Sendable () async -> Void)?
+    private var soundFontSwapBudgetLimit: Int?
+    private var mt32HandoffFailure = false
     /// Backend construction (live by default; tests inject a factory
     /// carrying a fake MT-32 emulator — ROM-free E23 integration tests).
     private let backendFactory: any BackendFactory
@@ -365,7 +365,7 @@ public actor MIDIPlayerEngine {
                 url: url, options: options, selection: selection, lockedStandard: locked,
                 generation: myGeneration, profile: profile, liveBackends: liveBackends,
                 liveIDs: liveIDs, liveStacks: liveStacks, liveCatalogs: liveCatalogs,
-                liveDLS: liveDLS, gate: prepareGateForTesting,
+                liveDLS: liveDLS, gate: prepareGate,
                 mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                 mt32ExplicitROMOverride: mt32ExplicitROMOverride,
                 backendFactory: backendFactory,
@@ -627,7 +627,7 @@ public actor MIDIPlayerEngine {
         pacingGate = MT32PacingGate(
             backends: backends,
             isCallbackRunning: { [audio] in audio.isRunning },
-            pump: { [weak self] in self?.pumpForTesting(frames: 4096) }
+            pump: { [weak self] in self?.pumpRender(frames: 4096) }
         )
     }
 
@@ -675,7 +675,7 @@ public actor MIDIPlayerEngine {
             releasedOld = true
             try runCommand(.acquireBackend(0, backend: candidate.backends[0]))
             acquiredCandidate = true
-            if pacingIsMT32, mt32HandoffFailureForTesting {
+            if pacingIsMT32, mt32HandoffFailure {
                 throw EngineError.backendInitFailed(
                     "injected MT-32 handoff failure")
             }
@@ -1076,7 +1076,7 @@ public actor MIDIPlayerEngine {
             if !audio.isRunning {
                 // No callback: apply the resume now or the completion below
                 // stalls the full 10 s (and the freeze never lifts).
-                pumpForTesting()
+                pumpRender()
             }
             // E14 1:1 protocol: the seek's completion lands first (full await
             // semantics), the resume's own right after — consume both so the
@@ -1531,7 +1531,7 @@ public actor MIDIPlayerEngine {
             soundFontProfile = profile
             return .unchanged
         }
-        await soundFontSwapGateForTesting?()
+        await soundFontSwapGate?()
         guard myEdit == soundFontEditGeneration else {
             throw EngineError.cancelled
         }
@@ -1545,7 +1545,7 @@ public actor MIDIPlayerEngine {
             song: song, profile: profile, resolved: liveResolution.stacks,
             lockedStandard: effectiveStandardOverride,
             backendFactory: backendFactory,
-            budgetLimit: soundFontSwapBudgetLimitForTesting
+            budgetLimit: soundFontSwapBudgetLimit
         )
         guard myEdit == soundFontEditGeneration else {
             throw EngineError.cancelled
@@ -1931,7 +1931,7 @@ public actor MIDIPlayerEngine {
         {
             return .unchanged(Self.mt32SetInfo(wantedSet))
         }
-        await mt32SwapGateForTesting?()
+        await mt32SwapGate?()
         guard myEdit == mt32EditGeneration else {
             throw EngineError.cancelled
         }
@@ -2115,7 +2115,7 @@ public actor MIDIPlayerEngine {
     /// Renders without AVAudioEngine (E19 tests drive this; production uses
     /// the render callback — same `EngineRenderCore.render` either way).
     /// Nonisolated on purpose (see `unsafeCore`).
-    public nonisolated func pumpForTesting(frames: Int = 512) {
+    nonisolated func pumpRender(frames: Int = 512) {
         // Serialized: the MT-32 gate also pumps (ready/no-callback seeks,
         // headless folds) and two concurrent renders race the synth.
         pumpLock.withLock {
@@ -2131,81 +2131,81 @@ public actor MIDIPlayerEngine {
             }
         }
     }
-    public func setPrepareGateForTesting(_ gate: (@Sendable () async -> Void)?) {
-        prepareGateForTesting = gate
+    func setPrepareGate(_ gate: (@Sendable () async -> Void)?) {
+        prepareGate = gate
     }
 
     /// E26/E27 test seams: gates hold a hot-swap candidate before handoff.
-    public func setSoundFontSwapGateForTesting(
+    func setSoundFontSwapGate(
         _ gate: (@Sendable () async -> Void)?
     ) {
-        soundFontSwapGateForTesting = gate
+        soundFontSwapGate = gate
     }
 
-    public func setMT32SwapGateForTesting(_ gate: (@Sendable () async -> Void)?) {
-        mt32SwapGateForTesting = gate
+    func setMT32SwapGate(_ gate: (@Sendable () async -> Void)?) {
+        mt32SwapGate = gate
     }
 
     /// Caps the E26 candidate's SoundFont memory accounting (limitExceeded
     /// rollback test; production leaves nil = 1 GiB).
-    public func setSoundFontSwapBudgetLimitForTesting(_ limit: Int?) {
-        soundFontSwapBudgetLimitForTesting = limit
+    func setSoundFontSwapBudgetLimit(_ limit: Int?) {
+        soundFontSwapBudgetLimit = limit
     }
 
     /// Forces the E27 handoff to fail after the candidate was acquired, so
     /// rollback (old instance re-attached + re-chased) is testable.
-    public func setMT32HandoffFailureForTesting(_ enabled: Bool) {
-        mt32HandoffFailureForTesting = enabled
+    func setMT32HandoffFailure(_ enabled: Bool) {
+        mt32HandoffFailure = enabled
     }
 
     /// Test seam: the next `applyPendingPresetRequests` runs even with
     /// nothing queued and fails right after the synth was released, so the
     /// diagnostic + re-acquire path is testable.
-    public func setPresetServiceFailureForTesting(_ enabled: Bool) {
-        presetServiceFailureForTesting = enabled
+    func setPresetServiceFailure(_ enabled: Bool) {
+        presetServiceFailure = enabled
     }
 
     /// Internal counters for gated latest-wins tests.
-    func soundFontEditCountForTesting() -> UInt64 { soundFontEditGeneration }
-    func mt32EditCountForTesting() -> UInt64 { mt32EditGeneration }
-    func soundFontProfileForTesting() -> SoundFontProfile { soundFontProfile }
-    func savedMT32ROMSettingsForTesting() -> (directory: URL?, machineID: String?) {
+    func soundFontEditCount() -> UInt64 { soundFontEditGeneration }
+    func mt32EditCount() -> UInt64 { mt32EditGeneration }
+    func currentSoundFontProfile() -> SoundFontProfile { soundFontProfile }
+    func savedMT32ROMSettings() -> (directory: URL?, machineID: String?) {
         (savedMT32ROMDirectory, savedMT32MachineID)
     }
 
     /// Simulates device loss (failed-state tests; production gets this from
     /// AVAudioEngine notifications).
-    public func simulateDeviceLossForTesting() {
+    func simulateDeviceLoss() {
         noteDeviceEvent(.noDevice)
     }
 
-    func staleCompletionsDiscardedForTesting() -> Int { staleCompletionsDiscarded }
+    func staleCompletionsDiscardedCount() -> Int { staleCompletionsDiscarded }
 
     /// Simulates a successful device-change rebuild (E17 notification).
-    public func simulateConfigurationChangeForTesting() {
+    func simulateConfigurationChange() {
         noteDeviceEvent(.configurationChanged)
     }
 
     /// Posts commands the way AudioEngine's notification threads do (config
     /// change / sleep): sequenced, never read by this actor's own awaits.
-    public nonisolated func postOrphanCommandsForTesting(count: Int) {
+    nonisolated func postOrphanCommands(count: Int) {
         for _ in 0..<count {
             _ = unsafeCore.commands.post(.pause, generation: 0, timeout: 2)
         }
     }
 
     /// Simulates system sleep (E17 would already have paused RT).
-    public func simulateSleepForTesting() {
+    func simulateSleep() {
         noteDeviceEvent(.willSleep)
     }
 
     /// Simulates wake (stays paused; clears the down flag).
-    public func simulateWakeForTesting() {
+    func simulateWake() {
         noteDeviceEvent(.didWake)
     }
 
     /// Simulates the cause clearing (failed persists until play/unload/load).
-    public func simulateDeviceRestoredForTesting() {
+    func simulateDeviceRestored() {
         deviceDown = false
     }
     // MARK: - Private: state + events + load pipeline
@@ -2311,7 +2311,7 @@ public actor MIDIPlayerEngine {
             let song = current, song.backendIDs == [.fluidsynth],
             let fluid = song.backends.first as? FluidSynthBackend
         else { return }
-        guard fluid.pendingApproxCount > 0 || presetServiceFailureForTesting else { return }
+        guard fluid.pendingApproxCount > 0 || presetServiceFailure else { return }
         servicingPendingPresets = true
         defer { servicingPendingPresets = false }
         try await performPendingPresetService(
@@ -2339,7 +2339,7 @@ public actor MIDIPlayerEngine {
         else { return }
         do {
             try runCommand(.releaseBackend(0))
-            if presetServiceFailureForTesting {
+            if presetServiceFailure {
                 throw EngineError.backendInitFailed("injected preset service failure")
             }
             fluid.servicePendingPresetRequests()

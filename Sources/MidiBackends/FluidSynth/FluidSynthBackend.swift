@@ -826,7 +826,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     }
 
     /// 測試縫：讀回頻道 generator 值（鎖定 set_gen 語義用）。
-    public func channelGenForTesting(channel: Int, param: Int32) -> Float {
+    func channelGenForTesting(channel: Int, param: Int32) -> Float {
         guard let synth, channel < Self.fluidChannels else { return 0 }
         return fluid_synth_get_gen(synth, Int32(channel), param)
     }

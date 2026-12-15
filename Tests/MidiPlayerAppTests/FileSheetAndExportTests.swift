@@ -2,6 +2,7 @@
 import Foundation
 import MidiAudio
 import MidiEngineKit
+@_spi(Testing) import MidiEngineKit
 import MidiPlayerAppKit
 import Testing
 
@@ -31,7 +32,7 @@ private actor FontSwapGate {
             soundFontProfile: settings.soundFontProfile(), startAudio: false)
         let pump = Task.detached {
             while !Task.isCancelled {
-                engine.pumpForTesting(frames: 4096)
+                engine.testHooks.pump(frames: 4096)
                 try? await Task.sleep(for: .milliseconds(2))
             }
         }
@@ -57,19 +58,19 @@ private actor FontSwapGate {
         let alternate = project.appendingPathComponent(
             "Vendor/src/fluidsynth/sf2/VintageDreamsWaves-v2.sf2")
         let gate = FontSwapGate()
-        await engine.setSoundFontSwapGateForTesting { await gate.wait() }
+        await engine.testHooks.setSoundFontSwapGate { await gate.wait() }
         player.editSoundFonts(defaultStack: [SoundFontEntry(url: alternate)], overrides: [:])
         let deadline = Date().addingTimeInterval(15)
         while !(await gate.entered) && Date() < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         guard await gate.entered else {
-            await engine.setSoundFontSwapGateForTesting(nil)
+            await engine.testHooks.setSoundFontSwapGate(nil)
             Issue.record("音色庫候選未抵達測試閘門")
             return
         }
         await player.load(url: second)
-        await engine.setSoundFontSwapGateForTesting(nil)
+        await engine.testHooks.setSoundFontSwapGate(nil)
         await gate.release()
         let completed = Date().addingTimeInterval(20)
         while player.soundFontApplying && Date() < completed {
@@ -135,7 +136,7 @@ private actor FontSwapGate {
             soundFontProfile: settings.soundFontProfile(), startAudio: false)
         let pump = Task.detached {
             while !Task.isCancelled {
-                engine.pumpForTesting(frames: 4096)
+                engine.testHooks.pump(frames: 4096)
                 try? await Task.sleep(for: .milliseconds(2))
             }
         }

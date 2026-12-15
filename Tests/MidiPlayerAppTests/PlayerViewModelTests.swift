@@ -4,6 +4,7 @@
 import Foundation
 import MidiEngineCore
 import MidiEngineKit
+@_spi(Testing) import MidiEngineKit
 import MidiSequencer
 import Testing
 
@@ -93,7 +94,7 @@ private func makeSnap(
             soundFontProfile: settings.soundFontProfile(), startAudio: false)
         let pump = Task.detached {
             while !Task.isCancelled {
-                engine.pumpForTesting(frames: 4096)
+                engine.testHooks.pump(frames: 4096)
                 try? await Task.sleep(for: .milliseconds(2))
             }
         }
@@ -138,7 +139,7 @@ private func makeSnap(
         // About real time (10 ms blocks), so the song is still playing at the seek.
         let pump = Task.detached {
             while !Task.isCancelled {
-                engine.pumpForTesting(frames: 512)
+                engine.testHooks.pump(frames: 512)
                 try? await Task.sleep(for: .milliseconds(10))
             }
         }

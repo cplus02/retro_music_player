@@ -6,10 +6,11 @@
 // the app is GPL-3.0-or-later, see /LICENSE).
 
 import Foundation
-import MidiBackends
 import MidiCompat
 import MidiEngineCore
 import Testing
+
+@testable import MidiBackends
 
 private func adlTimed(
     _ event: BackendEvent, channel: UInt8 = 0
