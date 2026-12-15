@@ -83,7 +83,6 @@ public struct MiniPlayerView: View {
     @State private var dropTargeted = false
     @State private var showVolume = false
     @State private var gain = 0.0
-    @State private var gainTask: Task<Void, Never>?
 
     public init() {}
 
@@ -131,11 +130,7 @@ public struct MiniPlayerView: View {
         .background(WindowVisibilityReporter { shell.setWindowVisible(.miniPlayer, $0) })
         .onAppear { gain = shell.settings.masterGainDB }
         .onChange(of: gain) { _, value in
-            gainTask?.cancel()
-            gainTask = Task {
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                await shell.setMasterGain(value)
-            }
+            shell.scheduleMasterGain(value)
         }
     }
 

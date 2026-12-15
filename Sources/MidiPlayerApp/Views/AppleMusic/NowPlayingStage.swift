@@ -102,9 +102,9 @@ struct NowPlayingStage: View {
                         )
                         .help(shell.tempoIsCustom ? DesignTokens.Copy.tempoRememberedTip : "速度")
                 } onIncrement: {
-                    Task { await shell.setTempo(shell.tempoScale + DesignTokens.tempoStep) }
+                    shell.stepTempo(by: DesignTokens.tempoStep)
                 } onDecrement: {
-                    Task { await shell.setTempo(shell.tempoScale - DesignTokens.tempoStep) }
+                    shell.stepTempo(by: -DesignTokens.tempoStep)
                 }
                 .font(DesignTokens.auxFont)
             }
@@ -148,9 +148,9 @@ struct NowPlayingStage: View {
                         )
                         .help(DesignTokens.Copy.transposeTip)
                 } onIncrement: {
-                    Task { await shell.setTranspose(shell.transpose + 1) }
+                    shell.stepTranspose(by: 1)
                 } onDecrement: {
-                    Task { await shell.setTranspose(shell.transpose - 1) }
+                    shell.stepTranspose(by: -1)
                 }
                 .font(DesignTokens.auxFont)
             }

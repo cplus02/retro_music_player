@@ -102,18 +102,6 @@ public enum ExportMediaFormat: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
-    /// Full menu name.
-    public var displayName: String {
-        switch self {
-        case .wav: "WAV（無損）"
-        case .flac: "FLAC（無損壓縮）"
-        case .m4aAAC: "M4A / AAC（高相容壓縮）"
-        case .alac: "ALAC（Apple 無損）"
-        case .aiff: "AIFF（無損）"
-        case .mp4Video: "MP4 影片（H.264 + AAC）"
-        }
-    }
-
     /// Short name for progress text ("正在匯出 FLAC…").
     public var shortName: String {
         switch self {

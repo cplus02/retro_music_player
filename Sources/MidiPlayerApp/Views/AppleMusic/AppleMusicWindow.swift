@@ -1254,7 +1254,6 @@ private struct TransportCapsule: View {
 private struct CapsuleVolumeControl: View {
     @Environment(PlayerViewModel.self) private var shell
     @State private var gain = 0.0
-    @State private var task: Task<Void, Never>?
 
     var body: some View {
         HStack(spacing: 4) {
@@ -1269,11 +1268,7 @@ private struct CapsuleVolumeControl: View {
         }
         .onAppear { gain = shell.settings.masterGainDB }
         .onChange(of: gain) { _, value in
-            task?.cancel()
-            task = Task {
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                await shell.setMasterGain(value)
-            }
+            shell.scheduleMasterGain(value)
         }
     }
 }

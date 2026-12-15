@@ -375,6 +375,11 @@ public final class PlayerViewModel {
     private var pendingTempoSave: (url: URL, value: Double, task: Task<Void, Never>)?
     /// Same debounce for the per-song standard (value nil = clear).
     private var pendingStandardSave: (url: URL, value: MIDIStandard?, task: Task<Void, Never>)?
+    // Latest requested (not yet engine-confirmed) stepper values, so
+    // rapid taps accumulate instead of re-reading the stale confirmed one.
+    private var requestedTempo: Double?
+    private var requestedTranspose: Int?
+    private var masterGainTask: Task<Void, Never>?
     static let tempoSaveDebounce: Duration = .milliseconds(250)
     private var lcdTintOverride: DesignTokens.LCDTint?
 
@@ -1074,6 +1079,7 @@ public final class PlayerViewModel {
 
     public func setTempo(_ value: Double) async {
         let clamped = min(max(value, DesignTokens.tempoMin), DesignTokens.tempoMax)
+        requestedTempo = clamped
         let songURL = songMetadata?.url
         do {
             try await engine.setTempoScale(clamped)
@@ -1083,6 +1089,7 @@ public final class PlayerViewModel {
                 scheduleTempoSave(clamped, for: songURL)
             }
         } catch {
+            requestedTempo = tempoScale
             report(error)
         }
     }
@@ -1196,11 +1203,40 @@ public final class PlayerViewModel {
 
     public func setTranspose(_ value: Int) async {
         let clamped = min(max(value, DesignTokens.transposeMin), DesignTokens.transposeMax)
+        requestedTranspose = clamped
         do {
             try await engine.setTranspose(Int8(clamped))
             transpose = clamped
         } catch {
+            requestedTranspose = transpose
             report(error)
+        }
+    }
+
+    /// Synchronous stepper entry points: accumulate onto the latest
+    /// requested (not yet confirmed) value so rapid taps are not lost
+    /// while an earlier set is still awaiting the engine.
+    public func stepTempo(by delta: Double) {
+        let base = requestedTempo ?? tempoScale
+        let next = min(max(base + delta, DesignTokens.tempoMin), DesignTokens.tempoMax)
+        requestedTempo = next
+        Task { await setTempo(next) }
+    }
+
+    public func stepTranspose(by delta: Int) {
+        let base = requestedTranspose ?? transpose
+        let next = min(max(base + delta, DesignTokens.transposeMin), DesignTokens.transposeMax)
+        requestedTranspose = next
+        Task { await setTranspose(next) }
+    }
+
+    /// Coalescing master-gain push for slider drags (latest value wins);
+    /// views call this synchronously per tick.
+    public func scheduleMasterGain(_ db: Double) {
+        masterGainTask?.cancel()
+        masterGainTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            await self?.setMasterGain(db)
         }
     }
 

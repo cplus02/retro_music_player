@@ -533,15 +533,20 @@ public final class EngineRenderCore: @unchecked Sendable {
     /// when a slot is adopted. A zero mask makes the per-block check a
     /// compare, so FluidSynth blocks never cast.
     private var oplSlotMask: UInt8 = 0
+    /// Bit i is set when slots[i] conforms to PeakReportingBackend
+    /// (same adoption-time caching as `oplSlotMask` above).
+    private var peakSlotMask: UInt8 = 0
 
-    private func refreshOplMask() {
-        var mask: UInt8 = 0
+    private func refreshSlotCasts() {
+        var oplMask: UInt8 = 0
+        var peakMask: UInt8 = 0
         for i in 0..<adoptedCount {
-            if let slot = slots[i], slot is OPL3Backend {
-                mask |= UInt8(1) << i
-            }
+            guard let slot = slots[i] else { continue }
+            if slot is OPL3Backend { oplMask |= UInt8(1) << i }
+            if slot is any PeakReportingBackend { peakMask |= UInt8(1) << i }
         }
-        oplSlotMask = mask
+        oplSlotMask = oplMask
+        peakSlotMask = peakMask
     }
 
     /// One diagnostic the first time the in-house engine has panicked.
@@ -767,7 +772,7 @@ public final class EngineRenderCore: @unchecked Sendable {
         released[index] = false
         slots[index]?.setSongReverbScale(songReverbScale)
         releaseFades[index].snapTo(1.0)  // fresh start (no fade-in — new attacks)
-        refreshOplMask()
+        refreshSlotCasts()
         complete(.backendAcquired(index), seq: seq, gen: gen)
     }
 
@@ -805,7 +810,7 @@ public final class EngineRenderCore: @unchecked Sendable {
         for i in adoptedCount..<Self.maxBackends {
             slots[i] = nil
         }
-        refreshOplMask()
+        refreshSlotCasts()
     }
     private func commitSong(_ payload: CommitSongPayload) {
         if stoppedPrimed {
@@ -833,7 +838,7 @@ public final class EngineRenderCore: @unchecked Sendable {
         }
         applySongReverbScale(songReverbScale)
         rebuildMirror(from: payload.midiBackends)
-        refreshOplMask()
+        refreshSlotCasts()
         router = payload.router
         songLoaded = true
         clearTap()  // p.8: song swaps return to the baseline (no residue)
@@ -874,7 +879,7 @@ public final class EngineRenderCore: @unchecked Sendable {
         for i in 0..<adoptedCount {
             midiMirror.append(slots[i]! as any MIDISinkBackend)
         }
-        refreshOplMask()
+        refreshSlotCasts()
     }
 
     // MARK: - Backend rendering (RT)
@@ -973,21 +978,31 @@ public final class EngineRenderCore: @unchecked Sendable {
     }
 
     private func copyPeaks() {
-        let back = peaks.backBuffer()
-        for b in 0..<adoptedCount {
-            // Peak-reporting backends fill per-destination-channel peaks;
-            // the rest leave zeros.
-            guard let reporter = slots[b] as? any PeakReportingBackend else { continue }
-            for p in 0..<reporter.supportedPortCount {
-                for c in 0..<16 {
-                    guard
-                        let index = Self.bucketIndex(
-                            backend: b, port: UInt8(p), channel: UInt8(c)
-                        )
-                    else { continue }
-                    let peak = reporter.peak(port: UInt8(p), channel: UInt8(c))
-                    back[index] = PeakEntry(peakL: peak.l, peakR: peak.r)
+        // Cached at adoption (peakSlotMask): FluidSynth-only blocks never cast.
+        if peakSlotMask != 0 {
+            let back = peaks.backBuffer()
+            var mask = peakSlotMask
+            var b = 0
+            while mask != 0 {
+                if mask & 1 != 0, let slot = slots[b],
+                    let reporter = slot as? any PeakReportingBackend
+                {
+                    // Peak-reporting backends fill per-destination-channel
+                    // peaks; the rest leave zeros.
+                    for p in 0..<reporter.supportedPortCount {
+                        for c in 0..<16 {
+                            guard
+                                let index = Self.bucketIndex(
+                                    backend: b, port: UInt8(p), channel: UInt8(c)
+                                )
+                            else { continue }
+                            let peak = reporter.peak(port: UInt8(p), channel: UInt8(c))
+                            back[index] = PeakEntry(peakL: peak.l, peakR: peak.r)
+                        }
+                    }
                 }
+                mask >>= 1
+                b += 1
             }
         }
         peaks.publish()

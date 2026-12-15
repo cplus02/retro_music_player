@@ -47,7 +47,6 @@ public struct SafariSettingsView: View {
 private struct GeneralSettingsPage: View {
     @Environment(PlayerViewModel.self) private var player
     @State private var gain = 0.0
-    @State private var gainTask: Task<Void, Never>?
 
     var body: some View {
         Form {
@@ -97,11 +96,7 @@ private struct GeneralSettingsPage: View {
         .formStyle(.grouped)
         .onAppear { gain = player.settings.masterGainDB }
         .onChange(of: gain) { _, value in
-            gainTask?.cancel()
-            gainTask = Task {
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                await player.setMasterGain(value)
-            }
+            player.scheduleMasterGain(value)
         }
     }
 }
