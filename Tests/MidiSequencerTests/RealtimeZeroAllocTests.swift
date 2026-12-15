@@ -665,6 +665,32 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         // growth). Asserted strictly per the E21 ticket.
     }
 
+    // Seek/fold chase re-sends identical tuning tables on every fold;
+    // fluid_synth_tune_notes allocates a fresh tuning per call upstream,
+    // so repeats must be skipped by the backend dedupe (N3).
+    @Test func tuningTableRepeatWritesZeroAlloc() throws {
+        let backend = FluidSynthBackend()
+        try backend.configure(sampleRate: 48_000)
+        _ = try backend.loadSoundFontStack([e21GUPath])
+        var cents = (0..<128).map { Double($0) * 100.0 }
+        cents[60] += 50
+        // First write creates the table (upstream allocation, off-hook).
+        backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)
+        RTAllocHook_begin()
+        backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)
+        backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)
+        let repeats = RTAllocHook_end()
+        // A changed table goes through once, then repeats are free again.
+        cents[60] += 25
+        backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)
+        RTAllocHook_begin()
+        backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)
+        let afterChange = RTAllocHook_end()
+        print("E21(RT) tuning repeat writes: repeats=\(repeats) afterChange=\(afterChange)")
+        #expect(repeats == 0)
+        #expect(afterChange == 0)
+    }
+
     // E26/E27 §7.4 handoff: release → acquire → adoptLoopData process with
     // zero RT allocations. Command posts/acks stay outside the measured
     // windows (they are control-side); the render blocks are under the hook.

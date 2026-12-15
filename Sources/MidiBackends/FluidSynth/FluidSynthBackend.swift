@@ -192,6 +192,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     /// E19 只在持有所有權時呼叫（§7.4；實務上 48 kHz 建一次不再動）。
     public func configure(sampleRate: Double, dynamicSampleLoading: Bool) throws {
         teardownSynth()
+        clearTuningCache()
         currentSampleRate = sampleRate
         dynamicLoading = dynamicSampleLoading
         pinnedKeys = []
@@ -474,6 +475,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         masterVols[Int(port)].snapTo(1.0)
         units[Int(port)].reset()
         units[Int(port)].snapParameters(.powerOnDefault)
+        clearTuningCache()
     }
 
     public func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) {
@@ -615,6 +617,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                 guard let arena else { continue }
                 let bytes = arena[handle.slice]
                 guard bytes.count > 2 else { continue }
+                clearTuningCache()  // tables may change behind the dedupe cache
                 bytes.withUnsafeBufferPointer { buf in
                     guard let base = buf.baseAddress else { return }
                     _ = (base + 1).withMemoryRebound(to: CChar.self, capacity: buf.count - 2) {
@@ -656,10 +659,71 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         // 不可達（未宣告 .octaveTuning，E09 降級+診斷）；靜默 no-op。
     }
 
+    /// Recently written tuning tables (bank/program + pitch hash), so
+    /// repeat fold/seek chase writes of the identical table skip
+    /// `fluid_synth_tune_notes` — upstream allocates a fresh tuning
+    /// object per call, and fold chase runs on the render thread.
+    /// Fixed-size ring: never allocates after init. Cleared whenever
+    /// the synth's tables may have changed behind the cache (any SysEx
+    /// through `send`, any `reset`, and `configure`).
+    private struct TuningCacheEntry {
+        var bank: UInt8 = 0
+        var program: UInt8 = 0
+        var hash: UInt64 = 0
+        var valid: Bool = false
+    }
+
+    private var tuningCache = InlineArray<8, TuningCacheEntry>(
+        repeating: TuningCacheEntry())
+    private var tuningCacheCount = 0
+    private var tuningCacheVictim = 0
+
+    private func clearTuningCache() {
+        tuningCacheCount = 0
+    }
+
+    private func tuningIsCached(bank: UInt8, program: UInt8, hash: UInt64) -> Bool {
+        for index in 0..<tuningCacheCount {
+            let entry = tuningCache[index]
+            if entry.valid, entry.bank == bank, entry.program == program, entry.hash == hash {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func rememberTuning(bank: UInt8, program: UInt8, hash: UInt64) {
+        let entry = TuningCacheEntry(bank: bank, program: program, hash: hash, valid: true)
+        if tuningCacheCount < 8 {
+            tuningCache[tuningCacheCount] = entry
+            tuningCacheCount += 1
+        } else {
+            tuningCache[tuningCacheVictim] = entry
+            tuningCacheVictim = (tuningCacheVictim + 1) % 8
+        }
+    }
+
+    private static func tuningHash(_ pitches: UnsafePointer<Double>, count: Int) -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for index in 0..<count {
+            hash ^= pitches[index].bitPattern
+            hash &*= 0x0000_0100_0000_01b3
+        }
+        return hash
+    }
+
     /// Seek/fold Chase：用上游同一個 API（單音 MTS 也是走這個）把調律表整張寫成指定音高。
     /// 表不存在時上游會新建（和線性播放時的 MTS 單音調律相同，含配置）。
+    /// 內容與上次寫入相同時直接略過：上游每次呼叫都配置新的 tuning 物件，
+    /// fold 在渲染執行緒上不能重複配置（見 `tuningCache`）。
     public func setTuningTable(port: UInt8, bank: UInt8, program: UInt8, cents: [Double]) {
         guard let synth, cents.count == 128, bank < 128, program < 128 else { return }
+        let hash =
+            cents.withUnsafeBufferPointer { buf in
+                buf.baseAddress.map { Self.tuningHash($0, count: 128) }
+            }
+        guard let hash else { return }
+        if tuningIsCached(bank: bank, program: program, hash: hash) { return }
         allKeys.withUnsafeBufferPointer { keys in
             cents.withUnsafeBufferPointer { pitches in
                 _ = fluid_synth_tune_notes(
@@ -667,6 +731,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     pitches.baseAddress, 1)
             }
         }
+        rememberTuning(bank: bank, program: program, hash: hash)
     }
 
     public func allNotesOff(port: UInt8?) {
