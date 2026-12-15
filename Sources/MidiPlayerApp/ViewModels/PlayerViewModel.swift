@@ -176,6 +176,9 @@ public final class PlayerViewModel {
     public let engine: MIDIPlayerEngine
     public let settings: SettingsStore
     public let toasts = ToastCenter()
+    /// Shared persistence-failure record for the stores this VM owns;
+    /// failures surface as toasts (see `PersistenceHealth`).
+    public let persistenceHealth = PersistenceHealth()
     public let analyzer: SpectrumAnalyzer
     public let romLibrary: MT32ROMLibrary
     public let demoDirectory: URL
@@ -401,10 +404,10 @@ public final class PlayerViewModel {
         self.soundFontOverrides = initialOverrides
         self.soundFontCommitted = initialFonts
         self.soundFontOverridesCommitted = initialOverrides
-        self.playlistStore = playlistStore ?? PlaylistStore()
+        self.playlistStore = playlistStore ?? PlaylistStore(health: persistenceHealth)
         // Same rule for the library index: a headless-engine (test) view
         // model must never file its temp files in the user's real library.json.
-        self.library = library ?? LibraryStore(persists: engine == nil)
+        self.library = library ?? LibraryStore(persists: engine == nil, health: persistenceHealth)
         if let engine {
             self.engine = engine
         } else {

@@ -28,12 +28,11 @@ public final class PlaylistStore {
     public private(set) var needsUpdateNames: [String] = []
     /// Item id -> missing flag (bookmark + fallback both failed).
     public private(set) var missingIDs: Set<UUID> = []
-    /// Most recent persistence failure (nil once a write succeeds again).
-    /// Surfaced instead of silently losing playlist/order changes.
-    public private(set) var lastPersistenceError: String?
 
     public let baseDirectory: URL
     private let metadataProvider: (@Sendable (URL) -> TrackHeaderInfo)?
+    /// Shared persistence-failure record (see `PersistenceHealth`).
+    public let health: PersistenceHealth
     private var sessionTask: Task<Void, Never>?
     /// Off-main file checks for the whole index/queue (foreground refresh).
     private var missingTask: Task<Void, Never>?
@@ -46,10 +45,12 @@ public final class PlaylistStore {
 
     public init(
         baseDirectory: URL? = nil,
-        metadataProvider: (@Sendable (URL) -> TrackHeaderInfo)? = nil
+        metadataProvider: (@Sendable (URL) -> TrackHeaderInfo)? = nil,
+        health: PersistenceHealth = PersistenceHealth()
     ) {
         self.baseDirectory = baseDirectory ?? Self.defaultBaseDirectory()
         self.metadataProvider = metadataProvider
+        self.health = health
         try? FileManager.default.createDirectory(
             at: self.baseDirectory, withIntermediateDirectories: true)
         refreshLibrary()
@@ -132,9 +133,9 @@ public final class PlaylistStore {
         do {
             let data = try JSONEncoder().encode(ids)
             try atomicWrite(data, to: orderFileURL)
-            lastPersistenceError = nil
+            health.recordSuccess(.playlists)
         } catch {
-            lastPersistenceError = error.localizedDescription
+            health.record(.playlists, error)
         }
         summaries = applyingCustomOrder(to: summaries)
     }
@@ -144,7 +145,7 @@ public final class PlaylistStore {
         do {
             try FileManager.default.moveItem(at: url, to: dest)
         } catch {
-            lastPersistenceError = error.localizedDescription
+            health.record(.playlists, error)
         }
     }
 
@@ -361,9 +362,9 @@ public final class PlaylistStore {
         do {
             let data = try JSONEncoder().encode(s)
             try atomicWrite(data, to: url)
-            lastPersistenceError = nil
+            health.recordSuccess(.playlists)
         } catch {
-            lastPersistenceError = error.localizedDescription
+            health.record(.playlists, error)
         }
     }
 

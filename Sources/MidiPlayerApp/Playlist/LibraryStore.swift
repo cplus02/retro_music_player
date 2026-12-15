@@ -96,9 +96,6 @@ public final class LibraryStore {
     /// Bumps on every change of the index (add / remove / scan result), so a
     /// view can react without comparing whole entry arrays.
     public private(set) var revision = 0
-    /// Most recent index-write failure (nil once a write succeeds again).
-    /// Surfaced instead of silently losing index changes.
-    public private(set) var lastPersistenceError: String?
 
     /// Bump when the detection logic (PreScanner / SysEx rules) changes: rows
     /// scanned by an older generation are scanned again in the background.
@@ -109,6 +106,8 @@ public final class LibraryStore {
     private let inspector: SongInspector
     /// False = in-memory index: nothing is read from or written to disk.
     private let persists: Bool
+    /// Shared persistence-failure record (see `PersistenceHealth`).
+    public let health: PersistenceHealth
     private var inspectTask: Task<Void, Never>?
     /// Item id -> missing flag. View bodies only read this set; bookmark and
     /// file-system checks run on load / add / remove / inspect / foreground.
@@ -123,10 +122,12 @@ public final class LibraryStore {
     /// - Parameter persists: false keeps the index in memory only (`library.json`
     ///   is neither read nor written) — for tests and previews.
     public init(
-        directory: URL? = nil, inspector: SongInspector? = nil, persists: Bool = true
+        directory: URL? = nil, inspector: SongInspector? = nil, persists: Bool = true,
+        health: PersistenceHealth = PersistenceHealth()
     ) {
         self.directory = directory ?? Self.defaultDirectory()
         self.inspector = inspector ?? { url in try await MIDIPlayerEngine.inspectSong(url: url) }
+        self.health = health
         self.persists = persists
         if persists {
             try? FileManager.default.createDirectory(
@@ -349,9 +350,9 @@ public final class LibraryStore {
         do {
             let data = try JSONEncoder().encode(file)
             try atomicWriteLibrary(data, to: fileURL)
-            lastPersistenceError = nil
+            health.recordSuccess(.library)
         } catch {
-            lastPersistenceError = error.localizedDescription
+            health.record(.library, error)
         }
     }
 

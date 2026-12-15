@@ -192,9 +192,9 @@ import Testing
         defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
         store.add(urls: [try makeMusicDir()])
         #expect(store.entries.count == 2)
-        #expect(store.lastPersistenceError != nil)
+        #expect(store.health.lastErrorBySource[.library] != nil)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
         store.add(urls: [try makeMusicDir()])
-        #expect(store.lastPersistenceError == nil)
+        #expect(store.health.lastErrorBySource[.library] == nil)
     }
 }
