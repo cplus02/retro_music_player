@@ -163,7 +163,7 @@ public enum DrawerTab: Hashable, Sendable {
 @MainActor
 @Observable
 public final class PlayerViewModel {
-    public let engine: MIDIPlayerEngine
+    let engine: MIDIPlayerEngine
     public let settings: SettingsStore
     public let toasts = ToastCenter()
     /// Shared persistence-failure record for the stores this VM owns;
