@@ -87,15 +87,24 @@ extension PlayerViewModel {
         let batchURLs = urls
         let batchStandard = standard
         Task { [weak self] in
-            let writes = await Task.detached(priority: .userInitiated) {
+            let result = await Task.detached(priority: .userInitiated) {
                 writeStandardOverrides(
                     urls: batchURLs, standard: batchStandard, store: store)
             }.value
-            guard let self, !writes.isEmpty else { return }
+            guard let self else { return }
+            if let message = result.transactionFailure {
+                self.persistenceHealth.recordMessage(.songPreferences, message)
+                self.toasts.enqueue("音源指定儲存失敗：\(message)")
+                return
+            }
+            if let message = result.fingerprintFailure {
+                self.persistenceHealth.recordMessage(.songPreferences, message)
+            }
+            guard !result.written.isEmpty else { return }
             self.refreshSynthCatalog()
             self.toasts.enqueue(
-                standard.map { "已將 \(writes.count) 首指定為 \(displayName(for: $0))" }
-                    ?? "已將 \(writes.count) 首恢復自動偵測"
+                standard.map { "已將 \(result.written.count) 首指定為 \(displayName(for: $0))" }
+                    ?? "已將 \(result.written.count) 首恢復自動偵測"
             )
             // The playing song follows immediately when it was in the batch.
             if let current = self.songMetadata?.url {
@@ -254,18 +263,29 @@ extension PlayerViewModel {
 
 /// Background half of the batch standard write: hash, then one transaction.
 /// A free function so the detached task captures only Sendable values.
+/// Failures come back as messages for the caller to record: a transaction
+/// failure kills the batch; a fingerprint failure only skips that song
+/// (the first one is reported).
 private func writeStandardOverrides(
     urls: [URL], standard: MIDIStandard?, store: SongPreferencesStore
-) -> [(hash: String, standard: MIDIStandard?, path: String?)] {
+) -> (
+    written: [(hash: String, standard: MIDIStandard?, path: String?)],
+    transactionFailure: String?, fingerprintFailure: String?
+) {
     var out: [(hash: String, standard: MIDIStandard?, path: String?)] = []
+    var fingerprintFailure: String?
     for url in urls {
-        guard let hash = try? store.fingerprint(of: url) else { continue }
-        out.append((hash: hash, standard: standard, path: url.path))
+        do {
+            out.append(
+                (hash: try store.fingerprint(of: url), standard: standard, path: url.path))
+        } catch {
+            if fingerprintFailure == nil { fingerprintFailure = error.localizedDescription }
+        }
     }
     do {
         try store.setStandardOverrides(out)
     } catch {
-        return []
+        return ([], error.localizedDescription, fingerprintFailure)
     }
-    return out
+    return (out, nil, fingerprintFailure)
 }

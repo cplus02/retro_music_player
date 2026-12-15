@@ -1100,6 +1100,7 @@ public final class PlayerViewModel {
         do {
             try songPreferences.setTempoScale(pending.value, for: pending.url)
         } catch {
+            persistenceHealth.record(.songPreferences, error)
             toasts.enqueue("速度記憶儲存失敗：\(error.localizedDescription)")
         }
     }
@@ -1141,6 +1142,7 @@ public final class PlayerViewModel {
         do {
             try songPreferences.setStandardOverride(pending.value, for: pending.url)
         } catch {
+            persistenceHealth.record(.songPreferences, error)
             toasts.enqueue("音源指定儲存失敗：\(error.localizedDescription)")
         }
     }

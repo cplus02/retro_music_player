@@ -30,7 +30,12 @@ public final class PersistenceHealth {
     public init() {}
 
     public func record(_ source: Source, _ error: Error, now: Date = Date()) {
-        let message = error.localizedDescription
+        recordMessage(source, error.localizedDescription, now: now)
+    }
+
+    /// Records a failure already rendered as a message (for callers that
+    /// received the error across an async boundary as a plain string).
+    public func recordMessage(_ source: Source, _ message: String, now: Date = Date()) {
         lastErrorBySource[source] = message
         failureCount += 1
         lastFailureAt = now
