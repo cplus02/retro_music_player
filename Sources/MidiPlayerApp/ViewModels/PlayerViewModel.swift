@@ -392,6 +392,10 @@ public final class PlayerViewModel {
             songPreferences
             ?? (engine == nil
                 ? SongPreferencesStore.standard() : SongPreferencesStore.inMemory())
+        if self.songPreferences.isDegraded {
+            // Degraded (no database): settings will not survive this launch.
+            toasts.enqueue("歌曲設定無法儲存，僅本次啟動有效")
+        }
         self.romLibrary = romLibrary ?? MT32ROMLibrary()
         self.demoDirectory =
             demoDirectory
@@ -474,6 +478,7 @@ public final class PlayerViewModel {
             self.analyzer.attach(tap: tap)
         }
         restoreSoundStage()
+        observePersistenceHealth()
     }
 
     // Lifetime: app-scoped (owned by the Scene). Stream tasks hold weak self
@@ -1101,7 +1106,6 @@ public final class PlayerViewModel {
             try songPreferences.setTempoScale(pending.value, for: pending.url)
         } catch {
             persistenceHealth.record(.songPreferences, error)
-            toasts.enqueue("速度記憶儲存失敗：\(error.localizedDescription)")
         }
     }
 
@@ -1143,7 +1147,35 @@ public final class PlayerViewModel {
             try songPreferences.setStandardOverride(pending.value, for: pending.url)
         } catch {
             persistenceHealth.record(.songPreferences, error)
-            toasts.enqueue("音源指定儲存失敗：\(error.localizedDescription)")
+        }
+    }
+
+    /// Watches the shared persistence record and toasts new failures
+    /// (throttled per source+message by `PersistenceHealth`).
+    /// Re-registers after every change; stops when the VM goes away.
+    private func observePersistenceHealth() {
+        withObservationTracking {
+            _ = persistenceHealth.lastErrorBySource
+            _ = persistenceHealth.failureCount
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.presentPersistenceErrors()
+                self.observePersistenceHealth()
+            }
+        }
+    }
+
+    private func presentPersistenceErrors() {
+        for (source, message) in persistenceHealth.lastErrorBySource {
+            guard persistenceHealth.consumeNotification(source) else { continue }
+            let label: String
+            switch source {
+            case .library: label = "曲庫資料"
+            case .playlists: label = "播放清單"
+            case .songPreferences: label = "歌曲設定"
+            }
+            toasts.enqueue("\(label)儲存失敗：\(message)")
         }
     }
 

@@ -197,4 +197,52 @@ import Testing
         store.add(urls: [try makeMusicDir()])
         #expect(store.health.lastErrorBySource[.library] == nil)
     }
+
+    /// A recorded persistence failure surfaces as a toast through the
+    /// view model's health observation (persistence design P3).
+    @Test func persistenceFailureToastsThroughHealth() async throws {
+        let root = try makeLibraryDir()
+        let suite = "midi-persist-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        let player = PlayerViewModel(
+            engine: MIDIPlayerEngine(
+                soundFontProfile: settings.soundFontProfile(), startAudio: false),
+            settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
+            romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
+        let dir = try makeLibraryDir()
+        let store = LibraryStore(directory: dir, health: player.persistenceHealth)
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+        store.add(urls: [try makeMusicDir()])
+        // Observation hops through a Task; poll briefly for the toast.
+        var shown = false
+        for _ in 0..<40 where !shown {
+            shown = player.toasts.toasts.contains { $0.text.contains("儲存失敗") }
+            if !shown { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        #expect(shown)
+    }
+
+    /// A degraded preferences store (no database) is announced once at
+    /// launch, synchronously during init.
+    @Test func degradedPreferencesToastAtLaunch() throws {
+        let root = try makeLibraryDir()
+        let suite = "midi-degraded-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        let player = PlayerViewModel(
+            engine: MIDIPlayerEngine(
+                soundFontProfile: settings.soundFontProfile(), startAudio: false),
+            settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
+            romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")),
+            songPreferences: SongPreferencesStore(degraded: true))
+        #expect(player.songPreferences.isDegraded)
+        #expect(player.toasts.toasts.contains { $0.text.contains("無法儲存") })
+    }
 }

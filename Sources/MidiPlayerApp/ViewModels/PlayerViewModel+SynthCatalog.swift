@@ -94,7 +94,6 @@ extension PlayerViewModel {
             guard let self else { return }
             if let message = result.transactionFailure {
                 self.persistenceHealth.recordMessage(.songPreferences, message)
-                self.toasts.enqueue("音源指定儲存失敗：\(message)")
                 return
             }
             if let message = result.fingerprintFailure {
