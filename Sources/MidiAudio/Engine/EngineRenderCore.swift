@@ -94,11 +94,10 @@ public enum AudioCommand: Sendable {
     case loopMode(LoopMode)
     /// Linear gain (E19 converts dB); 5 ms smoothed.
     case setMasterGain(Float)
-    /// In-house OPL3 only. Fixed-size. The engine slews a sounding note
-    /// over about 30 ms. Other backends ignore these.
-    case setOplSmartClarity(Float)
-    case setOplHonkyTrim(Bool)
-    case setOplModTremoloTrim(Bool)
+    /// Generic live backend parameter. Fixed-size, no allocation; the
+    /// meaning of `key` belongs to the conforming backend (see
+    /// `BackendParameterConfigurable`).
+    case setBackendParameter(key: UInt8, value: Float)
     case setRouting(PortRouting)
     /// Route/table change (E19 re-routed): E13 drains, then adopts the
     /// rescanned tracker (E14 1:1 completion when applied).
@@ -516,47 +515,63 @@ public final class EngineRenderCore: @unchecked Sendable {
             tap.writeMono(left: outL, right: outR, count: frameCount)
         }
         copyPeaks()
-        noteOplFailure()
+        pollBackendFailures()
         return update
     }
 
-    /// Live OPL3 knobs. The cast runs only when a command arrives, not per sample.
-    private func applyOpl(_ body: (OPL3Backend) -> Void) {
-        for b in 0..<adoptedCount {
-            if let opl = slots[b] as? OPL3Backend {
-                body(opl)
-            }
-        }
-    }
-
-    /// Bit i is set when slots[i] is the in-house OPL3 backend. Refreshed only
-    /// when a slot is adopted. A zero mask makes the per-block check a
-    /// compare, so FluidSynth blocks never cast.
-    private var oplSlotMask: UInt8 = 0
+    /// Bit i is set when slots[i] conforms to BackendParameterConfigurable.
+    /// Refreshed only when a slot is adopted, so applying a parameter or
+    /// polling failures never casts for backends without the capability.
+    private var parameterSlotMask: UInt8 = 0
+    /// Bit i is set when slots[i] conforms to RuntimeFailureReportingBackend
+    /// (same adoption-time caching as `parameterSlotMask` above).
+    private var failureSlotMask: UInt8 = 0
     /// Bit i is set when slots[i] conforms to PeakReportingBackend
-    /// (same adoption-time caching as `oplSlotMask` above).
+    /// (same adoption-time caching as `parameterSlotMask` above).
     private var peakSlotMask: UInt8 = 0
 
     private func refreshSlotCasts() {
-        var oplMask: UInt8 = 0
+        var parameterMask: UInt8 = 0
+        var failureMask: UInt8 = 0
         var peakMask: UInt8 = 0
         for i in 0..<adoptedCount {
             guard let slot = slots[i] else { continue }
-            if slot is OPL3Backend { oplMask |= UInt8(1) << i }
+            if slot is any BackendParameterConfigurable { parameterMask |= UInt8(1) << i }
+            if slot is any RuntimeFailureReportingBackend { failureMask |= UInt8(1) << i }
             if slot is any PeakReportingBackend { peakMask |= UInt8(1) << i }
         }
-        oplSlotMask = oplMask
+        parameterSlotMask = parameterMask
+        failureSlotMask = failureMask
         peakSlotMask = peakMask
     }
 
-    /// One diagnostic the first time the in-house engine has panicked.
-    /// Later renders are already silence. The view model switches engines.
-    private func noteOplFailure() {
-        if oplSlotMask == 0 { return }
-        var mask = oplSlotMask
+    /// Live backend parameters. Only masked slots cast, and only when a
+    /// command arrives, not per sample.
+    private func applyBackendParameter(key: UInt8, value: Float) {
+        var mask = parameterSlotMask
         var b = 0
         while mask != 0 {
-            if mask & 1 != 0, let opl = slots[b] as? OPL3Backend, opl.consumeEngineFailure() {
+            if mask & 1 != 0, let slot = slots[b],
+                let configurable = slot as? any BackendParameterConfigurable
+            {
+                configurable.setBackendParameter(key: key, value: value)
+            }
+            mask >>= 1
+            b += 1
+        }
+    }
+
+    /// One diagnostic the first time a backend reports a runtime failure.
+    /// Later renders are already silence. The view model switches engines.
+    private func pollBackendFailures() {
+        if failureSlotMask == 0 { return }
+        var mask = failureSlotMask
+        var b = 0
+        while mask != 0 {
+            if mask & 1 != 0, let slot = slots[b],
+                let reporter = slot as? any RuntimeFailureReportingBackend,
+                reporter.consumeRuntimeFailure()
+            {
                 _ = diagnostics.post(DiagnosticEvent(code: .oplEngineFailed, tick: nil))
             }
             mask >>= 1
@@ -646,14 +661,8 @@ public final class EngineRenderCore: @unchecked Sendable {
             case .setMasterGain(let gain):
                 masterGain.setTarget(gain)
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
-            case .setOplSmartClarity(let amount):
-                applyOpl { $0.setSmartClarity(amount) }
-                complete(.done, seq: cmd.sequence, gen: cmd.generation)
-            case .setOplHonkyTrim(let enabled):
-                applyOpl { $0.setHonkyTrim(enabled) }
-                complete(.done, seq: cmd.sequence, gen: cmd.generation)
-            case .setOplModTremoloTrim(let enabled):
-                applyOpl { $0.setModTremoloTrim(enabled) }
+            case .setBackendParameter(let key, let value):
+                applyBackendParameter(key: key, value: value)
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .setRouting(let routing):
                 router = routing

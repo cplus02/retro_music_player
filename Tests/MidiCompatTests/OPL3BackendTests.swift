@@ -172,4 +172,28 @@ private func oplFinite(_ s: [Float]) -> Bool {
         #expect(oplPeak(heard.l) < oplPeak(rawL))
         #expect(oplFinite(heard.l) && oplFinite(heard.r))
     }
+
+    /// The generic parameter entry point drives the same live trims as the
+    /// direct setters (and ignores unknown keys), sample for sample.
+    @Test func backendParameterKeysMatchDirectSetters() throws {
+        let direct = try #require(OPL3Backend.make().backend as? OPL3Backend)
+        let generic = try #require(OPL3Backend.make().backend as? OPL3Backend)
+        for backend in [direct, generic] {
+            backend.reset(port: 0, standard: .gm1)
+            oplSend(
+                backend, [oplTimed(.programChange(0)), oplTimed(.noteOn(note: 60, velocity: 108))])
+        }
+        direct.setSmartClarity(0.5)
+        direct.setHonkyTrim(false)
+        direct.setModTremoloTrim(false)
+        generic.setBackendParameter(key: OPL3Backend.smartClarityParameterKey, value: 0.5)
+        generic.setBackendParameter(key: OPL3Backend.honkyTrimParameterKey, value: 0)
+        generic.setBackendParameter(key: OPL3Backend.modTremoloTrimParameterKey, value: 0)
+        generic.setBackendParameter(key: 99, value: 1)
+        let heardDirect = oplRender(direct, seconds: 0.2, blockSize: 128)
+        let heardGeneric = oplRender(generic, seconds: 0.2, blockSize: 128)
+        #expect(oplRMS(heardDirect.l) > 0.001)
+        #expect(heardGeneric.l == heardDirect.l)
+        #expect(heardGeneric.r == heardDirect.r)
+    }
 }

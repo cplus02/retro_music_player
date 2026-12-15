@@ -19,7 +19,9 @@ import Foundation
 import MidiCompat
 import MidiEngineCore
 
-public final class OPL3Backend: PeakReportingBackend, @unchecked Sendable {
+public final class OPL3Backend: PeakReportingBackend, BackendParameterConfigurable,
+    RuntimeFailureReportingBackend, @unchecked Sendable
+{
     public static let defaultNumChips = 4
     public static let minNumChips = 1
     public static let maxNumChips = 6
@@ -37,6 +39,10 @@ public final class OPL3Backend: PeakReportingBackend, @unchecked Sendable {
     /// `levelMatchGain` is the Float32 of 10^(−7.9/20).
     public static let levelMatchDB: Float = -7.9
     public static let levelMatchGain: Float = 0.4027170358
+    /// `setBackendParameter` keys for the live trims (0/1 values for switches).
+    public static let smartClarityParameterKey: UInt8 = 0
+    public static let honkyTrimParameterKey: UInt8 = 1
+    public static let modTremoloTrimParameterKey: UInt8 = 2
     private static let channelCount = 16
     private static let keyCount = 128
 
@@ -55,7 +61,7 @@ public final class OPL3Backend: PeakReportingBackend, @unchecked Sendable {
     private var activeBits: [UInt64]
     private var activeCounts: [UInt8]
     private var mixPeak: (l: Float, r: Float) = (0, 0)
-    /// Set on the render thread. consumeEngineFailure reports it once.
+    /// Set on the render thread. consumeRuntimeFailure reports it once.
     private var failureLatched = false
 
     public init() {
@@ -172,8 +178,21 @@ public final class OPL3Backend: PeakReportingBackend, @unchecked Sendable {
         }
     }
 
+    public func setBackendParameter(key: UInt8, value: Float) {
+        switch key {
+        case Self.smartClarityParameterKey:
+            setSmartClarity(value)
+        case Self.honkyTrimParameterKey:
+            setHonkyTrim(value != 0)
+        case Self.modTremoloTrimParameterKey:
+            setModTremoloTrim(value != 0)
+        default:
+            break
+        }
+    }
+
     /// Render thread. True only the first time the engine has failed.
-    public func consumeEngineFailure() -> Bool {
+    public func consumeRuntimeFailure() -> Bool {
         guard let device, !failureLatched else { return false }
         if opl_failed(device) != 0 {
             failureLatched = true

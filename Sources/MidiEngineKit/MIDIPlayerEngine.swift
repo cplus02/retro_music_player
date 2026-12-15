@@ -1794,19 +1794,23 @@ public actor MIDIPlayerEngine {
         let clamped = min(1, max(0, amount.isFinite ? amount : 0))
         savedOplSmart = clamped
         guard current?.backendIDs.contains(.opl3) == true, audio.isRunning else { return }
-        try runCommand(.setOplSmartClarity(clamped))
+        try runCommand(
+            .setBackendParameter(key: OPL3Backend.smartClarityParameterKey, value: clamped))
     }
 
     public func setOplHonkyTrim(_ enabled: Bool) throws {
         savedOplHonky = enabled
         guard current?.backendIDs.contains(.opl3) == true, audio.isRunning else { return }
-        try runCommand(.setOplHonkyTrim(enabled))
+        try runCommand(
+            .setBackendParameter(key: OPL3Backend.honkyTrimParameterKey, value: enabled ? 1 : 0))
     }
 
     public func setOplModTremoloTrim(_ enabled: Bool) throws {
         savedOplModTrem = enabled
         guard current?.backendIDs.contains(.opl3) == true, audio.isRunning else { return }
-        try runCommand(.setOplModTremoloTrim(enabled))
+        try runCommand(
+            .setBackendParameter(
+                key: OPL3Backend.modTremoloTrimParameterKey, value: enabled ? 1 : 0))
     }
 
     /// Latest committed sound-stage settings (as given; not re-validated).
