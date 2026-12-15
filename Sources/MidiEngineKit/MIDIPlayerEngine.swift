@@ -86,7 +86,7 @@ struct ActiveSong: Sendable {
     /// silent-drive drained): the RT stream withholds their live re-send
     /// (K2TEST10_10). Set once in prepare(); re-synced post-handoff via
     /// adoptLoopData after the seek chase restores the fresh device.
-    var mt32SetupPreloaded: Bool
+    var setupSysExPreloaded: Bool
 }
 
 /// File identity for SoundFont change detection (path + size + mtime).
@@ -504,7 +504,7 @@ public actor MIDIPlayerEngine {
                 loopApplies: song.loopApplies, loopNeedsPacing: song.loopNeedsPacing,
                 lyrics: song.lyrics,
                 perSegmentStandards: song.perSegmentStandards,
-                mt32SetupPreloaded: song.mt32SetupPreloaded
+                setupSysExPreloaded: song.setupSysExPreloaded
             ),
             midiBackends: song.backends.map { $0 as any MIDISinkBackend },
             engines: song.baseEngines.first ?? [], tracker: song.tracker,
@@ -545,7 +545,7 @@ public actor MIDIPlayerEngine {
                 loopApplies: song.loopApplies, loopNeedsPacing: song.loopNeedsPacing,
                 lyrics: song.lyrics,
                 perSegmentStandards: song.perSegmentStandards,
-                mt32SetupPreloaded: song.mt32SetupPreloaded
+                setupSysExPreloaded: song.setupSysExPreloaded
             ),
             midiBackends: song.backends.map { $0 as any MIDISinkBackend },
             engines: song.baseEngines.first ?? [], tracker: song.tracker,
@@ -678,7 +678,7 @@ public actor MIDIPlayerEngine {
                 .adoptLoopData(
                     applies: candidate.loopApplies,
                     needsPacing: candidate.loopNeedsPacing,
-                    mt32SetupPreloaded: false
+                    setupSysExPreloaded: false
                 ))
             for backend in candidate.backends {
                 (backend as? ArenaConsumingBackend)?.setActiveArena(candidate.arena)
@@ -695,12 +695,12 @@ public actor MIDIPlayerEngine {
             // adoptLoopData sends and song rebuilds read it from there).
             let preloaded =
                 pacingIsMT32 && MT32SilentDrive.drained(candidate.backends)
-            candidate.mt32SetupPreloaded = preloaded
+            candidate.setupSysExPreloaded = preloaded
             try runCommand(
                 .adoptLoopData(
                     applies: candidate.loopApplies,
                     needsPacing: candidate.loopNeedsPacing,
-                    mt32SetupPreloaded: preloaded
+                    setupSysExPreloaded: preloaded
                 ))
         } catch {
             // A concurrent load/unload committed while Chase was awaiting
@@ -728,7 +728,7 @@ public actor MIDIPlayerEngine {
             _ = try? runCommand(
                 .adoptLoopData(
                     applies: old.loopApplies, needsPacing: old.loopNeedsPacing,
-                    mt32SetupPreloaded: old.mt32SetupPreloaded
+                    setupSysExPreloaded: old.setupSysExPreloaded
                 ), timeout: 5
             )
             adoptPacingGate(for: old.backends)
@@ -962,8 +962,7 @@ public actor MIDIPlayerEngine {
         let songSeconds = prepared.startSeconds + prepared.tempoMap.tickToSongSeconds(tick)
         var engines: [CompatEngine] = []
         var applies: [(events: [CompatEvent], calls: [CompatBackendCall])] = []
-        var mt32Targets: [[MT32TargetWrite]] = []
-        var mt32Chase: [[MT32ChaseShort]] = []
+        var pacingRestores: [PacingRestorePlan?] = []
         var needsPacing = false
         // Seek setup union (per-segment): the prefix alone can exclude the
         // song setup (seek-to-0 targets nothing!); unioning setup keeps
@@ -1003,7 +1002,7 @@ public actor MIDIPlayerEngine {
                 // ordered, raceless, devices preserved).
                 writes =
                     setupUnion[backendIndex]
-                    + target.mt32Writes.map {
+                    + target.pacingWrites.map {
                         MT32TargetWrite(device: $0.device, address: $0.address, data: $0.data)
                     }
                 // Chase shorts ride paced (after the diff — never under a
@@ -1018,8 +1017,9 @@ public actor MIDIPlayerEngine {
                 chase = split.chase
             }
             applies.append(immediate)
-            mt32Targets.append(writes)
-            mt32Chase.append(chase)
+            pacingRestores.append(
+                song.backendIDs[backendIndex] == .mt32
+                    ? PacingRestorePlan(writes: writes, chaseShorts: chase) : nil)
         }
         if deviceDown {
             throw EngineError.audioDeviceUnavailable
@@ -1028,8 +1028,8 @@ public actor MIDIPlayerEngine {
             let seekSequence = audio.core.commands.post(
                 .seek(
                     package: SeekPackage(
-                        engines: engines, applies: applies, mt32Writes: mt32Targets,
-                        mt32ChaseShorts: mt32Chase, segment: position,
+                        engines: engines, applies: applies, pacingRestores: pacingRestores,
+                        segment: position,
                         eventIndex: eventIndex, songSeconds: songSeconds, tick: tick
                     ), expectPacing: needsPacing
                 ), generation: generation, timeout: 10
@@ -1267,7 +1267,7 @@ public actor MIDIPlayerEngine {
         try runCommand(
             .adoptLoopData(
                 applies: live.loopApplies, needsPacing: live.loopNeedsPacing,
-                mt32SetupPreloaded: live.mt32SetupPreloaded
+                setupSysExPreloaded: live.setupSysExPreloaded
             )
         )
         current = live
@@ -3401,7 +3401,7 @@ extension MIDIPlayerEngine {
                 ? options.mt32MachineID : nil,
             mt32ExplicitROMOverride: mt32ExplicitROMOverride,
             mt32ROMSet: isMT32 ? mt32ROMSet : nil,
-            mt32SetupPreloaded: setupPreloaded
+            setupSysExPreloaded: setupPreloaded
         )
     }
 
@@ -3439,7 +3439,7 @@ extension MIDIPlayerEngine {
         }
         return (0..<backendCount).map { backendIndex in
             guard backendIndex < keyframes.count else { return [] }
-            return keyframes[backendIndex].mt32Log.filter { $0.tick <= firstNote }.map {
+            return keyframes[backendIndex].pacingLog.filter { $0.tick <= firstNote }.map {
                 MT32TargetWrite(device: $0.device, address: $0.address, data: $0.data)
             }
         }
@@ -3507,7 +3507,7 @@ extension MIDIPlayerEngine {
     /// loop-entry values to send as ordinary shorts.
     fileprivate static func mt32CleanFoldPlan(
         entry start: ChaseTargetState?, end: ChaseTargetState?, segment: PreparedSegment,
-        segmentPosition: Int, mt32Log: [KeyframeIndex.MT32LogEntry]
+        segmentPosition: Int, pacingLog: [KeyframeIndex.PacingLogEntry]
     ) -> (needsPreload: Bool, events: [CompatEvent])? {
         guard let start, let end, start.ports.count == 1, end.ports.count == 1 else {
             return nil
@@ -3528,7 +3528,7 @@ extension MIDIPlayerEngine {
         }
         var accounted = 0
         var needsPreload = false
-        for entry in mt32Log where entry.tick >= loop.startTick && entry.tick < loop.endTick {
+        for entry in pacingLog where entry.tick >= loop.startTick && entry.tick < loop.endTick {
             accounted += 1
             if MT32ShadowMemory.isDisplayAddress(entry.address) { continue }
             guard segmentPosition == 0, entry.tick <= firstNoteTick,
@@ -3674,7 +3674,7 @@ extension MIDIPlayerEngine {
                             entry: keyframes[position][backendIndex].loopEntryState,
                             end: keyframes[position][backendIndex].loopEndState,
                             segment: segment, segmentPosition: position,
-                            mt32Log: keyframes[position][backendIndex].mt32Log
+                            pacingLog: keyframes[position][backendIndex].pacingLog
                         )
                         // Setup union (folds reset toward loop-start: without
                         // setup the device would lose its timbres for good).
@@ -3685,7 +3685,7 @@ extension MIDIPlayerEngine {
                         )
                         foldWrites =
                             foldSetup[backendIndex]
-                            + startState.mt32Writes.map {
+                            + startState.pacingWrites.map {
                                 MT32TargetWrite(
                                     device: $0.device, address: $0.address, data: $0.data)
                             }
@@ -3701,17 +3701,19 @@ extension MIDIPlayerEngine {
                     perEngine.append(
                         LoopApply(
                             events: foldEvents, calls: foldCalls,
-                            mt32Writes: foldWrites, mt32ChaseShorts: foldChase,
-                            mt32CleanFold: cleanPlan != nil,
-                            mt32CleanNeedsPreload: cleanPlan?.needsPreload ?? false,
-                            mt32CleanEvents: cleanPlan?.events ?? []
-                        ))
+                            pacingRestore: isMT32
+                                ? PacingRestorePlan(
+                                    writes: foldWrites, chaseShorts: foldChase,
+                                    isCleanFold: cleanPlan != nil,
+                                    cleanNeedsPreload: cleanPlan?.needsPreload ?? false,
+                                    cleanEvents: cleanPlan?.events ?? [])
+                                : nil))
                 } else {
                     perEngine.append(LoopApply(events: [], calls: []))
                 }
             }
             loopApplies.append(perEngine)
-            let carriesDT1 = keyframes[position].contains { !$0.mt32Log.isEmpty }
+            let carriesDT1 = keyframes[position].contains { !$0.pacingLog.isEmpty }
             loopNeedsPacing.append(segment.loop.enabled && isMT32 && carriesDT1)
         }
         return (loopApplies, loopNeedsPacing)
@@ -3824,7 +3826,7 @@ extension MIDIPlayerEngine {
                             ScheduledEvent(
                                 tick: event.tick,
                                 input: .sysExRaw(port: event.port, handle: handle),
-                                isMT32SetupDT1: isSetupDT1
+                                isPreloadedSetupSysEx: isSetupDT1
                             ))
                     } else {
                         for item in decoded {
@@ -3846,7 +3848,7 @@ extension MIDIPlayerEngine {
                                     input: .sysEx(
                                         port: event.port, decoded: item, handle: itemHandle
                                     ),
-                                    isMT32SetupDT1: isSetupDT1
+                                    isPreloadedSetupSysEx: isSetupDT1
                                 ))
                         }
                     }

@@ -224,10 +224,10 @@ private func livePorts(
     }
     #expect(target.ports[0].activeStandard == .xg)
     // MT-32 writes collected from the tick-0 upload (device preserved).
-    #expect(target.mt32Writes.count == 1)
-    #expect(target.mt32Writes[0].device == 0x10)
-    #expect(target.mt32Writes[0].address == 0x040000)
-    #expect(target.mt32Writes[0].data == [1, 2, 3, 4])
+    #expect(target.pacingWrites.count == 1)
+    #expect(target.pacingWrites[0].device == 0x10)
+    #expect(target.pacingWrites[0].address == 0x040000)
+    #expect(target.pacingWrites[0].data == [1, 2, 3, 4])
 }
 
 @Test func chaseRestoresCommittedXGSFXKitNotPendingBank() throws {
@@ -320,7 +320,7 @@ private func livePorts(
         }))
 }
 
-@Test func mt32LogRetainsDevicesAndOrder() throws {
+@Test func pacingLogRetainsDevicesAndOrder() throws {
     // E23: the E12 log keeps device bytes (channel-specific replay needs
     // them) in tick order; targets slice tick < T.
     var arena = PayloadArena()
@@ -344,14 +344,14 @@ private func livePorts(
         events: events, tempoMap: tempoMap, routing: routing1to1(), arena: arena,
         baseEngine: makeBase(), loop: .disabled, budget: &budget
     )
-    #expect(index.mt32Log.map(\.device) == [0x10, 0x05, 0x10, 0x10])
-    #expect(index.mt32Log.map(\.tick) == [0, 100, 200, 300])
+    #expect(index.pacingLog.map(\.device) == [0x10, 0x05, 0x10, 0x10])
+    #expect(index.pacingLog.map(\.tick) == [0, 100, 200, 300])
     let target = StateChaser.computeTargetState(
         atTick: 250, events: events, keyframes: index, routing: routing1to1(),
         arena: arena, baseEngine: makeBase()
     )
-    #expect(target.mt32Writes.map(\.device) == [0x10, 0x05, 0x10])
-    #expect(target.mt32Writes[1].address == 0x000010)
+    #expect(target.pacingWrites.map(\.device) == [0x10, 0x05, 0x10])
+    #expect(target.pacingWrites[1].address == 0x000010)
 }
 
 @Test func chaseMatchesLiveNative() throws {
@@ -938,7 +938,7 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
         ], arena: arena)
     #expect(MTSTuningFold.tables(events: events, arena: arena, beforeTick: 300).isEmpty)
     #expect(!MTSTuningFold.hasApplied(events: events, arena: arena, from: 0, to: 400))
-    let target = ChaseTargetState(ports: [], mt32Writes: [])
+    let target = ChaseTargetState(ports: [], pacingWrites: [])
     #expect(target.mtsTables.isEmpty)
 }
 

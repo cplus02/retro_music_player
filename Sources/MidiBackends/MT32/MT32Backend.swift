@@ -215,7 +215,7 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
     public let id = "mt32"
     public let displayName = "MT-32"
     public let supportedPortCount = 1
-    public let capabilities: BackendCapabilities = [.masterVolume, .rawSysEx]
+    public let capabilities: BackendCapabilities = [.masterVolume, .rawSysEx, .nativeSustainPedal]
     public private(set) var sampleRate = 0.0
 
     private let emulator: any MT32Emulator

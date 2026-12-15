@@ -127,59 +127,73 @@ public struct ChannelTelemetry: Sendable, Equatable {
 public struct ScheduledEvent: Sendable, Equatable {
     public var tick: UInt32
     public var input: CompatInput
-    /// MT-32 setup DT1 preloaded by the silent drive (segment 0, at or before
-    /// the first note, non-display MT-32 DT1). When the song's
-    /// `mt32SetupPreloaded` is true, dispatch still runs the compat process
+    /// Setup SysEx preloaded by the silent drive (segment 0, at or before
+    /// the first note, non-display). When the song's
+    /// `setupSysExPreloaded` is true, dispatch still runs the compat process
     /// (channel assignment + LCD state) but withholds the `.sysEx` send to
-    /// MT-32 pacing backends — the bytes are already on the device and a
-    /// live re-send would clobber just-applied programs (K2TEST10_10).
-    public var isMT32SetupDT1: Bool = false
+    /// pacing backends — the bytes are already on the device and a live
+    /// re-send would clobber just-applied programs.
+    public var isPreloadedSetupSysEx: Bool = false
 
-    public init(tick: UInt32, input: CompatInput, isMT32SetupDT1: Bool = false) {
+    public init(tick: UInt32, input: CompatInput, isPreloadedSetupSysEx: Bool = false) {
         self.tick = tick
         self.input = input
-        self.isMT32SetupDT1 = isMT32SetupDT1
+        self.isPreloadedSetupSysEx = isPreloadedSetupSysEx
     }
 }
 
-/// Prebuilt loop-start application for one engine (E19 builds per segment per
-/// engine via StateChaser).
+/// Prebuilt pacing-restore data for one backend (built control-side,
+/// adopted allocation-free on the render thread).
+public struct PacingRestorePlan: Sendable, Equatable {
+    /// Diff target writes (prefix order); empty when nothing must change.
+    public var writes: [MT32TargetWrite]
+    /// Chase shorts (packed); the backend paces them after its diff
+    /// (never under a reset).
+    public var chaseShorts: [MT32ChaseShort]
+    /// Load-time proof that this loop folds without touching memory: no
+    /// live DT1 in the loop body and every program/selection identical at
+    /// loop entry and loop end (only CC 1/7/10/11 and bend may differ).
+    /// Such a fold needs neither the reset/diff nor the freeze — just
+    /// `cleanEvents` as ordinary shorts. False keeps the full
+    /// reset + diff + chase path untouched.
+    public var isCleanFold: Bool
+    /// The proof holds only while the tick-0 setup writes inside the loop
+    /// body stay preloaded on the device (they are withheld from the live
+    /// stream then); with `setupSysExPreloaded == false` the full path
+    /// runs instead.
+    public var cleanNeedsPreload: Bool
+    /// Loop-entry values of the controllers whose end-of-loop value differs
+    /// (CC 1/7/10/11, pitch bend); sent as plain events on a clean fold.
+    public var cleanEvents: [CompatEvent]
+
+    public init(
+        writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort],
+        isCleanFold: Bool = false, cleanNeedsPreload: Bool = false,
+        cleanEvents: [CompatEvent] = []
+    ) {
+        self.writes = writes
+        self.chaseShorts = chaseShorts
+        self.isCleanFold = isCleanFold
+        self.cleanNeedsPreload = cleanNeedsPreload
+        self.cleanEvents = cleanEvents
+    }
+}
+
+/// Prebuilt loop-start application for one engine (the facade builds per
+/// segment per engine via StateChaser).
 public struct LoopApply: Sendable, Equatable {
     public var events: [CompatEvent]
     public var calls: [CompatBackendCall]
-    /// Per-fold MT-32 diff target (E12 prefix order); empty for non-MT32.
-    public var mt32Writes: [MT32TargetWrite]
-    /// Per-fold MT-32 chase shorts (packed); the backend paces them after
-    /// its diff (never under a reset).
-    public var mt32ChaseShorts: [MT32ChaseShort]
-    /// Load-time proof that this MT-32 loop folds without touching memory:
-    /// no live DT1 in the loop body and every program/selection identical at
-    /// loop entry and loop end (only CC 1/7/10/11 and bend may differ). Such
-    /// a fold needs neither the reset/diff nor the freeze — just
-    /// `mt32CleanEvents` as ordinary shorts. False keeps the full
-    /// reset + diff + chase path untouched.
-    public var mt32CleanFold: Bool
-    /// The proof holds only while the tick-0 setup DT1s inside the loop body
-    /// stay preloaded on the device (they are withheld from the live stream
-    /// then); with `mt32SetupPreloaded == false` the full path runs instead.
-    public var mt32CleanNeedsPreload: Bool
-    /// Loop-entry values of the controllers whose end-of-loop value differs
-    /// (CC 1/7/10/11, pitch bend); sent as plain events on a clean fold.
-    public var mt32CleanEvents: [CompatEvent]
+    /// Pacing restore for this backend; nil for non-pacing backends.
+    public var pacingRestore: PacingRestorePlan?
 
     public init(
         events: [CompatEvent], calls: [CompatBackendCall],
-        mt32Writes: [MT32TargetWrite] = [], mt32ChaseShorts: [MT32ChaseShort] = [],
-        mt32CleanFold: Bool = false, mt32CleanNeedsPreload: Bool = false,
-        mt32CleanEvents: [CompatEvent] = []
+        pacingRestore: PacingRestorePlan? = nil
     ) {
         self.events = events
         self.calls = calls
-        self.mt32Writes = mt32Writes
-        self.mt32ChaseShorts = mt32ChaseShorts
-        self.mt32CleanFold = mt32CleanFold
-        self.mt32CleanNeedsPreload = mt32CleanNeedsPreload
-        self.mt32CleanEvents = mt32CleanEvents
+        self.pacingRestore = pacingRestore
     }
 }
 
@@ -190,9 +204,9 @@ public struct SequencerSong: Sendable {
     public var streams: [[ScheduledEvent]]
     /// Per segment position, per backend index: loop-start application.
     public var loopApplies: [[LoopApply]]
-    /// Per segment position: the loop body carries MT-32 DT1 writes, so every
-    /// fold must freeze for pacing (E19 computes this statically; the freeze
-    /// itself is usually absorbed instantly by E19+E14 with no audible pause).
+    /// Per segment position: the loop body carries pacing writes, so every
+    /// fold must freeze for pacing (the facade computes this statically; the
+    /// freeze itself is usually absorbed instantly with no audible pause).
     public var loopNeedsPacing: [Bool]
     /// Per segment position: (tick, text) lyric timelines, tick-ascending.
     public var lyrics: [[(tick: UInt32, text: String)]]
@@ -200,11 +214,11 @@ public struct SequencerSong: Sendable {
     /// segment takes effect at its switch; empty = pre-E11b payloads, the
     /// engines keep their load profile across the switch).
     public var perSegmentStandards: [[DestPortStandard]]
-    /// The live MT-32 device already holds the segment-0 setup DT1s (load or
-    /// handoff silent-drive/chase drained): dispatch withholds their live
-    /// re-send (see `ScheduledEvent.isMT32SetupDT1`). False for non-MT32
-    /// songs and whenever the device state is unproven.
-    public var mt32SetupPreloaded: Bool = false
+    /// The live pacing device already holds the segment-0 setup writes
+    /// (load or handoff silent-drive/chase drained): dispatch withholds
+    /// their live re-send (see `ScheduledEvent.isPreloadedSetupSysEx`).
+    /// False for non-pacing songs and whenever the device state is unproven.
+    public var setupSysExPreloaded: Bool = false
 
     public init(
         prepared: PreparedSong,
@@ -213,7 +227,7 @@ public struct SequencerSong: Sendable {
         loopNeedsPacing: [Bool],
         lyrics: [[(tick: UInt32, text: String)]],
         perSegmentStandards: [[DestPortStandard]] = [],
-        mt32SetupPreloaded: Bool = false
+        setupSysExPreloaded: Bool = false
     ) {
         self.prepared = prepared
         self.streams = streams
@@ -221,7 +235,7 @@ public struct SequencerSong: Sendable {
         self.loopNeedsPacing = loopNeedsPacing
         self.lyrics = lyrics
         self.perSegmentStandards = perSegmentStandards
-        self.mt32SetupPreloaded = mt32SetupPreloaded
+        self.setupSysExPreloaded = setupSysExPreloaded
     }
 }
 
@@ -233,12 +247,9 @@ public struct SeekPackage: Sendable {
     public var engines: [CompatEngine]
     /// Per-engine application lists, backend-aligned with `engines`.
     public var applies: [(events: [CompatEvent], calls: [CompatBackendCall])]
-    /// Per-engine MT-32 diff targets (E12 prefix order), backend-aligned
-    /// with `engines`; empty inner lists for non-MT32 backends.
-    public var mt32Writes: [[MT32TargetWrite]]
-    /// Per-engine MT-32 chase shorts (packed, backend-aligned); paced after
-    /// the diff, never under a reset. Empty for non-MT32 backends.
-    public var mt32ChaseShorts: [[MT32ChaseShort]]
+    /// Per-engine pacing restore plans, backend-aligned with `engines`;
+    /// nil for non-pacing backends.
+    public var pacingRestores: [PacingRestorePlan?]
     public var segment: Int
     public var eventIndex: Int
     public var songSeconds: Double
@@ -247,8 +258,7 @@ public struct SeekPackage: Sendable {
     public init(
         engines: [CompatEngine],
         applies: [(events: [CompatEvent], calls: [CompatBackendCall])],
-        mt32Writes: [[MT32TargetWrite]] = [],
-        mt32ChaseShorts: [[MT32ChaseShort]] = [],
+        pacingRestores: [PacingRestorePlan?] = [],
         segment: Int,
         eventIndex: Int,
         songSeconds: Double,
@@ -256,8 +266,7 @@ public struct SeekPackage: Sendable {
     ) {
         self.engines = engines
         self.applies = applies
-        self.mt32Writes = mt32Writes
-        self.mt32ChaseShorts = mt32ChaseShorts
+        self.pacingRestores = pacingRestores
         self.segment = segment
         self.eventIndex = eventIndex
         self.songSeconds = songSeconds
@@ -546,17 +555,17 @@ public final class SequencerEngine: @unchecked Sendable {
         tracker = newTracker
     }
 
-    /// Loop-data change (E19-RT, at a block start): adopts rebuilt
-    /// loop-start applies + pacing flags (E19 recomputes after backend or
+    /// Loop-data change (at a block start): adopts rebuilt loop-start
+    /// applies + pacing flags (the facade recomputes after backend or
     /// standard changes; the walk reads them at the next fold). Also syncs
-    /// the MT-32 setup-preloaded flag (post-handoff the device holds setup —
-    /// see the tick-0 skip contract on `ScheduledEvent.isMT32SetupDT1`).
+    /// the setup-preloaded flag (post-handoff the device holds setup —
+    /// see the tick-0 skip contract on `ScheduledEvent.isPreloadedSetupSysEx`).
     public func adoptLoopData(
-        applies: [[LoopApply]], needsPacing: [Bool], mt32SetupPreloaded: Bool
+        applies: [[LoopApply]], needsPacing: [Bool], setupSysExPreloaded: Bool
     ) {
         song?.loopApplies = applies
         song?.loopNeedsPacing = needsPacing
-        song?.mt32SetupPreloaded = mt32SetupPreloaded
+        song?.setupSysExPreloaded = setupSysExPreloaded
     }
     // MARK: - Block-start applies (RT; E19 calls before advance)
 
@@ -581,16 +590,13 @@ public final class SequencerEngine: @unchecked Sendable {
                     )
                 )
             }
-            // MT-32 diffs begin on RT (ordered with the chase application,
+            // Pacing diffs begin on RT (ordered with the chase application,
             // never raced from control-side): the target rides in the package.
-            if b < package.mt32Writes.count,
+            if b < package.pacingRestores.count,
+                let plan = package.pacingRestores[b],
                 let pacing = backends[b] as? PacingBackend
             {
-                pacing.beginDiff(
-                    writes: package.mt32Writes[b],
-                    chaseShorts: b < package.mt32ChaseShorts.count
-                        ? package.mt32ChaseShorts[b] : []
-                )
+                pacing.beginDiff(writes: plan.writes, chaseShorts: plan.chaseShorts)
             }
         }
         flushApplySends()
@@ -931,16 +937,16 @@ public final class SequencerEngine: @unchecked Sendable {
                 )
             }
             if tailActive, !awaitingPacing {
-                var mt32Pending = false
+                var pacingPending = false
                 for b in 0..<backends.count {
                     if let pacing = backends[b] as? PacingBackend,
-                        pacing.pacingPendingCount > 0 || pacing.isDiffActive
+                        !pacing.isDrained
                     {
-                        mt32Pending = true
+                        pacingPending = true
                         break
                     }
                 }
-                if rms < -72, !mt32Pending {
+                if rms < -72, !pacingPending {
                     tailLowFrames += Int64(frames)
                 } else {
                     tailLowFrames = 0
@@ -1134,7 +1140,7 @@ public final class SequencerEngine: @unchecked Sendable {
     /// and the live device already holds it — the compat process below still
     /// runs (assignment/LCD state), only the pacer send is withheld.
     private func skipSetupSend(song: SequencerSong, sev: ScheduledEvent) -> Bool {
-        sev.isMT32SetupDT1 && song.mt32SetupPreloaded
+        sev.isPreloadedSetupSysEx && song.setupSysExPreloaded
     }
 
     /// Port-level fan-out (§7.1.1): one SysEx per distinct destination.
@@ -1229,7 +1235,7 @@ public final class SequencerEngine: @unchecked Sendable {
     /// n-1 folds; the last round's end fades or passes through, never folds).
     /// Returns true when a fold was performed now.
     private func doLoopEnd(song: SequencerSong, w0: Int64, o: Int, rate: Double) -> Bool {
-        let cleanFold = isProvenCleanMT32Fold(song: song)
+        let cleanFold = isProvenCleanFold(song: song)
         let needsPacing =
             !cleanFold && segPos < song.loopNeedsPacing.count && song.loopNeedsPacing[segPos]
         switch loopMode {
@@ -1278,43 +1284,43 @@ public final class SequencerEngine: @unchecked Sendable {
         hardBoundaryCount &+= 1
     }
 
-    /// True when this segment's MT-32 fold was proven clean at load time and
-    /// the live device agrees: every MT-32 backend carries the proof, its
+    /// True when this segment's fold was proven clean at load time and
+    /// the live device agrees: every pacing backend carries the proof, its
     /// pacer/diff are idle (nothing in flight for the plain shorts to race),
     /// and the tick-0 setup bytes the proof relies on are still preloaded.
     /// Any doubt returns false, which runs the original reset + diff + chase
     /// + freeze path unchanged. RT-safe (reads only).
-    private func isProvenCleanMT32Fold(song: SequencerSong) -> Bool {
+    private func isProvenCleanFold(song: SequencerSong) -> Bool {
         guard segPos < song.loopApplies.count else { return false }
         let applies = song.loopApplies[segPos]
-        var sawMT32 = false
+        var sawPacing = false
         for b in 0..<min(backends.count, applies.count) {
             guard let pacing = backends[b] as? PacingBackend else { continue }
-            sawMT32 = true
-            let apply = applies[b]
-            guard apply.mt32CleanFold,
-                !apply.mt32CleanNeedsPreload || song.mt32SetupPreloaded,
+            sawPacing = true
+            guard let plan = applies[b].pacingRestore, plan.isCleanFold,
+                !plan.cleanNeedsPreload || song.setupSysExPreloaded,
                 !pacing.isDiffActive, pacing.pacingPendingCount == 0
             else { return false }
         }
-        return sawMT32
+        return sawPacing
     }
 
-    /// Begins the loop-start MT-32 diff on every MT-32 backend (RT, at the
-    /// freeze instant — queued before E19's drain wait, so resume ordering
-    /// is correct by construction). Returns whether any backend needs the
-    /// freeze (clean folds skip it: no pause, no mute, immediate foldback).
+    /// Begins the loop-start pacing diff on every pacing backend (RT, at
+    /// the freeze instant — queued before the facade's drain wait, so
+    /// resume ordering is correct by construction). Returns whether any
+    /// backend needs the freeze (clean folds skip it: no pause, no mute,
+    /// immediate foldback).
     private func beginFoldDiffs(song: SequencerSong) -> Bool {
         guard segPos < song.loopApplies.count else { return false }
         let applies = song.loopApplies[segPos]
         var freeze = false
         for b in 0..<min(backends.count, applies.count) {
-            if let pacing = backends[b] as? PacingBackend {
+            if let pacing = backends[b] as? PacingBackend,
+                let plan = applies[b].pacingRestore
+            {
                 freeze =
-                    pacing.beginFold(
-                        writes: applies[b].mt32Writes,
-                        chaseShorts: applies[b].mt32ChaseShorts
-                    ) || freeze
+                    pacing.beginFold(writes: plan.writes, chaseShorts: plan.chaseShorts)
+                    || freeze
             }
         }
         return freeze
@@ -1420,10 +1426,11 @@ public final class SequencerEngine: @unchecked Sendable {
         )
     }
 
-    /// Real MT-32 / munt handles CC64 (Hold Pedal) natively with hardware
-    /// POLY_Playing → POLY_Held voice-stealing priority and ignores CC66/CC69.
-    private func usesNativeMT32Pedals(backend b: Int) -> Bool {
-        b < backends.count && backends[b] is PacingBackend
+    /// Backends declaring `nativeSustainPedal` handle CC64 (Hold Pedal)
+    /// natively (sustain-held notes stay held in the synth, with the
+    /// synth's own voice-stealing priority) and ignore CC66/CC69.
+    private func hasNativeSustainPedal(backend b: Int) -> Bool {
+        b < backends.count && backends[b].capabilities.contains(.nativeSustainPedal)
     }
 
     private func emitNoteOff(
@@ -1457,10 +1464,10 @@ public final class SequencerEngine: @unchecked Sendable {
             // re-transposed (acceptance: drum-key stability across flips).
             let state = engines[b].channelState(port: destPort, channel: destChannel)
             let sustainDown = (state?.controllers[64] ?? 0) >= 64
-            if usesNativeMT32Pedals(backend: b) {
-                // Hardware/munt parity: forward Note Off immediately so munt
-                // transitions the poly to POLY_Held under CC64 (preserving
-                // partial stealing priority) and never simulates unsupported CC66.
+            if hasNativeSustainPedal(backend: b) {
+                // Native-pedal parity: forward Note Off immediately so the
+                // synth holds the poly under CC64 itself (preserving its
+                // stealing priority) and never simulate unsupported CC66.
                 sendBuffers[b].append(
                     TimedBackendEvent(
                         sampleOffset: 0, port: destPort, channel: destChannel,
@@ -1520,8 +1527,8 @@ public final class SequencerEngine: @unchecked Sendable {
             )
         }
         if controller == 66 {
-            // Real MT-32 / munt ignores CC66 (Sostenuto); do not simulate it.
-            guard !usesNativeMT32Pedals(backend: b) else { return }
+            // Native-pedal backends ignore CC66 (Sostenuto); do not simulate it.
+            guard !hasNativeSustainPedal(backend: b) else { return }
             let isDown = value >= 64
             if isDown, pre66 < 64 {
                 snapshotSost(backend: b, port: destPort, channel: destChannel)
@@ -1560,10 +1567,10 @@ public final class SequencerEngine: @unchecked Sendable {
                         )
                     )
                 }
-                // Proven-clean MT-32 fold: restore the few controllers whose
+                // Proven-clean fold: restore the few controllers whose
                 // loop-end value differs, as ordinary shorts (no reset/diff).
-                if clean {
-                    for cev in applies[b].mt32CleanEvents {
+                if clean, let plan = applies[b].pacingRestore {
+                    for cev in plan.cleanEvents {
                         sendBuffers[b].append(
                             TimedBackendEvent(
                                 sampleOffset: 0, port: cev.port, channel: cev.channel,
@@ -1615,8 +1622,8 @@ public final class SequencerEngine: @unchecked Sendable {
     private func parkPedals(backend b: Int, port: UInt8, channel: UInt8) {
         guard b < engines.count, b < sendBuffers.count else { return }
         guard let state = engines[b].channelState(port: port, channel: channel) else { return }
-        if usesNativeMT32Pedals(backend: b) {
-            // Real MT-32 honors CC64 only (CC66/CC69 are ignored by hardware/munt).
+        if hasNativeSustainPedal(backend: b) {
+            // Native-pedal backends honor CC64 only (CC66/CC69 ignored).
             if state.controllers[64] >= 64 {
                 sendBuffers[b].append(
                     TimedBackendEvent(
@@ -1644,7 +1651,7 @@ public final class SequencerEngine: @unchecked Sendable {
         // values return to the backend, zeros are already parked.
         guard b < engines.count, b < sendBuffers.count else { return }
         guard let state = engines[b].channelState(port: port, channel: channel) else { return }
-        if usesNativeMT32Pedals(backend: b) {
+        if hasNativeSustainPedal(backend: b) {
             let value = state.controllers[64]
             if value >= 64 {
                 sendBuffers[b].append(

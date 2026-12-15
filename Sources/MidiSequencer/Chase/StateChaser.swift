@@ -4,31 +4,31 @@
 import MidiCompat
 import MidiEngineCore
 
-/// Immutable chase result: full compat state at T plus the MT-32 SysEx writes
-/// E14 folds into its shadow image and diffs (never a fixed diff: the live
-/// shadow at foldback time decides what still needs sending).
+/// Immutable chase result: full compat state at T plus the pacing SysEx
+/// writes the backend folds into its shadow image and diffs (never a fixed
+/// diff: the live shadow at foldback time decides what still needs sending).
 public struct ChaseTargetState: Sendable, Equatable {
     public var ports: [PortState]
-    public var mt32Writes: [(device: UInt8, address: UInt32, data: [UInt8])]
+    public var pacingWrites: [(device: UInt8, address: UInt32, data: [UInt8])]
     /// 本段 MTS 碰過的調律表在 T 之前的最終音高（無 MTS 的曲目為空）。
     public var mtsTables: [MTSTuningFold.Table]
 
     public init(
-        ports: [PortState], mt32Writes: [(device: UInt8, address: UInt32, data: [UInt8])],
+        ports: [PortState], pacingWrites: [(device: UInt8, address: UInt32, data: [UInt8])],
         mtsTables: [MTSTuningFold.Table] = []
     ) {
         self.ports = ports
-        self.mt32Writes = mt32Writes
+        self.pacingWrites = pacingWrites
         self.mtsTables = mtsTables
     }
 
     public static func == (lhs: ChaseTargetState, rhs: ChaseTargetState) -> Bool {
         guard lhs.ports == rhs.ports, lhs.mtsTables == rhs.mtsTables,
-            lhs.mt32Writes.count == rhs.mt32Writes.count
+            lhs.pacingWrites.count == rhs.pacingWrites.count
         else {
             return false
         }
-        for (left, right) in zip(lhs.mt32Writes, rhs.mt32Writes) {
+        for (left, right) in zip(lhs.pacingWrites, rhs.pacingWrites) {
             if left.device != right.device || left.address != right.address
                 || left.data != right.data
             {
@@ -129,24 +129,24 @@ public enum StateChaser {
         for port in 0..<scratch.portCount {
             ports.append(scratch.portState(port: UInt8(port))!)
         }
-        // MT-32 writes cover [0, T) regardless of the keyframe cursor.
+        // Pacing writes cover [0, T) regardless of the keyframe cursor.
         var end = 0
-        while end < keyframes.mt32Log.count, keyframes.mt32Log[end].tick < tick {
+        while end < keyframes.pacingLog.count, keyframes.pacingLog[end].tick < tick {
             end += 1
         }
-        let mt32Writes = keyframes.mt32Log[0..<end].map {
+        let pacingWrites = keyframes.pacingLog[0..<end].map {
             (device: $0.device, address: $0.address, data: $0.data)
         }
         return ChaseTargetState(
-            ports: ports, mt32Writes: mt32Writes,
+            ports: ports, pacingWrites: pacingWrites,
             mtsTables: MTSTuningFold.tables(events: events, arena: arena, beforeTick: tick))
     }
 
-    /// Collects one event's MT-32 DT1 framing (recognized or not) into the
-    /// segment log, charging live bytes. Silent when the event is not one.
-    public static func collectMT32Write(
+    /// Collects one event's pacing-write framing (DT1, recognized or not)
+    /// into the segment log, charging live bytes. Silent when not one.
+    public static func collectPacingWrite(
         _ merged: MergedEvent, arena: PayloadArena,
-        into log: inout [KeyframeIndex.MT32LogEntry],
+        into log: inout [KeyframeIndex.PacingLogEntry],
         chargedTo budget: inout MemoryBudget
     ) throws {
         let event = merged.event
@@ -159,9 +159,9 @@ public enum StateChaser {
         let data = Array(bytes[8..<(bytes.count - 2)])
         // Content bytes are authoritative (checksum mismatches were already
         // leniently accepted at decode); E14 validates on send.
-        try budget.reserve(data.count + 17, context: "KeyframeIndex.mt32Log")
+        try budget.reserve(data.count + 17, context: "KeyframeIndex.pacingLog")
         log.append(
-            KeyframeIndex.MT32LogEntry(
+            KeyframeIndex.PacingLogEntry(
                 tick: event.tick, device: bytes[2], address: address, data: data
             ))
     }

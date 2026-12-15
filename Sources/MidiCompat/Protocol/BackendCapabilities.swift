@@ -32,11 +32,15 @@ public struct BackendCapabilities: OptionSet, Sendable {
     /// FluidSynth-native parameters the compat layer parses into structured events
     /// (RPN 0/3-0/4 tuning select, SF2 NRPN generators, AWE32 NRPN).
     public static let nativeSynthParameters = BackendCapabilities(rawValue: 1 << 13)
+    /// Native sustain-pedal handling: the backend itself holds CC64
+    /// (sustain notes stay held in the synth) and ignores CC66.
+    public static let nativeSustainPedal = BackendCapabilities(rawValue: 1 << 14)
 
     /// Every capability (test doubles; extend when adding flags).
     public static let all: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
         .octaveTuning, .mtsTuning, .voiceShaping, .rawSysEx, .sampleAccurate,
         .masterTuning, .drumKeyParameters, .adlParameterSemantics, .nativeSynthParameters,
+        .nativeSustainPedal,
     ]
 }

@@ -139,9 +139,11 @@ import Testing
         // Non-empty fold target (fresh live): the fold MUST freeze.
         let fold = LoopApply(
             events: [], calls: [],
-            mt32Writes: [
-                MT32TargetWrite(device: 0x10, address: 0x030000, data: [1])
-            ]
+            pacingRestore: PacingRestorePlan(
+                writes: [
+                    MT32TargetWrite(device: 0x10, address: 0x030000, data: [1])
+                ],
+                chaseShorts: [])
         )
         let core = EngineRenderCore(sampleRate: 48_000)
         core.loadSongStopped(
@@ -245,7 +247,9 @@ import Testing
         let tracker = try scanTracker([on, off], routing: routing)
         let fold = LoopApply(
             events: [], calls: [],
-            mt32Writes: [MT32TargetWrite(device: 0x10, address: 0x030000, data: [1])]
+            pacingRestore: PacingRestorePlan(
+                writes: [MT32TargetWrite(device: 0x10, address: 0x030000, data: [1])],
+                chaseShorts: [])
         )
         let core = EngineRenderCore(sampleRate: 48_000)
         core.loadSongStopped(
@@ -372,8 +376,7 @@ import Testing
             SeekPackage(
                 engines: [compat],
                 applies: [(events: [], calls: [])],
-                mt32Writes: [writes],
-                mt32ChaseShorts: [chase],
+                pacingRestores: [PacingRestorePlan(writes: writes, chaseShorts: chase)],
                 segment: 0, eventIndex: 0,
                 songSeconds: Double(2400) / 24000 * 0.5, tick: 2400
             ))

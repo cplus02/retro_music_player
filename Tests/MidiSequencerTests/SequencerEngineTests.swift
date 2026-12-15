@@ -787,7 +787,7 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
         let id = "mt32"
         let displayName = "MT-32"
         let supportedPortCount = 1
-        let capabilities: BackendCapabilities = [.masterVolume, .rawSysEx]
+        let capabilities: BackendCapabilities = [.masterVolume, .rawSysEx, .nativeSustainPedal]
         let log: SharedLog
         let polyCap: Int
         var holdPedal = [Bool](repeating: false, count: 16)

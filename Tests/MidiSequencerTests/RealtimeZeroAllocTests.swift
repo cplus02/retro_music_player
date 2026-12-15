@@ -743,7 +743,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                 core.commands.post(
                     .adoptLoopData(
                         applies: emptyApplies, needsPacing: [false],
-                        mt32SetupPreloaded: false
+                        setupSysExPreloaded: false
                     ), generation: 0, timeout: 5
                 ) != nil)
             RTAllocHook_begin()

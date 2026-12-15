@@ -101,11 +101,11 @@ public enum AudioCommand: Sendable {
     /// Route/table change (E19 re-routed): E13 drains, then adopts the
     /// rescanned tracker (E14 1:1 completion when applied).
     case adoptTracker(ActiveNoteTracker)
-    /// Loop-data change (E19 rebuilt loop-start applies): E13 adopts them
-    /// for subsequent folds (E14 1:1 completion when applied). Also carries
-    /// the MT-32 setup-preloaded flag (post-handoff the device holds setup).
+    /// Loop-data change (facade rebuilt loop-start applies): adopted for
+    /// subsequent folds (1:1 completion when applied). Also carries the
+    /// setup-preloaded flag (post-handoff the device holds setup).
     case adoptLoopData(
-        applies: [[LoopApply]], needsPacing: [Bool], mt32SetupPreloaded: Bool
+        applies: [[LoopApply]], needsPacing: [Bool], setupSysExPreloaded: Bool
     )
     /// §7.4 handoff step 1: E17 fades 5 ms, stops calling the backend, then
     /// completes (E19 holds exclusivity only after the completion).
@@ -672,7 +672,7 @@ public final class EngineRenderCore: @unchecked Sendable {
             case .adoptLoopData(let applies, let needsPacing, let preloaded):
                 sequencer.adoptLoopData(
                     applies: applies, needsPacing: needsPacing,
-                    mt32SetupPreloaded: preloaded
+                    setupSysExPreloaded: preloaded
                 )
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .releaseBackend(let index):

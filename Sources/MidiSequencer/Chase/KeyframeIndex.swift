@@ -35,10 +35,10 @@ public struct Keyframe: Sendable, Equatable {
 /// doubles instead of failing ( falling back to replay-from-start); the loop
 /// target is mandatory and throws `limitExceeded` when it cannot fit.
 public struct KeyframeIndex: Sendable, Equatable {
-    /// One MT-32 DT1 write with its tick (tick-ascending in `mt32Log`).
+    /// One pacing-log write with its tick (tick-ascending in `pacingLog`).
     /// Device byte retained: channel-specific writes (device < 0x10) replay
     /// raw with original devices, so the log must not drop it.
-    public struct MT32LogEntry: Sendable, Equatable {
+    public struct PacingLogEntry: Sendable, Equatable {
         public var tick: UInt32
         public var device: UInt8
         public var address: UInt32
@@ -63,16 +63,17 @@ public struct KeyframeIndex: Sendable, Equatable {
     /// leave behind for the replay to reproduce pass 1 exactly. Computed
     /// together with `loopEndState` (both or neither).
     public var loopEntryState: ChaseTargetState?
-    /// Segment-global MT-32 DT1 log, tick-ascending (E14 folds it into its
-    /// shadow image and diffs at seek/foldback; targets slice tick < T).
-    public var mt32Log: [MT32LogEntry]
+    /// Segment-global pacing-write log, tick-ascending (the pacing backend
+    /// folds it into its shadow image and diffs at seek/foldback; targets
+    /// slice tick < T).
+    public var pacingLog: [PacingLogEntry]
     /// Loop 範圍 [start, end) 內有會改調律表的 MTS。false 時 Fold 前後調律表相同，
     /// 不必每圈重寫（寫表在 FluidSynth 會配置記憶體）。
     public var mtsInLoopBody: Bool
 
     public init(
         keyframes: [Keyframe], loopStartState: ChaseTargetState?,
-        mt32Log: [MT32LogEntry] = [], loopEndState: ChaseTargetState? = nil,
+        pacingLog: [PacingLogEntry] = [], loopEndState: ChaseTargetState? = nil,
         loopEntryState: ChaseTargetState? = nil, mtsInLoopBody: Bool = false
     ) {
         self.mtsInLoopBody = mtsInLoopBody
@@ -80,7 +81,7 @@ public struct KeyframeIndex: Sendable, Equatable {
         self.loopStartState = loopStartState
         self.loopEndState = loopEndState
         self.loopEntryState = loopEntryState
-        self.mt32Log = mt32Log
+        self.pacingLog = pacingLog
     }
 
     public static func build(
@@ -106,7 +107,7 @@ public struct KeyframeIndex: Sendable, Equatable {
         var lastSnapshotSeconds = -Double.infinity
         var lastSnapshotPorts: [PortState]? = nil
         var interval = minIntervalSeconds
-        var mt32Log: [KeyframeIndex.MT32LogEntry] = []
+        var pacingLog: [KeyframeIndex.PacingLogEntry] = []
         var index = 0
         while index < events.count {
             let tick = events[index].event.tick
@@ -116,8 +117,8 @@ public struct KeyframeIndex: Sendable, Equatable {
                     events[end], routing: routing, arena: arena, engine: &scratch,
                     dummyHandle: dummyHandle, output: &output
                 )
-                try StateChaser.collectMT32Write(
-                    events[end], arena: arena, into: &mt32Log, chargedTo: &budget
+                try StateChaser.collectPacingWrite(
+                    events[end], arena: arena, into: &pacingLog, chargedTo: &budget
                 )
                 end += 1
             }
@@ -149,26 +150,28 @@ public struct KeyframeIndex: Sendable, Equatable {
         // Precomputed loop-start target (mandatory when the loop can fold).
         var loopStartState: ChaseTargetState? = nil
         if loop.enabled {
-            let partial = KeyframeIndex(keyframes: keyframes, loopStartState: nil, mt32Log: mt32Log)
+            let partial = KeyframeIndex(
+                keyframes: keyframes, loopStartState: nil, pacingLog: pacingLog)
             let target = StateChaser.computeTargetState(
                 atTick: loop.startTick, events: events, keyframes: partial,
                 routing: routing, arena: arena, baseEngine: baseEngine
             )
             let writesBytes =
-                target.mt32Writes.reduce(0) { $0 + $1.data.count + 9 }
+                target.pacingWrites.reduce(0) { $0 + $1.data.count + 9 }
                 + target.mtsTables.count * (128 * MemoryLayout<Double>.stride + 16)
             try budget.reserve(
                 snapshotBytes + writesBytes, context: "KeyframeIndex.loopStartState"
             )
             loopStartState = target
         }
-        // Loop-entry/loop-end states (optional: let MT-32 folds prove
+        // Loop-entry/loop-end states (optional: let folds prove
         // "end == entry" at load time). A failed reservation leaves both nil
         // (= unknown, full chase).
         var loopEndState: ChaseTargetState? = nil
         var loopEntryState: ChaseTargetState? = nil
         if loop.enabled, loopStartState != nil, loop.startTick < loop.endTick {
-            let partial = KeyframeIndex(keyframes: keyframes, loopStartState: nil, mt32Log: mt32Log)
+            let partial = KeyframeIndex(
+                keyframes: keyframes, loopStartState: nil, pacingLog: pacingLog)
             let endTarget = StateChaser.computeTargetState(
                 atTick: loop.endTick, events: events, keyframes: partial,
                 routing: routing, arena: arena, baseEngine: baseEngine
@@ -183,7 +186,7 @@ public struct KeyframeIndex: Sendable, Equatable {
             }
         }
         return KeyframeIndex(
-            keyframes: keyframes, loopStartState: loopStartState, mt32Log: mt32Log,
+            keyframes: keyframes, loopStartState: loopStartState, pacingLog: pacingLog,
             loopEndState: loopEndState, loopEntryState: loopEntryState,
             mtsInLoopBody: loop.enabled
                 && MTSTuningFold.hasApplied(
