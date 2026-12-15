@@ -69,7 +69,8 @@ private func oplFinite(_ s: [Float]) -> Bool {
         #expect(oplFinite(piano.l) && oplFinite(piano.r))
         backend.allSoundOff(port: nil)
         _ = oplRender(backend, seconds: 0.05)
-        oplSend(backend, [oplTimed(.programChange(14)), oplTimed(.noteOn(note: 60, velocity: 100))])
+        oplSend(
+            backend, [oplTimed(.programChange(14)), oplTimed(.noteOn(note: 60, velocity: 100))])
         let bells = oplRender(backend, seconds: 0.35)
         #expect(oplRMS(bells.l) > 0.001)
         #expect(oplFinite(bells.l) && oplFinite(bells.r))

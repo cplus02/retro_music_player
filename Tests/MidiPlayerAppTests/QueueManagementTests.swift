@@ -5,13 +5,17 @@
 import Foundation
 import MidiEngineCore
 import MidiEngineKit
-@testable import MidiPlayerAppKit
 import Testing
+
+@testable import MidiPlayerAppKit
 
 private func minimalMIDI() -> Data {
     let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
-    return Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
-                 0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+    return Data(
+        [
+            0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+            0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+        ] + track)
 }
 
 /// Isolated VM: temp playlist/ROM dirs, private defaults, no audio.
@@ -28,14 +32,16 @@ private final class Harness {
         suite = "midi-queue-mgmt-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let settings = SettingsStore(defaults: defaults)
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
         pump = Task.detached {
             while !Task.isCancelled {
                 engine.pumpForTesting(frames: 4096)
                 try? await Task.sleep(for: .milliseconds(2))
             }
         }
-        player = PlayerViewModel(engine: engine, settings: settings,
+        player = PlayerViewModel(
+            engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")),
             library: library)
@@ -73,7 +79,10 @@ private final class Harness {
         defer { h.tearDown() }
         let p = h.player
         p.setQueueAutoSort(.off)  // 這個測試要的是「手動排序」，加歌時不要先自動排
-        p.appendToQueue(urls: try ["track 10.mid", "Banana.mid", "track 2.mid", "apple.mid", "Cherry.mid"].map { try h.song($0) })
+        p.appendToQueue(
+            urls: try ["track 10.mid", "Banana.mid", "track 2.mid", "apple.mid", "Cherry.mid"].map {
+                try h.song($0)
+            })
         p.queue.play(at: 2)  // "track 2"
         p.sortQueue(ascending: true)
         #expect(p.queue.queue.map(\.title) == ["apple", "Banana", "Cherry", "track 2", "track 10"])
@@ -126,8 +135,9 @@ private final class Harness {
 
     @Test func tempoPresetsAreHalfToTwoInQuarterSteps() {
         #expect(DesignTokens.tempoPresets == [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0])
-        #expect(DesignTokens.tempoPresets.map(DesignTokens.Copy.tempoPresetText)
-            == ["0.5×", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×"])
+        #expect(
+            DesignTokens.tempoPresets.map(DesignTokens.Copy.tempoPresetText)
+                == ["0.5×", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×"])
     }
 
     @Test @MainActor func relinkQueueItemKeepsPlaceAndClearsMissing() throws {
@@ -179,7 +189,9 @@ private final class Harness {
         defer { h.tearDown() }
         let p = h.player
         p.appendToQueue(urls: [try h.song("x.mid")])
-        let listItems = try ["l1.mid", "l2.mid"].map { p.playlistStore.makeItem(for: try h.song($0)) }
+        let listItems = try ["l1.mid", "l2.mid"].map {
+            p.playlistStore.makeItem(for: try h.song($0))
+        }
         let doc = p.playlistStore.createPlaylist(named: "L", items: listItems)
 
         p.appendListToQueue(id: doc.id)
@@ -197,13 +209,16 @@ private final class Harness {
     /// 載入播放清單時，它的曲目要送進曲庫背景掃描：清單文件本身沒存時長
     /// （舊清單／匯入情境），掃描完成後佇列與清單明細經由 durationLookup 補上。
     @Test @MainActor func openListSendsListFilesToBackgroundDurationScan() async throws {
-        let libDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let libDir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString)
         try FileManager.default.createDirectory(at: libDir, withIntermediateDirectories: true)
-        let library = LibraryStore(directory: libDir, inspector: { url in
-            SongMetadata(
-                title: url.lastPathComponent, url: url, formatDescription: "SMF Type 0",
-                durationSeconds: 83, segmentCount: 1, trackCount: 1, standards: [.gm1])
-        })
+        let library = LibraryStore(
+            directory: libDir,
+            inspector: { url in
+                SongMetadata(
+                    title: url.lastPathComponent, url: url, formatDescription: "SMF Type 0",
+                    durationSeconds: 83, segmentCount: 1, trackCount: 1, standards: [.gm1])
+            })
         let h = try Harness(library: library)
         defer {
             h.tearDown()
@@ -263,7 +278,8 @@ private final class Harness {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         _ = try h.song("b.mid", in: folder)
         _ = try h.song("a.mid", in: folder)
-        try "hi".write(to: folder.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+        try "hi".write(
+            to: folder.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
 
         await p.open(urls: [folder])
         #expect(p.queue.queue.map(\.title) == ["a", "b", "x"])  // 資料夾加入後套用預設 A→Z
@@ -298,7 +314,8 @@ private final class Harness {
 
         await p.open(urls: [other])
         let current = try #require(p.queue.currentItem)
-        #expect(BookmarkResolver.resolve(current).url?.standardizedFileURL == other.standardizedFileURL)
+        #expect(
+            BookmarkResolver.resolve(current).url?.standardizedFileURL == other.standardizedFileURL)
         #expect(p.songMetadata?.url?.standardizedFileURL == other.standardizedFileURL)
         #expect(p.queue.queue.map(\.title) == ["a", "other", "b", "c"])
     }

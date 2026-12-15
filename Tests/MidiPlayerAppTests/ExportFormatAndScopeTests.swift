@@ -6,14 +6,18 @@ import AVFoundation
 import Foundation
 import MidiAudio
 import MidiEngineKit
-@testable import MidiPlayerAppKit
 import Testing
 import UniformTypeIdentifiers
 
+@testable import MidiPlayerAppKit
+
 private func minimalMIDI() -> Data {
     let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
-    return Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
-                 0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+    return Data(
+        [
+            0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+            0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+        ] + track)
 }
 
 @MainActor
@@ -29,14 +33,16 @@ private final class Harness {
         suite = "midi-export-format-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let settings = SettingsStore(defaults: defaults)
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
         pump = Task.detached {
             while !Task.isCancelled {
                 engine.pumpForTesting(frames: 4096)
                 try? await Task.sleep(for: .milliseconds(2))
             }
         }
-        player = PlayerViewModel(engine: engine, settings: settings,
+        player = PlayerViewModel(
+            engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
     }
@@ -48,8 +54,9 @@ private final class Harness {
     }
 
     func item(_ url: URL) -> PlaylistItem {
-        PlaylistItem(title: url.deletingPathExtension().lastPathComponent,
-                     bookmark: Data(), fallbackPath: url.path)
+        PlaylistItem(
+            title: url.deletingPathExtension().lastPathComponent,
+            bookmark: Data(), fallbackPath: url.path)
     }
 
     func waitForExportIdle(timeout: TimeInterval = 60) async {
@@ -69,7 +76,10 @@ private final class Harness {
 @Suite struct ExportFormatMetadataTests {
     @Test func fiveAudioFormatsPlusMP4WithExpectedExtensionsAndTypes() {
         #expect(ExportMediaFormat.allCases == [.wav, .flac, .m4aAAC, .alac, .aiff, .mp4Video])
-        #expect(ExportMediaFormat.allCases.map(\.fileExtension) == ["wav", "flac", "m4a", "m4a", "aiff", "mp4"])
+        #expect(
+            ExportMediaFormat.allCases.map(\.fileExtension) == [
+                "wav", "flac", "m4a", "m4a", "aiff", "mp4",
+            ])
         #expect(ExportMediaFormat.mp4Video.contentType == .mpeg4Movie)
         #expect(ExportMediaFormat.mp4Video.isVideo)
         #expect(ExportMediaFormat.allCases.filter(\.isVideo) == [.mp4Video])
@@ -81,7 +91,10 @@ private final class Harness {
         #expect(ExportMediaFormat.flac.contentType.conforms(to: .audio))
         #expect(ExportMediaFormat.flac.displayName == "FLAC（無損壓縮）")
         #expect(ExportMediaFormat.m4aAAC.displayName == "M4A / AAC（高相容壓縮）")
-        #expect(ExportMediaFormat.allCases.map(\.shortName) == ["WAV", "FLAC", "M4A", "ALAC", "AIFF", "MP4"])
+        #expect(
+            ExportMediaFormat.allCases.map(\.shortName) == [
+                "WAV", "FLAC", "M4A", "ALAC", "AIFF", "MP4",
+            ])
         #expect(ExportMediaFormat.flac.fileName(base: "Song") == "Song.flac")
     }
 
@@ -152,7 +165,8 @@ private final class Harness {
         defer { h.tearDown() }
         let ok = h.item(try h.song("ok.mid"))
         let gone = PlaylistItem(
-            title: "gone", bookmark: Data(), fallbackPath: h.root.appendingPathComponent("gone.mid").path)
+            title: "gone", bookmark: Data(),
+            fallbackPath: h.root.appendingPathComponent("gone.mid").path)
         let choices = ExportScopePlanner.choices(
             currentTitle: nil, currentURL: nil, queue: [ok, gone], selected: [], listItems: nil)
         let queue = try #require(choices.first { $0.scope == .allQueued })
@@ -191,7 +205,8 @@ private final class Harness {
         let a = h.item(try h.song("a.mid"))
         let b = h.item(try h.song("b.mid"))
         let gone = PlaylistItem(
-            title: "gone", bookmark: Data(), fallbackPath: h.root.appendingPathComponent("gone.mid").path)
+            title: "gone", bookmark: Data(),
+            fallbackPath: h.root.appendingPathComponent("gone.mid").path)
 
         // The queue (what the page shows) differs from the exported playlist.
         let choices = ExportScopePlanner.choices(
@@ -226,8 +241,10 @@ private final class Harness {
         try Data().write(to: dir.appendingPathComponent("Other.wav"))
         var none = Set<String>()
         #expect(
-            PlayerViewModel.uniqueBatchURL(in: dir, base: "Other", fileExtension: "m4a", taken: &none)
-                .lastPathComponent == "Other.m4a")
+            PlayerViewModel.uniqueBatchURL(
+                in: dir, base: "Other", fileExtension: "m4a", taken: &none
+            )
+            .lastPathComponent == "Other.m4a")
     }
 }
 
@@ -239,7 +256,8 @@ private final class Harness {
         let song = try h.song("tune.mid")
         let (targets, _) = ExportTarget.resolve(items: [h.item(song)])
         for format in ExportMediaFormat.allCases where !format.isVideo {
-            let out = h.root.appendingPathComponent("single-\(format.rawValue).\(format.fileExtension)")
+            let out = h.root.appendingPathComponent(
+                "single-\(format.rawValue).\(format.fileExtension)")
             p.exportMedia(
                 targets: targets, to: out, mediaFormat: format,
                 quality: .default(for: format), rounds: 1, fade: 0, limit: 1)
@@ -252,8 +270,9 @@ private final class Harness {
             #expect(p.toasts.toasts.contains { $0.text == "\(format.shortName) 匯出完成" }, "\(format)")
         }
         // Temp render directories are gone.
-        let leftovers = (try? FileManager.default.contentsOfDirectory(
-            atPath: FileManager.default.temporaryDirectory.path))?
+        let leftovers =
+            (try? FileManager.default.contentsOfDirectory(
+                atPath: FileManager.default.temporaryDirectory.path))?
             .filter { $0.hasPrefix("midiplayer-export-") } ?? []
         #expect(leftovers.isEmpty)
     }
@@ -328,9 +347,15 @@ private final class Harness {
             quality: .default(for: .mp4Video), rounds: 1, fade: 0, limit: 1,
             videoSettings: video)
         await h.waitForExportIdle()
-        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: outDir.path)) == ["one.mp4", "two.mp4"])
+        #expect(
+            Set(try FileManager.default.contentsOfDirectory(atPath: outDir.path)) == [
+                "one.mp4", "two.mp4",
+            ])
         // No hidden temp mp4 left behind next to the results.
-        #expect(try FileManager.default.contentsOfDirectory(atPath: outDir.path).allSatisfy { !$0.hasPrefix(".") })
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: outDir.path).allSatisfy {
+                !$0.hasPrefix(".")
+            })
     }
 
     @Test @MainActor func legacyWAVEntryPointStillWorks() async throws {

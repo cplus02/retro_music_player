@@ -24,7 +24,8 @@ public struct ToastMessage: Sendable, Equatable, Identifiable {
 }
 
 public enum ToastAction: Sendable, Hashable {
-    case switchMT32, switchAutomatic, muteBackendHint, applyMT32, openMT32, openSoundFont, undoDeleteList, undoQueue
+    case switchMT32, switchAutomatic, muteBackendHint, applyMT32, openMT32, openSoundFont,
+        undoDeleteList, undoQueue
     var title: String {
         switch self {
         case .undoDeleteList, .undoQueue: DesignTokens.Copy.undo
@@ -53,8 +54,9 @@ public final class ToastCenter {
         }
         let id = toasts.last?.id
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(
-                action == nil ? DesignTokens.toastLifetime : DesignTokens.toastActionLifetime))
+            try? await Task.sleep(
+                for: .seconds(
+                    action == nil ? DesignTokens.toastLifetime : DesignTokens.toastActionLifetime))
             guard !Task.isCancelled else { return }
             if let id {
                 self?.dismiss(id: id)
@@ -81,32 +83,36 @@ public struct ToastHost: View {
             ForEach(center.toasts) { toast in
                 HStack {
                     Text(toast.text)
-                    ForEach([toast.action, toast.secondary].compactMap { $0 }, id: \.self) { action in
+                    ForEach([toast.action, toast.secondary].compactMap { $0 }, id: \.self) {
+                        action in
                         Button(action.title) {
                             center.dismiss(id: toast.id)
                             switch action {
                             case .switchMT32: Task { await player.setBackend(.fixed(.mt32)) }
                             case .switchAutomatic: Task { await player.setBackend(.automatic) }
-                            case .muteBackendHint: player.settings.backendMismatchHintEnabled = false
+                            case .muteBackendHint:
+                                player.settings.backendMismatchHintEnabled = false
                             case .applyMT32: Task { await player.applyMT32Selection() }
                             case .openMT32:
-                                player.settingsScrollTarget = "mt32"; player.settingsPinned = true
+                                player.settingsScrollTarget = "mt32"
+                                player.settingsPinned = true
                             case .openSoundFont:
-                                player.settingsScrollTarget = "soundfonts"; player.settingsPinned = true
+                                player.settingsScrollTarget = "soundfonts"
+                                player.settingsPinned = true
                             case .undoDeleteList: player.restoreDeletedList()
                             case .undoQueue: player.undoQueueRemove()
                             }
                         }
                     }
                 }
-                    .font(DesignTokens.bodyFont)
-                    .foregroundStyle(Color.primary)
-                    .padding(.horizontal, DesignTokens.space16)
-                    .padding(.vertical, DesignTokens.space8)
-                    .glassCapsule(.l2)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                    .onTapGesture { center.dismiss(id: toast.id) }
-                    .accessibilityAddTraits(.isStaticText)
+                .font(DesignTokens.bodyFont)
+                .foregroundStyle(Color.primary)
+                .padding(.horizontal, DesignTokens.space16)
+                .padding(.vertical, DesignTokens.space8)
+                .glassCapsule(.l2)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+                .onTapGesture { center.dismiss(id: toast.id) }
+                .accessibilityAddTraits(.isStaticText)
             }
         }
         .animation(DesignTokens.modeSwitchAnimation, value: center.toasts)

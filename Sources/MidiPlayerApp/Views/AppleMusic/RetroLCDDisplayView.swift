@@ -56,7 +56,8 @@ struct RetroLCDDisplayView: View {
                 HStack(alignment: .center, spacing: narrow ? 10 : 14) {
                     RetroSpectrumView(analyzer: shell.analyzer, tint: tint)
                         .frame(
-                            width: narrow ? Self.narrowSpectrumWidth : Self.spectrumWidth)
+                            width: narrow ? Self.narrowSpectrumWidth : Self.spectrumWidth
+                        )
                         .frame(maxHeight: .infinity)
                     Rectangle()
                         .fill(tint.opacity(0.16))
@@ -79,7 +80,8 @@ struct RetroLCDDisplayView: View {
         .accessibilityLabel(
             [
                 lines.title, lines.subtitle,
-                "STD \(telemetry.standard)", "BPM \(telemetry.bpm.trimmingCharacters(in: .whitespaces))",
+                "STD \(telemetry.standard)",
+                "BPM \(telemetry.bpm.trimmingCharacters(in: .whitespaces))",
                 "VOICES \(telemetry.voices.trimmingCharacters(in: .whitespaces))",
                 telemetry.channels.trimmingCharacters(in: .whitespaces),
                 "VOL \(telemetry.volume.trimmingCharacters(in: .whitespaces)) dB",

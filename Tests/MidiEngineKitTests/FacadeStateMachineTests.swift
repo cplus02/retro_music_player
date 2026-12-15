@@ -1427,9 +1427,10 @@ private final class PumpDriver: Sendable {
             try await engine.applyPendingPresetRequests()
         }
         let live = await engine.diagnosticsSummary()
-        #expect(live.diagnostics.contains {
-            $0.code == .presetServiceFailed && $0.message.contains("synth re-acquired")
-        })
+        #expect(
+            live.diagnostics.contains {
+                $0.code == .presetServiceFailed && $0.message.contains("synth re-acquired")
+            })
         try await engine.play()
         assertPiano(try await pianoHz(), "after-restore")
 
@@ -1440,9 +1441,10 @@ private final class PumpDriver: Sendable {
             try await engine.applyPendingPresetRequests()
         }
         let deferred = await engine.diagnosticsSummary()
-        #expect(deferred.diagnostics.contains {
-            $0.code == .presetServiceFailed && $0.message.contains("device is back")
-        })
+        #expect(
+            deferred.diagnostics.contains {
+                $0.code == .presetServiceFailed && $0.message.contains("device is back")
+            })
         await engine.simulateConfigurationChangeForTesting()
         try await engine.play()
         assertPiano(try await pianoHz(), "after-device-back")

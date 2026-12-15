@@ -316,7 +316,9 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
         run(&engine, input, backend: backend, output: &output)
     }
     backend.resetRecording()
-    run(&engine, sysEx(.partCoarseTuning(channel: 0, semitones: 12), arena: &arena), backend: backend, output: &output)
+    run(
+        &engine, sysEx(.partCoarseTuning(channel: 0, semitones: 12), arena: &arena),
+        backend: backend, output: &output)
     #expect(coarseEvents(0) == [13])
     #expect(engine.channelState(port: 0, channel: 0)!.coarseTuning == 1)
     // A later RPN write keeps the shift.
@@ -327,7 +329,9 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     #expect(coarseEvents(0) == [14])
     // Drum part (Ch 10) stores the shift but plays it unshifted.
     backend.resetRecording()
-    run(&engine, sysEx(.partCoarseTuning(channel: 9, semitones: 5), arena: &arena), backend: backend, output: &output)
+    run(
+        &engine, sysEx(.partCoarseTuning(channel: 9, semitones: 5), arena: &arena),
+        backend: backend, output: &output)
     #expect(coarseEvents(9) == [0])
     #expect(engine.channelState(port: 0, channel: 9)!.partKeyShift == 5)
     // System Reset clears it.
@@ -428,7 +432,11 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
         return nil
     }
     #expect(zeroed == [3, 100])
-    #expect(backend.events.filter { if case .polyPressure = $0.event { return true }; return false }.count == 2)
+    #expect(
+        backend.events.filter {
+            if case .polyPressure = $0.event { return true }
+            return false
+        }.count == 2)
     let state = engine.channelState(port: 0, channel: 0)!
     #expect(state.polyPressureMaskLo == 0 && state.polyPressureMaskHi == 0)
     // A second CC121 emits no poly-pressure events; channel 1 is untouched.

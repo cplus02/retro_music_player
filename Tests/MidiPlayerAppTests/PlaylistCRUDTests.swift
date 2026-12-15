@@ -5,13 +5,17 @@
 import Foundation
 import MidiEngineCore
 import MidiEngineKit
-@testable import MidiPlayerAppKit
 import Testing
+
+@testable import MidiPlayerAppKit
 
 private func minimalMIDI() -> Data {
     let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
-    return Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
-                 0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+    return Data(
+        [
+            0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+            0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+        ] + track)
 }
 
 /// Isolated VM: temp playlist/ROM dirs, private defaults, no audio.
@@ -28,14 +32,16 @@ private final class Harness {
         suite = "midi-playlist-crud-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let settings = SettingsStore(defaults: defaults)
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
         pump = Task.detached {
             while !Task.isCancelled {
                 engine.pumpForTesting(frames: 4096)
                 try? await Task.sleep(for: .milliseconds(2))
             }
         }
-        player = PlayerViewModel(engine: engine, settings: settings,
+        player = PlayerViewModel(
+            engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
     }
@@ -185,14 +191,17 @@ private final class Harness {
         #expect(p.queue.queue.map(\.title) == ["old"])
     }
 
-    @Test @MainActor func trackDoubleClickWithEmptyQueueReplacesDirectlyWithoutAsking() async throws {
+    @Test @MainActor func trackDoubleClickWithEmptyQueueReplacesDirectlyWithoutAsking() async throws
+    {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
         let doc = p.createPlaylist(named: "New", items: [try h.item("a.mid"), try h.item("b.mid")])
 
         #expect(!p.requestPlayPlaylistTrack(doc, at: 1))
-        for _ in 0..<100 where p.queue.queue.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<100 where p.queue.queue.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(p.queue.queue.map(\.title) == ["a", "b"])
     }
 
@@ -204,7 +213,9 @@ private final class Harness {
 
         p.playPlaylist(id: doc.id)
         #expect(p.pendingPlayDoc == nil)
-        for _ in 0..<100 where p.queue.queue.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<100 where p.queue.queue.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(p.queue.queue.map(\.title) == ["a", "b"])
         #expect(p.queue.currentIndex == 0)
     }
@@ -239,7 +250,8 @@ private final class Harness {
     @Test @MainActor func deletingSourceListUnbindsQueueButKeepsSongs() throws {
         let h = try Harness()
         defer { h.tearDown() }
-        let doc = h.player.createPlaylist(named: "Src", items: [try h.item("a.mid"), try h.item("b.mid")])
+        let doc = h.player.createPlaylist(
+            named: "Src", items: [try h.item("a.mid"), try h.item("b.mid")])
         h.player.openList(try #require(h.store.loadDocument(id: doc.id)), force: true)
         h.player.deletePlaylist(id: doc.id)
         #expect(h.player.queue.sourceListID == nil)

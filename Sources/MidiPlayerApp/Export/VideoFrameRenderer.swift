@@ -24,8 +24,12 @@ public struct VideoSpectrumLevels: Equatable, Sendable {
     public var peaks: [Int]
 
     public init(cells: [Int], peaks: [Int]) {
-        self.cells = (0..<Self.bands).map { $0 < cells.count ? min(Self.rows, max(0, cells[$0])) : 0 }
-        self.peaks = (0..<Self.bands).map { $0 < peaks.count ? min(Self.rows, max(0, peaks[$0])) : 0 }
+        self.cells = (0..<Self.bands).map {
+            $0 < cells.count ? min(Self.rows, max(0, cells[$0])) : 0
+        }
+        self.peaks = (0..<Self.bands).map {
+            $0 < peaks.count ? min(Self.rows, max(0, peaks[$0])) : 0
+        }
     }
 
     public static let silent = VideoSpectrumLevels(cells: [], peaks: [])
@@ -73,7 +77,8 @@ public final class VideoFrameRenderer: @unchecked Sendable {
         self.accent = settings.accentTheme.hex
         var picture = background
         if picture == nil, let url = settings.backgroundImageURL {
-            picture = Self.loadBackground(url: url, maxPixel: Int(max(size.width, size.height) * 1.5))
+            picture = Self.loadBackground(
+                url: url, maxPixel: Int(max(size.width, size.height) * 1.5))
             if picture == nil { backgroundFailed = true }
         }
         staticLayer = composeStaticLayer(picture: picture)
@@ -84,20 +89,25 @@ public final class VideoFrameRenderer: @unchecked Sendable {
     /// Rect that places an image of `imageSize` in `container` (fill = cover,
     /// fit = contain), centred.
     public static func aspectRect(imageSize: CGSize, in container: CGSize, fill: Bool) -> CGRect {
-        guard imageSize.width > 0, imageSize.height > 0 else { return CGRect(origin: .zero, size: container) }
+        guard imageSize.width > 0, imageSize.height > 0 else {
+            return CGRect(origin: .zero, size: container)
+        }
         let sx = container.width / imageSize.width
         let sy = container.height / imageSize.height
         let factor = fill ? max(sx, sy) : min(sx, sy)
         let w = imageSize.width * factor
         let h = imageSize.height * factor
-        return CGRect(x: (container.width - w) / 2, y: (container.height - h) / 2, width: w, height: h)
+        return CGRect(
+            x: (container.width - w) / 2, y: (container.height - h) / 2, width: w, height: h)
     }
 
     /// "01:12 / 03:45" (h:mm:ss once the song reaches an hour).
     public static func timeText(position: Double, duration: Double) -> String {
         func fmt(_ seconds: Double, hours: Bool) -> String {
             let total = max(0, Int(seconds.isFinite ? seconds : 0))
-            if hours { return String(format: "%d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60) }
+            if hours {
+                return String(format: "%d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
+            }
             return String(format: "%02d:%02d", total / 60, total % 60)
         }
         let hours = duration >= 3600
@@ -124,8 +134,11 @@ public final class VideoFrameRenderer: @unchecked Sendable {
         var info = metadata
         if info.durationSeconds <= 0 { info.durationSeconds = 225 }
         if info.title.isEmpty { info.title = "曲名" }
-        let renderer = VideoFrameRenderer(settings: settings, info: info, size: size, background: background)
-        guard let ctx = makeContext(width: Int(size.width), height: Int(size.height)) else { return nil }
+        let renderer = VideoFrameRenderer(
+            settings: settings, info: info, size: size, background: background)
+        guard let ctx = makeContext(width: Int(size.width), height: Int(size.height)) else {
+            return nil
+        }
         renderer.draw(
             into: ctx, spectrum: .sample(), position: info.durationSeconds * 0.35)
         return ctx.makeImage()
@@ -174,7 +187,9 @@ public final class VideoFrameRenderer: @unchecked Sendable {
     // MARK: Static layer
 
     private func composeStaticLayer(picture: CGImage?) -> CGImage? {
-        guard let ctx = Self.makeContext(width: Int(size.width), height: Int(size.height)) else { return nil }
+        guard let ctx = Self.makeContext(width: Int(size.width), height: Int(size.height)) else {
+            return nil
+        }
         ctx.interpolationQuality = .high
         let full = CGRect(origin: .zero, size: size)
         // Work top-down.
@@ -199,13 +214,17 @@ public final class VideoFrameRenderer: @unchecked Sendable {
         if settings.showProgressBar {
             ctx.setFillColor(Self.cg(0xFFFFFF, 0.18))
             let track = progressRect
-            ctx.addPath(CGPath(roundedRect: track, cornerWidth: track.height / 2, cornerHeight: track.height / 2, transform: nil))
+            ctx.addPath(
+                CGPath(
+                    roundedRect: track, cornerWidth: track.height / 2,
+                    cornerHeight: track.height / 2, transform: nil))
             ctx.fillPath()
         }
         if !settings.customFooter.trimmed.isEmpty {
             let font = Self.font(size: 28 * scale, weight: .regular)
-            drawText(ctx, settings.customFooter.trimmed, font: font, color: Self.cg(0xFFFFFF, 0.62),
-                     x: margin, baseline: 1000 * scale, maxWidth: contentWidth)
+            drawText(
+                ctx, settings.customFooter.trimmed, font: font, color: Self.cg(0xFFFFFF, 0.62),
+                x: margin, baseline: 1000 * scale, maxWidth: contentWidth)
         }
         return ctx.makeImage()
     }
@@ -237,7 +256,8 @@ public final class VideoFrameRenderer: @unchecked Sendable {
         }
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         if let gradient = CGGradient(
-            colorsSpace: space, colors: [Self.cg(top), Self.cg(bottom)] as CFArray, locations: [0, 1])
+            colorsSpace: space, colors: [Self.cg(top), Self.cg(bottom)] as CFArray,
+            locations: [0, 1])
         {
             ctx.drawLinearGradient(
                 gradient, start: .zero, end: CGPoint(x: size.width * 0.25, y: size.height),
@@ -255,7 +275,9 @@ public final class VideoFrameRenderer: @unchecked Sendable {
     /// Cheap blur: shrink to a tiny bitmap, scale back up with smoothing.
     private func drawBlurredFill(_ ctx: CGContext, picture: CGImage, full: CGRect) {
         let tiny = CGSize(width: max(16, size.width / 28), height: max(9, size.height / 28))
-        guard let small = Self.makeContext(width: Int(tiny.width), height: Int(tiny.height)) else { return }
+        guard let small = Self.makeContext(width: Int(tiny.width), height: Int(tiny.height)) else {
+            return
+        }
         small.interpolationQuality = .medium
         let rect = Self.aspectRect(
             imageSize: CGSize(width: picture.width, height: picture.height), in: tiny, fill: true)
@@ -286,7 +308,10 @@ public final class VideoFrameRenderer: @unchecked Sendable {
             let pillW = width + 40 * scale
             let pill = CGRect(x: x, y: baseline - pillH + 12 * scale, width: pillW, height: pillH)
             ctx.setFillColor(Self.cg(accent))
-            ctx.addPath(CGPath(roundedRect: pill, cornerWidth: pillH / 2, cornerHeight: pillH / 2, transform: nil))
+            ctx.addPath(
+                CGPath(
+                    roundedRect: pill, cornerWidth: pillH / 2, cornerHeight: pillH / 2,
+                    transform: nil))
             ctx.fillPath()
             ctx.textPosition = CGPoint(x: pill.minX + 20 * scale, y: baseline)
             CTLineDraw(line, ctx)
@@ -294,8 +319,9 @@ public final class VideoFrameRenderer: @unchecked Sendable {
         }
         if settings.showSynthSource, let source = info.synthSource, !source.isEmpty {
             let font = Self.font(size: 30 * scale, weight: .medium)
-            drawText(ctx, source, font: font, color: Self.cg(0xFFFFFF, 0.84),
-                     x: x, baseline: baseline, maxWidth: size.width - margin - x)
+            drawText(
+                ctx, source, font: font, color: Self.cg(0xFFFFFF, 0.84),
+                x: x, baseline: baseline, maxWidth: size.width - margin - x)
         }
     }
 
@@ -303,14 +329,16 @@ public final class VideoFrameRenderer: @unchecked Sendable {
         guard settings.showTitle else { return }
         let title = settings.resolvedTitle(songTitle: info.title)
         let titleFont = Self.font(size: 88 * scale, weight: .bold)
-        let used = drawText(ctx, title, font: titleFont, color: Self.cg(0xFFFFFF, 0.98),
-                            x: margin, baseline: 330 * scale, maxWidth: contentWidth, shrinkTo: 0.55)
+        let used = drawText(
+            ctx, title, font: titleFont, color: Self.cg(0xFFFFFF, 0.98),
+            x: margin, baseline: 330 * scale, maxWidth: contentWidth, shrinkTo: 0.55)
         _ = used
         let subtitle = settings.customSubtitle.trimmed
         if !subtitle.isEmpty {
             let font = Self.font(size: 40 * scale, weight: .regular)
-            drawText(ctx, subtitle, font: font, color: Self.cg(0xFFFFFF, 0.78),
-                     x: margin, baseline: 404 * scale, maxWidth: contentWidth)
+            drawText(
+                ctx, subtitle, font: font, color: Self.cg(0xFFFFFF, 0.78),
+                x: margin, baseline: 404 * scale, maxWidth: contentWidth)
         }
     }
 
@@ -318,7 +346,8 @@ public final class VideoFrameRenderer: @unchecked Sendable {
 
     private func cellRect(_ g: SpectrumGeometry, band: Int, row: Int) -> CGRect {
         // Row 0 is the bottom cell.
-        let bottom = g.originY + CGFloat(VideoSpectrumLevels.rows) * (g.cellHeight + g.cellGap) - g.cellGap
+        let bottom =
+            g.originY + CGFloat(VideoSpectrumLevels.rows) * (g.cellHeight + g.cellGap) - g.cellGap
         let y = bottom - CGFloat(row + 1) * g.cellHeight - CGFloat(row) * g.cellGap
         return CGRect(
             x: g.originX + CGFloat(band) * (g.barWidth + g.barGap), y: y,
@@ -326,7 +355,9 @@ public final class VideoFrameRenderer: @unchecked Sendable {
     }
 
     private func fillCell(_ ctx: CGContext, _ rect: CGRect) {
-        ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 3 * scale, cornerHeight: 3 * scale, transform: nil))
+        ctx.addPath(
+            CGPath(
+                roundedRect: rect, cornerWidth: 3 * scale, cornerHeight: 3 * scale, transform: nil))
         ctx.fillPath()
     }
 
@@ -334,7 +365,9 @@ public final class VideoFrameRenderer: @unchecked Sendable {
         let g = spectrumGeometry
         ctx.setFillColor(Self.cg(accent, 0.075))
         for band in 0..<VideoSpectrumLevels.bands {
-            for row in 0..<VideoSpectrumLevels.rows { fillCell(ctx, cellRect(g, band: band, row: row)) }
+            for row in 0..<VideoSpectrumLevels.rows {
+                fillCell(ctx, cellRect(g, band: band, row: row))
+            }
         }
     }
 
@@ -368,7 +401,10 @@ public final class VideoFrameRenderer: @unchecked Sendable {
         fill.size.width = max(fill.height, fill.width * CGFloat(fraction))
         if fraction > 0 {
             ctx.setFillColor(Self.cg(accent))
-            ctx.addPath(CGPath(roundedRect: fill, cornerWidth: fill.height / 2, cornerHeight: fill.height / 2, transform: nil))
+            ctx.addPath(
+                CGPath(
+                    roundedRect: fill, cornerWidth: fill.height / 2, cornerHeight: fill.height / 2,
+                    transform: nil))
             ctx.fillPath()
         }
         let text = Self.timeText(position: position, duration: duration)
@@ -391,7 +427,8 @@ public final class VideoFrameRenderer: @unchecked Sendable {
         let basePoints = CTFontGetSize(font)
         var width = CTLineGetTypographicBoundsWidth(line)
         while width > maxWidth, CTFontGetSize(currentFont) > basePoints * shrinkTo {
-            currentFont = CTFontCreateCopyWithAttributes(currentFont, CTFontGetSize(currentFont) * 0.94, nil, nil)
+            currentFont = CTFontCreateCopyWithAttributes(
+                currentFont, CTFontGetSize(currentFont) * 0.94, nil, nil)
             line = Self.line(text, font: currentFont, color: color)
             width = CTLineGetTypographicBoundsWidth(line)
         }
@@ -412,12 +449,14 @@ public final class VideoFrameRenderer: @unchecked Sendable {
             NSAttributedString.Key(kCTFontAttributeName as String): font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
         ]
-        return CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        return CTLineCreateWithAttributedString(
+            NSAttributedString(string: text, attributes: attributes))
     }
 
     /// System UI font (CoreText cascades to a CJK face for 中文 automatically).
     private static func font(size: CGFloat, weight: FontWeight) -> CTFont {
-        let base = CTFontCreateUIFontForLanguage(weight == .bold ? .emphasizedSystem : .system, size, nil)
+        let base =
+            CTFontCreateUIFontForLanguage(weight == .bold ? .emphasizedSystem : .system, size, nil)
             ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
         if weight == .medium {
             return CTFontCreateCopyWithSymbolicTraits(base, size, nil, [], []) ?? base
@@ -439,7 +478,8 @@ public final class VideoFrameRenderer: @unchecked Sendable {
         CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                | CGBitmapInfo.byteOrder32Little.rawValue)
     }
 
     static func cg(_ hex: Int, _ alpha: CGFloat = 1) -> CGColor {
@@ -453,6 +493,6 @@ private func CTLineGetTypographicBoundsWidth(_ line: CTLine) -> CGFloat {
     CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
 }
 
-private extension String {
-    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+extension String {
+    fileprivate var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }

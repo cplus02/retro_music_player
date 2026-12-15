@@ -4,8 +4,8 @@
 
 import Foundation
 import MidiCompat
-import MidiEngineKit
 import MidiEngineCore
+import MidiEngineKit
 import Synchronization
 import Testing
 
@@ -303,7 +303,8 @@ func makeRuntimeSF2HeaderOnlyFile(
     let samplePad = payloadBytes & 1
     let sdtaBody = Array("smpl".utf8) + le32(UInt32(payloadBytes))
     var sdta: [UInt8] = Array("sdta".utf8) + sdtaBody
-    sdta = Array("LIST".utf8)
+    sdta =
+        Array("LIST".utf8)
         + le32(UInt32(sdta.count + payloadBytes + samplePad)) + sdta
     var phdr: [UInt8] = []
     var preset = [UInt8](repeating: 0, count: 38)

@@ -19,7 +19,8 @@ public enum MIDIFileIntake {
 
     /// Content types for open panels (MIDI, optionally playlists).
     public static func contentTypes(includePlaylists: Bool) -> [UTType] {
-        let exts = Array(systemOpenExtensions).sorted()
+        let exts =
+            Array(systemOpenExtensions).sorted()
             + (includePlaylists ? Array(playlistExtensions).sorted() : [])
         return exts.map { UTType(filenameExtension: $0) ?? .data }
     }
@@ -54,7 +55,8 @@ public enum MIDIFileIntake {
         for provider in providers {
             let url: URL? = await withCheckedContinuation { cont in
                 _ = provider.loadDataRepresentation(for: .fileURL) { data, _ in
-                    cont.resume(returning: data.flatMap { URL(dataRepresentation: $0, relativeTo: nil) })
+                    cont.resume(
+                        returning: data.flatMap { URL(dataRepresentation: $0, relativeTo: nil) })
                 }
             }
             if let url { result.append(url) }

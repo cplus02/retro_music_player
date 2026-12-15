@@ -42,7 +42,9 @@ extension PlayerViewModel {
         let playlists = cachedSavedPlaylists()
         // One JOIN over the cached fingerprints: no file reads here.
         var paths = Set<String>()
-        for doc in playlists { for item in doc.items { paths.insert(SynthTrackCatalog.key(for: item)) } }
+        for doc in playlists {
+            for item in doc.items { paths.insert(SynthTrackCatalog.key(for: item)) }
+        }
         for item in queue.queue { paths.insert(SynthTrackCatalog.key(for: item)) }
         let overrides = songPreferences.standardOverridesByPath(Array(paths))
         let entries = SynthTrackCatalog.build(
@@ -190,7 +192,8 @@ extension PlayerViewModel {
     /// detector or the file changed). Missing files stay 待辨識.
     public func reinspectSynthTracks(_ entries: [SynthTrackEntry]) {
         let urls = entries.map { entry in
-            BookmarkResolver.resolve(entry.item).url ?? URL(fileURLWithPath: entry.item.fallbackPath)
+            BookmarkResolver.resolve(entry.item).url
+                ?? URL(fileURLWithPath: entry.item.fallbackPath)
         }
         guard !urls.isEmpty else { return }
         synthSyncSkipped.subtract(entries.map(\.normalizedPath))
@@ -204,7 +207,9 @@ extension PlayerViewModel {
     /// Double-click: plays the song. A song already in the queue just jumps
     /// there (no duplicate); otherwise it plays like a library song.
     public func playSynthEntry(_ entry: SynthTrackEntry) async {
-        if let idx = queue.queue.firstIndex(where: { SynthTrackCatalog.key(for: $0) == entry.normalizedPath }) {
+        if let idx = queue.queue.firstIndex(where: {
+            SynthTrackCatalog.key(for: $0) == entry.normalizedPath
+        }) {
             await playQueueItem(at: idx)
             return
         }

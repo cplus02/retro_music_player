@@ -44,11 +44,14 @@ func squirclePath(_ r: CGRect) -> CGPath {
     let p = CGMutablePath()
     let n = 5.0
     let steps = 256
-    let a = Double(r.width) / 2, b = Double(r.height) / 2
-    let cx = Double(r.midX), cy = Double(r.midY)
+    let a = Double(r.width) / 2
+    let b = Double(r.height) / 2
+    let cx = Double(r.midX)
+    let cy = Double(r.midY)
     for i in 0...steps {
         let t = Double(i) / Double(steps) * 2 * .pi
-        let c = cos(t), s = sin(t)
+        let c = cos(t)
+        let s = sin(t)
         let x = cx + a * (c < 0 ? -1 : 1) * pow(abs(c), 2 / n)
         let y = cy + b * (s < 0 ? -1 : 1) * pow(abs(s), 2 / n)
         if i == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
@@ -58,18 +61,27 @@ func squirclePath(_ r: CGRect) -> CGPath {
 }
 
 func linear(_ ctx: CGContext, _ colors: [CGColor], _ locs: [CGFloat], from: CGPoint, to: CGPoint) {
-    guard let g = CGGradient(colorsSpace: sRGB, colors: colors as CFArray, locations: locs) else { return }
-    ctx.drawLinearGradient(g, start: from, end: to, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    guard let g = CGGradient(colorsSpace: sRGB, colors: colors as CFArray, locations: locs) else {
+        return
+    }
+    ctx.drawLinearGradient(
+        g, start: from, end: to, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
 }
 
-func radial(_ ctx: CGContext, _ colors: [CGColor], _ locs: [CGFloat], center: CGPoint, radius: CGFloat) {
-    guard let g = CGGradient(colorsSpace: sRGB, colors: colors as CFArray, locations: locs) else { return }
-    ctx.drawRadialGradient(g, startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
+func radial(
+    _ ctx: CGContext, _ colors: [CGColor], _ locs: [CGFloat], center: CGPoint, radius: CGFloat
+) {
+    guard let g = CGGradient(colorsSpace: sRGB, colors: colors as CFArray, locations: locs) else {
+        return
+    }
+    ctx.drawRadialGradient(
+        g, startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
 }
 
 func writePNG(_ ctx: CGContext, to url: URL) throws {
     guard let img = ctx.makeImage(),
-        let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+        let dest = CGImageDestinationCreateWithURL(
+            url as CFURL, UTType.png.identifier as CFString, 1, nil)
     else { throw NSError(domain: "icon", code: 1) }
     CGImageDestinationAddImage(dest, img, nil)
     guard CGImageDestinationFinalize(dest) else { throw NSError(domain: "icon", code: 3) }
@@ -194,7 +206,9 @@ func drawLEDField(_ ctx: CGContext, face: CGRect, clip: CGPath, size: Int, bloom
     ctx.clip()
     // Green light spill behind the note (LEDs bleeding into the glass).
     if bloom {
-        radial(ctx, [rgb(0xC8, 0xE6, 0x4A, 0.20), rgb(0xC8, 0xE6, 0x4A, 0.06), rgb(0xC8, 0xE6, 0x4A, 0)],
+        radial(
+            ctx,
+            [rgb(0xC8, 0xE6, 0x4A, 0.20), rgb(0xC8, 0xE6, 0x4A, 0.06), rgb(0xC8, 0xE6, 0x4A, 0)],
             [0, 0.55, 1], center: CGPoint(x: face.midX, y: face.midY), radius: face.width * 0.62)
     }
     for r in 0..<n {
@@ -203,7 +217,8 @@ func drawLEDField(_ ctx: CGContext, face: CGRect, clip: CGPath, size: Int, bloom
         for c in 0..<n {
             let ux = (Double(c) + 0.5) / Double(n)
             let uy = (Double(r) + 0.5) / Double(n)
-            let center = CGPoint(x: face.minX + CGFloat(ux) * face.width, y: face.minY + CGFloat(uy) * face.height)
+            let center = CGPoint(
+                x: face.minX + CGFloat(ux) * face.width, y: face.minY + CGFloat(uy) * face.height)
             let isLit = c < rowChars.count && rowChars[c] == "#"
             if isLit {
                 lit.append(center)
@@ -223,14 +238,17 @@ func drawLEDField(_ ctx: CGContext, face: CGRect, clip: CGPath, size: Int, bloom
     ctx.saveGState()
     ctx.setShadow(offset: .zero, blur: d * 0.9, color: rgb(0xC8, 0xE6, 0x4A, 0.85))
     ctx.setFillColor(ledLit)
-    for p in lit { ctx.fillEllipse(in: CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)) }
+    for p in lit {
+        ctx.fillEllipse(in: CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d))
+    }
     ctx.restoreGState()
     for p in lit {
         let dot = CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)
         ctx.saveGState()
         ctx.addEllipse(in: dot)
         ctx.clip()
-        radial(ctx, [ledHot, ledLit, ledEdge], [0, 0.55, 1],
+        radial(
+            ctx, [ledHot, ledLit, ledEdge], [0, 0.55, 1],
             center: CGPoint(x: p.x - d * 0.12, y: p.y + d * 0.14), radius: d * 0.62)
         ctx.restoreGState()
     }
@@ -244,7 +262,8 @@ func drawMetal(_ ctx: CGContext, rect: CGRect, path: CGPath, size: Int) {
     ctx.saveGState()
     ctx.addPath(path)
     ctx.clip()
-    linear(ctx, [metalTop, metalMid, metalBot], [0, 0.48, 1],
+    linear(
+        ctx, [metalTop, metalMid, metalBot], [0, 0.48, 1],
         from: CGPoint(x: rect.midX, y: rect.maxY), to: CGPoint(x: rect.midX, y: rect.minY))
     if size >= 64 {
         // Deterministic brushed grain (no RNG: reproducible output).
@@ -254,12 +273,17 @@ func drawMetal(_ ctx: CGContext, rect: CGRect, path: CGPath, size: Int) {
             let k = sin(Double(i) * 12.9898) * 43758.5453
             let f = k - floor(k)
             let a = 0.018 + 0.03 * f
-            ctx.setFillColor(i % 2 == 0 ? CGColor(gray: 1, alpha: a) : CGColor(gray: 0, alpha: a * 1.4))
-            ctx.fill(CGRect(x: rect.minX, y: y, width: rect.width, height: max(0.5, S / CGFloat(lines) * 0.5)))
+            ctx.setFillColor(
+                i % 2 == 0 ? CGColor(gray: 1, alpha: a) : CGColor(gray: 0, alpha: a * 1.4))
+            ctx.fill(
+                CGRect(
+                    x: rect.minX, y: y, width: rect.width,
+                    height: max(0.5, S / CGFloat(lines) * 0.5)))
         }
     }
     // Sheen: diagonal light from the top-left.
-    radial(ctx, [CGColor(gray: 1, alpha: 0.13), CGColor(gray: 1, alpha: 0)], [0, 1],
+    radial(
+        ctx, [CGColor(gray: 1, alpha: 0.13), CGColor(gray: 1, alpha: 0)], [0, 1],
         center: CGPoint(x: rect.minX + S * 0.25, y: rect.maxY - S * 0.12), radius: S * 0.75)
     ctx.restoreGState()
     // Bevel: bright upper rim fading out, dark lower rim.
@@ -268,8 +292,14 @@ func drawMetal(_ ctx: CGContext, rect: CGRect, path: CGPath, size: Int) {
     ctx.setLineWidth(max(1, S * 0.012))
     ctx.replacePathWithStrokedPath()
     ctx.clip()
-    linear(ctx, [CGColor(gray: 1, alpha: 0.38), CGColor(gray: 1, alpha: 0.04), CGColor(gray: 0, alpha: 0.6)],
-        [0, 0.45, 1], from: CGPoint(x: rect.midX, y: rect.maxY), to: CGPoint(x: rect.midX, y: rect.minY))
+    linear(
+        ctx,
+        [
+            CGColor(gray: 1, alpha: 0.38), CGColor(gray: 1, alpha: 0.04),
+            CGColor(gray: 0, alpha: 0.6),
+        ],
+        [0, 0.45, 1], from: CGPoint(x: rect.midX, y: rect.maxY),
+        to: CGPoint(x: rect.midX, y: rect.minY))
     ctx.restoreGState()
     ctx.saveGState()
     ctx.addPath(path)
@@ -315,16 +345,24 @@ func drawDocumentIcon(size: Int) -> CGContext? {
     let r = S * 0.04
     body.move(to: CGPoint(x: sheet.minX + r, y: sheet.minY))
     body.addLine(to: CGPoint(x: sheet.maxX - r, y: sheet.minY))
-    body.addQuadCurve(to: CGPoint(x: sheet.maxX, y: sheet.minY + r), control: CGPoint(x: sheet.maxX, y: sheet.minY))
+    body.addQuadCurve(
+        to: CGPoint(x: sheet.maxX, y: sheet.minY + r),
+        control: CGPoint(x: sheet.maxX, y: sheet.minY))
     body.addLine(to: CGPoint(x: sheet.maxX, y: sheet.maxY - fw))
     body.addLine(to: CGPoint(x: sheet.maxX - fw, y: sheet.maxY))
     body.addLine(to: CGPoint(x: sheet.minX + r, y: sheet.maxY))
-    body.addQuadCurve(to: CGPoint(x: sheet.minX, y: sheet.maxY - r), control: CGPoint(x: sheet.minX, y: sheet.maxY))
+    body.addQuadCurve(
+        to: CGPoint(x: sheet.minX, y: sheet.maxY - r),
+        control: CGPoint(x: sheet.minX, y: sheet.maxY))
     body.addLine(to: CGPoint(x: sheet.minX, y: sheet.minY + r))
-    body.addQuadCurve(to: CGPoint(x: sheet.minX + r, y: sheet.minY), control: CGPoint(x: sheet.minX, y: sheet.minY))
+    body.addQuadCurve(
+        to: CGPoint(x: sheet.minX + r, y: sheet.minY),
+        control: CGPoint(x: sheet.minX, y: sheet.minY))
     body.closeSubpath()
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -S * 0.01), blur: S * 0.025, color: CGColor(gray: 0, alpha: 0.4))
+    ctx.setShadow(
+        offset: CGSize(width: 0, height: -S * 0.01), blur: S * 0.025,
+        color: CGColor(gray: 0, alpha: 0.4))
     ctx.addPath(body)
     ctx.setFillColor(metalMid)
     ctx.fillPath()
@@ -341,18 +379,27 @@ func drawDocumentIcon(size: Int) -> CGContext? {
     ctx.fillPath()
     // LED note badge (square, centered in the upper part of the sheet).
     let side = sheet.width * 0.78
-    let badge = CGRect(x: sheet.midX - side / 2, y: sheet.minY + sheet.height * 0.30, width: side, height: side)
-    let badgePath = CGPath(roundedRect: badge, cornerWidth: side * 0.14, cornerHeight: side * 0.14, transform: nil)
+    let badge = CGRect(
+        x: sheet.midX - side / 2, y: sheet.minY + sheet.height * 0.30, width: side, height: side)
+    let badgePath = CGPath(
+        roundedRect: badge, cornerWidth: side * 0.14, cornerHeight: side * 0.14, transform: nil)
     ctx.addPath(badgePath)
     ctx.setFillColor(rgb(0x0C, 0x0F, 0x09))
     ctx.fillPath()
-    drawLEDField(ctx, face: badge.insetBy(dx: side * 0.06, dy: side * 0.06), clip: badgePath,
+    drawLEDField(
+        ctx, face: badge.insetBy(dx: side * 0.06, dy: side * 0.06), clip: badgePath,
         size: max(16, Int(CGFloat(size) * 0.62)))
     // "MIDI" hint lines under the badge (large sizes only).
     if size >= 64 {
         ctx.setFillColor(CGColor(gray: 1, alpha: 0.18))
-        ctx.fill(CGRect(x: sheet.minX + sheet.width * 0.16, y: sheet.minY + sheet.height * 0.18, width: sheet.width * 0.68, height: S * 0.014))
-        ctx.fill(CGRect(x: sheet.minX + sheet.width * 0.16, y: sheet.minY + sheet.height * 0.11, width: sheet.width * 0.46, height: S * 0.014))
+        ctx.fill(
+            CGRect(
+                x: sheet.minX + sheet.width * 0.16, y: sheet.minY + sheet.height * 0.18,
+                width: sheet.width * 0.68, height: S * 0.014))
+        ctx.fill(
+            CGRect(
+                x: sheet.minX + sheet.width * 0.16, y: sheet.minY + sheet.height * 0.11,
+                width: sheet.width * 0.46, height: S * 0.014))
     }
     return ctx
 }
@@ -365,7 +412,8 @@ let documentOnly = rawArgs.contains("--document-only")
 let positional = rawArgs.filter { !$0.hasPrefix("--") }
 let outRoot: URL = {
     if let first = positional.first { return URL(fileURLWithPath: first, isDirectory: true) }
-    let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent()
     return here.appendingPathComponent("Design/AppIcon", isDirectory: true)
 }()
 try fm.createDirectory(at: outRoot, withIntermediateDirectories: true)
@@ -384,10 +432,16 @@ let spec: [(Int, String)] = [
 ]
 for (px, name) in spec {
     if !documentOnly {
-        guard let a = drawAppIcon(size: px) else { fputs("render AppIcon failed at \(px)\n", stderr); exit(1) }
+        guard let a = drawAppIcon(size: px) else {
+            fputs("render AppIcon failed at \(px)\n", stderr)
+            exit(1)
+        }
         try writePNG(a, to: appSet.appendingPathComponent(name))
     }
-    guard let d = drawDocumentIcon(size: px) else { fputs("render MidiDocument failed at \(px)\n", stderr); exit(1) }
+    guard let d = drawDocumentIcon(size: px) else {
+        fputs("render MidiDocument failed at \(px)\n", stderr)
+        exit(1)
+    }
     try writePNG(d, to: docSet.appendingPathComponent(name))
 }
 if !documentOnly {
@@ -396,4 +450,7 @@ if !documentOnly {
 }
 guard let d1024 = drawDocumentIcon(size: 1024) else { exit(1) }
 try writePNG(d1024, to: outRoot.appendingPathComponent("MidiDocument-1024.png"))
-print(documentOnly ? "document icon masters written to \(outRoot.path)" : "icon masters written to \(outRoot.path)")
+print(
+    documentOnly
+        ? "document icon masters written to \(outRoot.path)"
+        : "icon masters written to \(outRoot.path)")

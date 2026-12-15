@@ -227,7 +227,8 @@ public struct SysExDecoder: Sendable {
             // Master Tune (40 00 00): four 4-bit nibbles, 0x0400 = 0, 0.1 cent/step.
             if a == 0x40_0000 {
                 if bytes.count - i >= 4 {
-                    events.append(.masterFineTuning(cents: nibbleMasterTune(bytes[i..<(i + 4)], limit: 100)))
+                    events.append(
+                        .masterFineTuning(cents: nibbleMasterTune(bytes[i..<(i + 4)], limit: 100)))
                     i += 4
                     continue
                 }
@@ -358,7 +359,8 @@ public struct SysExDecoder: Sendable {
         if addr == 0x00_0000, data.count >= 4 {
             events.append(
                 .masterFineTuning(
-                    cents: nibbleMasterTune(data[data.startIndex..<(data.startIndex + 4)], limit: 102.4)
+                    cents: nibbleMasterTune(
+                        data[data.startIndex..<(data.startIndex + 4)], limit: 102.4)
                 ))
             return SysExDecodeResult(events: events)
         }

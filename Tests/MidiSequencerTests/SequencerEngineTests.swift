@@ -826,7 +826,8 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
                         let down = val >= 64
                         if holdPedal[ch] && !down {
                             holdPedal[ch] = false
-                            for i in polys.indices where polys[i].channel == timed.channel
+                            for i in polys.indices
+                            where polys[i].channel == timed.channel
                                 && polys[i].state == .held
                             {
                                 polys[i].state = .releasing
@@ -835,7 +836,7 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
                             holdPedal[ch] = down
                         }
                     }
-                    // CC66 / CC69 ignored by real MT-32 / munt.
+                // CC66 / CC69 ignored by real MT-32 / munt.
                 case .noteOn(let note, let velocity) where velocity > 0:
                     let active = polys.indices.filter { polys[$0].state != .releasing }
                     if active.count >= polyCap {
@@ -975,10 +976,11 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
         #expect(muteSent.contains { $0.event == .controlChange(controller: 64, value: 0) })
         #expect(!muteSent.contains { $0.event == .controlChange(controller: 66, value: 0) })
         #expect(muteSent.contains { $0.event == .noteOff(note: 64, velocity: 64) })
-        #expect(!muteSent.contains {
-            if case .noteOff(let n, _) = $0.event { return n == 60 }
-            return false
-        })
+        #expect(
+            !muteSent.contains {
+                if case .noteOff(let n, _) = $0.event { return n == 60 }
+                return false
+            })
         // Both POLY_Held (60) and POLY_Playing (64) on ch0 are now releasing.
         #expect(backend.polys.filter { $0.channel == 0 }.allSatisfy { $0.state == .releasing })
 
@@ -1005,9 +1007,10 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
             soloed: true, router: routing
         )
         let soloSent = backend.sentEvents.dropFirst(soloBase)
-        #expect(soloSent.contains {
-            $0.channel == 0 && $0.event == .controlChange(controller: 64, value: 0)
-        })
+        #expect(
+            soloSent.contains {
+                $0.channel == 0 && $0.event == .controlChange(controller: 64, value: 0)
+            })
         #expect(backend.polys.filter { $0.channel == 0 }.allSatisfy { $0.state == .releasing })
         engine.applySolo(
             sourcePort: 0, sourceChannel: 1, destBackend: 0, destPort: 0, destChannel: 1,

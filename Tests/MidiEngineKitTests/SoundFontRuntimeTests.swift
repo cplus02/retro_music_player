@@ -6,9 +6,10 @@ import Foundation
 import MidiBackends
 import MidiCompat
 import MidiEngineCore
-@testable import MidiEngineKit
 import MidiSequencer
 import Testing
+
+@testable import MidiEngineKit
 
 private func makeE26Engine(_ profile: SoundFontProfile) -> MIDIPlayerEngine {
     MIDIPlayerEngine(soundFontProfile: profile, startAudio: false)
@@ -457,9 +458,10 @@ private func waitUntil(
             SoundFontProfile(defaultStack: [b.path, a.path]))
         #expect(saved == .savedOnly)
         try await engine.setBackend(.fixed(.fluidsynth))
-        #expect(await engine.activeSoundFontReport()?.perPort.first?.loadedPaths == [
-            b.path, a.path,
-        ])
+        #expect(
+            await engine.activeSoundFontReport()?.perPort.first?.loadedPaths == [
+                b.path, a.path,
+            ])
     }
 
     @Test func embeddedDLSStaysOnTopAfterSwap() async throws {
@@ -511,8 +513,10 @@ private func waitUntil(
         )
         let catalogs = MIDIPlayerEngine.catalogsByStandard(
             resolved: resolved,
-            catalogs: [PresetSourceID(rawValue: 1): stackCatalog,
-                       FluidSynthBackend.memoryDLSSource: dlsCatalog],
+            catalogs: [
+                PresetSourceID(rawValue: 1): stackCatalog,
+                FluidSynthBackend.memoryDLSSource: dlsCatalog,
+            ],
             dls: dlsCatalog, dlsOnTop: true
         )
         #expect(catalogs[.gm1]?.lookup(bank: 0, program: 0)?.name == "DLS")

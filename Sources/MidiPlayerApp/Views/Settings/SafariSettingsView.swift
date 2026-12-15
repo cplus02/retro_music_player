@@ -60,10 +60,12 @@ private struct GeneralSettingsPage: View {
                             .frame(minWidth: 56, alignment: .trailing)
                     }
                 }
-                Toggle("略過曲首空白", isOn: Binding(
-                    get: { player.settings.trimLeadingSilence },
-                    set: { player.settings.trimLeadingSilence = $0 }
-                ))
+                Toggle(
+                    "略過曲首空白",
+                    isOn: Binding(
+                        get: { player.settings.trimLeadingSilence },
+                        set: { player.settings.trimLeadingSilence = $0 }
+                    ))
             } header: {
                 Text("播放")
             } footer: {
@@ -71,20 +73,25 @@ private struct GeneralSettingsPage: View {
                     .font(.caption)
             }
             Section("文字與總譜") {
-                Picker("預設文字編碼", selection: Binding(
-                    get: { player.settings.encodingRegion },
-                    set: { player.settings.encodingRegion = $0 }
-                )) {
+                Picker(
+                    "預設文字編碼",
+                    selection: Binding(
+                        get: { player.settings.encodingRegion },
+                        set: { player.settings.encodingRegion = $0 }
+                    )
+                ) {
                     Text("自動偵測").tag("auto")
                     Text("UTF-8").tag("UTF-8")
                     Text("Big5").tag("Big5")
                     Text("Shift-JIS").tag("Shift-JIS")
                     Text("GB18030").tag("GB18030")
                 }
-                Toggle("總譜顯示空聲部", isOn: Binding(
-                    get: { player.settings.showEmptyChannels },
-                    set: { player.settings.showEmptyChannels = $0 }
-                ))
+                Toggle(
+                    "總譜顯示空聲部",
+                    isOn: Binding(
+                        get: { player.settings.showEmptyChannels },
+                        set: { player.settings.showEmptyChannels = $0 }
+                    ))
             }
         }
         .formStyle(.grouped)
@@ -111,10 +118,15 @@ private struct SourceSettingsPage: View {
                     BackendChoices.options(player)
                 }
                 .disabled(player.backendChanging)
-                Picker("MIDI 標準", selection: Binding(
-                    get: { player.standardOverride?.rawValue ?? "auto" },
-                    set: { raw in Task { await player.setStandardOverride(MIDIStandard(rawValue: raw)) } }
-                )) {
+                Picker(
+                    "MIDI 標準",
+                    selection: Binding(
+                        get: { player.standardOverride?.rawValue ?? "auto" },
+                        set: { raw in
+                            Task { await player.setStandardOverride(MIDIStandard(rawValue: raw)) }
+                        }
+                    )
+                ) {
                     Text("自動偵測").tag("auto")
                     ForEach(MIDIStandard.allCases, id: \.rawValue) { standard in
                         Text(displayName(for: standard)).tag(standard.rawValue)
@@ -127,10 +139,13 @@ private struct SourceSettingsPage: View {
                     }
                     .help("單曲指定優先於全域標準；可在播放面板的「音源」選單恢復自動")
                 }
-                Toggle("音源與曲目格式不符時提醒", isOn: Binding(
-                    get: { player.settings.backendMismatchHintEnabled },
-                    set: { player.settings.backendMismatchHintEnabled = $0 }
-                ))
+                Toggle(
+                    "音源與曲目格式不符時提醒",
+                    isOn: Binding(
+                        get: { player.settings.backendMismatchHintEnabled },
+                        set: { player.settings.backendMismatchHintEnabled = $0 }
+                    )
+                )
                 .help("例如固定用 OPL3 卻播 MT-32 曲時提醒切換；按過「不再提醒」後在這裡重新開啟")
             } header: {
                 Text("合成引擎")
@@ -139,7 +154,8 @@ private struct SourceSettingsPage: View {
                     .font(.caption)
             }
             if FMEngineSettings.isVisible(player) {
-                LabeledContent("FM 引擎", value: player.settings.fmEngine == .opl3 ? "自製 OPL3" : "libADLMIDI")
+                LabeledContent(
+                    "FM 引擎", value: player.settings.fmEngine == .opl3 ? "自製 OPL3" : "libADLMIDI")
             }
             Section("引擎固定參數") {
                 LabeledContent("取樣率", value: "48 kHz")
@@ -195,10 +211,13 @@ private struct AppearanceSettingsPage: View {
     var body: some View {
         Form {
             Section("顯示") {
-                Picker("點陣 LCD 顏色", selection: Binding(
-                    get: { player.settings.lcdTintRaw },
-                    set: { player.settings.lcdTintRaw = $0 }
-                )) {
+                Picker(
+                    "點陣 LCD 顏色",
+                    selection: Binding(
+                        get: { player.settings.lcdTintRaw },
+                        set: { player.settings.lcdTintRaw = $0 }
+                    )
+                ) {
                     Text("綠色").tag(DesignTokens.LCDTint.green.rawValue)
                     Text("琥珀色").tag(DesignTokens.LCDTint.amber.rawValue)
                 }

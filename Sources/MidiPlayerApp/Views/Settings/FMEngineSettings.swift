@@ -19,7 +19,7 @@ struct FMEngineSettings: View {
 
     var body: some View {
         Group {
-        pickerBody
+            pickerBody
         }
         .onAppear { smart = player.settings.oplSmartClarity }
         .onChange(of: player.settings.oplSmartClarity) { _, value in
@@ -35,10 +35,13 @@ struct FMEngineSettings: View {
     }
 
     @ViewBuilder private var pickerBody: some View {
-        Picker("FM 引擎", selection: Binding(
-            get: { player.settings.fmEngine },
-            set: { choice in Task { await player.setFMEngine(choice) } }
-        )) {
+        Picker(
+            "FM 引擎",
+            selection: Binding(
+                get: { player.settings.fmEngine },
+                set: { choice in Task { await player.setFMEngine(choice) } }
+            )
+        ) {
             Text("libADLMIDI（預設）").tag(FMEngineChoice.adlmidi)
             Text("自製 OPL3").tag(FMEngineChoice.opl3)
         }
@@ -49,18 +52,24 @@ struct FMEngineSettings: View {
                     Slider(value: $smart, in: 0...1)
                     Text(smart == 0 ? "關" : String(format: "%.2f", smart))
                         .monospacedDigit()
-                        .frame(minWidth: DesignTokens.space32 + DesignTokens.space8, alignment: .trailing)
+                        .frame(
+                            minWidth: DesignTokens.space32 + DesignTokens.space8,
+                            alignment: .trailing)
                 }
             }
             .help("0 是晶片原來的算法。開大之後，只有偵測到會嗚的聲音才平滑收掉。播放中約 30 毫秒滑過去。")
-            Toggle("酒吧鋼琴調制 ×0.75", isOn: Binding(
-                get: { player.settings.oplHonkyTrim },
-                set: { on in Task { await player.setOplHonkyTrim(on) } }
-            ))
-            Toggle("調制器震音留一半", isOn: Binding(
-                get: { player.settings.oplModTremoloTrim },
-                set: { on in Task { await player.setOplModTremoloTrim(on) } }
-            ))
+            Toggle(
+                "酒吧鋼琴調制 ×0.75",
+                isOn: Binding(
+                    get: { player.settings.oplHonkyTrim },
+                    set: { on in Task { await player.setOplHonkyTrim(on) } }
+                ))
+            Toggle(
+                "調制器震音留一半",
+                isOn: Binding(
+                    get: { player.settings.oplModTremoloTrim },
+                    set: { on in Task { await player.setOplModTremoloTrim(on) } }
+                ))
         }
         if let notice = player.fmFallbackNotice {
             Text(notice)

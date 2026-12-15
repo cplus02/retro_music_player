@@ -84,7 +84,9 @@ public struct VideoExportSettings: Equatable, Hashable, Sendable {
     public static let maxDim = 0.80
     public static let audioBitrates = [192, 256, 320]
     /// Image types the background picker offers (ImageIO decodes all of them).
-    public static let backgroundImageExtensions = ["png", "jpg", "jpeg", "heic", "heif", "webp", "tif", "tiff"]
+    public static let backgroundImageExtensions = [
+        "png", "jpg", "jpeg", "heic", "heif", "webp", "tif", "tiff",
+    ]
 
     public init() {}
 

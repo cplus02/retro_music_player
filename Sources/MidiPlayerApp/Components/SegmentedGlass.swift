@@ -46,7 +46,9 @@ public struct SegmentedGlass<Value: Hashable & Sendable>: View {
                 .background {
                     if selected {
                         Capsule()
-                            .fill(DesignTokens.accentAmber.opacity(DesignTokens.selectedPillOpacity))
+                            .fill(
+                                DesignTokens.accentAmber.opacity(DesignTokens.selectedPillOpacity)
+                            )
                             .matchedGeometryEffect(id: "pill", in: namespace)
                     }
                 }

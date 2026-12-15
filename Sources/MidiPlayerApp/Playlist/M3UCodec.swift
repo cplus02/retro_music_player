@@ -41,7 +41,9 @@ public enum M3UCodec: Sendable {
         var lines = ["#EXTM3U"]
         let base = exportURL.deletingLastPathComponent()
         for item in items {
-            let title = item.title ?? URL(fileURLWithPath: item.path).deletingPathExtension().lastPathComponent
+            let title =
+                item.title
+                ?? URL(fileURLWithPath: item.path).deletingPathExtension().lastPathComponent
             let secs = item.durationSec.map { String(format: "%.0f", $0) } ?? "-1"
             lines.append("#EXTINF:\(secs),\(title)")
             lines.append(relativeOrAbsolute(path: item.path, base: base))
@@ -66,7 +68,8 @@ public enum M3UCodec: Sendable {
                 let payload = String(line.dropFirst("#EXTINF:".count))
                 if let comma = payload.firstIndex(of: ",") {
                     pendingDuration = Double(payload[..<comma].trimmingCharacters(in: .whitespaces))
-                    let t = String(payload[payload.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
+                    let t = String(payload[payload.index(after: comma)...]).trimmingCharacters(
+                        in: .whitespaces)
                     pendingTitle = t.isEmpty ? nil : t
                 }
                 continue
@@ -78,7 +81,8 @@ public enum M3UCodec: Sendable {
             } else {
                 resolved = baseDirectory.appendingPathComponent(line).standardized.path
             }
-            entries.append(M3UEntry(path: resolved, title: pendingTitle, durationSec: pendingDuration))
+            entries.append(
+                M3UEntry(path: resolved, title: pendingTitle, durationSec: pendingDuration))
             pendingTitle = nil
             pendingDuration = nil
             if fileManager.fileExists(atPath: resolved) { found += 1 } else { missing += 1 }

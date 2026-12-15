@@ -31,20 +31,20 @@ struct AppCommands: Commands {
             Button(DesignTokens.Copy.addToQueue + "…") {
                 viewModel?.addFilesToQueue()
             }
-                .keyboardShortcut("o", modifiers: [.command, .shift])
+            .keyboardShortcut("o", modifiers: [.command, .shift])
             Divider()
             Button(DesignTokens.Copy.saveList) {
                 Task { [viewModel] in await viewModel?.saveQueue() }
             }
-                .keyboardShortcut("s", modifiers: .command)
-                .disabled(viewModel?.queue.queue.isEmpty != false)
+            .keyboardShortcut("s", modifiers: .command)
+            .disabled(viewModel?.queue.queue.isEmpty != false)
             Button(DesignTokens.Copy.saveListAs) {
                 Task { [viewModel] in
                     await viewModel?.saveQueueAs(name: viewModel?.queue.sourceListName ?? "未命名清單")
                 }
             }
-                .keyboardShortcut("s", modifiers: [.command, .shift])
-                .disabled(viewModel?.queue.queue.isEmpty != false)
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+            .disabled(viewModel?.queue.queue.isEmpty != false)
         }
         // App menu: system Settings scene owns ⌘, (Safari-style window).
         CommandMenu(DesignTokens.Copy.menuPlayback) {
@@ -62,13 +62,13 @@ struct AppCommands: Commands {
             Button(DesignTokens.Copy.previous) {
                 Task { [viewModel] in await viewModel?.stepPrevious() }
             }
-                .keyboardShortcut(.leftArrow, modifiers: .command)
-                .disabled(viewModel?.canStep != true)
+            .keyboardShortcut(.leftArrow, modifiers: .command)
+            .disabled(viewModel?.canStep != true)
             Button(DesignTokens.Copy.next) {
                 Task { [viewModel] in await viewModel?.stepNext() }
             }
-                .keyboardShortcut(.rightArrow, modifiers: .command)
-                .disabled(viewModel?.canStep != true)
+            .keyboardShortcut(.rightArrow, modifiers: .command)
+            .disabled(viewModel?.canStep != true)
             Divider()
             Button(DesignTokens.Copy.seekBack5) {
                 Task { [viewModel] in await viewModel?.seekBy(seconds: -DesignTokens.seekStepShort)

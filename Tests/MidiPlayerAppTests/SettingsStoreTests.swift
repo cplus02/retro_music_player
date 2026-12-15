@@ -61,7 +61,7 @@ private struct EphemeralDefaults {
         #expect(reloaded.showEmptyChannels)
         #expect(reloaded.encodingRegion == "Big5")
         let profile = reloaded.soundFontProfile()
-        #expect(profile.defaultStack.isEmpty) // missing legacy entries remain visible, but are not sent to the engine
+        #expect(profile.defaultStack.isEmpty)  // missing legacy entries remain visible, but are not sent to the engine
         #expect(reloaded.soundFontEntries.map(\.fallbackPath) == ["/a.sf2", "/b.sf2"])
     }
 
@@ -97,7 +97,8 @@ private struct EphemeralDefaults {
     @Test @MainActor func migratesAndFiltersMovedDisabledAndMissingFonts() throws {
         let ephemeral = EphemeralDefaults()
         defer { ephemeral.scrub() }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let first = directory.appendingPathComponent("first.sf2")
@@ -105,7 +106,9 @@ private struct EphemeralDefaults {
         let disabled = directory.appendingPathComponent("disabled.sf2")
         try Data([1]).write(to: first)
         try Data([2]).write(to: disabled)
-        ephemeral.defaults.set([first.path, disabled.path, directory.appendingPathComponent("missing.sf2").path], forKey: "soundFontStack")
+        ephemeral.defaults.set(
+            [first.path, disabled.path, directory.appendingPathComponent("missing.sf2").path],
+            forKey: "soundFontStack")
         let store = SettingsStore(defaults: ephemeral.defaults)
         var entries = store.soundFontEntries
         #expect(entries.count == 3)

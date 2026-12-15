@@ -26,10 +26,12 @@ private func makeWAV(in dir: URL, seconds: Double) throws -> URL {
         forWriting: url,
         settings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2,
-            AVLinearPCMBitDepthKey: 24, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMBitDepthKey: 24, AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
         ], commonFormat: .pcmFormatFloat32, interleaved: false)
     let frames = AVAudioFrameCount(rate * seconds)
-    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames))
+    let buffer = try #require(
+        AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames))
     buffer.frameLength = frames
     for ch in 0..<2 {
         let p = try #require(buffer.floatChannelData)[ch]
@@ -51,23 +53,27 @@ private func makePNG(in dir: URL, width: Int = 320, height: Int = 200) throws ->
     ctx.setFillColor(CGColor(srgbRed: 0.9, green: 0.6, blue: 0.1, alpha: 1))
     ctx.fill(CGRect(x: 0, y: 0, width: width / 2, height: height))
     let image = try #require(ctx.makeImage())
-    let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+    let dest = try #require(
+        CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
     CGImageDestinationAddImage(dest, image, nil)
     #expect(CGImageDestinationFinalize(dest))
     return url
 }
 
 private func meanBrightness(_ image: CGImage) -> Double {
-    guard let ctx = CGContext(
-        data: nil, width: 16, height: 9, bitsPerComponent: 8, bytesPerRow: 0,
-        space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+    guard
+        let ctx = CGContext(
+            data: nil, width: 16, height: 9, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
         let data = ctx.data
     else { return 0 }
     ctx.draw(image, in: CGRect(x: 0, y: 0, width: 16, height: 9))
     let bytes = data.bindMemory(to: UInt8.self, capacity: 16 * 9 * 4)
     var sum = 0
-    for i in 0..<(16 * 9) { sum += Int(bytes[4 * i]) + Int(bytes[4 * i + 1]) + Int(bytes[4 * i + 2]) }
+    for i in 0..<(16 * 9) {
+        sum += Int(bytes[4 * i]) + Int(bytes[4 * i + 1]) + Int(bytes[4 * i + 2])
+    }
     return Double(sum) / Double(16 * 9 * 3) / 255
 }
 
@@ -78,25 +84,31 @@ private func meanBrightness(_ image: CGImage) -> Double {
         var settings = VideoExportSettings()
         settings.customSubtitle = "作者"
         settings.customFooter = "footer"
-        let info = VideoSongInfo(title: "測試曲目 Test", standardBadge: "GS", synthSource: "FluidSynth", durationSeconds: 120)
-        let plain = try #require(VideoFrameRenderer.renderPreviewImage(
-            settings: settings, metadata: info, size: CGSize(width: 640, height: 360)))
+        let info = VideoSongInfo(
+            title: "測試曲目 Test", standardBadge: "GS", synthSource: "FluidSynth", durationSeconds: 120
+        )
+        let plain = try #require(
+            VideoFrameRenderer.renderPreviewImage(
+                settings: settings, metadata: info, size: CGSize(width: 640, height: 360)))
         #expect(plain.width == 640 && plain.height == 360)
         #expect(meanBrightness(plain) > 0.02)
 
         settings.backgroundImageURL = try makePNG(in: dir)
         settings.backgroundDimOpacity = 0
-        let withBG = try #require(VideoFrameRenderer.renderPreviewImage(
-            settings: settings, metadata: info, size: CGSize(width: 640, height: 360)))
+        let withBG = try #require(
+            VideoFrameRenderer.renderPreviewImage(
+                settings: settings, metadata: info, size: CGSize(width: 640, height: 360)))
         #expect(meanBrightness(withBG) > meanBrightness(plain))
         settings.backgroundScaleMode = .fit
-        let fit = try #require(VideoFrameRenderer.renderPreviewImage(
-            settings: settings, metadata: info, size: CGSize(width: 640, height: 360)))
+        let fit = try #require(
+            VideoFrameRenderer.renderPreviewImage(
+                settings: settings, metadata: info, size: CGSize(width: 640, height: 360)))
         #expect(meanBrightness(fit) > 0.1)
         // Dimming darkens.
         settings.backgroundDimOpacity = 0.8
-        let dim = try #require(VideoFrameRenderer.renderPreviewImage(
-            settings: settings, metadata: info, size: CGSize(width: 640, height: 360)))
+        let dim = try #require(
+            VideoFrameRenderer.renderPreviewImage(
+                settings: settings, metadata: info, size: CGSize(width: 640, height: 360)))
         #expect(meanBrightness(dim) < meanBrightness(fit))
     }
 
@@ -104,22 +116,26 @@ private func meanBrightness(_ image: CGImage) -> Double {
         var settings = VideoExportSettings()
         settings.backgroundImageURL = URL(fileURLWithPath: "/nonexistent/none.png")
         let renderer = VideoFrameRenderer(
-            settings: settings, info: VideoSongInfo(title: "x"), size: CGSize(width: 320, height: 180))
+            settings: settings, info: VideoSongInfo(title: "x"),
+            size: CGSize(width: 320, height: 180))
         #expect(renderer.backgroundFailed)
     }
 
     @Test func aspectRectFillAndFit() {
         let fill = VideoFrameRenderer.aspectRect(
-            imageSize: CGSize(width: 100, height: 100), in: CGSize(width: 160, height: 90), fill: true)
+            imageSize: CGSize(width: 100, height: 100), in: CGSize(width: 160, height: 90),
+            fill: true)
         #expect(fill.width == 160 && fill.height == 160 && fill.minY == -35)
         let fit = VideoFrameRenderer.aspectRect(
-            imageSize: CGSize(width: 100, height: 100), in: CGSize(width: 160, height: 90), fill: false)
+            imageSize: CGSize(width: 100, height: 100), in: CGSize(width: 160, height: 90),
+            fill: false)
         #expect(fit.width == 90 && fit.height == 90 && fit.minX == 35)
     }
 
     @Test func timeTextFormats() {
         #expect(VideoFrameRenderer.timeText(position: 72, duration: 225) == "01:12 / 03:45")
-        #expect(VideoFrameRenderer.timeText(position: 3_700, duration: 7_200) == "1:01:40 / 2:00:00")
+        #expect(
+            VideoFrameRenderer.timeText(position: 3_700, duration: 7_200) == "1:01:40 / 2:00:00")
     }
 
     @Test func spectrumLevelsClampAndMap() {
@@ -138,11 +154,14 @@ private func meanBrightness(_ image: CGImage) -> Double {
         s.customSubtitle = "Subtitle"
         let info = VideoSongInfo(title: "Song Title")
         let size = CGSize(width: 800, height: 450)
-        let shown = try #require(VideoFrameRenderer.renderPreviewImage(settings: s, metadata: info, size: size))
+        let shown = try #require(
+            VideoFrameRenderer.renderPreviewImage(settings: s, metadata: info, size: size))
         s.showTitle = false
-        let hidden = try #require(VideoFrameRenderer.renderPreviewImage(settings: s, metadata: info, size: size))
+        let hidden = try #require(
+            VideoFrameRenderer.renderPreviewImage(settings: s, metadata: info, size: size))
         s.customSubtitle = ""
-        let blank = try #require(VideoFrameRenderer.renderPreviewImage(settings: s, metadata: info, size: size))
+        let blank = try #require(
+            VideoFrameRenderer.renderPreviewImage(settings: s, metadata: info, size: size))
         #expect(pixelBytes(shown) != pixelBytes(hidden))
         #expect(pixelBytes(hidden) == pixelBytes(blank))
     }
@@ -159,7 +178,8 @@ private func meanBrightness(_ image: CGImage) -> Double {
         #expect(n.backgroundDimOpacity == VideoExportSettings.maxDim && n.audioBitrateKbps == 256)
         #expect(s.resolvedTitle(songTitle: "Song") == "Song")
         s.customTitle = "  Custom "
-        #expect(s.resolvedTitle(songTitle: "Song") == "  Custom ".trimmingCharacters(in: .whitespaces))
+        #expect(
+            s.resolvedTitle(songTitle: "Song") == "  Custom ".trimmingCharacters(in: .whitespaces))
         #expect(VideoSongInfo.badge(for: [.gm1, .gs]) == "GS")
         #expect(VideoSongInfo.badge(for: []) == nil)
     }
@@ -205,14 +225,18 @@ private func meanBrightness(_ image: CGImage) -> Double {
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        let frame = try await generator.image(at: CMTime(seconds: 0.7, preferredTimescale: 600)).image
+        let frame = try await generator.image(at: CMTime(seconds: 0.7, preferredTimescale: 600))
+            .image
         #expect(meanBrightness(frame) > 0.08)
 
         let values = reported.value
         #expect(values.last == 1)
         #expect(zip(values, values.dropFirst()).allSatisfy { $0 <= $1 })
         // Only the finished file remains.
-        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".mp4") } == ["out.mp4"])
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: dir.path).filter {
+                $0.hasSuffix(".mp4")
+            } == ["out.mp4"])
     }
 
     @Test func longerClipStreamsWithoutStallingEitherTrack() async throws {
@@ -223,7 +247,8 @@ private func meanBrightness(_ image: CGImage) -> Double {
         settings.resolution = .hd720
         let out = dir.appendingPathComponent("long.mp4")
         try await Task.detached {
-            try MP4VideoExporter.export(wav: wav, to: out, settings: settings, info: VideoSongInfo(title: "Long"))
+            try MP4VideoExporter.export(
+                wav: wav, to: out, settings: settings, info: VideoSongInfo(title: "Long"))
         }.value
         let asset = AVURLAsset(url: out)
         let duration = try await asset.load(.duration).seconds
@@ -244,10 +269,14 @@ private func meanBrightness(_ image: CGImage) -> Double {
         settings.backgroundImageURL = dir.appendingPathComponent("nope.png")
         let out = dir.appendingPathComponent("out.mp4")
         await #expect(throws: MP4VideoExportError.self) {
-            try MP4VideoExporter.export(wav: wav, to: out, settings: settings, info: VideoSongInfo(title: "x"))
+            try MP4VideoExporter.export(
+                wav: wav, to: out, settings: settings, info: VideoSongInfo(title: "x"))
         }
         #expect(!FileManager.default.fileExists(atPath: out.path))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".mp4") }.isEmpty)
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: dir.path).filter {
+                $0.hasSuffix(".mp4")
+            }.isEmpty)
     }
 
     @Test func overwriteFalseRefusesExistingFile() async throws {
@@ -260,7 +289,8 @@ private func meanBrightness(_ image: CGImage) -> Double {
         settings.resolution = .hd720
         #expect(throws: MP4VideoExportError.destinationExists("exists.mp4")) {
             try MP4VideoExporter.export(
-                wav: wav, to: out, settings: settings, info: VideoSongInfo(title: "x"), overwrite: false)
+                wav: wav, to: out, settings: settings, info: VideoSongInfo(title: "x"),
+                overwrite: false)
         }
         #expect(try Data(contentsOf: out) == Data("keep".utf8))
     }
@@ -298,6 +328,14 @@ private final class Box<T>: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: T
     init(_ value: T) { stored = value }
-    var value: T { lock.lock(); defer { lock.unlock() }; return stored }
-    func mutate(_ body: (inout T) -> Void) { lock.lock(); body(&stored); lock.unlock() }
+    var value: T {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+    func mutate(_ body: (inout T) -> Void) {
+        lock.lock()
+        body(&stored)
+        lock.unlock()
+    }
 }

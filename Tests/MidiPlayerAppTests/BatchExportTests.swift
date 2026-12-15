@@ -4,13 +4,17 @@
 
 import Foundation
 import MidiEngineKit
-@testable import MidiPlayerAppKit
 import Testing
+
+@testable import MidiPlayerAppKit
 
 private func minimalMIDI() -> Data {
     let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
-    return Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
-                 0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+    return Data(
+        [
+            0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+            0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+        ] + track)
 }
 
 @MainActor
@@ -26,14 +30,16 @@ private final class ExportHarness {
         suite = "midi-batch-export-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let settings = SettingsStore(defaults: defaults)
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
         pump = Task.detached {
             while !Task.isCancelled {
                 engine.pumpForTesting(frames: 4096)
                 try? await Task.sleep(for: .milliseconds(2))
             }
         }
-        player = PlayerViewModel(engine: engine, settings: settings,
+        player = PlayerViewModel(
+            engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
     }
@@ -103,7 +109,9 @@ private final class ExportHarness {
         try Data("original".utf8).write(to: preoccupied)
 
         let weird = ExportTarget(title: "a/b:c*?", url: other)
-        let (dupes, skipped) = ExportTarget.resolve(items: [p.playlistStore.makeItem(for: s1), p.playlistStore.makeItem(for: s2)])
+        let (dupes, skipped) = ExportTarget.resolve(items: [
+            p.playlistStore.makeItem(for: s1), p.playlistStore.makeItem(for: s2),
+        ])
         #expect(skipped == 0)
         #expect(dupes.count == 2)
         #expect(dupes[0].title == dupes[1].title)
@@ -114,9 +122,15 @@ private final class ExportHarness {
         #expect(p.exportBatchStatus == nil)
         // Pre-existing file untouched; batch siblings auto-numbered.
         #expect(try Data(contentsOf: preoccupied) == Data("original".utf8))
-        #expect(FileManager.default.fileExists(atPath: outDir.appendingPathComponent("same (2).wav").path))
-        #expect(FileManager.default.fileExists(atPath: outDir.appendingPathComponent("same (3).wav").path))
-        #expect(FileManager.default.fileExists(atPath: outDir.appendingPathComponent("a_b_c__.wav").path))
+        #expect(
+            FileManager.default.fileExists(
+                atPath: outDir.appendingPathComponent("same (2).wav").path))
+        #expect(
+            FileManager.default.fileExists(
+                atPath: outDir.appendingPathComponent("same (3).wav").path))
+        #expect(
+            FileManager.default.fileExists(
+                atPath: outDir.appendingPathComponent("a_b_c__.wav").path))
         #expect(p.toasts.toasts.contains { $0.text.contains("批次匯出完成") })
     }
 
@@ -137,7 +151,10 @@ private final class ExportHarness {
         p.cancelExport()
         await h.waitForExportIdle()
         #expect(p.exportProgress == nil)
-        let produced = (try? FileManager.default.contentsOfDirectory(atPath: outDir.path))?.filter { $0.hasSuffix(".wav") } ?? []
+        let produced =
+            (try? FileManager.default.contentsOfDirectory(atPath: outDir.path))?.filter {
+                $0.hasSuffix(".wav")
+            } ?? []
         #expect(produced.count < targets.count)
         #expect(p.toasts.toasts.contains { $0.text == "已取消匯出" })
     }
@@ -161,8 +178,10 @@ private final class ExportHarness {
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         p.exportWAV(targets: targets, to: outDir, format: .pcm16, rounds: 1, fade: 0, limit: 1)
         await h.waitForExportIdle()
-        #expect(FileManager.default.fileExists(atPath: outDir.appendingPathComponent("good1.wav").path))
-        #expect(FileManager.default.fileExists(atPath: outDir.appendingPathComponent("good2.wav").path))
+        #expect(
+            FileManager.default.fileExists(atPath: outDir.appendingPathComponent("good1.wav").path))
+        #expect(
+            FileManager.default.fileExists(atPath: outDir.appendingPathComponent("good2.wav").path))
         #expect(p.toasts.toasts.contains { $0.text.contains("批次匯出完成") })
     }
 }

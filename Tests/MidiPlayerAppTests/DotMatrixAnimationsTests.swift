@@ -69,7 +69,8 @@ import Testing
 
     @Test func bassLevelFromLowestFourBands() {
         func level(_ v: Int) -> Int {
-            DotMatrixAnimationClock.bassLevel(cells: [v, v, v, v] + [Int](repeating: 16, count: 12))
+            DotMatrixAnimationClock.bassLevel(
+                cells: [v, v, v, v] + [Int](repeating: 16, count: 12))
         }
         #expect(level(0) == 0)
         #expect(level(1) == 1)

@@ -28,7 +28,9 @@ struct ExportView: View {
 
     init(choices: [ExportScopeChoice], initialScope: ExportScope, sheetSizing: Bool = false) {
         self.sheetSizing = sheetSizing
-        let usable = choices.contains { $0.scope == initialScope } ? initialScope : (choices.first?.scope ?? .currentSong)
+        let usable =
+            choices.contains { $0.scope == initialScope }
+            ? initialScope : (choices.first?.scope ?? .currentSong)
         self.choices = choices
         _scope = State(initialValue: usable)
         let count = choices.first { $0.scope == usable }?.targets.count ?? 0
@@ -156,8 +158,10 @@ struct ExportView: View {
                         .textFieldStyle(.roundedBorder)
                         .monospacedDigit()
                     Text("秒").foregroundStyle(.secondary)
-                    Stepper("", onIncrement: { stepLimit(by: 1) }, onDecrement: { stepLimit(by: -1) })
-                        .labelsHidden()
+                    Stepper(
+                        "", onIncrement: { stepLimit(by: 1) }, onDecrement: { stepLimit(by: -1) }
+                    )
+                    .labelsHidden()
                 }
                 Toggle("套用目前演奏狀態（速度／移調／靜音獨奏）", isOn: $applyPerformance)
                     .font(.body)
@@ -190,7 +194,8 @@ struct ExportView: View {
         .frame(
             minWidth: sheetSizing ? 560 : nil, idealWidth: sheetSizing ? 600 : nil,
             minHeight: sheetSizing ? (mediaFormat.isVideo ? 640 : 480) : nil,
-            idealHeight: sheetSizing ? (mediaFormat.isVideo ? 820 : 680) : nil)
+            idealHeight: sheetSizing ? (mediaFormat.isVideo ? 820 : 680) : nil
+        )
         .onAppear {
             video.accentTheme = VideoAccentTheme(lcdTint: player.lcdTint)
             refillTitle()
@@ -213,7 +218,8 @@ struct ExportView: View {
     }
 
     private var previewKey: PreviewKey {
-        PreviewKey(video: video, songTitle: targets.first?.title ?? "", showing: mediaFormat.isVideo)
+        PreviewKey(
+            video: video, songTitle: targets.first?.title ?? "", showing: mediaFormat.isVideo)
     }
 
     @ViewBuilder private var videoSections: some View {
@@ -224,7 +230,8 @@ struct ExportView: View {
                         .resizable()
                         .aspectRatio(16.0 / 9.0, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.12)))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.12)))
                 } else {
                     RoundedRectangle(cornerRadius: 8).fill(.black.opacity(0.35))
                         .aspectRatio(16.0 / 9.0, contentMode: .fit)
@@ -282,7 +289,9 @@ struct ExportView: View {
                 ForEach(VideoResolution.allCases) { Text($0.title).tag($0) }
             }
             Picker("音訊位元率", selection: $video.audioBitrateKbps) {
-                ForEach(VideoExportSettings.audioBitrates, id: \.self) { Text("\($0) kbps").tag($0) }
+                ForEach(VideoExportSettings.audioBitrates, id: \.self) {
+                    Text("\($0) kbps").tag($0)
+                }
             }
             Picker("主題色", selection: $video.accentTheme) {
                 ForEach(VideoAccentTheme.allCases) { Text($0.title).tag($0) }
@@ -311,7 +320,8 @@ struct ExportView: View {
         try? await Task.sleep(for: .milliseconds(150))
         if Task.isCancelled { return }
         let settings = video
-        let info = targets.first.map { player.videoSongInfo(for: $0) }
+        let info =
+            targets.first.map { player.videoSongInfo(for: $0) }
             ?? VideoSongInfo(title: "曲名", standardBadge: "GS", synthSource: "FluidSynth")
         let image = await Task.detached(priority: .userInitiated) {
             VideoFrameRenderer.renderPreviewImage(
@@ -335,7 +345,8 @@ struct ExportView: View {
     private func startExport() {
         guard !targets.isEmpty else { return }
         guard let fade = Double(fadeText), fade.isFinite, fade >= 0,
-              let limit = Double(limitText), limit.isFinite, limit >= 0 else {
+            let limit = Double(limitText), limit.isFinite, limit >= 0
+        else {
             player.toasts.enqueue("請輸入有效的秒數")
             return
         }
@@ -354,7 +365,8 @@ struct ExportView: View {
         } else if let target = targets.first {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [mediaFormat.contentType]
-            panel.nameFieldStringValue = mediaFormat.fileName(base: sanitizedExportBaseName(target.title))
+            panel.nameFieldStringValue = mediaFormat.fileName(
+                base: sanitizedExportBaseName(target.title))
             guard panel.runModal() == .OK, let url = panel.url else { return }
             player.exportMedia(
                 targets: [target], to: url, mediaFormat: mediaFormat, quality: q,

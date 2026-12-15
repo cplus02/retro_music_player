@@ -2,8 +2,9 @@
 // Playlist search: names + songs inside saved playlists only.
 
 import Foundation
-@testable import MidiPlayerAppKit
 import Testing
+
+@testable import MidiPlayerAppKit
 
 private func item(_ title: String) -> PlaylistItem {
     PlaylistItem(title: title, bookmark: Data(), fallbackPath: "/tmp/\(title).mid")

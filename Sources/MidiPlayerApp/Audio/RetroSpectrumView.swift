@@ -29,7 +29,8 @@ public struct RetroSpectrumView: View {
     /// 0...16 analyzer cells → 0...12 lamp count.
     static func lamps(forCells cells: Int) -> Int {
         let clamped = min(max(cells, 0), SpectrumDSP.cellsPerBand)
-        return Int((Double(clamped) * Double(segments) / Double(SpectrumDSP.cellsPerBand)).rounded())
+        return Int(
+            (Double(clamped) * Double(segments) / Double(SpectrumDSP.cellsPerBand)).rounded())
     }
 
     /// Band-edge position (0...16) of a frequency on the analyzer's log scale.

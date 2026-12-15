@@ -187,7 +187,8 @@ public struct KeyframeIndex: Sendable, Equatable {
             loopEndState: loopEndState, loopEntryState: loopEntryState,
             mtsInLoopBody: loop.enabled
                 && MTSTuningFold.hasApplied(
-                    events: events, arena: arena, from: loop.startTick, to: loop.endTick))
+                    events: events, arena: arena, from: loop.startTick, to: loop.endTick)
+        )
     }
 
     /// Last keyframe whose cursor has not passed T's first event (binary

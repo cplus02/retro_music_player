@@ -42,7 +42,9 @@ struct SoundStageUIModelTests {
         #expect(off.spaceAmount == 0)
     }
 
-    @Test("custom space: created once, then its numbers survive picking other rows only until replaced")
+    @Test(
+        "custom space: created once, then its numbers survive picking other rows only until replaced"
+    )
     func customSpace() {
         var s = SoundStageSettings(enabled: true)
         s.selectSpace(.custom)
@@ -75,7 +77,9 @@ struct SoundStageUIModelTests {
         #expect(s.simpleEQ.low == 4 && s.simpleEQ.mid == 2 && s.simpleEQ.high == -3)
     }
 
-    @Test("ten-band edit is kept as given (quantised, ±12); 自訂 preset keeps values, others load theirs")
+    @Test(
+        "ten-band edit is kept as given (quantised, ±12); 自訂 preset keeps values, others load theirs"
+    )
     func tenBandAndPresets() {
         var s = SoundStageSettings()
         s.setBand(4, gainDB: 3.3)
@@ -120,7 +124,9 @@ struct SoundStageUIModelTests {
     func vocabulary() {
         #expect(SoundStageVocab.bandTitles.count == EQ10Layout.bandCount)
         #expect(Set(SpaceChoice.allCases.map(\.title)).count == SpaceChoice.allCases.count)
-        #expect(Set(EQPreset.allCases.map { SoundStageVocab.name(of: $0) }).count == EQPreset.allCases.count)
+        #expect(
+            Set(EQPreset.allCases.map { SoundStageVocab.name(of: $0) }).count
+                == EQPreset.allCases.count)
         #expect(SpaceChoice.allCases.count == SpacePreset.allCases.count + 1)  // + 自訂
     }
 }
@@ -135,7 +141,8 @@ struct SoundStagePersistenceTests {
         #expect(store.soundStage == SoundStageSettings())
         #expect(!store.soundStage.enabled)
 
-        var value = SoundStageSettings(enabled: true, space: .preset(.concertHall), spaceAmount: 0.55)
+        var value = SoundStageSettings(
+            enabled: true, space: .preset(.concertHall), spaceAmount: 0.55)
         value.seat = .back
         value.setSimpleEQ(low: 2, mid: -1.5, high: 3)
         value.stereoWidth = 1.25
@@ -152,13 +159,15 @@ struct SoundStagePersistenceTests {
         #expect(SettingsStore(defaults: defaults).soundStage == custom)
     }
 
-    @MainActor @Test("damaged or foreign data falls back to 原音; unknown / missing keys are tolerated")
+    @MainActor
+    @Test("damaged or foreign data falls back to 原音; unknown / missing keys are tolerated")
     func tolerantLoad() throws {
         let (defaults, name) = try ephemeralDefaults()
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set(Data("not json".utf8), forKey: "soundStageSettingsV1")
         #expect(SettingsStore(defaults: defaults).soundStage == SoundStageSettings())
-        defaults.set(Data(#"{"enabled":true,"newerField":[1,2]}"#.utf8), forKey: "soundStageSettingsV1")
+        defaults.set(
+            Data(#"{"enabled":true,"newerField":[1,2]}"#.utf8), forKey: "soundStageSettingsV1")
         let loaded = SettingsStore(defaults: defaults).soundStage
         #expect(loaded.enabled && loaded.spaceAmount == 1.0)
     }
@@ -173,10 +182,12 @@ struct SoundStagePersistenceTests {
 
         func makePlayer() -> (PlayerViewModel, MIDIPlayerEngine) {
             let settings = SettingsStore(defaults: defaults)
-            let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+            let engine = MIDIPlayerEngine(
+                soundFontProfile: settings.soundFontProfile(), startAudio: false)
             let player = PlayerViewModel(
                 engine: engine, settings: settings,
-                playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("playlists")),
+                playlistStore: PlaylistStore(
+                    baseDirectory: root.appendingPathComponent("playlists")),
                 romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
             return (player, engine)
         }
@@ -187,7 +198,11 @@ struct SoundStagePersistenceTests {
         #expect(await firstEngine.soundStageSettings == SoundStageSettings())
 
         // The user changes things; persisted at once, engine gets the latest value.
-        first.updateSoundStage { $0.enabled = true; $0.selectSpace(.cathedral); $0.spaceAmount = 0.9 }
+        first.updateSoundStage {
+            $0.enabled = true
+            $0.selectSpace(.cathedral)
+            $0.spaceAmount = 0.9
+        }
         first.updateSoundStage { $0.seat = .front }
         first.updateSoundStage { $0.setSimpleEQ(low: 3, mid: 0, high: -2) }
         let expected = first.soundStage
@@ -214,7 +229,8 @@ struct SoundStagePersistenceTests {
         let (defaults, name) = try ephemeralDefaults()
         defer { defaults.removePersistentDomain(forName: name) }
         let settings = SettingsStore(defaults: defaults)
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
         let player = PlayerViewModel(
             engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("playlists")),

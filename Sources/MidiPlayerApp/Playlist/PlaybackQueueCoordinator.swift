@@ -30,10 +30,11 @@ public final class PlaybackQueueCoordinator {
 
     private var bag: [Int] = []
     private var undoStack: [(item: PlaylistItem, index: Int)] = []
-    private var clearBackup: (
-        items: [PlaylistItem], index: Int?, shuffle: Bool, repeatMode: RepeatMode,
-        dirty: Bool, sourceID: UUID?, sourceName: String?
-    )?
+    private var clearBackup:
+        (
+            items: [PlaylistItem], index: Int?, shuffle: Bool, repeatMode: RepeatMode,
+            dirty: Bool, sourceID: UUID?, sourceName: String?
+        )?
 
     public init() {}
 
@@ -104,8 +105,11 @@ public final class PlaybackQueueCoordinator {
             undoStack.append((queue[i], i))
             queue.remove(at: i)
             if let cur = currentIndex {
-                if i == cur { currentIndex = queue.isEmpty ? nil : min(cur, queue.count - 1) }
-                else if i < cur { currentIndex = cur - 1 }
+                if i == cur {
+                    currentIndex = queue.isEmpty ? nil : min(cur, queue.count - 1)
+                } else if i < cur {
+                    currentIndex = cur - 1
+                }
             }
         }
         if !sorted.isEmpty { isDirty = true }
@@ -196,7 +200,9 @@ public final class PlaybackQueueCoordinator {
     /// No-op (and not dirty) when the order would not change.
     /// `selectFirst`: the queue was empty before files were added, so "current"
     /// is only the auto-picked first slot; point it at the new first song.
-    public func sort(by key: QueueSortKey = .title, ascending: Bool = true, selectFirst: Bool = false) {
+    public func sort(
+        by key: QueueSortKey = .title, ascending: Bool = true, selectFirst: Bool = false
+    ) {
         let indexed = queue.enumerated().map { (offset: $0.offset, item: $0.element) }
         let sorted = indexed.sorted { a, b in
             let order = Self.compare(a.item, b.item, key: key)
@@ -206,17 +212,23 @@ public final class PlaybackQueueCoordinator {
         guard sorted.map(\.id) != queue.map(\.id) else { return }
         let currentID = currentItem?.id
         queue = sorted
-        if selectFirst { currentIndex = queue.isEmpty ? nil : 0 }
-        else if let currentID { currentIndex = queue.firstIndex(where: { $0.id == currentID }) }
+        if selectFirst {
+            currentIndex = queue.isEmpty ? nil : 0
+        } else if let currentID {
+            currentIndex = queue.firstIndex(where: { $0.id == currentID })
+        }
         isDirty = true
         bag = []
     }
 
-    private static func compare(_ a: PlaylistItem, _ b: PlaylistItem, key: QueueSortKey) -> ComparisonResult {
+    private static func compare(_ a: PlaylistItem, _ b: PlaylistItem, key: QueueSortKey)
+        -> ComparisonResult
+    {
         switch key {
         case .title:
             return a.title.compare(
-                b.title, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive, .numeric],
+                b.title,
+                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive, .numeric],
                 range: nil, locale: .current)
         }
     }
@@ -279,11 +291,12 @@ public final class PlaybackQueueCoordinator {
     }
 
     public func cycleRepeat() {
-        repeatMode = switch repeatMode {
-        case .off: .all
-        case .all: .one
-        case .one: .off
-        }
+        repeatMode =
+            switch repeatMode {
+            case .off: .all
+            case .all: .one
+            case .one: .off
+            }
     }
 
     /// Next index for manual (button) or auto (ended) advance. Auto skips

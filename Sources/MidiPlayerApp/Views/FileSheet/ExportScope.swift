@@ -91,7 +91,8 @@ public enum ExportScopePlanner {
         }
         if let listItems, !listItems.isEmpty {
             let l = ExportTarget.resolve(items: listItems)
-            out.append(ExportScopeChoice(
+            out.append(
+                ExportScopeChoice(
                     scope: .wholeList, targets: l.targets, skipped: l.skipped,
                     labelOverride: listName))
         }

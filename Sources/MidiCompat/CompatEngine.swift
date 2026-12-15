@@ -563,7 +563,8 @@ public struct CompatEngine: Sendable {
             if isMSB {
                 ports[port].channels[channel].coarseTuning = Int8(Int(value) - 64)
             }
-            return .channelCoarseTuning(semitones: ports[port].channels[channel].effectiveCoarseTuning)
+            return .channelCoarseTuning(
+                semitones: ports[port].channels[channel].effectiveCoarseTuning)
         case (0, 3) where configs[port].caps.contains(.nativeSynthParameters):
             // MIDI tuning program (data MSB only); activates the pending bank's tuning.
             guard isMSB else { return nil }
@@ -608,7 +609,8 @@ public struct CompatEngine: Sendable {
         case (0, 2):
             let raw = clamp7(Int(ports[port].channels[channel].coarseTuning) + 64 + delta)
             ports[port].channels[channel].coarseTuning = Int8(Int(raw) - 64)
-            return .channelCoarseTuning(semitones: ports[port].channels[channel].effectiveCoarseTuning)
+            return .channelCoarseTuning(
+                semitones: ports[port].channels[channel].effectiveCoarseTuning)
         case (0, 5):
             let next = clamp7(Int(ports[port].channels[channel].modDepthSemitones) + delta)
             ports[port].channels[channel].modDepthSemitones = next

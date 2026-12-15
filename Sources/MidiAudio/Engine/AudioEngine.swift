@@ -87,8 +87,9 @@ public final class AudioEngine: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: backoff[attempt - 1])
             }
         }
-        NSLog("AudioEngine: giving up after %d start attempts; last error: %@",
-              attempts, lastStartError ?? "none (graph missing)")
+        NSLog(
+            "AudioEngine: giving up after %d start attempts; last error: %@",
+            attempts, lastStartError ?? "none (graph missing)")
         notify(.noDevice)
         throw EngineError.audioDeviceUnavailable
     }

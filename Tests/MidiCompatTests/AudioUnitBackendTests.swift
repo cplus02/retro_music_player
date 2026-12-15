@@ -280,7 +280,9 @@ private func auSimilarity(_ a: [Float], _ b: [Float]) -> Float {
     /// Part". Any other AU (stand-in: Apple AUMIDISynth, same manufacturer,
     /// different subtype; a third-party plugin differs in manufacturer too)
     /// must see Bank/Program untouched and no SysEx at all.
-    @Test(.enabled(if: AudioUnitEnumerator.musicDevices().contains { $0.name.contains("AUMIDISynth") }))
+    @Test(
+        .enabled(
+            if: AudioUnitEnumerator.musicDevices().contains { $0.name.contains("AUMIDISynth") }))
     func nonDLSUnitPassesBankProgramThroughAndGetsNoGSRhythmDT1() throws {
         let sequence: [TimedBackendEvent] = [
             auTimed(.controlChange(controller: 0, value: 127), channel: 13),

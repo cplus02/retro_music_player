@@ -38,7 +38,10 @@ enum PlaylistSearchEngine {
         for doc in documents {
             if let rank = rank(of: doc.name, query: q) {
                 playlistHits.append(
-                    (rank, order, PlaylistMatch(id: doc.id, name: doc.name, trackCount: doc.items.count)))
+                    (
+                        rank, order,
+                        PlaylistMatch(id: doc.id, name: doc.name, trackCount: doc.items.count)
+                    ))
             }
             for item in doc.items {
                 order += 1

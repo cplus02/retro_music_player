@@ -93,7 +93,7 @@ extension PlayerViewModel {
         // The queue is a copy of its source list: keep both in step so a later
         // 儲存 cannot overwrite the new songs.
         if result.added > 0, queue.sourceListID == listID,
-           let after = playlistStore.loadDocument(id: listID)
+            let after = playlistStore.loadDocument(id: listID)
         {
             let known = Set(before.items.map(\.id))
             let fresh = after.items.filter { !known.contains($0.id) }
@@ -106,7 +106,8 @@ extension PlayerViewModel {
         }
         finishPlaylistChange()
         let name = before.name
-        var note = result.added > 0
+        var note =
+            result.added > 0
             ? "已加入 \(result.added) 首到「\(name)」"
             : "「\(name)」沒有新增曲目"
         if result.skippedDuplicates > 0 { note += "（略過 \(result.skippedDuplicates) 首重複）" }
@@ -222,7 +223,11 @@ extension PlayerViewModel {
         var urls: [URL] = []
         var missing = 0
         for item in items {
-            if let url = BookmarkResolver.resolve(item).url { urls.append(url) } else { missing += 1 }
+            if let url = BookmarkResolver.resolve(item).url {
+                urls.append(url)
+            } else {
+                missing += 1
+            }
         }
         guard !urls.isEmpty else {
             if missing > 0 { toasts.enqueue("找不到檔案，已略過 \(missing) 首") }

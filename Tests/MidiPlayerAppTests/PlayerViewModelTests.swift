@@ -4,9 +4,10 @@
 import Foundation
 import MidiEngineCore
 import MidiEngineKit
-@testable import MidiPlayerAppKit
 import MidiSequencer
 import Testing
+
+@testable import MidiPlayerAppKit
 
 private func makeSnap(
     backend: BackendID = .fluidsynth, port: UInt8 = 0, channel: UInt8 = 0,
@@ -43,16 +44,21 @@ private func makeSnap(
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = SettingsStore(defaults: defaults)
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
-        let player = PlayerViewModel(engine: engine, settings: settings,
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let player = PlayerViewModel(
+            engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("playlists")),
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
-        player.appendToQueue(urls: [root.appendingPathComponent("missing1.mid"), root.appendingPathComponent("missing2.mid")])
+        player.appendToQueue(urls: [
+            root.appendingPathComponent("missing1.mid"),
+            root.appendingPathComponent("missing2.mid"),
+        ])
         player.queue.play(at: 0)
-        player.cycleQueueRepeat() // all
+        player.cycleQueueRepeat()  // all
         await player.autoAdvance()
         #expect(player.toasts.toasts.contains { $0.text.contains("找不到") })
-        player.cycleQueueRepeat() // one
+        player.cycleQueueRepeat()  // one
         await player.autoAdvance()
         #expect(player.toasts.toasts.contains { $0.text.contains("找不到") })
     }
@@ -83,7 +89,8 @@ private func makeSnap(
         let settings = SettingsStore(defaults: defaults)
         settings.mt32ROMDirectory = directory
         settings.mt32MachineID = "old-selection"
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
         let pump = Task.detached {
             while !Task.isCancelled {
                 engine.pumpForTesting(frames: 4096)
@@ -91,21 +98,29 @@ private func makeSnap(
             }
         }
         defer { pump.cancel() }
-        let library = MT32ROMLibrary(directory: directory.appendingPathComponent("managed", isDirectory: true))
-        let player = PlayerViewModel(engine: engine, settings: settings,
+        let library = MT32ROMLibrary(
+            directory: directory.appendingPathComponent("managed", isDirectory: true))
+        let player = PlayerViewModel(
+            engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: directory.appendingPathComponent("lists")),
             romLibrary: library)
-        let track: [UInt8] = [0, 0xf0, 25, 0x41, 0x10, 0x16, 0x12, 0x03, 0, 0]
+        let track: [UInt8] =
+            [0, 0xf0, 25, 0x41, 0x10, 0x16, 0x12, 0x03, 0, 0]
             + Array(repeating: 7, count: 16)
             + [13, 0xf7, 0, 0x91, 60, 90, 0x83, 0x60, 0x81, 60, 0, 0, 0xff, 0x2f, 0]
-        let midi = Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
-                         0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+        let midi = Data(
+            [
+                0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+            ] + track)
         let song = directory.appendingPathComponent("song.mid")
         try midi.write(to: song)
         await player.load(url: song)
         try #require(player.hasSong, "載歌失敗：\(player.toasts.toasts.map(\.text))")
         await engine.setMT32ROM(directory: directory, machineID: "new-selection")
-        #expect(await engine.activeMT32ROMReport() == .fallbackMapping(requestedMachineID: "new-selection"))
+        #expect(
+            await engine.activeMT32ROMReport()
+                == .fallbackMapping(requestedMachineID: "new-selection"))
     }
 
     /// 播放中拉進度條（seek）之後，頻道遙測必須繼續流通，總譜燈號才會再亮。
@@ -118,7 +133,8 @@ private func makeSnap(
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let settings = SettingsStore(defaults: defaults)
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
         // About real time (10 ms blocks), so the song is still playing at the seek.
         let pump = Task.detached {
             while !Task.isCancelled {
@@ -127,7 +143,8 @@ private func makeSnap(
             }
         }
         defer { pump.cancel() }
-        let player = PlayerViewModel(engine: engine, settings: settings,
+        let player = PlayerViewModel(
+            engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: directory.appendingPathComponent("lists")),
             romLibrary: MT32ROMLibrary(directory: directory.appendingPathComponent("roms")))
         // Channel 0, 480 ticks per quarter: a fresh 0.5 s note every half second.
@@ -136,8 +153,11 @@ private func makeSnap(
             track += [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0]
         }
         track += [0, 0xff, 0x2f, 0]
-        let midi = Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
-                         0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+        let midi = Data(
+            [
+                0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+            ] + track)
         let song = directory.appendingPathComponent("song.mid")
         try midi.write(to: song)
         await player.load(url: song)

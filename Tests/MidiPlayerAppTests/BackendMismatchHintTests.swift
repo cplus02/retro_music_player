@@ -4,8 +4,9 @@
 import Foundation
 import MidiEngineCore
 import MidiEngineKit
-@testable import MidiPlayerAppKit
 import Testing
+
+@testable import MidiPlayerAppKit
 
 @Suite struct BackendMismatchHintRuleTests {
     @Test func mt32SongOnOtherFixedBackendsSuggestsMT32() {
@@ -47,8 +48,10 @@ private final class Harness {
         suite = "midi-backend-hint-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let settings = SettingsStore(defaults: defaults)
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
-        player = PlayerViewModel(engine: engine, settings: settings,
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        player = PlayerViewModel(
+            engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
     }

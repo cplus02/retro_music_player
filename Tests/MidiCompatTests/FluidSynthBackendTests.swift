@@ -520,7 +520,9 @@ private func minimalDLS() -> Data {
             let out = render(backend, seconds: 0.1)
             return rms(zip(out.l, out.r).map(+))
         }
-        let slow = try early(64), fast = try early(37), slower = try early(100)
+        let slow = try early(64)
+        let fast = try early(37)
+        let slower = try early(100)
         #expect(fast > slow * 1.3)
         #expect(slower < slow)
     }
@@ -843,7 +845,9 @@ private func minimalDLS() -> Data {
         let gu = try backend.loadSoundFontStack([guPath]).keys.first!
         select(backend, source: gu, bank: 0, program: 0)
         var arena = PayloadArena()
-        let packet: [UInt8] = [0xF0, 0x7F, 0x7F, 0x08, 0x02, 0x05, 0x01, 0x3C, 0x3C, 0x40, 0x00, 0xF7]
+        let packet: [UInt8] = [
+            0xF0, 0x7F, 0x7F, 0x08, 0x02, 0x05, 0x01, 0x3C, 0x3C, 0x40, 0x00, 0xF7,
+        ]
         let handle = SysExHandle(slice: arena.append(packet))
         backend.setActiveArena(arena)
         send(backend, [timed(.sysEx(handle))] + extra)

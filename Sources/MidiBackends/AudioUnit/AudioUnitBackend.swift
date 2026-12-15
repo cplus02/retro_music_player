@@ -207,8 +207,10 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
             case .voice(let length, let bytes):
                 return Array([bytes.0, bytes.1, bytes.2].prefix(Int(length)))
             case .gsRhythmPart(let part):
-                return [0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, part.address, 0x15, part.value,
-                        part.checksum, 0xF7]
+                return [
+                    0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, part.address, 0x15, part.value,
+                    part.checksum, 0xF7,
+                ]
             }
         }
     }

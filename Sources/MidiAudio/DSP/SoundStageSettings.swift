@@ -201,7 +201,9 @@ public struct SoundStageSettings: Codable, Equatable, Sendable {
     }
 
     /// Resolved bank configuration (nil = no space). Seat applied.
-    private func resolvedBank(sampleRate: Double) -> (config: SoundStageBankConfig, roomFactor: Double)? {
+    private func resolvedBank(sampleRate: Double) -> (
+        config: SoundStageBankConfig, roomFactor: Double
+    )? {
         switch space {
         case .preset(let preset):
             guard let tuning = SoundStageTuning.space(preset),

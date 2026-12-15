@@ -4,8 +4,8 @@
 // playing" card whose spectrum is computed from the very same samples that
 // are encoded into the soundtrack, so picture and sound cannot drift apart.
 
-import Accelerate
 import AVFoundation
+import Accelerate
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -45,8 +45,10 @@ public enum MP4VideoExporter {
         try Task.checkCancellation()
 
         let file: AVAudioFile
-        do { file = try AVAudioFile(forReading: wav, commonFormat: .pcmFormatFloat32, interleaved: false) }
-        catch { throw MP4VideoExportError.sourceUnreadable(error.localizedDescription) }
+        do {
+            file = try AVAudioFile(
+                forReading: wav, commonFormat: .pcmFormatFloat32, interleaved: false)
+        } catch { throw MP4VideoExportError.sourceUnreadable(error.localizedDescription) }
         let format = file.processingFormat
         let rate = format.sampleRate
         let totalFrames = file.length
@@ -74,8 +76,9 @@ public enum MP4VideoExporter {
         defer { if !finished { try? fm.removeItem(at: temp) } }
 
         let writer: AVAssetWriter
-        do { writer = try AVAssetWriter(outputURL: temp, fileType: .mp4) }
-        catch { throw MP4VideoExportError.writerFailed(error.localizedDescription) }
+        do { writer = try AVAssetWriter(outputURL: temp, fileType: .mp4) } catch {
+            throw MP4VideoExportError.writerFailed(error.localizedDescription)
+        }
         writer.shouldOptimizeForNetworkUse = true
 
         let videoInput = AVAssetWriterInput(
@@ -115,7 +118,8 @@ public enum MP4VideoExporter {
         writer.add(videoInput)
         writer.add(audioInput)
         guard writer.startWriting() else {
-            throw MP4VideoExportError.writerFailed(writer.error?.localizedDescription ?? "startWriting")
+            throw MP4VideoExportError.writerFailed(
+                writer.error?.localizedDescription ?? "startWriting")
         }
         writer.startSession(atSourceTime: .zero)
 
@@ -136,7 +140,8 @@ public enum MP4VideoExporter {
         var mono = [Float](repeating: 0, count: SpectrumDSP.frameSize)
 
         guard
-            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(chunk))
+            let buffer = AVAudioPCMBuffer(
+                pcmFormat: format, frameCapacity: AVAudioFrameCount(chunk))
         else { throw abort(MP4VideoExportError.sourceUnreadable("buffer")) }
 
         var asbd = AudioStreamBasicDescription(
@@ -172,7 +177,10 @@ public enum MP4VideoExporter {
             buffer.frameLength = 0
             try file.read(into: buffer, frameCount: want)
             let n = Int(buffer.frameLength)
-            if n == 0 { position = totalFrames; return }
+            if n == 0 {
+                position = totalFrames
+                return
+            }
             guard let data = buffer.floatChannelData else {
                 throw MP4VideoExportError.sourceUnreadable("PCM")
             }
@@ -198,10 +206,12 @@ public enum MP4VideoExporter {
             let t = Double(position) / rate
             ballistics.advance(targetDb: targets, now: t)
             ballistics.advance(targetDb: targets, now: t + 1.0 / 60)
-            pendingVideo.append((
-                produced, t,
-                VideoSpectrumLevels(
-                    analyzerCells: ballistics.cells(), analyzerPeaks: ballistics.peakCells())))
+            pendingVideo.append(
+                (
+                    produced, t,
+                    VideoSpectrumLevels(
+                        analyzerCells: ballistics.cells(), analyzerPeaks: ballistics.peakCells())
+                ))
             pendingAudio.append(
                 try makeSampleBuffer(
                     interleaved: interleaved, frames: n, rate: rate,
@@ -233,7 +243,8 @@ public enum MP4VideoExporter {
             CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
             let time = CMTime(value: CMTimeValue(item.index), timescale: CMTimeScale(fps))
             guard adaptor.append(pixelBuffer, withPresentationTime: time) else {
-                throw MP4VideoExportError.writerFailed(writer.error?.localizedDescription ?? "append video")
+                throw MP4VideoExportError.writerFailed(
+                    writer.error?.localizedDescription ?? "append video")
             }
         }
 
@@ -262,16 +273,27 @@ public enum MP4VideoExporter {
                 // A drained input must be closed as soon as possible: the writer
                 // holds the other track back until it knows no more is coming.
                 if position >= totalFrames {
-                    if pendingAudio.isEmpty, !audioFinished { audioInput.markAsFinished(); audioFinished = true; moved = true }
-                    if pendingVideo.isEmpty, !videoFinished { videoInput.markAsFinished(); videoFinished = true; moved = true }
+                    if pendingAudio.isEmpty, !audioFinished {
+                        audioInput.markAsFinished()
+                        audioFinished = true
+                        moved = true
+                    }
+                    if pendingVideo.isEmpty, !videoFinished {
+                        videoInput.markAsFinished()
+                        videoFinished = true
+                        moved = true
+                    }
                 }
                 if writer.status == .failed || writer.status == .cancelled {
-                    throw MP4VideoExportError.writerFailed(writer.error?.localizedDescription ?? "writer")
+                    throw MP4VideoExportError.writerFailed(
+                        writer.error?.localizedDescription ?? "writer")
                 }
                 if moved {
                     lastProgress = Date()
                 } else {
-                    if Date().timeIntervalSince(lastProgress) > 60 { throw MP4VideoExportError.timedOut }
+                    if Date().timeIntervalSince(lastProgress) > 60 {
+                        throw MP4VideoExportError.timedOut
+                    }
                     usleep(1000)
                 }
             }
@@ -319,7 +341,8 @@ public enum MP4VideoExporter {
         }
         status = interleaved.withUnsafeBytes {
             CMBlockBufferReplaceDataBytes(
-                with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes)
+                with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0,
+                dataLength: bytes)
         }
         guard status == kCMBlockBufferNoErr else {
             throw MP4VideoExportError.writerFailed("block copy \(status)")

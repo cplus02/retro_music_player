@@ -8,9 +8,9 @@
 // restored) one more full player window per Finder open, stacked exactly on
 // top of each other, each rendering the whole UI.
 
-import MidiPlayerAppKit
 import AppKit
 import Foundation
+import MidiPlayerAppKit
 import SwiftUI
 
 /// Bridges NSApplication open events to the single shared ViewModel.
@@ -44,18 +44,26 @@ struct MidiPlayerApp: App {
         let args = CommandLine.arguments
         if let index = args.firstIndex(of: "--acceptance-root"), index + 1 < args.count {
             let root = URL(fileURLWithPath: args[index + 1], isDirectory: true)
-            let suite = "MIDIPlayer.Acceptance.\(root.deletingLastPathComponent().lastPathComponent)"
+            let suite =
+                "MIDIPlayer.Acceptance.\(root.deletingLastPathComponent().lastPathComponent)"
             let settings = SettingsStore(defaults: UserDefaults(suiteName: suite)!)
-            if let fontIndex = args.firstIndex(of: "--acceptance-soundfont"), fontIndex + 1 < args.count {
-                settings.soundFontEntries = [SoundFontEntry(url: URL(fileURLWithPath: args[fontIndex + 1]))]
+            if let fontIndex = args.firstIndex(of: "--acceptance-soundfont"),
+                fontIndex + 1 < args.count
+            {
+                settings.soundFontEntries = [
+                    SoundFontEntry(url: URL(fileURLWithPath: args[fontIndex + 1]))
+                ]
             }
-            _viewModel = State(initialValue: PlayerViewModel(settings: settings,
-                playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("Playlists")),
-                romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("MT32ROMs")),
-                demoDirectory: root.appendingPathComponent("Demos"),
-                library: LibraryStore(directory: root.appendingPathComponent("Library")),
-                songPreferences: try? SongPreferencesStore(
-                    url: root.appendingPathComponent("song_prefs.sqlite"))))
+            _viewModel = State(
+                initialValue: PlayerViewModel(
+                    settings: settings,
+                    playlistStore: PlaylistStore(
+                        baseDirectory: root.appendingPathComponent("Playlists")),
+                    romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("MT32ROMs")),
+                    demoDirectory: root.appendingPathComponent("Demos"),
+                    library: LibraryStore(directory: root.appendingPathComponent("Library")),
+                    songPreferences: try? SongPreferencesStore(
+                        url: root.appendingPathComponent("song_prefs.sqlite"))))
         } else {
             _viewModel = State(initialValue: PlayerViewModel())
         }
@@ -65,24 +73,24 @@ struct MidiPlayerApp: App {
         Window("MIDIPlayer", id: Self.mainWindowID) {
             AppleMusicWindow()
                 .focusedSceneValue(\.playerViewModel, viewModel)
-            .environment(viewModel)
-            .frame(
-                minWidth: DesignTokens.windowMinWidth,
-                minHeight: DesignTokens.windowMinHeight
-            )
-            .onOpenURL { url in handleOpen(urls: [url]) }
-            .onAppear {
-                Task { @MainActor in
-                    installDevIconIfNeeded()
-                    applyAcceptanceShow()
-                    OpenBridge.deliver = { urls in handleOpen(urls: urls) }
-                    if !OpenBridge.pendingURLs.isEmpty {
-                        let urls = OpenBridge.pendingURLs
-                        OpenBridge.pendingURLs = []
-                        handleOpen(urls: urls)
+                .environment(viewModel)
+                .frame(
+                    minWidth: DesignTokens.windowMinWidth,
+                    minHeight: DesignTokens.windowMinHeight
+                )
+                .onOpenURL { url in handleOpen(urls: [url]) }
+                .onAppear {
+                    Task { @MainActor in
+                        installDevIconIfNeeded()
+                        applyAcceptanceShow()
+                        OpenBridge.deliver = { urls in handleOpen(urls: urls) }
+                        if !OpenBridge.pendingURLs.isEmpty {
+                            let urls = OpenBridge.pendingURLs
+                            OpenBridge.pendingURLs = []
+                            handleOpen(urls: urls)
+                        }
                     }
                 }
-            }
         }
         .defaultSize(
             width: DesignTokens.windowDefaultWidth,
@@ -112,10 +120,13 @@ struct MidiPlayerApp: App {
     private func applyAcceptanceShow() {
         let args = CommandLine.arguments
         guard args.contains("--acceptance-root"),
-              let i = args.firstIndex(of: "--acceptance-show"), i + 1 < args.count else { return }
+            let i = args.firstIndex(of: "--acceptance-show"), i + 1 < args.count
+        else { return }
         switch args[i + 1] {
         case "playlist": viewModel.playlistVisible = true
-        case "library": viewModel.drawerTab = .library; viewModel.playlistVisible = true
+        case "library":
+            viewModel.drawerTab = .library
+            viewModel.playlistVisible = true
         case "file": viewModel.showFileSheet()
         case "settings": viewModel.settingsPinned = true
         default: break
@@ -163,7 +174,7 @@ struct MidiPlayerApp: App {
     private func installDevIconIfNeeded() {
         if NSApp.applicationIconImage != nil { return }
         if let bundled = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-           let img = NSImage(contentsOf: bundled)
+            let img = NSImage(contentsOf: bundled)
         {
             NSApp.applicationIconImage = img
             return
@@ -177,7 +188,7 @@ struct MidiPlayerApp: App {
         for url in candidates {
             let path = url.standardizedFileURL.path
             if FileManager.default.fileExists(atPath: path),
-               let img = NSImage(contentsOfFile: path)
+                let img = NSImage(contentsOfFile: path)
             {
                 NSApp.applicationIconImage = img
                 break

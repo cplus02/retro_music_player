@@ -7,13 +7,17 @@ import Foundation
 import MidiEngineCore
 import MidiEngineKit
 import SQLite3
-@testable import MidiPlayerAppKit
 import Testing
+
+@testable import MidiPlayerAppKit
 
 private func minimalMIDI(note: UInt8 = 60) -> Data {
     let track: [UInt8] = [0, 0x90, note, 90, 0x83, 0x60, 0x80, note, 0, 0, 0xff, 0x2f, 0]
-    return Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
-                 0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+    return Data(
+        [
+            0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+            0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+        ] + track)
 }
 
 private func tempDir() throws -> URL {
@@ -112,7 +116,8 @@ private func tempDir() throws -> URL {
             suite = "midi-tempo-memory-\(UUID().uuidString)"
             let defaults = try #require(UserDefaults(suiteName: suite))
             let settings = SettingsStore(defaults: defaults)
-            let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+            let engine = MIDIPlayerEngine(
+                soundFontProfile: settings.soundFontProfile(), startAudio: false)
             pump = Task.detached {
                 while !Task.isCancelled {
                     engine.pumpForTesting(frames: 4096)
@@ -120,7 +125,8 @@ private func tempDir() throws -> URL {
                 }
             }
             store = try SongPreferencesStore(url: nil)
-            player = PlayerViewModel(engine: engine, settings: settings,
+            player = PlayerViewModel(
+                engine: engine, settings: settings,
                 playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
                 romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")),
                 songPreferences: store)
@@ -216,7 +222,9 @@ private func tempDir() throws -> URL {
 
 // MARK: - Per-song standard override (schema v2)
 
-private func makeV1Database(at url: URL, rows: [(hash: String, tempo: Double, path: String, size: Int64, mtime: Double)]) throws {
+private func makeV1Database(
+    at url: URL, rows: [(hash: String, tempo: Double, path: String, size: Int64, mtime: Double)]
+) throws {
     var db: OpaquePointer?
     guard sqlite3_open(url.path, &db) == SQLITE_OK else {
         throw SongPreferencesStore.StoreError.sqlite("open failed")

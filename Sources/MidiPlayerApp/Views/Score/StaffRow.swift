@@ -3,227 +3,237 @@ import MidiEngineKit
 import SwiftUI
 
 struct StaffState {
-  let row: ScoreLayoutModel.Row
-  let muted, solo, quiet, playing: Bool
-  let sources: [(port: UInt8, channel: UInt8)]
+    let row: ScoreLayoutModel.Row
+    let muted, solo, quiet, playing: Bool
+    let sources: [(port: UInt8, channel: UInt8)]
 
-  /// Stable fallback name (the live preset name is rendered by StaffIdentity,
-  /// so this struct does not depend on the 30 Hz telemetry snapshot).
-  var nameFallback: String { row.part?.presetName ?? DesignTokens.Copy.unknownValue }
+    /// Stable fallback name (the live preset name is rendered by StaffIdentity,
+    /// so this struct does not depend on the 30 Hz telemetry snapshot).
+    var nameFallback: String { row.part?.presetName ?? DesignTokens.Copy.unknownValue }
 
-  static func displayName(
-    row: ScoreLayoutModel.Row, live: ChannelTelemetrySnapshot?, playing: Bool
-  ) -> String {
-    // MT-32: the song's own patch/timbre-memory SysEx decides what a program
-    // really is, so its name wins over the ROM-default label.
-    if let live, let songName = row.part?.programNames[live.program] { return songName }
-    if let live,
-      !live.presetName.hasPrefix("Program ")
-        && (playing || row.part == nil || live.program == row.part?.program)
-    {
-      return live.presetName
+    static func displayName(
+        row: ScoreLayoutModel.Row, live: ChannelTelemetrySnapshot?, playing: Bool
+    ) -> String {
+        // MT-32: the song's own patch/timbre-memory SysEx decides what a program
+        // really is, so its name wins over the ROM-default label.
+        if let live, let songName = row.part?.programNames[live.program] { return songName }
+        if let live,
+            !live.presetName.hasPrefix("Program ")
+                && (playing || row.part == nil || live.program == row.part?.program)
+        {
+            return live.presetName
+        }
+        return row.part?.presetName ?? live?.presetName ?? DesignTokens.Copy.unknownValue
     }
-    return row.part?.presetName ?? live?.presetName ?? DesignTokens.Copy.unknownValue
-  }
 
-  static func meter(_ peak: Float) -> CGFloat {
-    guard peak > 0, peak.isFinite else { return 0 }
-    return min(1, max(0, 1 + 20 * log10(Double(peak)) / DesignTokens.Score.meterRange))
-  }
+    static func meter(_ peak: Float) -> CGFloat {
+        guard peak > 0, peak.isFinite else { return 0 }
+        return min(1, max(0, 1 + 20 * log10(Double(peak)) / DesignTokens.Score.meterRange))
+    }
 
-  static func voice(
-    _ channel: UInt8, _ name: String, muted: Bool, solo: Bool, quiet: Bool, sounding: Bool
-  ) -> String {
-    let state = muted ? "靜音" : quiet ? "未獨奏" : sounding ? "演奏中" : "休止"
-    return "頻道 \(Int(channel)+1)，\(name)，" + (solo ? "獨奏，" : "") + state
-  }
+    static func voice(
+        _ channel: UInt8, _ name: String, muted: Bool, solo: Bool, quiet: Bool, sounding: Bool
+    ) -> String {
+        let state = muted ? "靜音" : quiet ? "未獨奏" : sounding ? "演奏中" : "休止"
+        return "頻道 \(Int(channel)+1)，\(name)，" + (solo ? "獨奏，" : "") + state
+    }
 
-  var label: String {
-    Self.voice(
-      row.id.channel, nameFallback, muted: muted, solo: solo, quiet: quiet,
-      sounding: playing)
-  }
+    var label: String {
+        Self.voice(
+            row.id.channel, nameFallback, muted: muted, solo: solo, quiet: quiet,
+            sounding: playing)
+    }
 
-  @MainActor init(
-    _ row: ScoreLayoutModel.Row, playing: Bool, mutedSources: Set<UInt16>,
-    soloedSources: Set<UInt16>, sources: [(port: UInt8, channel: UInt8)]
-  ) {
-    self.row = row
-    self.playing = playing
-    self.sources = sources
-    self.muted =
-      sources.isEmpty
-      ? mutedSources.contains(row.id.packed)
-      : sources.allSatisfy { mutedSources.contains(UInt16($0.port) << 8 | UInt16($0.channel)) }
-    self.solo =
-      sources.isEmpty
-      ? soloedSources.contains(row.id.packed)
-      : sources.contains { soloedSources.contains(UInt16($0.port) << 8 | UInt16($0.channel)) }
-    self.quiet = muted || (!soloedSources.isEmpty && !solo)
-  }
+    @MainActor init(
+        _ row: ScoreLayoutModel.Row, playing: Bool, mutedSources: Set<UInt16>,
+        soloedSources: Set<UInt16>, sources: [(port: UInt8, channel: UInt8)]
+    ) {
+        self.row = row
+        self.playing = playing
+        self.sources = sources
+        self.muted =
+            sources.isEmpty
+            ? mutedSources.contains(row.id.packed)
+            : sources.allSatisfy {
+                mutedSources.contains(UInt16($0.port) << 8 | UInt16($0.channel))
+            }
+        self.solo =
+            sources.isEmpty
+            ? soloedSources.contains(row.id.packed)
+            : sources.contains { soloedSources.contains(UInt16($0.port) << 8 | UInt16($0.channel)) }
+        self.quiet = muted || (!soloedSources.isEmpty && !solo)
+    }
 }
 
 struct StaffRow: View {
-  typealias S = DesignTokens.Score
-  @Environment(PlayerViewModel.self) private var vm
-  @Environment(\.colorSchemeContrast) private var contrast
-  let state: StaffState
-  let select: () -> Void
-  @State private var busy = false
+    typealias S = DesignTokens.Score
+    @Environment(PlayerViewModel.self) private var vm
+    @Environment(\.colorSchemeContrast) private var contrast
+    let state: StaffState
+    let select: () -> Void
+    @State private var busy = false
 
-  /// 靜音／未獨奏時只淡化名稱與音量表。不可對整列（含 M/S 按鈕）套用透明度：
-  /// macOS 上低透明度的視圖收不到點擊，會導致靜音後無法再按 M 取消。
-  private var dim: Double { state.quiet ? S.quiet : 1 }
+    /// 靜音／未獨奏時只淡化名稱與音量表。不可對整列（含 M/S 按鈕）套用透明度：
+    /// macOS 上低透明度的視圖收不到點擊，會導致靜音後無法再按 M 取消。
+    private var dim: Double { state.quiet ? S.quiet : 1 }
 
-  var body: some View {
-    HStack(spacing: 0) {
-      Button(action: select) {
-        StaffIdentity(
-          row: state.row, playing: state.playing, dim: dim,
-          muted: state.muted, solo: state.solo, quiet: state.quiet
-        )
-      }.buttonStyle(.plain).help(state.nameFallback)
-      Spacer(minLength: 0)
-      HStack(spacing: DesignTokens.space4) {
-        StaffMeter(row: state.row, playing: state.playing, dim: dim)
-        toggle(true)
-        toggle(false)
-      }.frame(width: S.controls)
-    }.padding(.leading, S.groupWidth)
-  }
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: select) {
+                StaffIdentity(
+                    row: state.row, playing: state.playing, dim: dim,
+                    muted: state.muted, solo: state.solo, quiet: state.quiet
+                )
+            }.buttonStyle(.plain).help(state.nameFallback)
+            Spacer(minLength: 0)
+            HStack(spacing: DesignTokens.space4) {
+                StaffMeter(row: state.row, playing: state.playing, dim: dim)
+                toggle(true)
+                toggle(false)
+            }.frame(width: S.controls)
+        }.padding(.leading, S.groupWidth)
+    }
 
-  /// Mixer-style M/S keys (item 14): 20x16 rounded rects, amber/green fills.
-  private func toggle(_ mute: Bool) -> some View {
-    let on = mute ? state.muted : state.solo
-    let title = mute ? "靜音" : "獨奏"
-    return Button {
-      busy = true
-      Task {
-        defer { busy = false }
-        var sources = state.row.key.flatMap { vm.staffChannels[$0]?.sourceChannels } ?? []
-        if sources.isEmpty { sources = [(state.row.id.port, state.row.id.channel)] }
-        let revision = vm.scoreRevision
-        for source in sources {
-          guard vm.scoreRevision == revision else { return }
-          if mute {
-            await vm.setMute(sourcePort: source.port, sourceChannel: source.channel, muted: !on)
-          } else {
-            await vm.setSolo(sourcePort: source.port, sourceChannel: source.channel, soloed: !on)
-          }
-        }
-      }
-    } label: {
-      Text(mute ? "M" : "S").font(DesignTokens.auxFont.bold())
-        .foregroundStyle(on ? Color.black : .primary)
-        .frame(width: 20, height: 16)
-        .background(on ? (mute ? DesignTokens.accentAmber : Color.green) : .clear,
-          in: RoundedRectangle(cornerRadius: 4))
-        .overlay {
-          RoundedRectangle(cornerRadius: 4)
-            .stroke(Color.primary.opacity(contrast == .increased ? 1 : 0.4), lineWidth: 1)
-        }
-        .frame(width: DesignTokens.minHeatSize, height: DesignTokens.minHeatSize).contentShape(
-          Rectangle())
-    }.buttonStyle(.plain).disabled(busy).help(title)
-      .accessibilityLabel("\(state.row.id.label) \(title)").accessibilityValue(on ? "開" : "關")
-  }
+    /// Mixer-style M/S keys (item 14): 20x16 rounded rects, amber/green fills.
+    private func toggle(_ mute: Bool) -> some View {
+        let on = mute ? state.muted : state.solo
+        let title = mute ? "靜音" : "獨奏"
+        return Button {
+            busy = true
+            Task {
+                defer { busy = false }
+                var sources = state.row.key.flatMap { vm.staffChannels[$0]?.sourceChannels } ?? []
+                if sources.isEmpty { sources = [(state.row.id.port, state.row.id.channel)] }
+                let revision = vm.scoreRevision
+                for source in sources {
+                    guard vm.scoreRevision == revision else { return }
+                    if mute {
+                        await vm.setMute(
+                            sourcePort: source.port, sourceChannel: source.channel, muted: !on)
+                    } else {
+                        await vm.setSolo(
+                            sourcePort: source.port, sourceChannel: source.channel, soloed: !on)
+                    }
+                }
+            }
+        } label: {
+            Text(mute ? "M" : "S").font(DesignTokens.auxFont.bold())
+                .foregroundStyle(on ? Color.black : .primary)
+                .frame(width: 20, height: 16)
+                .background(
+                    on ? (mute ? DesignTokens.accentAmber : Color.green) : .clear,
+                    in: RoundedRectangle(cornerRadius: 4)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(
+                            Color.primary.opacity(contrast == .increased ? 1 : 0.4), lineWidth: 1)
+                }
+                .frame(width: DesignTokens.minHeatSize, height: DesignTokens.minHeatSize)
+                .contentShape(
+                    Rectangle())
+        }.buttonStyle(.plain).disabled(busy).help(title)
+            .accessibilityLabel("\(state.row.id.label) \(title)").accessibilityValue(on ? "開" : "關")
+    }
 }
 
 /// Per-frame identity (lamp + name + accessibility label). Only this child
 /// reads the 30 Hz channel snapshot; the rest of StaffRow stays stable.
 private struct StaffIdentity: View {
-  typealias S = DesignTokens.Score
-  @Environment(PlayerViewModel.self) private var vm
-  @Environment(\.colorSchemeContrast) private var contrast
-  let row: ScoreLayoutModel.Row
-  let playing: Bool
-  let dim: Double
-  let muted: Bool
-  let solo: Bool
-  let quiet: Bool
+    typealias S = DesignTokens.Score
+    @Environment(PlayerViewModel.self) private var vm
+    @Environment(\.colorSchemeContrast) private var contrast
+    let row: ScoreLayoutModel.Row
+    let playing: Bool
+    let dim: Double
+    let muted: Bool
+    let solo: Bool
+    let quiet: Bool
 
-  var body: some View {
-    let live = row.key.flatMap { vm.staffChannels[$0] }
-    let sounding = playing && (live?.activeMaskLo != 0 || live?.activeMaskHi != 0) && live != nil
-    let name = StaffState.displayName(row: row, live: live, playing: playing)
-    // Fixed two-column slot layout: [lamp slot 14pt][name + channel, leading-aligned].
-    // Lamp X and name X never depend on the text, so program changes cannot shift them.
-    HStack(spacing: DesignTokens.space4) {
-      Circle()
-        .fill(
-          sounding
-            ? (contrast == .increased ? Color.blue : S.voiceLampActive)
-            : Color.primary.opacity(S.quiet)
-        )
-        .frame(width: S.voiceLampSize, height: S.voiceLampSize)
-        .shadow(
-          color: sounding && contrast != .increased
-            ? S.voiceLampActive.opacity(0.6) : .clear, radius: 3
-        )
-        .frame(width: S.voiceLampSlotWidth, alignment: .center)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 1) {
-        // Item 15: 12pt medium name; Ch label in 10pt monospaced secondary.
-        Text(name).font(.system(size: 12, weight: .medium))
-          .lineLimit(1).truncationMode(.tail)
-        Text(row.id.label).font(.system(size: 10, design: .monospaced))
-          .lineLimit(1)
-          .foregroundStyle(contrast == .increased ? Color.primary : .secondary)
-      }.frame(maxWidth: .infinity, alignment: .leading)
-    }.padding(.trailing, 6).frame(width: S.nameWidth, alignment: .leading)
-      .opacity(dim)
-      .contentShape(Rectangle())
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(
-        StaffState.voice(
-          row.id.channel, name, muted: muted, solo: solo, quiet: quiet, sounding: sounding)
-      )
-  }
+    var body: some View {
+        let live = row.key.flatMap { vm.staffChannels[$0] }
+        let sounding =
+            playing && (live?.activeMaskLo != 0 || live?.activeMaskHi != 0) && live != nil
+        let name = StaffState.displayName(row: row, live: live, playing: playing)
+        // Fixed two-column slot layout: [lamp slot 14pt][name + channel, leading-aligned].
+        // Lamp X and name X never depend on the text, so program changes cannot shift them.
+        HStack(spacing: DesignTokens.space4) {
+            Circle()
+                .fill(
+                    sounding
+                        ? (contrast == .increased ? Color.blue : S.voiceLampActive)
+                        : Color.primary.opacity(S.quiet)
+                )
+                .frame(width: S.voiceLampSize, height: S.voiceLampSize)
+                .shadow(
+                    color: sounding && contrast != .increased
+                        ? S.voiceLampActive.opacity(0.6) : .clear, radius: 3
+                )
+                .frame(width: S.voiceLampSlotWidth, alignment: .center)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                // Item 15: 12pt medium name; Ch label in 10pt monospaced secondary.
+                Text(name).font(.system(size: 12, weight: .medium))
+                    .lineLimit(1).truncationMode(.tail)
+                Text(row.id.label).font(.system(size: 10, design: .monospaced))
+                    .lineLimit(1)
+                    .foregroundStyle(contrast == .increased ? Color.primary : .secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.trailing, 6).frame(width: S.nameWidth, alignment: .leading)
+            .opacity(dim)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(
+                StaffState.voice(
+                    row.id.channel, name, muted: muted, solo: solo, quiet: quiet, sounding: sounding
+                )
+            )
+    }
 }
 
 /// Per-frame 10-segment LED meter only.
 private struct StaffMeter: View {
-  typealias S = DesignTokens.Score
-  @Environment(PlayerViewModel.self) private var vm
-  @Environment(\.colorSchemeContrast) private var contrast
-  let row: ScoreLayoutModel.Row
-  let playing: Bool
-  let dim: Double
-  /// Peak-hold level (0...10) + expiry for the 10-segment LED meter (item 13).
-  @State private var peakHold = 0
-  @State private var peakExpiry = Date.distantPast
+    typealias S = DesignTokens.Score
+    @Environment(PlayerViewModel.self) private var vm
+    @Environment(\.colorSchemeContrast) private var contrast
+    let row: ScoreLayoutModel.Row
+    let playing: Bool
+    let dim: Double
+    /// Peak-hold level (0...10) + expiry for the 10-segment LED meter (item 13).
+    @State private var peakHold = 0
+    @State private var peakExpiry = Date.distantPast
 
-  private var level: Int {
-    let live = row.key.flatMap { vm.staffChannels[$0] }
-    let peak = playing ? min(1, max(0, max(live?.peakL ?? 0, live?.peakR ?? 0))) : 0
-    return Int((StaffState.meter(peak) * 10).rounded())
-  }
-
-  private func ledColor(_ index: Int) -> Color {
-    if contrast == .increased { return .primary }
-    if index < 6 { return .green }
-    if index < 8 { return DesignTokens.accentAmber }
-    return .red
-  }
-
-  var body: some View {
-    // 10 segments: 0-6 green, 7-8 amber, 9-10 red.
-    HStack(spacing: 1.5) {
-      ForEach(0..<10, id: \.self) { i in
-        let held = max(level, (peakExpiry > Date() ? peakHold : 0))
-        RoundedRectangle(cornerRadius: 1)
-          .fill(i < held ? ledColor(i) : Color.primary.opacity(S.staffInk))
-          .frame(width: (S.meterWidth - 9 * 1.5) / 10, height: DesignTokens.space4)
-      }
+    private var level: Int {
+        let live = row.key.flatMap { vm.staffChannels[$0] }
+        let peak = playing ? min(1, max(0, max(live?.peakL ?? 0, live?.peakR ?? 0))) : 0
+        return Int((StaffState.meter(peak) * 10).rounded())
     }
-    .frame(width: S.meterWidth)
-    .opacity(dim)
-    .accessibilityHidden(true)
-    .onChange(of: level) { _, v in
-      if v >= peakHold || peakExpiry <= Date() {
-        peakHold = v
-        peakExpiry = Date().addingTimeInterval(0.3)
-      }
+
+    private func ledColor(_ index: Int) -> Color {
+        if contrast == .increased { return .primary }
+        if index < 6 { return .green }
+        if index < 8 { return DesignTokens.accentAmber }
+        return .red
     }
-  }
+
+    var body: some View {
+        // 10 segments: 0-6 green, 7-8 amber, 9-10 red.
+        HStack(spacing: 1.5) {
+            ForEach(0..<10, id: \.self) { i in
+                let held = max(level, (peakExpiry > Date() ? peakHold : 0))
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(i < held ? ledColor(i) : Color.primary.opacity(S.staffInk))
+                    .frame(width: (S.meterWidth - 9 * 1.5) / 10, height: DesignTokens.space4)
+            }
+        }
+        .frame(width: S.meterWidth)
+        .opacity(dim)
+        .accessibilityHidden(true)
+        .onChange(of: level) { _, v in
+            if v >= peakHold || peakExpiry <= Date() {
+                peakHold = v
+                peakExpiry = Date().addingTimeInterval(0.3)
+            }
+        }
+    }
 }

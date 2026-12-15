@@ -39,7 +39,8 @@ public enum AudioFileTranscoder {
         ]
         switch format {
         case .wav, .mp4Video:
-            throw TranscodeError.unsupportedFormat("\(format.shortName) is not an audio transcode target")
+            throw TranscodeError.unsupportedFormat(
+                "\(format.shortName) is not an audio transcode target")
         case .flac:
             settings[AVFormatIDKey] = kAudioFormatFLAC
             settings[AVLinearPCMBitDepthKey] = q.bitDepth == .bits16 ? 16 : 24

@@ -9,10 +9,10 @@
 // right now?". It never touches audio; it only affects labels.
 
 public struct MT32PatchNaming: Sendable, Equatable {
-    private static let patchBase: UInt32 = 0x05 << 14      // linear of padded 05 00 00
+    private static let patchBase: UInt32 = 0x05 << 14  // linear of padded 05 00 00
     private static let patchSize = 128 * 8
-    private static let timbreBase: UInt32 = 0x08 << 14     // linear of padded 08 00 00
-    private static let timbreStride = 256                  // padded 08 (2n) 00
+    private static let timbreBase: UInt32 = 0x08 << 14  // linear of padded 08 00 00
+    private static let timbreStride = 256  // padded 08 (2n) 00
     private static let timbreCount = 64
 
     private var patchBytes = [UInt8](repeating: 0, count: MT32PatchNaming.patchSize)
@@ -58,8 +58,16 @@ public struct MT32PatchNaming: Sendable, Equatable {
         // Unwritten patch memory = ROM default (0-63 → group A, 64-127 → group B).
         let groupByte: Int
         let numberByte: Int
-        if patchWritten[p * 8] { groupByte = Int(patchBytes[p * 8]) } else { groupByte = p < 64 ? 0 : 1 }
-        if patchWritten[p * 8 + 1] { numberByte = Int(patchBytes[p * 8 + 1]) } else { numberByte = p & 63 }
+        if patchWritten[p * 8] {
+            groupByte = Int(patchBytes[p * 8])
+        } else {
+            groupByte = p < 64 ? 0 : 1
+        }
+        if patchWritten[p * 8 + 1] {
+            numberByte = Int(patchBytes[p * 8 + 1])
+        } else {
+            numberByte = p & 63
+        }
         let number = numberByte & 63
         switch groupByte & 3 {
         case 0: return PresetTables.mt32Name(program: UInt8(number))

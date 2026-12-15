@@ -167,15 +167,17 @@ public enum SoundFontInspector {
                 {
                     for index in 0..<records {
                         let bank = le16(data, index * 38 + 22)
-                        if bank == 128 { hasDrumBank = true; return }
+                        if bank == 128 {
+                            hasDrumBank = true
+                            return
+                        }
                     }
                 }
             } else {
                 for index in 0..<records {
                     if let data = try? read(
                         handle, at: payload + Int64(index * 38 + 22), count: 2
-                    ), data.count == 2, le16(data, 0) == 128
-                    {
+                    ), data.count == 2, le16(data, 0) == 128 {
                         hasDrumBank = true
                         return
                     }

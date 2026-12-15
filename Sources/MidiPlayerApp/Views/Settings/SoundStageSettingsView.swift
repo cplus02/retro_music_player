@@ -65,15 +65,23 @@ public struct SoundStageSettingsView: View {
                         get: { stage.eq.preset },
                         set: { value in player.updateSoundStage { $0.selectEQPreset(value) } })
                 ) {
-                    ForEach(EQPreset.allCases, id: \.self) { Text(SoundStageVocab.name(of: $0)).tag($0) }
+                    ForEach(EQPreset.allCases, id: \.self) {
+                        Text(SoundStageVocab.name(of: $0)).tag($0)
+                    }
                 }
                 .labelsHidden()
                 .frame(width: StageLayout.picker)
             }
             let simple = stage.simpleEQ
-            gainRow("低音 125 Hz", value: simple.low) { v in player.updateSoundStage { $0.setSimpleEQ(low: v) } }
-            gainRow("中音 1 kHz", value: simple.mid) { v in player.updateSoundStage { $0.setSimpleEQ(mid: v) } }
-            gainRow("高音 8 kHz", value: simple.high) { v in player.updateSoundStage { $0.setSimpleEQ(high: v) } }
+            gainRow("低音 125 Hz", value: simple.low) { v in
+                player.updateSoundStage { $0.setSimpleEQ(low: v) }
+            }
+            gainRow("中音 1 kHz", value: simple.mid) { v in
+                player.updateSoundStage { $0.setSimpleEQ(mid: v) }
+            }
+            gainRow("高音 8 kHz", value: simple.high) { v in
+                player.updateSoundStage { $0.setSimpleEQ(high: v) }
+            }
             DisclosureGroup("十段細調", isExpanded: $showTenBands) {
                 VStack(alignment: .leading, spacing: DesignTokens.space4) {
                     ForEach(0..<EQ10Layout.bandCount, id: \.self) { band in
@@ -94,7 +102,8 @@ public struct SoundStageSettingsView: View {
         }
     }
 
-    private func gainRow(_ title: String, value: Float, set: @escaping (Float) -> Void) -> some View {
+    private func gainRow(_ title: String, value: Float, set: @escaping (Float) -> Void) -> some View
+    {
         SliderRow(
             title: title, valueText: String(format: "%+.1f dB", value),
             value: Binding(get: { Double(value) }, set: { set(Float($0)) }),
@@ -296,15 +305,23 @@ public struct SoundStageQuickView: View {
                         get: { stage.eq.preset },
                         set: { value in player.updateSoundStage { $0.selectEQPreset(value) } })
                 ) {
-                    ForEach(EQPreset.allCases, id: \.self) { Text(SoundStageVocab.name(of: $0)).tag($0) }
+                    ForEach(EQPreset.allCases, id: \.self) {
+                        Text(SoundStageVocab.name(of: $0)).tag($0)
+                    }
                 }
                 .labelsHidden()
                 .frame(width: StageLayout.picker)
             }
             let simple = stage.simpleEQ
-            quickGain("低音", value: simple.low) { v in player.updateSoundStage { $0.setSimpleEQ(low: v) } }
-            quickGain("中音", value: simple.mid) { v in player.updateSoundStage { $0.setSimpleEQ(mid: v) } }
-            quickGain("高音", value: simple.high) { v in player.updateSoundStage { $0.setSimpleEQ(high: v) } }
+            quickGain("低音", value: simple.low) { v in
+                player.updateSoundStage { $0.setSimpleEQ(low: v) }
+            }
+            quickGain("中音", value: simple.mid) { v in
+                player.updateSoundStage { $0.setSimpleEQ(mid: v) }
+            }
+            quickGain("高音", value: simple.high) { v in
+                player.updateSoundStage { $0.setSimpleEQ(high: v) }
+            }
             Divider()
             LabeledContent("空間") {
                 Picker(
@@ -332,10 +349,14 @@ public struct SoundStageQuickView: View {
             .font(DesignTokens.auxFont)
         }
         .padding(DesignTokens.space12)
-        .frame(width: StageLayout.title + StageLayout.picker + StageLayout.value + DesignTokens.space12 * 2)
+        .frame(
+            width: StageLayout.title + StageLayout.picker + StageLayout.value + DesignTokens.space12
+                * 2)
     }
 
-    private func quickGain(_ title: String, value: Float, set: @escaping (Float) -> Void) -> some View {
+    private func quickGain(_ title: String, value: Float, set: @escaping (Float) -> Void)
+        -> some View
+    {
         SliderRow(
             title: title, valueText: String(format: "%+.1f dB", value),
             value: Binding(get: { Double(value) }, set: { set(Float($0)) }),

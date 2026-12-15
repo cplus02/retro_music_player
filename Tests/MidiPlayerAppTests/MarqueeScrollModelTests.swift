@@ -2,8 +2,9 @@
 // Marquee timing maths + score voice-lamp layout tokens.
 
 import SwiftUI
-@testable import MidiPlayerAppKit
 import Testing
+
+@testable import MidiPlayerAppKit
 
 @Suite("MarqueeScrollModel")
 struct MarqueeScrollModelTests {
@@ -55,7 +56,8 @@ struct MarqueeScrollModelTests {
         #expect(abs(end - 436) < 0.01)
         // Next cycle starts at 0 and rests another 2 s.
         for dt in [0.0, 0.7, 1.9, 2.0] {
-            #expect(model.offset(elapsed: cycle + dt, textWidth: textWidth, containerWidth: 200) == 0)
+            #expect(
+                model.offset(elapsed: cycle + dt, textWidth: textWidth, containerWidth: 200) == 0)
         }
         #expect(model.offset(elapsed: cycle + 3.0, textWidth: textWidth, containerWidth: 200) > 30)
         // Never exceeds one full distance.

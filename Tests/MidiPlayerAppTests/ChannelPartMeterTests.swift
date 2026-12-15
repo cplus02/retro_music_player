@@ -59,7 +59,8 @@ private func dbOf(_ x: Float) -> Float { 20 * log10(x) }
 
     @Test func mixedPeakBackendsAreWeightedByVolumeAndPolyphony() {
         // MT-32: peak 0.5, volume 127 (gain 1), 1 note → 0.55+0.15 = 0.70
-        let loud = ChannelPartMeter.targetDb(for: snap(.mt32, channel: 1, notes: 1, volume: 127, peakL: 0.5))
+        let loud = ChannelPartMeter.targetDb(
+            for: snap(.mt32, channel: 1, notes: 1, volume: 127, peakL: 0.5))
         #expect(abs(loud - dbOf(0.5 * 1.0 * 0.70)) < 0.001)
         // low volume is clamped to 0.25 gain; 4 notes → polyphony gain caps at 1
         let quiet = ChannelPartMeter.targetDb(
@@ -88,7 +89,8 @@ private func dbOf(_ x: Float) -> Float { 20 * log10(x) }
         #expect(abs(lo - -42) < 0.001)
         #expect(abs(hi - -6) < 0.001)
         #expect(mid > lo && mid < hi)
-        #expect(ChannelPartMeter.targetDb(for: snap(.coremidi, channel: 0, volume: 127)) == -.infinity)
+        #expect(
+            ChannelPartMeter.targetDb(for: snap(.coremidi, channel: 0, volume: 127)) == -.infinity)
     }
 
     @Test func multiPortTakesMaxPerChannelAndIgnoresOutOfRange() {
@@ -103,7 +105,9 @@ private func dbOf(_ x: Float) -> Float { 20 * log10(x) }
     }
 
     @Test func ordinaryLevelsLandInTheMiddleOfTheMatrix() {
-        func cells(_ db: Float) -> Int { SpectrumDSP.cells(db: db, floorDB: ChannelPartMeter.floorDB) }
+        func cells(_ db: Float) -> Int {
+            SpectrumDSP.cells(db: db, floorDB: ChannelPartMeter.floorDB)
+        }
         #expect(cells(dbOf(0.5)) >= 10 && cells(dbOf(0.5)) <= 15)  // loud
         #expect(cells(dbOf(0.05)) >= 4 && cells(dbOf(0.05)) <= 8)  // soft
         #expect(cells(0) == 16)
@@ -198,9 +202,15 @@ private func dbOf(_ x: Float) -> Float { 20 * log10(x) }
         matrix.set(x: 0, y: 0)
         let hw = SpectrumFrame(hardware: matrix)
         let plain = SpectrumFrame()
-        #expect(DotMatrixView.content(for: hw, mode: .hardwareOrPartMeters(hasSong: false)) == .hardware)
-        #expect(DotMatrixView.content(for: plain, mode: .hardwareOrPartMeters(hasSong: true)) == .partMeters)
-        #expect(DotMatrixView.content(for: plain, mode: .hardwareOrPartMeters(hasSong: false)) == .emblem)
+        #expect(
+            DotMatrixView.content(for: hw, mode: .hardwareOrPartMeters(hasSong: false)) == .hardware
+        )
+        #expect(
+            DotMatrixView.content(for: plain, mode: .hardwareOrPartMeters(hasSong: true))
+                == .partMeters)
+        #expect(
+            DotMatrixView.content(for: plain, mode: .hardwareOrPartMeters(hasSong: false))
+                == .emblem)
         // legacy modes unchanged
         #expect(DotMatrixView.content(for: plain, mode: .spectrumOrHardware) == .spectrum)
         #expect(DotMatrixView.content(for: plain, mode: .hardwareOrEmblem) == .emblem)

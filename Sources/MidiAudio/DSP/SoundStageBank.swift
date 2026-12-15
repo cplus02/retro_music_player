@@ -220,7 +220,8 @@ public final class SoundStageBank: @unchecked Sendable {
         erPole.initialize(repeating: 0, count: SoundStageTuning.maxERTaps)
         fdnLen.initialize(repeating: 1000, count: 8)
         for l in 0..<8 {
-            let hz = SoundStageTuning.modulationBaseHz + SoundStageTuning.modulationStepHz * Double(l)
+            let hz =
+                SoundStageTuning.modulationBaseHz + SoundStageTuning.modulationStepHz * Double(l)
             let d = 2 * Double.pi * hz / sampleRate
             rotC[l] = cos(d)
             rotS[l] = sin(d)
@@ -266,7 +267,10 @@ public final class SoundStageBank: @unchecked Sendable {
         erR.initialize(repeating: 0, count: erCap)
         fdn.initialize(repeating: 0, count: Self.lines * fdnCap)
         var total = 0
-        for s in 0..<8 { total += apLen[s]; apIdx[s] = 0 }
+        for s in 0..<8 {
+            total += apLen[s]
+            apIdx[s] = 0
+        }
         apBuf.initialize(repeating: 0, count: total)
         erState.initialize(repeating: 0, count: SoundStageTuning.maxERTaps)
         filtState.initialize(repeating: 0, count: 12)
@@ -341,7 +345,8 @@ public final class SoundStageBank: @unchecked Sendable {
         let maxT = Double(erCap - 4) / sr
         var sumSq = 0.0
         for k in 0..<taps {
-            let frac = taps > 1 ? pow(Double(k) / Double(taps - 1), SoundStageTuning.erSpacingExponent) : 0
+            let frac =
+                taps > 1 ? pow(Double(k) / Double(taps - 1), SoundStageTuning.erSpacingExponent) : 0
             var t = tMin + (tMax - tMin) * frac + tblJitter[k] / 1000
             t = min(max(t, 0.0005), maxT)
             erDelay[k] = max(1, Int((t * sr).rounded()))
@@ -419,25 +424,45 @@ public final class SoundStageBank: @unchecked Sendable {
         outL: UnsafeMutablePointer<Float>, outR: UnsafeMutablePointer<Float>, frames: Int
     ) {
         guard frames > 0 else { return }
-        let pdL = self.pdL, pdR = self.pdR, erL = self.erL, erR = self.erR
-        let fdn = self.fdn, apBuf = self.apBuf
-        let pdMask = self.pdMask, erMask = self.erMask, fdnMask = self.fdnMask
+        let pdL = self.pdL
+        let pdR = self.pdR
+        let erL = self.erL
+        let erR = self.erR
+        let fdn = self.fdn
+        let apBuf = self.apBuf
+        let pdMask = self.pdMask
+        let erMask = self.erMask
+        let fdnMask = self.fdnMask
         let fdnCap = self.fdnCap
-        let pdSamples = self.pdSamples, erCount = self.erCount
-        let erDelay = self.erDelay, erGainL = self.erGainL, erGainR = self.erGainR
-        let erPole = self.erPole, erState = self.erState
+        let pdSamples = self.pdSamples
+        let erCount = self.erCount
+        let erDelay = self.erDelay
+        let erGainL = self.erGainL
+        let erGainR = self.erGainR
+        let erPole = self.erPole
+        let erState = self.erState
         let fdnLen = self.fdnLen
-        let fdnGain = self.fdnGain, fdnPole = self.fdnPole
-        let oscC = self.oscC, oscS = self.oscS, rotC = self.rotC, rotS = self.rotS
-        let apOffset = self.apOffset, apLen = self.apLen, apIdx = self.apIdx
+        let fdnGain = self.fdnGain
+        let fdnPole = self.fdnPole
+        let oscC = self.oscC
+        let oscS = self.oscS
+        let rotC = self.rotC
+        let rotS = self.rotS
+        let apOffset = self.apOffset
+        let apLen = self.apLen
+        let apIdx = self.apIdx
         let g = self.apG
         let depth = self.modDepthSamples
         let lateScale = self.lateScale
         let shelfActive = self.shelfActive
-        let hp = self.hpf, lp = self.lpf, sh = self.shelf
+        let hp = self.hpf
+        let lp = self.lpf
+        let sh = self.shelf
         let fs = self.filtState
 
-        var pdW = self.pdW, erW = self.erW, fdnW = self.fdnW
+        var pdW = self.pdW
+        var erW = self.erW
+        var fdnW = self.fdnW
         var counter = self.frameCounter
         var filt = self.fdnFilt
         var spaceGain = self.spaceGain

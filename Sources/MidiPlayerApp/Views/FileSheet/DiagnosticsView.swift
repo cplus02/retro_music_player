@@ -8,7 +8,9 @@ struct DiagnosticsView: View {
             let fallbacks = player.diagnostics.filter { $0.code == .presetFallback }.count
             Text("Preset 降級：\(fallbacks) 次")
             ForEach(Array(player.loopRanges.enumerated()), id: \.offset) { index, range in
-                if range.enabled { Text("段落 \(index + 1)：Loop \(range.startTick)–\(range.endTick) tick") }
+                if range.enabled {
+                    Text("段落 \(index + 1)：Loop \(range.startTick)–\(range.endTick) tick")
+                }
             }
             if player.diagnostics.isEmpty { Text("沒有診斷訊息").foregroundStyle(.secondary) }
             ForEach(Array(player.diagnostics.enumerated()), id: \.offset) { _, diagnostic in

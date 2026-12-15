@@ -6,8 +6,10 @@ struct BackendPicker: View {
     @Environment(PlayerViewModel.self) private var player
     var body: some View {
         VStack(alignment: .leading) {
-            Picker("後端", selection: BackendChoices.binding(player)) { BackendChoices.options(player) }
-                .disabled(player.backendChanging)
+            Picker("後端", selection: BackendChoices.binding(player)) {
+                BackendChoices.options(player)
+            }
+            .disabled(player.backendChanging)
         }
     }
 }
@@ -19,23 +21,25 @@ struct BackendPicker: View {
 @MainActor
 enum BackendChoices {
     static func binding(_ player: PlayerViewModel) -> Binding<String> {
-        Binding(get: {
-            switch player.backendSelection {
-            case .automatic: "auto"
-            case .fixed(let id): (id == .opl3 ? BackendID.adlmidi : id).rawValue
-            }
-        }, set: { raw in
-            let selection: BackendSelection
-            if raw == "auto" {
-                selection = .automatic
-            } else if raw == BackendID.adlmidi.rawValue {
-                let id: BackendID = player.settings.fmEngine == .opl3 ? .opl3 : .adlmidi
-                selection = .fixed(id)
-            } else {
-                selection = .fixed(BackendID(rawValue: raw) ?? .fluidsynth)
-            }
-            Task { await player.setBackend(selection) }
-        })
+        Binding(
+            get: {
+                switch player.backendSelection {
+                case .automatic: "auto"
+                case .fixed(let id): (id == .opl3 ? BackendID.adlmidi : id).rawValue
+                }
+            },
+            set: { raw in
+                let selection: BackendSelection
+                if raw == "auto" {
+                    selection = .automatic
+                } else if raw == BackendID.adlmidi.rawValue {
+                    let id: BackendID = player.settings.fmEngine == .opl3 ? .opl3 : .adlmidi
+                    selection = .fixed(id)
+                } else {
+                    selection = .fixed(BackendID(rawValue: raw) ?? .fluidsynth)
+                }
+                Task { await player.setBackend(selection) }
+            })
     }
 
     @ViewBuilder static func options(_ player: PlayerViewModel) -> some View {
@@ -47,8 +51,12 @@ enum BackendChoices {
     }
 
     static func mt32Title(_ player: PlayerViewModel) -> String {
-        if case .active(let set) = player.activeROMReport { return "MT-32 · \(set.controlDescription)" }
-        if let first = player.romLibrary.inspection.complete.first { return "MT-32 · \(first.controlDescription)" }
+        if case .active(let set) = player.activeROMReport {
+            return "MT-32 · \(set.controlDescription)"
+        }
+        if let first = player.romLibrary.inspection.complete.first {
+            return "MT-32 · \(first.controlDescription)"
+        }
         return "MT-32 · 降級映射模式（無 ROM）"
     }
 }
@@ -87,9 +95,11 @@ struct BackendMenu: View {
 
     var body: some View {
         Menu {
-            Picker("音源", selection: BackendChoices.binding(player)) { BackendChoices.options(player) }
-                .pickerStyle(.inline)
-                .labelsHidden()
+            Picker("音源", selection: BackendChoices.binding(player)) {
+                BackendChoices.options(player)
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
             Divider()
             if let currentlyUsing {
                 Text("目前使用：\(currentlyUsing)")

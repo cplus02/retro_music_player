@@ -604,7 +604,12 @@ private func wavRMS16(_ url: URL) throws -> Float {
         // (a cold start never sends them). Only controllers the song itself
         // sent may be chased.
         let events: [(tick: UInt32, bytes: [UInt8])] = [
-            (0, E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x030000, data: [UInt8](repeating: 7, count: 16)))),
+            (
+                0,
+                E23SMF.sysEx(
+                    E23SMF.dt1(
+                        device: 0x10, address: 0x030000, data: [UInt8](repeating: 7, count: 16)))
+            ),
             (0, [0xB1, 7, 90]),  // song sets channel 2 volume explicitly
             (0, E23SMF.note(60, 90)),
             (480, E23SMF.off(60)),
@@ -975,10 +980,13 @@ private func k2LikeSongURL(includeReset: Bool = false) throws -> URL {
     for i in 0..<64 {
         let addr = UInt32(0x08000A + i * 0x100)
         setup.append(
-            (0, E23SMF.sysEx(
-                E23SMF.dt1(
-                    device: 0x10, address: addr,
-                    data: [UInt8](repeating: UInt8(i & 0xFF), count: 16)))))
+            (
+                0,
+                E23SMF.sysEx(
+                    E23SMF.dt1(
+                        device: 0x10, address: addr,
+                        data: [UInt8](repeating: UInt8(i & 0xFF), count: 16)))
+            ))
     }
     let events: [(tick: UInt32, bytes: [UInt8])] =
         setup + [
@@ -991,7 +999,8 @@ private func k2LikeSongURL(includeReset: Bool = false) throws -> URL {
             ),
             (
                 480,
-                E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x040000, data: [5, 6]))),
+                E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x040000, data: [5, 6]))
+            ),
             (480, [0xC1, 20]),
             (480, E23SMF.note(64, 90, channel: 1)),
             (960, E23SMF.off(60)),
@@ -1047,9 +1056,10 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         #expect(sysexCount(fake, 0x03, 0x00, 0x00) == 1)
         #expect(sysexCount(fake, 0x05, 0x00, 0x00) == 1)
         #expect(sysexCount(fake, 0x08, 0x00, 0x0A) == 1)
-        #expect(!fake.sysex.contains {
-            $0.bytes.count >= 8 && $0.bytes[5] == 0x7F
-        })
+        #expect(
+            !fake.sysex.contains {
+                $0.bytes.count >= 8 && $0.bytes[5] == 0x7F
+            })
         // Preload strictly precedes every live program change (the K2 bug
         // put a second 030000 after the PCs and wiped them).
         let setupFrames = fake.sysex.filter {
@@ -1060,9 +1070,10 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         #expect(setupFrames.allSatisfy { $0 < firstPC! })
         // Mid-song traffic still flows: the 040000 DT1 and the LCD write.
         #expect(sysexCount(fake, 0x04, 0x00, 0x00) == 1)
-        #expect(fake.sysex.contains {
-            $0.bytes.count >= 8 && $0.bytes[5] == 0x20
-        })
+        #expect(
+            fake.sysex.contains {
+                $0.bytes.count >= 8 && $0.bytes[5] == 0x20
+            })
         // Same-tick order: the mid-song DT1 lands no later than its PC.
         let dt1Frame = fake.sysex.first {
             $0.bytes.count >= 8 && $0.bytes[5] == 0x04
@@ -1182,7 +1193,9 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         let url = try writeTemp(E23SMF.file(tracks: [E23SMF.track(events)]), name: "kqv-shape")
         defer { try? FileManager.default.removeItem(at: url) }
 
-        func verify(_ fake: MT32FakeEmulator) -> (newTimbreFrame: Int64, secondPCFrame: Int64, secondNoteFrame: Int64) {
+        func verify(_ fake: MT32FakeEmulator) -> (
+            newTimbreFrame: Int64, secondPCFrame: Int64, secondNoteFrame: Int64
+        ) {
             let slot25Writes = fake.sysex.filter {
                 $0.bytes.count >= 10 && $0.bytes[5] == 0x08 && $0.bytes[6] == 0x32
                     && $0.bytes[7] == 0x00

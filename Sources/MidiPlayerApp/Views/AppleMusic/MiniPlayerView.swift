@@ -244,7 +244,9 @@ public struct MiniPlayerView: View {
                             .minimumScaleFactor(0.8)
                             .frame(width: 40, height: 15)
                             .overlay(
-                                Capsule().strokeBorder(Color.secondary.opacity(0.28), lineWidth: 0.5))
+                                Capsule().strokeBorder(
+                                    Color.secondary.opacity(0.28), lineWidth: 0.5)
+                            )
                             .accessibilityLabel("音源種類 \(tag)")
                     }
                 }
@@ -459,10 +461,12 @@ final class MiniNoDragZones {
     func contains(_ point: CGPoint) -> Bool { zones.values.contains { $0.contains(point) } }
 }
 
-private extension View {
+extension View {
     /// Marks this view as a control: presses on it never move the window.
-    func miniNoDrag(_ id: String) -> some View {
-        onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
+    fileprivate func miniNoDrag(_ id: String) -> some View {
+        onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .global)
+        } action: { rect in
             MiniNoDragZones.shared.set(id, rect)
         }
         .onDisappear { MiniNoDragZones.shared.remove(id) }
@@ -553,9 +557,10 @@ private struct MiniWindowConfigurator: NSViewRepresentable {
                     if let start = self.dragStartPointer {
                         let now = Self.globalPointer(event)
                         // CG space grows downward, AppKit screen space upward.
-                        window.setFrameOrigin(NSPoint(
-                            x: self.dragStartOrigin.x + (now.x - start.x),
-                            y: self.dragStartOrigin.y - (now.y - start.y)))
+                        window.setFrameOrigin(
+                            NSPoint(
+                                x: self.dragStartOrigin.x + (now.x - start.x),
+                                y: self.dragStartOrigin.y - (now.y - start.y)))
                         return nil
                     }
                 case .leftMouseUp:

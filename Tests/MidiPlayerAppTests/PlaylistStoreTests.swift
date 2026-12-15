@@ -3,6 +3,7 @@
 
 import Foundation
 import Testing
+
 @testable import MidiPlayerAppKit
 
 private func tempDir() -> URL {
@@ -92,7 +93,8 @@ private func makeItem(named name: String, in dir: URL, createFile: Bool = true) 
         let a = makeItem(named: "a.mid", in: dir)
         let b = makeItem(named: "b.mid", in: dir)
         // Save via the debounced path's immediate variant (no 500ms wait).
-        store.saveSessionNow(QueueSession(items: [a, b], currentIndex: 1, shuffleEnabled: true, repeatMode: .all))
+        store.saveSessionNow(
+            QueueSession(items: [a, b], currentIndex: 1, shuffleEnabled: true, repeatMode: .all))
         let back = store.loadSession()
         #expect(back?.items.count == 2)
         #expect(back?.currentIndex == 1)
@@ -134,7 +136,8 @@ private func makeItem(named name: String, in dir: URL, createFile: Bool = true) 
 
     @Test func absoluteAcrossDisksAndUnknownDirectives() {
         let dir = tempDir()
-        let text = "#EXTM3U\n#EXTINF:120,Title\n/tmp/absent.mid\n#UNKNOWN:ignore\n#EXTINF:-1,Other\nrelative/missing.mid\n"
+        let text =
+            "#EXTM3U\n#EXTINF:120,Title\n/tmp/absent.mid\n#UNKNOWN:ignore\n#EXTINF:-1,Other\nrelative/missing.mid\n"
         let result = M3UCodec.decode(text, baseDirectory: dir)
         #expect(result.entries.count == 2)
         #expect(result.entries[0].path == "/tmp/absent.mid")
@@ -147,12 +150,16 @@ private func makeItem(named name: String, in dir: URL, createFile: Bool = true) 
 @Suite struct QueueCoordinatorTests {
     @Test @MainActor func dirtyGateAndSave() {
         let c = PlaybackQueueCoordinator()
-        let docA = PlaylistDocument(name: "A", items: [
-            PlaylistItem(title: "a", bookmark: Data(), fallbackPath: "/tmp/a.mid")
-        ])
-        let docB = PlaylistDocument(name: "B", items: [
-            PlaylistItem(title: "b", bookmark: Data(), fallbackPath: "/tmp/b.mid")
-        ])
+        let docA = PlaylistDocument(
+            name: "A",
+            items: [
+                PlaylistItem(title: "a", bookmark: Data(), fallbackPath: "/tmp/a.mid")
+            ])
+        let docB = PlaylistDocument(
+            name: "B",
+            items: [
+                PlaylistItem(title: "b", bookmark: Data(), fallbackPath: "/tmp/b.mid")
+            ])
         c.forceLoad(docA)
         #expect(!c.isDirty)
         c.appendItems([PlaylistItem(title: "x", bookmark: Data(), fallbackPath: "/tmp/x.mid")])
@@ -164,7 +171,9 @@ private func makeItem(named name: String, in dir: URL, createFile: Bool = true) 
 
     @Test @MainActor func shuffleBagNoRepeat() {
         let c = PlaybackQueueCoordinator()
-        let items = (0..<5).map { PlaylistItem(title: "\($0)", bookmark: Data(), fallbackPath: "/tmp/\($0).mid") }
+        let items = (0..<5).map {
+            PlaylistItem(title: "\($0)", bookmark: Data(), fallbackPath: "/tmp/\($0).mid")
+        }
         c.forceLoad(PlaylistDocument(name: "S", items: items))
         c.play(at: 0)
         c.setShuffle(true)
@@ -180,7 +189,9 @@ private func makeItem(named name: String, in dir: URL, createFile: Bool = true) 
 
     @Test @MainActor func repeatWrapsAndSingle() {
         let c = PlaybackQueueCoordinator()
-        let items = (0..<2).map { PlaylistItem(title: "\($0)", bookmark: Data(), fallbackPath: "/tmp/\($0).mid") }
+        let items = (0..<2).map {
+            PlaylistItem(title: "\($0)", bookmark: Data(), fallbackPath: "/tmp/\($0).mid")
+        }
         c.forceLoad(PlaylistDocument(name: "R", items: items))
         c.play(at: 1)
         #expect(c.nextIndex(auto: true) == nil)
@@ -194,7 +205,9 @@ private func makeItem(named name: String, in dir: URL, createFile: Bool = true) 
 
     @Test @MainActor func removeUndoAndMissing() {
         let c = PlaybackQueueCoordinator()
-        let items = (0..<3).map { PlaylistItem(title: "\($0)", bookmark: Data(), fallbackPath: "/tmp/\($0).mid") }
+        let items = (0..<3).map {
+            PlaylistItem(title: "\($0)", bookmark: Data(), fallbackPath: "/tmp/\($0).mid")
+        }
         c.forceLoad(PlaylistDocument(name: "Q", items: items))
         c.play(at: 1)
         c.remove(at: IndexSet(integer: 1))
@@ -207,9 +220,13 @@ private func makeItem(named name: String, in dir: URL, createFile: Bool = true) 
 }
 
 @MainActor
-private func loadedCoordinator(count: Int, name: String = "L") -> (PlaybackQueueCoordinator, PlaylistDocument) {
+private func loadedCoordinator(count: Int, name: String = "L") -> (
+    PlaybackQueueCoordinator, PlaylistDocument
+) {
     let c = PlaybackQueueCoordinator()
-    let items = (0..<count).map { PlaylistItem(title: "\($0)", bookmark: Data(), fallbackPath: "/tmp/\($0).mid") }
+    let items = (0..<count).map {
+        PlaylistItem(title: "\($0)", bookmark: Data(), fallbackPath: "/tmp/\($0).mid")
+    }
     let doc = PlaylistDocument(name: name, items: items)
     c.forceLoad(doc)
     return (c, doc)
@@ -265,7 +282,8 @@ private func loadedCoordinator(count: Int, name: String = "L") -> (PlaybackQueue
 
     @Test @MainActor func replaceItemOutOfRangeIsNoOp() {
         let (c, _) = loadedCoordinator(count: 2)
-        c.replaceItem(at: 5, with: PlaylistItem(title: "x", bookmark: Data(), fallbackPath: "/tmp/x.mid"))
+        c.replaceItem(
+            at: 5, with: PlaylistItem(title: "x", bookmark: Data(), fallbackPath: "/tmp/x.mid"))
         #expect(c.queue.map(\.title) == ["0", "1"])
         #expect(!c.isDirty)
     }
@@ -341,7 +359,8 @@ private func loadedCoordinator(count: Int, name: String = "L") -> (PlaybackQueue
         let txt = root.appendingPathComponent("a.txt")
         try? Data("x".utf8).write(to: txt)
         #expect(MIDIFileIntake.midiFiles(in: []).isEmpty)
-        #expect(MIDIFileIntake.midiFiles(in: [txt, root.appendingPathComponent("missing.mid")]).isEmpty)
+        #expect(
+            MIDIFileIntake.midiFiles(in: [txt, root.appendingPathComponent("missing.mid")]).isEmpty)
         #expect(MIDIFileIntake.midiFiles(in: [root]).isEmpty)
     }
 }

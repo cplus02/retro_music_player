@@ -199,7 +199,8 @@ public struct DotMatrixView: View {
     private func drawRows(_ rows: [String], in context: inout GraphicsContext, grid: CGRect) {
         let glow = grid.width >= 40
         for (row, line) in rows.enumerated() where row < DesignTokens.dotCellsPerSide {
-            for (col, ch) in line.enumerated() where ch == "#" && col < DesignTokens.dotCellsPerSide {
+            for (col, ch) in line.enumerated() where ch == "#" && col < DesignTokens.dotCellsPerSide
+            {
                 lit(cellRect(col: col, row: row, grid: grid), glow: glow, in: &context)
             }
         }
@@ -236,4 +237,3 @@ public struct DotMatrixCaption: View {
             .accessibilityHidden(true)
     }
 }
-

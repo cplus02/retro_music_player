@@ -97,7 +97,8 @@ private func x29MT32SongURL() throws -> URL {
             0,
             X29SMF.sysEx(
                 X29SMF.dt1(
-                    device: 0x10, address: 0x030000, data: [UInt8](repeating: 7, count: 8)))),
+                    device: 0x10, address: 0x030000, data: [UInt8](repeating: 7, count: 8)))
+        ),
         (0, [0xC0, 5]),
         (0, [0x90, 60, 90]),
         (960, [0x80, 60, 0]),

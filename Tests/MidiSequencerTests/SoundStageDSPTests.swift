@@ -110,7 +110,9 @@ struct EQ10Tests {
                 let measured = dspDB(dspRMS(y[tail]) / dspRMS(x[tail]))
                 let k = EQ10Layout.coefficients(band: band, gainDB: Double(db), sampleRate: sr)
                 let analytic = dspDB(Biquad.magnitude(k, frequency: f, sampleRate: sr))
-                #expect(abs(measured - analytic) <= 0.5, "shelf \(band) \(db): \(measured) vs \(analytic)")
+                #expect(
+                    abs(measured - analytic) <= 0.5,
+                    "shelf \(band) \(db): \(measured) vs \(analytic)")
                 // Plateau ≈ full setting (within the S = 1 transition skirt).
                 #expect(abs(analytic - Double(db)) <= 1.5, "plateau \(analytic) vs \(db)")
             }
@@ -125,7 +127,8 @@ struct EQ10Tests {
             let frames = Int(sr * 2)
             let x = dspSine(f, amp: 0.1, frames: frames, sr: sr)
             let y = runEQ(x, sr: sr, gains: gains10(band, 12))
-            let measured = dspDB(dspRMS(y[(frames - Int(sr))...]) / dspRMS(x[(frames - Int(sr))...]))
+            let measured = dspDB(
+                dspRMS(y[(frames - Int(sr))...]) / dspRMS(x[(frames - Int(sr))...]))
             let expected = EQ10Layout.kind(of: band) == .peaking ? 12.0 : 6.0
             #expect(abs(measured - expected) <= 0.5)
         }
@@ -192,7 +195,8 @@ struct EQ10Tests {
                             fired = true
                             continue
                         }
-                        eq.process(left: lp.baseAddress! + pos, right: rp.baseAddress! + pos, count: n)
+                        eq.process(
+                            left: lp.baseAddress! + pos, right: rp.baseAddress! + pos, count: n)
                         pos += n
                     }
                 }
@@ -236,8 +240,11 @@ struct EQ10Tests {
     // Auto-Headroom.
     @Test("auto-headroom: flat → 0; boost → negative; cut-only → 0")
     func headroomValues() {
-        #expect(EQ10Layout.autoHeadroomDB(gainsDB: [Float](repeating: 0, count: 10), sampleRate: 48_000) == 0)
-        let boost = EQ10Layout.autoHeadroomDB(gainsDB: EQPreset.bassBoost.gainsDB, sampleRate: 48_000)
+        #expect(
+            EQ10Layout.autoHeadroomDB(gainsDB: [Float](repeating: 0, count: 10), sampleRate: 48_000)
+                == 0)
+        let boost = EQ10Layout.autoHeadroomDB(
+            gainsDB: EQPreset.bassBoost.gainsDB, sampleRate: 48_000)
         #expect(boost < -5 && boost > -14, "bass boost headroom \(boost)")
         let cut = EQ10Layout.autoHeadroomDB(
             gainsDB: [Float](repeating: -6, count: 10), sampleRate: 48_000)
@@ -287,7 +294,9 @@ struct EQ10Tests {
         let t0 = DispatchTime.now().uptimeNanoseconds
         eq.process(left: &l, right: &r, count: 48_000)
         let dt = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
-        print("[P2-06a] EQ10 1 s audio, 10 bands ramping: \(dt) ms (debug build), updates=\(eq.coefficientUpdates)")
+        print(
+            "[P2-06a] EQ10 1 s audio, 10 bands ramping: \(dt) ms (debug build), updates=\(eq.coefficientUpdates)"
+        )
         #expect(eq.coefficientUpdates > 0)
     }
 }
@@ -334,7 +343,8 @@ func bandpass500to1k(_ x: [Float], sr: Double) -> [Double] {
     let hp = Biquad.highpass(frequency: 500, q: 0.7071, sampleRate: sr)
     let lp = Biquad.lowpass(frequency: 1000, q: 0.7071, sampleRate: sr)
     func run(_ k: BiquadCoefficients, _ s: [Double]) -> [Double] {
-        var z1 = 0.0, z2 = 0.0
+        var z1 = 0.0
+        var z2 = 0.0
         return s.map { xv in
             let y = k.b0 * xv + z1
             z1 = k.b1 * xv - k.a1 * y + z2
@@ -360,7 +370,8 @@ func schroederRT60(_ h: [Double], sr: Double) -> Double? {
     }
     let total = e[0]
     guard total > 0 else { return nil }
-    var t5: Double?, t35: Double?
+    var t5: Double?
+    var t35: Double?
     var pts: [(Double, Double)] = []
     for i in 0..<e.count {
         let db = 10 * log10(max(e[i] / total, 1e-30))
@@ -368,7 +379,8 @@ func schroederRT60(_ h: [Double], sr: Double) -> Double? {
         if db < -35 { break }
     }
     guard pts.count > 20 else { return nil }
-    _ = t5; _ = t35
+    _ = t5
+    _ = t35
     // Least squares slope (dB/s).
     let n = Double(pts.count)
     let sx = pts.reduce(0) { $0 + $1.0 }
@@ -393,7 +405,9 @@ struct SoundStageBankTests {
                 continue
             }
             let err = abs(rt - target) / target
-            print("[P2-06a] RT60 \(preset) @\(Int(sr)): measured \(rt) s target \(target) s err \(err * 100)%")
+            print(
+                "[P2-06a] RT60 \(preset) @\(Int(sr)): measured \(rt) s target \(target) s err \(err * 100)%"
+            )
             #expect(err <= 0.10, "\(preset) @\(sr): \(rt) vs \(target)")
         }
     }
@@ -502,7 +516,10 @@ struct SoundStageBankTests {
         // each tap over a few samples).
         var clusters = 0
         var prev = -100
-        for i in nz { if i - prev > 48 { clusters += 1 }; prev = i }
+        for i in nz {
+            if i - prev > 48 { clusters += 1 }
+            prev = i
+        }
         print("[P2-06a] ER clusters \(clusters), first \(first) s, last \(last) s")
         #expect(clusters >= 8 && clusters <= 12, "ER clusters \(clusters)")
     }
@@ -633,11 +650,15 @@ struct SoundStageBankTests {
                                             headroomDB: -2)
                                         bank.setSpaceAmount(Float(i % 5) / 4)
                                     }
-                                    if i % 97 == 0 { bank.clear(); eq.reset() }
+                                    if i % 97 == 0 {
+                                        bank.clear()
+                                        eq.reset()
+                                    }
                                     bank.process(
                                         inL: a.baseAddress!, inR: b.baseAddress!,
                                         outL: c.baseAddress!, outR: d.baseAddress!, frames: block)
-                                    eq.process(left: lp.baseAddress!, right: rp.baseAddress!, count: block)
+                                    eq.process(
+                                        left: lp.baseAddress!, right: rp.baseAddress!, count: block)
                                 }
                                 let allocs = RTAllocHook_end()
                                 #expect(allocs == 0, "allocations: \(allocs)")
@@ -688,11 +709,14 @@ struct SoundStageMeasurements {
         let avgFirst = Double(early) / Double(firstSecond)
         let avgAll = Double(total) / Double(blocks)
         // Per-second averages after the first second must stay ≤ 1.5× the first.
-        print("[P2-06a] denormal 60 s: first-second avg \(avgFirst / 1000) µs/block, overall avg \(avgAll / 1000) µs/block, worst block \(Double(worst) / 1000) µs")
+        print(
+            "[P2-06a] denormal 60 s: first-second avg \(avgFirst / 1000) µs/block, overall avg \(avgAll / 1000) µs/block, worst block \(Double(worst) / 1000) µs"
+        )
         #expect(avgAll <= avgFirst * 1.5)
     }
 
-    @Test("wet residual 4 s after the music stops (noise to steady state, then silence), per preset")
+    @Test(
+        "wet residual 4 s after the music stops (noise to steady state, then silence), per preset")
     func residualAt4s() {
         let sr = 48_000.0
         for preset in SpacePreset.allCases where preset != .off {
@@ -715,12 +739,16 @@ struct SoundStageMeasurements {
             let r4 = dspRMS(oL[at4..<(at4 + w)])
             let at1 = on + Int(sr * 1)
             let r1 = dspRMS(oL[at1..<(at1 + w)])
-            print("[P2-06a] residual \(preset): steady wet \(dspDB(steady / inRms)) dB re dry; +1 s \(dspDB(r1 / steady)) dB, +4 s \(dspDB(r4 / steady)) dB re wet steady (\(dspDB(r4 / inRms)) dB re dry)")
+            print(
+                "[P2-06a] residual \(preset): steady wet \(dspDB(steady / inRms)) dB re dry; +1 s \(dspDB(r1 / steady)) dB, +4 s \(dspDB(r4 / steady)) dB re wet steady (\(dspDB(r4 / inRms)) dB re dry)"
+            )
             #expect(r4.isFinite)
         }
     }
 
-    @Test("CPU: Bank + EQ10 at 48 kHz / 256 frames (report numbers; debug build is not representative)")
+    @Test(
+        "CPU: Bank + EQ10 at 48 kHz / 256 frames (report numbers; debug build is not representative)"
+    )
     func cpuLoad() {
         let sr = 48_000.0
         let block = 256
@@ -768,7 +796,9 @@ struct SoundStageMeasurements {
         _ = measure(label: "EQ only (10 bands active)", banks: 0, eqOn: true, preset: .concertHall)
         _ = measure(label: "1 Bank concertHall + EQ", banks: 1, eqOn: true, preset: .concertHall)
         _ = measure(label: "1 Bank cathedral + EQ", banks: 1, eqOn: true, preset: .cathedral)
-        _ = measure(label: "2 Banks (crossfade peak) cathedral + EQ", banks: 2, eqOn: true, preset: .cathedral)
+        _ = measure(
+            label: "2 Banks (crossfade peak) cathedral + EQ", banks: 2, eqOn: true,
+            preset: .cathedral)
     }
 }
 

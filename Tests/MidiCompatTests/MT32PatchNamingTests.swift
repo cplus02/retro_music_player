@@ -17,7 +17,9 @@ import Testing
     naming.apply(address: 0x08_10_00, data: Array("HiHat-----".utf8))
     // Patch 111 -> group M (2), number 8 (DT1 05 (111*8>>7) (111*8&0x7F)).
     let off = 111 * 8
-    naming.apply(address: UInt32(0x05) << 16 | UInt32(off >> 7) << 8 | UInt32(off & 0x7F), data: [2, 8, 24, 50, 12, 0, 0, 0])
+    naming.apply(
+        address: UInt32(0x05) << 16 | UInt32(off >> 7) << 8 | UInt32(off & 0x7F),
+        data: [2, 8, 24, 50, 12, 0, 0, 0])
     #expect(naming.name(program: 111) == "HiHat-----")
     // Untouched neighbour keeps its ROM-default name.
     #expect(naming.name(program: 110) == PresetTables.mt32Name(program: 110))
@@ -29,6 +31,7 @@ import Testing
 @Test func mt32NamingMemoryTimbreWithoutNameIsPlaceholder() {
     var naming = MT32PatchNaming()
     let off = 5 * 8
-    naming.apply(address: UInt32(0x05) << 16 | UInt32(off >> 7) << 8 | UInt32(off & 0x7F), data: [2, 3])
+    naming.apply(
+        address: UInt32(0x05) << 16 | UInt32(off >> 7) << 8 | UInt32(off & 0x7F), data: [2, 3])
     #expect(naming.name(program: 5) == "Memory 4")
 }

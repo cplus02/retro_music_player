@@ -31,7 +31,8 @@ struct MarqueeScrollModel: Equatable {
 
     /// Leftward offset (>= 0) after `elapsed` seconds since the text last changed.
     func offset(elapsed: TimeInterval, textWidth: CGFloat, containerWidth: CGFloat) -> CGFloat {
-        guard overflows(textWidth: textWidth, containerWidth: containerWidth), elapsed > initialDelay
+        guard overflows(textWidth: textWidth, containerWidth: containerWidth),
+            elapsed > initialDelay
         else { return 0 }
         let t = elapsed.truncatingRemainder(dividingBy: cycle(textWidth: textWidth))
         guard t > initialDelay else { return 0 }
@@ -68,7 +69,9 @@ struct MarqueeLabel: View {
         label()
             .truncationMode(.tail)
             .opacity(scrolling ? 0 : 1)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.width
+            } action: { width in
                 if abs(width - containerWidth) > 0.5 {
                     containerWidth = width
                     startedAt = Date()
@@ -76,7 +79,9 @@ struct MarqueeLabel: View {
             }
             .background(alignment: .leading) {
                 label().fixedSize()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.width
+                    } action: { width in
                         if abs(width - textWidth) > 0.5 {
                             textWidth = width
                             startedAt = Date()

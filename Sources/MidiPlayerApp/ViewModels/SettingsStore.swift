@@ -75,7 +75,8 @@ public final class SettingsStore {
     /// Production uses `.standard`; tests inject an ephemeral suite.
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        queueAutoSort = QueueAutoSort(rawValue: defaults.string(forKey: Key.queueAutoSort) ?? "") ?? .ascending
+        queueAutoSort =
+            QueueAutoSort(rawValue: defaults.string(forKey: Key.queueAutoSort) ?? "") ?? .ascending
     }
 
     /// Stored (not computed) so SwiftUI menus that show it refresh on change.
@@ -123,51 +124,71 @@ public final class SettingsStore {
     public var soundFontEntries: [SoundFontEntry] {
         get {
             if let data = defaults.data(forKey: Key.structuredStack),
-               let entries = try? JSONDecoder().decode([SoundFontEntry].self, from: data) {
+                let entries = try? JSONDecoder().decode([SoundFontEntry].self, from: data)
+            {
                 return entries
             }
             let bundled = Self.bundledGUPath()
             let entries = sf2Stack.filter { !$0.isEmpty }.map { path in
                 let url = URL(fileURLWithPath: path)
                 let bundledURL = URL(fileURLWithPath: bundled)
-                let isBundled = !bundled.isEmpty && url.resolvingSymlinksInPath().standardizedFileURL == bundledURL.resolvingSymlinksInPath().standardizedFileURL
+                let isBundled =
+                    !bundled.isEmpty
+                    && url.resolvingSymlinksInPath().standardizedFileURL
+                        == bundledURL.resolvingSymlinksInPath().standardizedFileURL
                 return SoundFontEntry(url: url, isBundled: isBundled)
             }
             self.soundFontEntries = entries
             return entries
         }
-        set { if let data = try? JSONEncoder().encode(newValue) { defaults.set(data, forKey: Key.structuredStack) } }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Key.structuredStack)
+            }
+        }
     }
 
     public var perStandardEntries: [String: [SoundFontEntry]] {
         get {
             if let data = defaults.data(forKey: Key.structuredPerStandard),
-               let entries = try? JSONDecoder().decode([String: [SoundFontEntry]].self, from: data) {
+                let entries = try? JSONDecoder().decode([String: [SoundFontEntry]].self, from: data)
+            {
                 return entries
             }
-            let entries = perStandardStacks.mapValues { $0.map { SoundFontEntry(url: URL(fileURLWithPath: $0)) } }
+            let entries = perStandardStacks.mapValues {
+                $0.map { SoundFontEntry(url: URL(fileURLWithPath: $0)) }
+            }
             self.perStandardEntries = entries
             return entries
         }
-        set { if let data = try? JSONEncoder().encode(newValue) { defaults.set(data, forKey: Key.structuredPerStandard) } }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Key.structuredPerStandard)
+            }
+        }
     }
 
     /// Resolve bookmark first, then fallback; update stale paths without dropping missing entries.
     public func resolveSoundFont(_ entry: inout SoundFontEntry) -> URL? {
         if entry.isBundled {
             let path = Self.bundledGUPath()
-            if !path.isEmpty { entry.fallbackPath = path; return URL(fileURLWithPath: path) }
+            if !path.isEmpty {
+                entry.fallbackPath = path
+                return URL(fileURLWithPath: path)
+            }
         }
         var stale = false
         var resolved: URL?
         if let bookmark = entry.bookmark {
-            resolved = try? URL(resolvingBookmarkData: bookmark,
-                                options: BookmarkResolver.isSandboxed ? .withSecurityScope : [],
-                                relativeTo: nil, bookmarkDataIsStale: &stale)
+            resolved = try? URL(
+                resolvingBookmarkData: bookmark,
+                options: BookmarkResolver.isSandboxed ? .withSecurityScope : [],
+                relativeTo: nil, bookmarkDataIsStale: &stale)
         }
         func isFile(_ path: String) -> Bool {
             var directory: ObjCBool = false
-            return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && !directory.boolValue
+            return FileManager.default.fileExists(atPath: path, isDirectory: &directory)
+                && !directory.boolValue
         }
         if let url = resolved, isFile(url.path) {
             if stale || entry.fallbackPath != url.path {
@@ -205,7 +226,9 @@ public final class SettingsStore {
         var overrides = perStandardEntries
         var perStandard: [MIDIStandard: [String]] = [:]
         for key in Array(overrides.keys) {
-            guard let standard = MIDIStandard(rawValue: key), var entries = overrides[key] else { continue }
+            guard let standard = MIDIStandard(rawValue: key), var entries = overrides[key] else {
+                continue
+            }
             let resolved = paths(&entries)
             overrides[key] = entries
             if !entries.isEmpty { perStandard[standard] = resolved }
@@ -222,8 +245,15 @@ public final class SettingsStore {
     }
 
     public var mt32MachineID: String? {
-        get { access(keyPath: \.mt32MachineID); return defaults.string(forKey: Key.mt32Machine) }
-        set { withMutation(keyPath: \.mt32MachineID) { defaults.set(newValue, forKey: Key.mt32Machine) } }
+        get {
+            access(keyPath: \.mt32MachineID)
+            return defaults.string(forKey: Key.mt32Machine)
+        }
+        set {
+            withMutation(keyPath: \.mt32MachineID) {
+                defaults.set(newValue, forKey: Key.mt32Machine)
+            }
+        }
     }
 
     /// Persisted only (no engine API yet; applied when FluidSynth exposes it).
@@ -253,22 +283,43 @@ public final class SettingsStore {
             access(keyPath: \.trimLeadingSilence)
             return defaults.object(forKey: Key.trimLeading) as? Bool ?? true
         }
-        set { withMutation(keyPath: \.trimLeadingSilence) { defaults.set(newValue, forKey: Key.trimLeading) } }
+        set {
+            withMutation(keyPath: \.trimLeadingSilence) {
+                defaults.set(newValue, forKey: Key.trimLeading)
+            }
+        }
     }
 
     public var lcdModel: LCDModel {
-        get { access(keyPath: \.lcdModel); return LCDModel(rawValue: defaults.string(forKey: Key.lcdModel) ?? "") ?? .mt32 }
-        set { withMutation(keyPath: \.lcdModel) { defaults.set(newValue.rawValue, forKey: Key.lcdModel) } }
+        get {
+            access(keyPath: \.lcdModel)
+            return LCDModel(rawValue: defaults.string(forKey: Key.lcdModel) ?? "") ?? .mt32
+        }
+        set {
+            withMutation(keyPath: \.lcdModel) {
+                defaults.set(newValue.rawValue, forKey: Key.lcdModel)
+            }
+        }
     }
 
     public var lcdTintRaw: String {
-        get { access(keyPath: \.lcdTintRaw); return defaults.string(forKey: Key.lcdTint) ?? DesignTokens.LCDTint.green.rawValue }
+        get {
+            access(keyPath: \.lcdTintRaw)
+            return defaults.string(forKey: Key.lcdTint) ?? DesignTokens.LCDTint.green.rawValue
+        }
         set { withMutation(keyPath: \.lcdTintRaw) { defaults.set(newValue, forKey: Key.lcdTint) } }
     }
 
     public var showEmptyChannels: Bool {
-        get { access(keyPath: \.showEmptyChannels); return defaults.bool(forKey: Key.showEmptyChannels) }
-        set { withMutation(keyPath: \.showEmptyChannels) { defaults.set(newValue, forKey: Key.showEmptyChannels) } }
+        get {
+            access(keyPath: \.showEmptyChannels)
+            return defaults.bool(forKey: Key.showEmptyChannels)
+        }
+        set {
+            withMutation(keyPath: \.showEmptyChannels) {
+                defaults.set(newValue, forKey: Key.showEmptyChannels)
+            }
+        }
     }
 
     /// "auto" or an encoding region tag (U11 maps it to forcedEncoding).
@@ -284,7 +335,11 @@ public final class SettingsStore {
             let raw = defaults.object(forKey: Key.scoreZoom) as? Double ?? 1.0
             return Self.snappedZoom(raw)
         }
-        set { withMutation(keyPath: \.scoreZoom) { defaults.set(Self.snappedZoom(newValue), forKey: Key.scoreZoom) } }
+        set {
+            withMutation(keyPath: \.scoreZoom) {
+                defaults.set(Self.snappedZoom(newValue), forKey: Key.scoreZoom)
+            }
+        }
     }
 
     public static func snappedZoom(_ value: Double) -> Double {
@@ -370,7 +425,8 @@ public final class SettingsStore {
             return env
         }
         if let bundled = Bundle.main.url(forResource: "GeneralUser-GS", withExtension: "sf2"),
-           FileManager.default.fileExists(atPath: bundled.path) {
+            FileManager.default.fileExists(atPath: bundled.path)
+        {
             return bundled.path
         }
         var candidates = [

@@ -1374,9 +1374,13 @@ private func mt32DriveIdle(
             let ch = Int(status & 0x0F)
             switch status & 0xF0 {
             case 0xB0:
-                if d1 == 7 { volume[ch] = d2 }
-                else if d1 == 10 { pan[ch] = d2 }
-                else if d1 == 123 { soundingCount = 0 }
+                if d1 == 7 {
+                    volume[ch] = d2
+                } else if d1 == 10 {
+                    pan[ch] = d2
+                } else if d1 == 123 {
+                    soundingCount = 0
+                }
             case 0xC0:
                 program[ch] = d1
                 if let addr = programToTimbreAddress[d1], let data = timbreMemory[addr],
@@ -1520,7 +1524,9 @@ private func mt32DriveIdle(
         let songCC7Idx = fake.timeline.firstIndex { $0.entry == .short(0x2D_07_B3) }!
         let songCC10Idx = fake.timeline.firstIndex { $0.entry == .short(0x0C_0A_B3) }!
         #expect(resetIdx == 1)
-        #expect(fake.timeline[resetIdx].frame == MT32SysExPacer.transmitFrames(byteCount: prior.count) + MT32SysExPacer.gapFrames)
+        #expect(
+            fake.timeline[resetIdx].frame == MT32SysExPacer.transmitFrames(byteCount: prior.count)
+                + MT32SysExPacer.gapFrames)
         #expect(songCC7Idx > resetIdx + 32)
         #expect(songCC10Idx == songCC7Idx + 1)
         #expect(fake.volume[3] == 45 && fake.pan[3] == 12)
@@ -1557,17 +1563,24 @@ private func mt32DriveIdle(
             // Play note 1 with OLD timbre.
             mt32Send(
                 backend,
-                [.programChange(62), .noteOn(note: 60, velocity: 90), .noteOff(note: 60, velocity: 0)],
+                [
+                    .programChange(62), .noteOn(note: 60, velocity: 90),
+                    .noteOff(note: 60, velocity: 0),
+                ],
                 channel: 1
             )
 
             // 2. Mid-song burst: 3 filler DT1s + 4th DT1 writing NEW timbre [0x55...]
             // to slot 25, then PC 62 + NoteOn + NoteOff (same tick, KQV-shaped).
             var arena = PayloadArena()
-            let filler0 = mt32DT1(device: 0x10, address: 0x082C00, data: [UInt8](repeating: 0x22, count: 128))
-            let filler1 = mt32DT1(device: 0x10, address: 0x082E00, data: [UInt8](repeating: 0x33, count: 128))
-            let filler2 = mt32DT1(device: 0x10, address: 0x083000, data: [UInt8](repeating: 0x44, count: 128))
-            let newTimbre = mt32DT1(device: 0x10, address: 0x083200, data: [UInt8](repeating: 0x55, count: 128))
+            let filler0 = mt32DT1(
+                device: 0x10, address: 0x082C00, data: [UInt8](repeating: 0x22, count: 128))
+            let filler1 = mt32DT1(
+                device: 0x10, address: 0x082E00, data: [UInt8](repeating: 0x33, count: 128))
+            let filler2 = mt32DT1(
+                device: 0x10, address: 0x083000, data: [UInt8](repeating: 0x44, count: 128))
+            let newTimbre = mt32DT1(
+                device: 0x10, address: 0x083200, data: [UInt8](repeating: 0x55, count: 128))
             let h0 = SysExHandle(slice: arena.append(filler0))
             let h1 = SysExHandle(slice: arena.append(filler1))
             let h2 = SysExHandle(slice: arena.append(filler2))
@@ -1617,7 +1630,8 @@ private func mt32DriveIdle(
         #expect(small.timeline[4].entry == .short(0x00_3E_C1))
         #expect(small.timeline[5].frame == step * 4 + MT32SysExPacer.transmitFrames(byteCount: 3))
         #expect(small.timeline[5].entry == .short(0x64_40_91))
-        #expect(small.timeline[6].frame == step * 4 + MT32SysExPacer.transmitFrames(byteCount: 3) * 2)
+        #expect(
+            small.timeline[6].frame == step * 4 + MT32SysExPacer.transmitFrames(byteCount: 3) * 2)
         #expect(small.timeline[6].entry == .short(0x00_40_81))
     }
 
@@ -1626,8 +1640,10 @@ private func mt32DriveIdle(
         let backend = MT32Backend(emulator: fake)
         try! backend.configure(sampleRate: 48_000)
         var arena = PayloadArena()
-        let dt0 = mt32DT1(device: 0x10, address: 0x083000, data: [UInt8](repeating: 0x22, count: 32))
-        let dt1 = mt32DT1(device: 0x10, address: 0x083200, data: [UInt8](repeating: 0x55, count: 32))
+        let dt0 = mt32DT1(
+            device: 0x10, address: 0x083000, data: [UInt8](repeating: 0x22, count: 32))
+        let dt1 = mt32DT1(
+            device: 0x10, address: 0x083200, data: [UInt8](repeating: 0x55, count: 32))
         let h0 = SysExHandle(slice: arena.append(dt0))
         let h1 = SysExHandle(slice: arena.append(dt1))
         backend.setActiveArena(arena)

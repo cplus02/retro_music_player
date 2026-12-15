@@ -72,7 +72,9 @@ public enum EQ10Layout {
         return freqs.map { f in
             var sum = 0.0
             for c in coefs {
-                sum += 20 * log10(max(Biquad.magnitude(c, frequency: f, sampleRate: sampleRate), 1e-12))
+                sum +=
+                    20
+                    * log10(max(Biquad.magnitude(c, frequency: f, sampleRate: sampleRate), 1e-12))
             }
             return sum
         }
@@ -336,9 +338,16 @@ public final class EQ10: @unchecked Sendable {
         }
         for b in 0..<Self.bands where active[b] {
             let c = coef + b * 5
-            let b0 = c[0], b1 = c[1], b2 = c[2], a1 = c[3], a2 = c[4]
+            let b0 = c[0]
+            let b1 = c[1]
+            let b2 = c[2]
+            let a1 = c[3]
+            let a2 = c[4]
             let s = z + b * 4
-            var l1 = s[0], l2 = s[1], r1 = s[2], r2 = s[3]
+            var l1 = s[0]
+            var l2 = s[1]
+            var r1 = s[2]
+            var r2 = s[3]
             for i in 0..<n {
                 let xl = sl[i]
                 let yl = b0 * xl + l1

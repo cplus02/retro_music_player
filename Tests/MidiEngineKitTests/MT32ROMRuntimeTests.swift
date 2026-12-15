@@ -5,10 +5,11 @@ import Foundation
 import MidiBackends
 import MidiCompat
 import MidiEngineCore
-@testable import MidiEngineKit
 import MidiSequencer
 import Synchronization
 import Testing
+
+@testable import MidiEngineKit
 
 private func makeE27Engine(
     profile: SoundFontProfile = SoundFontProfile(defaultStack: [RuntimePaths.generalUser]),
@@ -104,10 +105,13 @@ private final class E27FakeBox: @unchecked Sendable {
 
     @Test func resolveSetHonoursManualMachine() throws {
         let scan = e27Scan()
-        #expect(try MIDIPlayerEngine.resolveMT32ROMSet(scan: scan, machineID: nil).machineID
-            == "cm32l_1_02")
-        #expect(try MIDIPlayerEngine.resolveMT32ROMSet(
-            scan: scan, machineID: "mt32_1_07").machineID == "mt32_1_07")
+        #expect(
+            try MIDIPlayerEngine.resolveMT32ROMSet(scan: scan, machineID: nil).machineID
+                == "cm32l_1_02")
+        #expect(
+            try MIDIPlayerEngine.resolveMT32ROMSet(
+                scan: scan, machineID: "mt32_1_07"
+            ).machineID == "mt32_1_07")
         // Missing manual machine: never silently picks CM-32L.
         #expect(throws: EngineError.romUnavailable) {
             try MIDIPlayerEngine.resolveMT32ROMSet(

@@ -177,7 +177,9 @@ struct SoundStageSettingsTests {
                 let r = s.resolved(sampleRate: sr)
                 #expect(r.spaceAmount.isFinite && r.spaceAmount >= 0 && r.spaceAmount <= 1)
                 #expect(r.stereoWidth.isFinite && r.stereoWidth >= 0 && r.stereoWidth <= 1.5)
-                #expect(r.songReverbScale.isFinite && r.songReverbScale >= 0 && r.songReverbScale <= 1.5)
+                #expect(
+                    r.songReverbScale.isFinite && r.songReverbScale >= 0 && r.songReverbScale <= 1.5
+                )
                 #expect(r.outputTrimDB.isFinite && r.outputTrimDB <= 0)
                 #expect(r.eqHeadroomDB.isFinite)
                 for b in 0..<10 { #expect(r.eqGainsDB[b].isFinite && abs(r.eqGainsDB[b]) <= 12) }
@@ -200,7 +202,8 @@ struct SoundStageSettingsTests {
         var s = SoundStageSettings(enabled: true, space: .preset(.jazzClub), spaceAmount: 0.4)
         s.seat = .back
         s.stereoWidth = 1.2
-        s.eq = EQSettings(gainsDB: [1, 2, 3, 0, 0, 0, 0, 0, -2, -3], autoHeadroom: true, preset: .custom)
+        s.eq = EQSettings(
+            gainsDB: [1, 2, 3, 0, 0, 0, 0, 0, -2, -3], autoHeadroom: true, preset: .custom)
         let data = try JSONEncoder().encode(s)
         #expect(try JSONDecoder().decode(SoundStageSettings.self, from: data) == s)
 
@@ -247,14 +250,18 @@ struct SoundStageChainTests {
         for (label, stage) in [
             ("default", SoundStageSettings()),
             ("enabled+identity", SoundStageSettings(enabled: true)),
-            ("disabled with a strong space", {
-                var s = strongStage()
-                s.enabled = false
-                return s
-            }()),
+            (
+                "disabled with a strong space",
+                {
+                    var s = strongStage()
+                    s.enabled = false
+                    return s
+                }()
+            ),
         ] {
             let tone = TestToneBackend()
-            let core = loadedCore(try notePayload(offTick: 24_000, tone: tone), tone: tone, stage: stage)
+            let core = loadedCore(
+                try notePayload(offTick: 24_000, tone: tone), tone: tone, stage: stage)
             #expect(core.soundStageBypassed, "\(label)")
             let out = render(core, blocks: blocks)
             #expect(out.l == ref.l && out.r == ref.r, "\(label)")
@@ -270,7 +277,8 @@ struct SoundStageChainTests {
         out.l += render(core, blocks: uniform(512, count: 20)).l
         #expect(!core.soundStageBypassed)
         _ = core.commands.post(
-            .setSoundStage(SoundStageSettings().resolved(sampleRate: sr)), generation: 0, timeout: 5)
+            .setSoundStage(SoundStageSettings().resolved(sampleRate: sr)), generation: 0, timeout: 5
+        )
         out.l += render(core, blocks: uniform(512, count: 56)).l
         #expect(core.soundStageBypassed)
         let from = 80 * 512 - 20 * 512  // well after disengage + 50 ms
@@ -337,14 +345,16 @@ struct SoundStageChainTests {
         let toneCtl = TestToneBackend()
         let blocks = uniform(512, count: 80)
         let withStage = render(
-            loadedCore(try type2Payload(firstEnd: firstEnd, tone: toneA), tone: toneA, stage: stage),
+            loadedCore(
+                try type2Payload(firstEnd: firstEnd, tone: toneA), tone: toneA, stage: stage),
             blocks: blocks)
         let plain = render(
             loadedCore(try type2Payload(firstEnd: firstEnd, tone: toneRef), tone: toneRef),
             blocks: blocks)
         // Control: same wet, same note-off instant, but no segment switch.
         let control = render(
-            loadedCore(try notePayload(offTick: firstEnd, tone: toneCtl), tone: toneCtl, stage: stage),
+            loadedCore(
+                try notePayload(offTick: firstEnd, tone: toneCtl), tone: toneCtl, stage: stage),
             blocks: blocks)
 
         let eot = Int(firstEnd)  // EOT at frame firstEnd, seg1 tick 0 renders at +1
@@ -362,11 +372,15 @@ struct SoundStageChainTests {
         let from = eot + settleFrames
         let to = eot + 2_000
         let span = maxAbsDiff(Array(withStage.l[from..<to]), Array(plain.l[from..<to]))
-        print("[P2-06b] Type 2 mid-block: seg1 vs stage-off over \(to - from) frames, max diff \(span)")
+        print(
+            "[P2-06b] Type 2 mid-block: seg1 vs stage-off over \(to - from) frames, max diff \(span)"
+        )
         #expect(span <= 1e-6)
         // …and the stage did sit on the old segment (tail existed pre-switch).
-        #expect(maxAbsDiff(Array(withStage.l[(eot - 2_000)..<(eot - 100)]),
-                           Array(plain.l[(eot - 2_000)..<(eot - 100)])) > 1e-3)
+        #expect(
+            maxAbsDiff(
+                Array(withStage.l[(eot - 2_000)..<(eot - 100)]),
+                Array(plain.l[(eot - 2_000)..<(eot - 100)])) > 1e-3)
     }
 
     @Test("pacing mute point (fold freeze + resume): old tail cut at freeze, resumed audio clean")
@@ -378,27 +392,41 @@ struct SoundStageChainTests {
             var supportedPortCount: Int { inner.supportedPortCount }
             var capabilities: BackendCapabilities { inner.capabilities }
             var sampleRate: Double { inner.sampleRate }
-            func configure(sampleRate: Double) throws { try inner.configure(sampleRate: sampleRate) }
-            func reset(port: UInt8, standard: MIDIStandard) { inner.reset(port: port, standard: standard) }
-            func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) { inner.send(events) }
-            func setMasterVolume(port: UInt8, _ linearGain: Float) { inner.setMasterVolume(port: port, linearGain) }
-            func setMasterTuning(port: UInt8, coarseSemitones: Int8, fineCents: Float) {
-                inner.setMasterTuning(port: port, coarseSemitones: coarseSemitones, fineCents: fineCents)
+            func configure(sampleRate: Double) throws {
+                try inner.configure(sampleRate: sampleRate)
             }
-            func setEffectParameters(port: UInt8, _ params: EffectParameters) { inner.setEffectParameters(port: port, params) }
+            func reset(port: UInt8, standard: MIDIStandard) {
+                inner.reset(port: port, standard: standard)
+            }
+            func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) { inner.send(events) }
+            func setMasterVolume(port: UInt8, _ linearGain: Float) {
+                inner.setMasterVolume(port: port, linearGain)
+            }
+            func setMasterTuning(port: UInt8, coarseSemitones: Int8, fineCents: Float) {
+                inner.setMasterTuning(
+                    port: port, coarseSemitones: coarseSemitones, fineCents: fineCents)
+            }
+            func setEffectParameters(port: UInt8, _ params: EffectParameters) {
+                inner.setEffectParameters(port: port, params)
+            }
             func setOctaveTuning(port: UInt8, channel: UInt8, _ tuning: OctaveTuning) {
                 inner.setOctaveTuning(port: port, channel: channel, tuning)
             }
             func allNotesOff(port: UInt8?) { inner.allNotesOff(port: port) }
             func allSoundOff(port: UInt8?) { inner.allSoundOff(port: port) }
-            func render(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frameCount: Int) {
+            func render(
+                left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+                frameCount: Int
+            ) {
                 inner.render(left: left, right: right, frameCount: frameCount)
             }
             var pacingFramesRemaining: Int64 { 0 }
             var pacingPendingCount: Int { 0 }
             var isMT32DiffActive: Bool { false }
             func beginMT32Diff(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) {}
-            func beginMT32Fold(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) -> Bool { true }
+            func beginMT32Fold(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) -> Bool {
+                true
+            }
         }
 
         let loopEndTick: UInt32 = 20_000 + 137  // mid-block fold point
@@ -414,7 +442,8 @@ struct SoundStageChainTests {
                 loop: LoopRange(startTick: 0, endTick: loopEndTick, enabled: true),
                 loopDiagnostics: [], score: score,
                 durationSeconds: tempoMap.durationSeconds, startSeconds: 0)
-            let song = PreparedSong(segments: [seg], mode: .concatenate, totalSeconds: tempoMap.durationSeconds)
+            let song = PreparedSong(
+                segments: [seg], mode: .concatenate, totalSeconds: tempoMap.durationSeconds)
             let raws = [
                 voice(.noteOn, tick: 0, channel: 0, data1: 60, data2: 100),
                 voice(.noteOff, tick: 19_000, channel: 0, data1: 60),
@@ -426,7 +455,9 @@ struct SoundStageChainTests {
                 streams: [raws.map { ScheduledEvent(tick: $0.tick, input: .voice($0)) }],
                 loopApplies: [[empty]], loopNeedsPacing: [true], lyrics: [[]])
             let core = EngineRenderCore()
-            core.loadSongStopped(payload, backends: [tone], engines: [makeEngine()], tracker: tracker, router: routing)
+            core.loadSongStopped(
+                payload, backends: [tone], engines: [makeEngine()], tracker: tracker,
+                router: routing)
             if let stage { core.setSoundStageStopped(stage.resolved(sampleRate: core.sampleRate)) }
             _ = core.commands.post(.loopMode(.infinite), generation: 0, timeout: 5)
             _ = core.commands.post(.play, generation: 0, timeout: 5)
@@ -441,9 +472,10 @@ struct SoundStageChainTests {
         let prePlain = render(plainCore, blocks: blocksPre)
         #expect(stagedCore.currentTransportUpdate().awaitingPacing)
         // Old wet existed before the pacing freeze.
-        #expect(maxAbsDiff(
-            Array(preStaged.l[(Int(loopEndTick) - 2_000)..<(Int(loopEndTick) - 100)]),
-            Array(prePlain.l[(Int(loopEndTick) - 2_000)..<(Int(loopEndTick) - 100)])) > 1e-3)
+        #expect(
+            maxAbsDiff(
+                Array(preStaged.l[(Int(loopEndTick) - 2_000)..<(Int(loopEndTick) - 100)]),
+                Array(prePlain.l[(Int(loopEndTick) - 2_000)..<(Int(loopEndTick) - 100)])) > 1e-3)
         // While frozen on pacing, output is muted (after limiter lookahead settles).
         #expect(peak(preStaged.l[(Int(loopEndTick) + settleFrames)...]) < 1e-6)
 
@@ -452,7 +484,8 @@ struct SoundStageChainTests {
         _ = plainCore.commands.post(.resumeFromPacing, generation: 0, timeout: 5)
         let postStaged = render(stagedCore, blocks: uniform(512, count: 6))
         let postPlain = render(plainCore, blocks: uniform(512, count: 6))
-        let diff = maxAbsDiff(Array(postStaged.l[settleFrames..<1_800]), Array(postPlain.l[settleFrames..<1_800]))
+        let diff = maxAbsDiff(
+            Array(postStaged.l[settleFrames..<1_800]), Array(postPlain.l[settleFrames..<1_800]))
         print("[P2-06b] pacing mute cut: post-resume vs stage-off (600...1800) max diff \(diff)")
         #expect(diff <= 1e-6)
     }
@@ -477,7 +510,8 @@ struct SoundStageChainTests {
                 let pkg = SeekPackage(
                     engines: [makeEngine()], applies: [(events: [], calls: [])],
                     segment: 0, eventIndex: 2, songSeconds: 1.2, tick: 57_600)
-                _ = core.commands.post(.seek(package: pkg, expectPacing: false), generation: 0, timeout: 5)
+                _ = core.commands.post(
+                    .seek(package: pkg, expectPacing: false), generation: 0, timeout: 5)
             case .commit:
                 tone.sounding = false
                 var (p2, _) = try commitPayload(noteKey: 64)
@@ -490,13 +524,17 @@ struct SoundStageChainTests {
         }
 
         let ctrl = try scenario(.none, staged: true)
-        #expect(peak(ctrl[settleFrames...]) > 1e-3, "control tail rings (\(peak(ctrl[settleFrames...])))")
+        #expect(
+            peak(ctrl[settleFrames...]) > 1e-3,
+            "control tail rings (\(peak(ctrl[settleFrames...])))")
 
         for kind in [Kind.unload, .seek] {
             let out = try scenario(kind, staged: true)
             // After the 5 ms fade (240 frames) the old tail must be gone.
             let p = peak(out[settleFrames...])
-            print("[P2-06b] \(kind) residual peak after 5 ms: \(p) (\(20 * log10(max(p, 1e-12))) dBFS)")
+            print(
+                "[P2-06b] \(kind) residual peak after 5 ms: \(p) (\(20 * log10(max(p, 1e-12))) dBFS)"
+            )
             #expect(p < 3e-5)
             #expect(out.allSatisfy { $0.isFinite })
         }
@@ -513,7 +551,9 @@ struct SoundStageChainTests {
         #expect(diff <= 1e-6)
     }
 
-    @Test("continuous preset / seat / amount / EQ / width / enable changes stay finite and click-free")
+    @Test(
+        "continuous preset / seat / amount / EQ / width / enable changes stay finite and click-free"
+    )
     func continuousChanges() throws {
         let tone = TestToneBackend()
         let core = loadedCore(try notePayload(offTick: 90_000, tone: tone), tone: tone)
@@ -552,7 +592,8 @@ struct SoundStageChainTests {
         let tone = TestToneBackend()
         let space = CustomSpace(rt60: 8, hfRatio: 1, lateLevelDB: 0)
         let stage = SoundStageSettings(enabled: true, space: .custom(space), spaceAmount: 1)
-        let core = loadedCore(try notePayload(offTick: 100_000, tone: tone), tone: tone, stage: stage)
+        let core = loadedCore(
+            try notePayload(offTick: 100_000, tone: tone), tone: tone, stage: stage)
         var all: [Float] = []
         var endAt = -1
         for i in 0..<(48_000 * 9 / 512) {
@@ -585,7 +626,9 @@ struct MasterFXChainMeasurements {
         let n = l.count
         l.withUnsafeMutableBufferPointer { lp in
             r.withUnsafeMutableBufferPointer { rp in
-                chain.process(left: lp.baseAddress!, right: rp.baseAddress!, frames: n, tailElapsedFrames: tail)
+                chain.process(
+                    left: lp.baseAddress!, right: rp.baseAddress!, frames: n,
+                    tailElapsedFrames: tail)
             }
         }
     }
@@ -620,11 +663,15 @@ struct MasterFXChainMeasurements {
         }
         let a = Double(early) / Double(first)
         let z = Double(late) / Double(first)
-        print("[P2-06b] chain denormal 60 s: first s \(a / 1000) µs/block, last s \(z / 1000) µs/block, overall \(Double(total) / Double(blocks) / 1000) µs/block")
+        print(
+            "[P2-06b] chain denormal 60 s: first s \(a / 1000) µs/block, last s \(z / 1000) µs/block, overall \(Double(total) / Double(blocks) / 1000) µs/block"
+        )
         #expect(z <= a * 1.5)
     }
 
-    @Test("T6 (chain): hardClear leaves nothing but a ≤5 ms fade; a fresh instance and a cleared one agree")
+    @Test(
+        "T6 (chain): hardClear leaves nothing but a ≤5 ms fade; a fresh instance and a cleared one agree"
+    )
     func cleanTail() {
         let s = strongStage()
         let rt = s.resolved(sampleRate: sr)
@@ -637,7 +684,7 @@ struct MasterFXChainMeasurements {
         let used = make()
         var rng: UInt32 = 12345
         func noise() -> Float {
-            rng = rng &* 1664525 &+ 1013904223
+            rng = rng &* 1_664_525 &+ 1_013_904_223
             return Float(Int32(bitPattern: rng)) / Float(Int32.max) * 0.3
         }
         for _ in 0..<200 {
@@ -669,12 +716,13 @@ struct MasterFXChainMeasurements {
         let block = 256
         var rng: UInt32 = 99
         func noise() -> Float {
-            rng = rng &* 1664525 &+ 1013904223
+            rng = rng &* 1_664_525 &+ 1_013_904_223
             return Float(Int32(bitPattern: rng)) / Float(Int32.max) * 0.3
         }
         let baseL = (0..<block).map { _ in noise() }
         let baseR = (0..<block).map { _ in noise() }
-        var steady = SoundStageSettings(enabled: true, space: .preset(.concertHall), spaceAmount: 0.8)
+        var steady = SoundStageSettings(
+            enabled: true, space: .preset(.concertHall), spaceAmount: 0.8)
         steady.eq.gainsDB = [4, 3, 2, 0, -1, 0, 2, 3, 4, 3]
         steady.stereoWidth = 1.2
         let cathedral = SoundStageSettings(
@@ -685,7 +733,11 @@ struct MasterFXChainMeasurements {
             chain.snapEngage()
             var l = baseL
             var r = baseR
-            for _ in 0..<200 { l = baseL; r = baseR; run(chain, &l, &r) }
+            for _ in 0..<200 {
+                l = baseL
+                r = baseR
+                run(chain, &l, &r)
+            }
             let iters = 1_500
             var best = Double.infinity
             for round in 0..<3 {
@@ -725,7 +777,9 @@ struct SongReverbScaleTests {
             chorusLevel: 0.5, chorusRateHz: 0.9, chorusDepthMs: 1.8,
             delayLevel: 0.4, delayTimeMs: 280, delayFeedback: 0.35)
         unit.snapParameters(hall)
-        for c in 0..<16 { unit.setChannelSend(channel: UInt8(c), reverb: 0.8, chorus: 0.4, delay: 0.5) }
+        for c in 0..<16 {
+            unit.setChannelSend(channel: UInt8(c), reverb: 0.8, chorus: 0.4, delay: 0.5)
+        }
         if let scale { unit.setReverbReturnScale(scale) }
         var dry = [Float](repeating: 0, count: 512)
         var outL: [Float] = []
@@ -741,7 +795,8 @@ struct SongReverbScaleTests {
             dry.withUnsafeBufferPointer { dp in
                 for c in 0..<16 {
                     unit.addChannelDry(
-                        channel: UInt8(c), left: dp.baseAddress!, right: dp.baseAddress!, count: 512)
+                        channel: UInt8(c), left: dp.baseAddress!, right: dp.baseAddress!, count: 512
+                    )
                 }
                 l.withUnsafeMutableBufferPointer { lp in
                     r.withUnsafeMutableBufferPointer { rp in
@@ -770,7 +825,9 @@ struct SongReverbScaleTests {
         for i in 20_000..<ref.l.count {
             worst = max(worst, abs(half.l[i] - 0.5 * (zero.l[i] + ref.l[i])))
         }
-        print("[P2-06b] reverb return scale linearity: max |out(0.5) − mid(out(0), out(1))| = \(worst)")
+        print(
+            "[P2-06b] reverb return scale linearity: max |out(0.5) − mid(out(0), out(1))| = \(worst)"
+        )
         #expect(worst <= 1e-5)
         #expect(maxAbsDiff(zero.l, ref.l) > 1e-3)  // reverb return was audible
         // Out-of-range / non-finite requests are clamped, never propagated.

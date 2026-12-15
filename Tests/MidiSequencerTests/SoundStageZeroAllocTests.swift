@@ -39,7 +39,8 @@ struct SoundStageZeroAllocTests {
         }
     }
 
-    @Test("render with a live chain: playing, setting changes, EQ/space/width swaps = 0 allocations")
+    @Test(
+        "render with a live chain: playing, setting changes, EQ/space/width swaps = 0 allocations")
     func chainZeroAlloc() throws {
         let tone = TestToneBackend()
         let core = try makeCore(tone: tone)
@@ -75,8 +76,10 @@ struct SoundStageZeroAllocTests {
 
     @Test("seek hard boundaries allocate nothing in the chain")
     func boundaryZeroAlloc() throws {
-        let stage = SoundStageSettings(enabled: true, space: .preset(.concertHall), spaceAmount: 0.8)
-            .resolved(sampleRate: 48_000)
+        let stage = SoundStageSettings(
+            enabled: true, space: .preset(.concertHall), spaceAmount: 0.8
+        )
+        .resolved(sampleRate: 48_000)
         func boundaryAllocs(withStage: Bool) throws -> UInt64 {
             let tone = TestToneBackend()
             let core = try makeCore(tone: tone)
@@ -105,7 +108,9 @@ struct SoundStageZeroAllocTests {
         // compare against the identical run without the stage.
         let base = try boundaryAllocs(withStage: false)
         let staged = try boundaryAllocs(withStage: true)
-        print("[P2-06b] zero-alloc: 20 seek boundaries: baseline allocs=\(base), with stage=\(staged)")
+        print(
+            "[P2-06b] zero-alloc: 20 seek boundaries: baseline allocs=\(base), with stage=\(staged)"
+        )
         #expect(staged <= base)
     }
 }

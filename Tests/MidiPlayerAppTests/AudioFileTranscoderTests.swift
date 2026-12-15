@@ -20,7 +20,8 @@ private func makeSourceWAV(in dir: URL, seconds: Double = 1.0) throws -> URL {
     let file = try AVAudioFile(
         forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
     let frames = AVAudioFrameCount(sampleRate * seconds)
-    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames))
+    let buffer = try #require(
+        AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames))
     buffer.frameLength = frames
     for ch in 0..<2 {
         let p = try #require(buffer.floatChannelData)[ch]
@@ -94,8 +95,10 @@ private func tempDir() throws -> URL {
             source: source, to: low, format: .m4aAAC, quality: ExportQuality(aacBitrateKbps: 192))
         try AudioFileTranscoder.transcode(
             source: source, to: high, format: .m4aAAC, quality: ExportQuality(aacBitrateKbps: 320))
-        let lowSize = try #require(try FileManager.default.attributesOfItem(atPath: low.path)[.size] as? Int)
-        let highSize = try #require(try FileManager.default.attributesOfItem(atPath: high.path)[.size] as? Int)
+        let lowSize = try #require(
+            try FileManager.default.attributesOfItem(atPath: low.path)[.size] as? Int)
+        let highSize = try #require(
+            try FileManager.default.attributesOfItem(atPath: high.path)[.size] as? Int)
         #expect(highSize > lowSize)
     }
 
@@ -161,6 +164,14 @@ private final class LockedBox<T>: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: T
     init(_ value: T) { stored = value }
-    var value: T { lock.lock(); defer { lock.unlock() }; return stored }
-    func mutate(_ body: (inout T) -> Void) { lock.lock(); body(&stored); lock.unlock() }
+    var value: T {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+    func mutate(_ body: (inout T) -> Void) {
+        lock.lock()
+        body(&stored)
+        lock.unlock()
+    }
 }

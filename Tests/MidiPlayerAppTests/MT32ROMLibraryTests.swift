@@ -11,7 +11,9 @@ private actor ScanGate {
         await withCheckedContinuation { pending[urls[0].lastPathComponent] = $0 }
     }
     func has(_ key: String) -> Bool { pending[key] != nil }
-    func finish(_ key: String, result: MT32ROMInspection) { pending.removeValue(forKey: key)?.resume(returning: result) }
+    func finish(_ key: String, result: MT32ROMInspection) {
+        pending.removeValue(forKey: key)?.resume(returning: result)
+    }
 }
 
 @Suite struct MT32ROMLibraryTests {
@@ -39,19 +41,26 @@ private actor ScanGate {
         let data = Data("user-owned test data".utf8)
         try data.write(to: source)
         let hash = Insecure.SHA1.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        let result = MT32ROMInspection(identifiedFiles: [.init(sourceURL: source, sha1: hash, matchedMachineIDs: ["test"])], unrecognized: [root.appendingPathComponent("bad")])
+        let result = MT32ROMInspection(
+            identifiedFiles: [.init(sourceURL: source, sha1: hash, matchedMachineIDs: ["test"])],
+            unrecognized: [root.appendingPathComponent("bad")])
         let secondDir = root.appendingPathComponent("second")
         try FileManager.default.createDirectory(at: secondDir, withIntermediateDirectories: true)
         let second = secondDir.appendingPathComponent("same.rom")
         let otherData = Data("other version".utf8)
         try otherData.write(to: second)
-        let otherHash = Insecure.SHA1.hash(data: otherData).map { String(format: "%02x", $0) }.joined()
-        let otherResult = MT32ROMInspection(identifiedFiles: [.init(sourceURL: second, sha1: otherHash, matchedMachineIDs: ["test"])])
-        let library = MT32ROMLibrary(directory: root.appendingPathComponent("managed"), scanner: { urls in
-            if urls == [source] { return result }
-            if urls == [second] { return otherResult }
-            return MT32ROMInspection()
-        })
+        let otherHash = Insecure.SHA1.hash(data: otherData).map { String(format: "%02x", $0) }
+            .joined()
+        let otherResult = MT32ROMInspection(identifiedFiles: [
+            .init(sourceURL: second, sha1: otherHash, matchedMachineIDs: ["test"])
+        ])
+        let library = MT32ROMLibrary(
+            directory: root.appendingPathComponent("managed"),
+            scanner: { urls in
+                if urls == [source] { return result }
+                if urls == [second] { return otherResult }
+                return MT32ROMInspection()
+            })
         await library.inspectSelection([source])
         try await library.importPreview()
         await library.inspectSelection([source])
@@ -76,16 +85,24 @@ private actor ScanGate {
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = SettingsStore(defaults: defaults)
         settings.mt32ROMDirectory = legacy
-        let library = MT32ROMLibrary(directory: root.appendingPathComponent("managed"), scanner: { urls in
-            urls.first?.standardizedFileURL.path == legacy.standardizedFileURL.path
-                ? MT32ROMInspection(identifiedFiles: [.init(sourceURL: source, sha1: hash, matchedMachineIDs: ["test"])]) : MT32ROMInspection()
-        })
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
-        let player = PlayerViewModel(engine: engine, settings: settings,
-            playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")), romLibrary: library)
+        let library = MT32ROMLibrary(
+            directory: root.appendingPathComponent("managed"),
+            scanner: { urls in
+                urls.first?.standardizedFileURL.path == legacy.standardizedFileURL.path
+                    ? MT32ROMInspection(identifiedFiles: [
+                        .init(sourceURL: source, sha1: hash, matchedMachineIDs: ["test"])
+                    ]) : MT32ROMInspection()
+            })
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let player = PlayerViewModel(
+            engine: engine, settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
+            romLibrary: library)
         await player.ensureROMLibraryReady()
         #expect(settings.mt32ROMDirectory == nil)
-        #expect(try Data(contentsOf: library.directory.appendingPathComponent(hash + ".rom")) == data)
+        #expect(
+            try Data(contentsOf: library.directory.appendingPathComponent(hash + ".rom")) == data)
         #expect(FileManager.default.fileExists(atPath: source.path))
     }
 
@@ -95,28 +112,48 @@ private actor ScanGate {
         defer { try? FileManager.default.removeItem(at: root) }
         let control = root.appendingPathComponent("control.rom")
         let pcm = root.appendingPathComponent("pcm.rom")
-        let controlData = Data("mock control".utf8), pcmData = Data("mock pcm".utf8)
-        try controlData.write(to: control); try pcmData.write(to: pcm)
-        let controlHash = Insecure.SHA1.hash(data: controlData).map { String(format: "%02x", $0) }.joined()
+        let controlData = Data("mock control".utf8)
+        let pcmData = Data("mock pcm".utf8)
+        try controlData.write(to: control)
+        try pcmData.write(to: pcm)
+        let controlHash = Insecure.SHA1.hash(data: controlData).map { String(format: "%02x", $0) }
+            .joined()
         let pcmHash = Insecure.SHA1.hash(data: pcmData).map { String(format: "%02x", $0) }.joined()
         let managed = root.appendingPathComponent("managed")
-        let library = MT32ROMLibrary(directory: managed, scanner: { urls in
-            if urls.first?.lastPathComponent == "control.rom" {
-                return MT32ROMInspection(identifiedFiles: [.init(sourceURL: control, sha1: controlHash, matchedMachineIDs: ["test"])])
-            }
-            if urls.first?.lastPathComponent == "pcm.rom" {
-                return MT32ROMInspection(identifiedFiles: [.init(sourceURL: pcm, sha1: pcmHash, matchedMachineIDs: ["test"])])
-            }
-            let hasControl = FileManager.default.fileExists(atPath: managed.appendingPathComponent(controlHash + ".rom").path)
-            let hasPCM = FileManager.default.fileExists(atPath: managed.appendingPathComponent(pcmHash + ".rom").path)
-            if hasControl && hasPCM {
-                return MT32ROMInspection(complete: [.init(machineID: "test", family: .unknown, controlDescription: "Control", pcmDescription: "PCM", controlSHA1: controlHash, pcmSHA1: pcmHash)])
-            }
-            return hasControl ? MT32ROMInspection(incomplete: [.init(machineID: "test", family: .unknown, hasControl: true, hasPCM: false)]) : MT32ROMInspection()
-        })
-        await library.inspectSelection([control]); try await library.importPreview()
+        let library = MT32ROMLibrary(
+            directory: managed,
+            scanner: { urls in
+                if urls.first?.lastPathComponent == "control.rom" {
+                    return MT32ROMInspection(identifiedFiles: [
+                        .init(sourceURL: control, sha1: controlHash, matchedMachineIDs: ["test"])
+                    ])
+                }
+                if urls.first?.lastPathComponent == "pcm.rom" {
+                    return MT32ROMInspection(identifiedFiles: [
+                        .init(sourceURL: pcm, sha1: pcmHash, matchedMachineIDs: ["test"])
+                    ])
+                }
+                let hasControl = FileManager.default.fileExists(
+                    atPath: managed.appendingPathComponent(controlHash + ".rom").path)
+                let hasPCM = FileManager.default.fileExists(
+                    atPath: managed.appendingPathComponent(pcmHash + ".rom").path)
+                if hasControl && hasPCM {
+                    return MT32ROMInspection(complete: [
+                        .init(
+                            machineID: "test", family: .unknown, controlDescription: "Control",
+                            pcmDescription: "PCM", controlSHA1: controlHash, pcmSHA1: pcmHash)
+                    ])
+                }
+                return hasControl
+                    ? MT32ROMInspection(incomplete: [
+                        .init(machineID: "test", family: .unknown, hasControl: true, hasPCM: false)
+                    ]) : MT32ROMInspection()
+            })
+        await library.inspectSelection([control])
+        try await library.importPreview()
         #expect(library.inspection.incomplete.first?.missing == .pcm)
-        await library.inspectSelection([pcm]); try await library.importPreview()
+        await library.inspectSelection([pcm])
+        try await library.importPreview()
         #expect(library.inspection.complete.first?.machineID == "test")
         #expect(library.inspection.incomplete.isEmpty)
     }

@@ -41,7 +41,8 @@ public final class PlaylistStore {
         if let app = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
             return app.appendingPathComponent("MIDIPlayer/Playlists", isDirectory: true)
         }
-        return URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("MIDIPlayerPlaylists", isDirectory: true)
+        return URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(
+            "MIDIPlayerPlaylists", isDirectory: true)
     }
 
     public init(
@@ -50,7 +51,8 @@ public final class PlaylistStore {
     ) {
         self.baseDirectory = baseDirectory ?? Self.defaultBaseDirectory()
         self.metadataProvider = metadataProvider
-        try? FileManager.default.createDirectory(at: self.baseDirectory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: self.baseDirectory, withIntermediateDirectories: true)
         refreshLibrary()
     }
 
@@ -61,8 +63,14 @@ public final class PlaylistStore {
         var corrupt: [String] = []
         var needsUpdate: [String] = []
         let fm = FileManager.default
-        let urls = (try? fm.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
-        for url in urls where url.pathExtension.lowercased() == "json" && url.lastPathComponent != "queue-session.json" {
+        let urls =
+            (try? fm.contentsOfDirectory(
+                at: baseDirectory, includingPropertiesForKeys: [.contentModificationDateKey],
+                options: [.skipsHiddenFiles])) ?? []
+        for url in urls
+        where url.pathExtension.lowercased() == "json"
+            && url.lastPathComponent != "queue-session.json"
+        {
             guard let data = try? Data(contentsOf: url) else {
                 corrupt.append(url.deletingPathExtension().lastPathComponent)
                 quarantine(url)
@@ -72,14 +80,23 @@ public final class PlaylistStore {
                 let doc = try JSONDecoder().decode(PlaylistDocument.self, from: data)
                 if doc.schemaVersion > 1 {
                     needsUpdate.append(doc.name)
-                    sums.append(PlaylistSummary(id: doc.id, name: doc.name, count: doc.items.count, modifiedAt: doc.modifiedAt, needsUpdate: true))
+                    sums.append(
+                        PlaylistSummary(
+                            id: doc.id, name: doc.name, count: doc.items.count,
+                            modifiedAt: doc.modifiedAt, needsUpdate: true))
                     continue
                 }
-                sums.append(PlaylistSummary(id: doc.id, name: doc.name, count: doc.items.count, modifiedAt: doc.modifiedAt))
+                sums.append(
+                    PlaylistSummary(
+                        id: doc.id, name: doc.name, count: doc.items.count,
+                        modifiedAt: doc.modifiedAt))
             } catch {
                 corrupt.append(url.deletingPathExtension().lastPathComponent)
                 quarantine(url)
-                sums.append(PlaylistSummary(id: UUID(), name: url.deletingPathExtension().lastPathComponent, count: 0, modifiedAt: Date(), isUnreadable: true))
+                sums.append(
+                    PlaylistSummary(
+                        id: UUID(), name: url.deletingPathExtension().lastPathComponent, count: 0,
+                        modifiedAt: Date(), isUnreadable: true))
             }
         }
         summaries = applyingCustomOrder(to: sums)
@@ -93,7 +110,7 @@ public final class PlaylistStore {
 
     private func loadCustomOrder() -> [UUID] {
         guard let data = try? Data(contentsOf: orderFileURL),
-              let ids = try? JSONDecoder().decode([UUID].self, from: data)
+            let ids = try? JSONDecoder().decode([UUID].self, from: data)
         else { return [] }
         return ids
     }
@@ -102,7 +119,8 @@ public final class PlaylistStore {
     /// 從沒排過序時（沒有順序檔）與舊行為相同：全部依修改時間新到舊。
     private func applyingCustomOrder(to sums: [PlaylistSummary]) -> [PlaylistSummary] {
         let order = loadCustomOrder()
-        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let rank = Dictionary(
+            order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         let unranked = sums.filter { rank[$0.id] == nil }.sorted { $0.modifiedAt > $1.modifiedAt }
         let ranked = sums.filter { rank[$0.id] != nil }.sorted { rank[$0.id]! < rank[$1.id]! }
         return unranked + ranked
@@ -136,8 +154,8 @@ public final class PlaylistStore {
     public func loadDocument(id: UUID) -> PlaylistDocument? {
         let url = fileURL(for: id)
         guard let data = try? Data(contentsOf: url),
-              let doc = try? JSONDecoder().decode(PlaylistDocument.self, from: data),
-              doc.schemaVersion <= 1
+            let doc = try? JSONDecoder().decode(PlaylistDocument.self, from: data),
+            doc.schemaVersion <= 1
         else { return nil }
         return doc
     }
@@ -341,7 +359,7 @@ public final class PlaylistStore {
     public func loadSession() -> QueueSession? {
         let url = baseDirectory.appendingPathComponent("queue-session.json")
         guard let data = try? Data(contentsOf: url),
-              let s = try? JSONDecoder().decode(QueueSession.self, from: data)
+            let s = try? JSONDecoder().decode(QueueSession.self, from: data)
         else { return nil }
         refreshMissing(for: s.items)
         return s

@@ -884,8 +884,10 @@ private func mtsNoteTune(
 
 /// MTS 八度調律 1 byte（08 08），頻道遮罩 `mask`（16 bit）。
 private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 12)) -> [UInt8] {
-    [0xF0, 0x7F, 0x7F, 0x08, 0x08, UInt8((mask >> 14) & 3), UInt8((mask >> 7) & 0x7F),
-        UInt8(mask & 0x7F)] + deltas.map { UInt8($0 + 64) } + [0xF7]
+    [
+        0xF0, 0x7F, 0x7F, 0x08, 0x08, UInt8((mask >> 14) & 3), UInt8((mask >> 7) & 0x7F),
+        UInt8(mask & 0x7F),
+    ] + deltas.map { UInt8($0 + 64) } + [0xF7]
 }
 
 @Test func mtsChaseFoldsPrefixAndResetsLaterTunings() throws {
@@ -905,7 +907,11 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
     // t=5：兩張表都碰過但尚未被改 → 都是十二平均律（撤銷較晚的調音）。
     let early = tables(5)
     #expect(early.map { [$0.bank, $0.program] } == [[0, 0], [0, 5]])
-    #expect(early.allSatisfy { $0.cents == MTSTuningFold.Table.equalTemperament(bank: $0.bank, program: $0.program).cents })
+    #expect(
+        early.allSatisfy {
+            $0.cents
+                == MTSTuningFold.Table.equalTemperament(bank: $0.bank, program: $0.program).cents
+        })
     // t=50：只有 t=10 的調音（前綴要確實重播，不是一律還原成平均律）。
     #expect(tables(50)[0].cents[60] == 6050)
     #expect(tables(50)[1].cents == early[1].cents)
@@ -918,7 +924,10 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
 @Test func mtsChaseIsEmptyWithoutMTSAndIgnoresBulkDump() throws {
     var arena = PayloadArena()
     // Bulk Dump（08 01）上游直接忽略，不算調律事件；一般 SysEx 也不算。
-    let bulk: [UInt8] = [0xF0, 0x7E, 0x7F, 0x08, 0x01, 0x00] + [UInt8](repeating: 0, count: 16 + 128 * 3) + [0x00, 0xF7]
+    let bulk: [UInt8] =
+        [0xF0, 0x7E, 0x7F, 0x08, 0x01, 0x00] + [UInt8](repeating: 0, count: 16 + 128 * 3) + [
+            0x00, 0xF7,
+        ]
     let events = mergeFixture(
         [
             ParsedMIDIFile.Track(
@@ -958,19 +967,24 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
     let select: (UInt32) -> [RawMIDIEvent] = { tick in
         [cc(tick, 101, 0), cc(tick, 100, 4), cc(tick, 6, 3), cc(tick, 100, 3), cc(tick, 6, 5)]
     }
-    func bankProgram(_ track: [RawMIDIEvent], at tick: UInt32) -> (UInt8, UInt8, [MTSTuningFold.Table]) {
+    func bankProgram(_ track: [RawMIDIEvent], at tick: UInt32) -> (
+        UInt8, UInt8, [MTSTuningFold.Table]
+    ) {
         let events = mergeFixture([ParsedMIDIFile.Track(events: track, endTick: 400)], arena: arena)
         var budget = MemoryBudget()
         let index = try! KeyframeIndex.build(
             events: events, tempoMap: TempoMap(events: events, division: .ppq(480), endTick: 400),
-            routing: routing1to1(), arena: arena, baseEngine: base, loop: .disabled, budget: &budget)
+            routing: routing1to1(), arena: arena, baseEngine: base, loop: .disabled, budget: &budget
+        )
         let target = StateChaser.computeTargetState(
             atTick: tick, events: events, keyframes: index, routing: routing1to1(), arena: arena,
             baseEngine: base)
         let channel = target.ports[0].channels[0]
         return (channel.tuningBank, channel.tuningProgram, target.mtsTables)
     }
-    let octave = sysEx(mtsOctave(mask: 0b1, deltas: [10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -20]), tick: 200, arena: &arena)
+    let octave = sysEx(
+        mtsOctave(mask: 0b1, deltas: [10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -20]), tick: 200,
+        arena: &arena)
     // 先 RPN 選表 (3,5)，之後八度調律把頻道接回 0/0 → 0/0。
     let reattached = bankProgram(select(100) + [octave], at: 300)
     #expect(reattached.0 == 0 && reattached.1 == 0)
@@ -1013,7 +1027,9 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
     #expect(tableCalls[0][60] == 6000)  // t=100 的 +50c 被撤銷
     // 沒宣告 mtsTuning 的後端不收調律表呼叫。
     let noMTS = StateChaser.applyEvents(target: target, caps: [caps.subtracting(.mtsTuning)])
-    #expect(!noMTS.calls.contains { if case .setTuningTable = $0 { return true } else { return false } })
+    #expect(
+        !noMTS.calls.contains { if case .setTuningTable = $0 { return true } else { return false } }
+    )
     // Loop 內沒有 MTS：不必每圈重寫。
     let quietLoop = try KeyframeIndex.build(
         events: events, tempoMap: TempoMap(events: events, division: .ppq(480), endTick: 400),
@@ -1031,7 +1047,8 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
         let take = min(16384, samples.count)
         var windowed = [Double](repeating: 0, count: take)
         for i in 0..<take {
-            windowed[i] = Double(samples[i]) * (0.5 - 0.5 * cos(2 * Double.pi * Double(i) / Double(take - 1)))
+            windowed[i] =
+                Double(samples[i]) * (0.5 - 0.5 * cos(2 * Double.pi * Double(i) / Double(take - 1)))
         }
         let n = 65536.0
         var best = 0
@@ -1053,8 +1070,11 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
     }
     func c4() -> Double {
         let events: [TimedBackendEvent] = [
-            TimedBackendEvent(sampleOffset: 0, port: 0, channel: 0, event: .selectPreset(source: source, bank: 0, program: 0)),
-            TimedBackendEvent(sampleOffset: 0, port: 0, channel: 0, event: .noteOn(note: 60, velocity: 100)),
+            TimedBackendEvent(
+                sampleOffset: 0, port: 0, channel: 0,
+                event: .selectPreset(source: source, bank: 0, program: 0)),
+            TimedBackendEvent(
+                sampleOffset: 0, port: 0, channel: 0, event: .noteOn(note: 60, velocity: 100)),
         ]
         events.withUnsafeBufferPointer { backend.send($0) }
         var mono: [Float] = []
@@ -1068,7 +1088,10 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
             }
             mono += zip(left, right).map(+)
         }
-        let off = [TimedBackendEvent(sampleOffset: 0, port: 0, channel: 0, event: .noteOff(note: 60, velocity: 64))]
+        let off = [
+            TimedBackendEvent(
+                sampleOffset: 0, port: 0, channel: 0, event: .noteOff(note: 60, velocity: 64))
+        ]
         off.withUnsafeBufferPointer { backend.send($0) }
         backend.allSoundOff(port: nil)
         return fundamental(mono)
@@ -1085,7 +1108,10 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
     let caps = backend.capabilities
     let base = CompatEngine(
         profiles: (0..<4).map { _ in
-            (standard: MIDIStandard.gm1, caps: caps, catalogs: [.gm1: catalog, .gs: catalog, .xg: catalog, .gm2: catalog])
+            (
+                standard: MIDIStandard.gm1, caps: caps,
+                catalogs: [.gm1: catalog, .gs: catalog, .xg: catalog, .gm2: catalog]
+            )
         })
     var budget = MemoryBudget()
     let routing = PortRouting.build(

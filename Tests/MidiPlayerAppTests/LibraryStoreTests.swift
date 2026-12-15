@@ -3,8 +3,8 @@
 // index-only removal, and JSON persistence — without touching any engine.
 
 import Foundation
-import MidiEngineKit
 import MidiEngineCore
+import MidiEngineKit
 import Testing
 
 @testable import MidiPlayerAppKit
@@ -12,8 +12,11 @@ import Testing
 @Suite @MainActor struct LibraryStoreTests {
     private func minimalMIDI() -> Data {
         let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
-        return Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
-                     0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+        return Data(
+            [
+                0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+            ] + track)
     }
 
     private func makeMusicDir() throws -> URL {
@@ -33,7 +36,8 @@ import Testing
     }
 
     private func musicFileCount(_ music: URL) -> Int {
-        (try? FileManager.default.contentsOfDirectory(at: music, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]))?.count ?? -1
+        (try? FileManager.default.contentsOfDirectory(
+            at: music, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]))?.count ?? -1
     }
 
     @Test func addsOnlyPathsNeverCopies() throws {
@@ -44,10 +48,11 @@ import Testing
         // The music folder is untouched: no copies, no sidecars.
         let sub = music.appendingPathComponent("AlbumA")
         #expect(musicFileCount(music) == 3)  // one.mid + note.txt + AlbumA
-        #expect(musicFileCount(sub) == 1)   // two.midi only
+        #expect(musicFileCount(sub) == 1)  // two.midi only
         // The index itself lives in the library directory.
-        #expect(FileManager.default.fileExists(
-            atPath: store.directory.appendingPathComponent("library.json").path))
+        #expect(
+            FileManager.default.fileExists(
+                atPath: store.directory.appendingPathComponent("library.json").path))
         // Folder names are captured for the 資料夾 page.
         #expect(Set(store.entries.map(\.folderName)) == Set([music.lastPathComponent, "AlbumA"]))
     }
@@ -55,11 +60,13 @@ import Testing
     /// 待播清單項目建立時沒有時長；背景掃描完成後，durationLookup 要能依路徑補上。
     @Test func durationLookupFillsQueueItemsAfterInspection() async throws {
         let music = try makeMusicDir()
-        let store = LibraryStore(directory: try makeLibraryDir(), inspector: { url in
-            SongMetadata(
-                title: url.lastPathComponent, url: url, formatDescription: "SMF Type 0",
-                durationSeconds: 83, segmentCount: 1, trackCount: 1, standards: [.gm1])
-        })
+        let store = LibraryStore(
+            directory: try makeLibraryDir(),
+            inspector: { url in
+                SongMetadata(
+                    title: url.lastPathComponent, url: url, formatDescription: "SMF Type 0",
+                    durationSeconds: 83, segmentCount: 1, trackCount: 1, standards: [.gm1])
+            })
         let file = music.appendingPathComponent("one.mid")
         let queueItem = PlaylistItem(title: "one", bookmark: Data(), fallbackPath: file.path)
         #expect(queueItem.durationSec == nil)
@@ -128,8 +135,9 @@ import Testing
         store.remove(ids: Set(store.entries.map(\.id)))
         #expect(store.entries.isEmpty)
         #expect(FileManager.default.fileExists(atPath: one.path))
-        #expect(FileManager.default.fileExists(
-            atPath: music.appendingPathComponent("AlbumA/two.midi").path))
+        #expect(
+            FileManager.default.fileExists(
+                atPath: music.appendingPathComponent("AlbumA/two.midi").path))
         // Removal persists.
         let reloaded = LibraryStore(directory: store.directory)
         #expect(reloaded.entries.isEmpty)

@@ -13,10 +13,15 @@ public final class MT32ROMLibrary {
     public private(set) var generation: UInt64 = 0
     private let scan: Scanner
 
-    public init(directory: URL? = nil, scanner: @escaping Scanner = { urls in
-        await MIDIPlayerEngine.inspectMT32ROMs(at: urls)
-    }) {
-        self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    public init(
+        directory: URL? = nil,
+        scanner: @escaping Scanner = { urls in
+            await MIDIPlayerEngine.inspectMT32ROMs(at: urls)
+        }
+    ) {
+        self.directory =
+            directory
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MIDIPlayer/MT32ROMs", isDirectory: true)
         self.scan = scanner
     }
@@ -50,20 +55,24 @@ public final class MT32ROMLibrary {
         for file in preview.identifiedFiles {
             let data = try Data(contentsOf: file.sourceURL)
             let hash = Insecure.SHA1.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            guard hash == file.sha1, hash.count == 40 else { throw CocoaError(.fileReadCorruptFile) }
+            guard hash == file.sha1, hash.count == 40 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
             let destination = directory.appendingPathComponent(hash + ".rom")
             if FileManager.default.fileExists(atPath: destination.path) {
                 let existing = try Data(contentsOf: destination)
-                let existingHash = Insecure.SHA1.hash(data: existing).map { String(format: "%02x", $0) }.joined()
+                let existingHash = Insecure.SHA1.hash(data: existing).map {
+                    String(format: "%02x", $0)
+                }.joined()
                 guard existingHash == hash else { throw CocoaError(.fileReadCorruptFile) }
             } else {
                 let temporary = directory.appendingPathComponent(".\(UUID().uuidString).tmp")
                 defer { try? FileManager.default.removeItem(at: temporary) }
                 try data.write(to: temporary, options: .atomic)
-                do { try FileManager.default.moveItem(at: temporary, to: destination) }
-                catch {
+                do { try FileManager.default.moveItem(at: temporary, to: destination) } catch {
                     guard let concurrent = try? Data(contentsOf: destination),
-                          Insecure.SHA1.hash(data: concurrent).map({ String(format: "%02x", $0) }).joined() == hash
+                        Insecure.SHA1.hash(data: concurrent).map({ String(format: "%02x", $0) })
+                            .joined() == hash
                     else { throw error }
                 }
             }
@@ -72,5 +81,8 @@ public final class MT32ROMLibrary {
         await refresh()
     }
 
-    public func discardPreview() { generation &+= 1; preview = nil }
+    public func discardPreview() {
+        generation &+= 1
+        preview = nil
+    }
 }

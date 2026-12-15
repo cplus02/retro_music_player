@@ -12,7 +12,10 @@ private actor FontSwapGate {
         entered = true
         await withCheckedContinuation { continuation = $0 }
     }
-    func release() { continuation?.resume(); continuation = nil }
+    func release() {
+        continuation?.resume()
+        continuation = nil
+    }
 }
 
 @Suite struct FileSheetAndExportTests {
@@ -24,7 +27,8 @@ private actor FontSwapGate {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = SettingsStore(defaults: defaults)
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
         let pump = Task.detached {
             while !Task.isCancelled {
                 engine.pumpForTesting(frames: 4096)
@@ -32,24 +36,33 @@ private actor FontSwapGate {
             }
         }
         defer { pump.cancel() }
-        let player = PlayerViewModel(engine: engine, settings: settings,
+        let player = PlayerViewModel(
+            engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
         let track: [UInt8] = [0, 0x90, 60, 96, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
-        let data = Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
-                         0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+        let data = Data(
+            [
+                0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+            ] + track)
         let first = root.appendingPathComponent("a.mid")
         let second = root.appendingPathComponent("b.mid")
-        try data.write(to: first); try data.write(to: second)
+        try data.write(to: first)
+        try data.write(to: second)
         await player.load(url: first)
         try #require(player.hasSong)
-        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let alternate = project.appendingPathComponent("Vendor/src/fluidsynth/sf2/VintageDreamsWaves-v2.sf2")
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let alternate = project.appendingPathComponent(
+            "Vendor/src/fluidsynth/sf2/VintageDreamsWaves-v2.sf2")
         let gate = FontSwapGate()
         await engine.setSoundFontSwapGateForTesting { await gate.wait() }
         player.editSoundFonts(defaultStack: [SoundFontEntry(url: alternate)], overrides: [:])
         let deadline = Date().addingTimeInterval(15)
-        while !(await gate.entered) && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        while !(await gate.entered) && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         guard await gate.entered else {
             await engine.setSoundFontSwapGateForTesting(nil)
             Issue.record("音色庫候選未抵達測試閘門")
@@ -59,10 +72,14 @@ private actor FontSwapGate {
         await engine.setSoundFontSwapGateForTesting(nil)
         await gate.release()
         let completed = Date().addingTimeInterval(20)
-        while player.soundFontApplying && Date() < completed { try await Task.sleep(for: .milliseconds(20)) }
+        while player.soundFontApplying && Date() < completed {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(!player.soundFontApplying)
         let report = await engine.activeSoundFontReport()
-        #expect(report?.perPort.first?.loadedPaths.map { URL(fileURLWithPath: $0).lastPathComponent } == [alternate.lastPathComponent])
+        #expect(
+            report?.perPort.first?.loadedPaths.map { URL(fileURLWithPath: $0).lastPathComponent }
+                == [alternate.lastPathComponent])
     }
     @Test @MainActor func importedSoundFontsAreNotEnabled() async throws {
         // 手動匯入的音色庫不自動啟用；原有（預設那組）條目維持原狀。
@@ -73,12 +90,16 @@ private actor FontSwapGate {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = SettingsStore(defaults: defaults)
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
-        let player = PlayerViewModel(engine: engine, settings: settings,
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let player = PlayerViewModel(
+            engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
-        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let imported = project.appendingPathComponent("Vendor/src/fluidsynth/sf2/VintageDreamsWaves-v2.sf2")
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let imported = project.appendingPathComponent(
+            "Vendor/src/fluidsynth/sf2/VintageDreamsWaves-v2.sf2")
         let original = player.soundFontDefault
         await player.importSoundFonts([imported], target: "gs")
         let standard = try #require(player.soundFontOverrides["gs"])
@@ -110,7 +131,8 @@ private actor FontSwapGate {
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = SettingsStore(defaults: defaults)
         settings.encodingRegion = "Big5"
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
         let pump = Task.detached {
             while !Task.isCancelled {
                 engine.pumpForTesting(frames: 4096)
@@ -118,15 +140,21 @@ private actor FontSwapGate {
             }
         }
         defer { pump.cancel() }
-        let player = PlayerViewModel(engine: engine, settings: settings,
+        let player = PlayerViewModel(
+            engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
         await player.load(url: root.appendingPathComponent("missing.mid"))
         #expect(player.fileWarningCount > 0)
-        let track: [UInt8] = [0, 0xff, 5, 2, 0xa4, 0x40, 0, 0x90, 60, 96,
-                              0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
-        let data = Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
-                         0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+        let track: [UInt8] = [
+            0, 0xff, 5, 2, 0xa4, 0x40, 0, 0x90, 60, 96,
+            0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0,
+        ]
+        let data = Data(
+            [
+                0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+            ] + track)
         let song = root.appendingPathComponent("song.mid")
         try data.write(to: song)
         await player.load(url: song)
@@ -140,7 +168,9 @@ private actor FontSwapGate {
             player.exportWAV(to: output, format: format, rounds: 1, fade: 0, limit: 1)
             #expect(player.exportProgress != nil)
             let deadline = Date().addingTimeInterval(20)
-            while player.exportProgress != nil && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            while player.exportProgress != nil && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
             #expect(player.exportProgress == nil)
             let bytes = try Data(contentsOf: output)
             #expect(bytes.count > 44)
@@ -154,7 +184,9 @@ private actor FontSwapGate {
         await player.importSoundFonts([invalid], target: "default")
         #expect(player.soundFontDefault == original)
         #expect(player.toasts.toasts.contains { $0.text.contains("音色庫無效") })
-        player.editSoundFonts(defaultStack: [SoundFontEntry(url: root.appendingPathComponent("missing.sf2"))], overrides: [:])
+        player.editSoundFonts(
+            defaultStack: [SoundFontEntry(url: root.appendingPathComponent("missing.sf2"))],
+            overrides: [:])
         let rollbackDeadline = Date().addingTimeInterval(10)
         while player.soundFontDefault != original && Date() < rollbackDeadline {
             try await Task.sleep(for: .milliseconds(20))

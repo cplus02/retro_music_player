@@ -36,9 +36,11 @@ public final class SongPreferencesStore: @unchecked Sendable {
         } else {
             path = ":memory:"
         }
-        guard sqlite3_open_v2(
-            path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil
-        ) == SQLITE_OK else {
+        guard
+            sqlite3_open_v2(
+                path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil
+            ) == SQLITE_OK
+        else {
             let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
             sqlite3_close(db)
             db = nil
@@ -385,7 +387,11 @@ public final class SongPreferencesStore: @unchecked Sendable {
         bind(stmt)
         while true {
             let rc = sqlite3_step(stmt)
-            if rc == SQLITE_ROW { row(stmt) } else if rc == SQLITE_DONE { break } else {
+            if rc == SQLITE_ROW {
+                row(stmt)
+            } else if rc == SQLITE_DONE {
+                break
+            } else {
                 throw StoreError.sqlite(String(cString: sqlite3_errmsg(db)))
             }
         }
