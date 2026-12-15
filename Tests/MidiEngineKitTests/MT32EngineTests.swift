@@ -499,7 +499,13 @@ private func wavRMS16(_ url: URL) throws -> Float {
         #expect(addrs.filter { $0 == (0x05, 0x00, 0x00) }.count == 1)  // preload only
         #expect(addrs.contains { $0 == (0x04, 0x00, 0x00) })  // mid-song DT1 landed
         #expect(addrs.contains { $0 == (0x10, 0x00, 0x0D) })  // channel map landed
-        #expect(fake.messages.count <= 10)  // notes only, no 65-msg restore
+        // Notes + program only — no multi-dozen restore blast. The song
+        // legitimately ends inside the sleep window on a fast pump,
+        // adding the releaseAllSounding CC123 burst (16); exclude those.
+        let musical = fake.messages.filter {
+            !(($0.packed & 0xF0) == 0xB0 && (($0.packed >> 8) & 0xFF) == 123)
+        }
+        #expect(musical.count <= 10)
     }
 
     @Test func automaticSelectsMT32WithFake() async throws {
