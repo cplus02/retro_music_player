@@ -59,6 +59,7 @@ public final class SettingsStore {
         static let mt32Machine = "mt32MachineID"
         static let polyphony = "polyphony"
         static let trimLeading = "trimLeadingSilence"
+        static let backendMismatchHint = "backendMismatchHintEnabled"
         static let lcdModel = "lcdModel"
         static let lcdTint = "lcdTint"
         static let showEmptyChannels = "showEmptyChannels"
@@ -242,6 +243,19 @@ public final class SettingsStore {
             return value > 0 ? value : 512
         }
         set { defaults.set(newValue, forKey: Key.polyphony) }
+    }
+
+    /// 音源與曲目格式不符時是否提醒（預設開；提醒上的「不再提醒」會關掉，設定頁可重新開啟）。
+    public var backendMismatchHintEnabled: Bool {
+        get {
+            access(keyPath: \.backendMismatchHintEnabled)
+            return defaults.object(forKey: Key.backendMismatchHint) as? Bool ?? true
+        }
+        set {
+            withMutation(keyPath: \.backendMismatchHintEnabled) {
+                defaults.set(newValue, forKey: Key.backendMismatchHint)
+            }
+        }
     }
 
     public var trimLeadingSilence: Bool {

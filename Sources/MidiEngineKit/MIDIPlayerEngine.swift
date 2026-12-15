@@ -3260,6 +3260,8 @@ extension MIDIPlayerEngine {
             formatDescription: formatLabel, durationSeconds: prepared.totalSeconds,
             segmentCount: prepared.segments.count, trackCount: file.tracks.count,
             standards: standards,
+            allSegmentsMT32: !perSegmentSource.isEmpty
+                && perSegmentSource.allSatisfy { $0.allSatisfy { $0 == .mt32 } },
             encodingName: EncodingDetector.encodingName(detection.detection.encoding)
         )
         return ActiveSong(

@@ -31,6 +31,11 @@ public struct SettingsInspector: View {
                                 .font(DesignTokens.auxFont)
                                 .foregroundStyle(DesignTokens.accentAmber)
                         }
+                        Toggle("音源與格式不符時提醒", isOn: Binding(
+                            get: { player.settings.backendMismatchHintEnabled },
+                            set: { player.settings.backendMismatchHintEnabled = $0 }
+                        ))
+                        .help("例如固定用 OPL3 卻播 MT-32 曲時提醒切換；按過「不再提醒」後在這裡重新開啟")
                     }
                     if FMEngineSettings.isVisible(player) {
                         SettingsGroup("FM 引擎") { FMEngineSettings() }

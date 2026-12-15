@@ -258,6 +258,8 @@ public final class PlayerViewModel {
     public var loopRange: ClosedRange<Double>?
     public private(set) var loopRanges: [LoopRange] = []
     public var backendSelection: BackendSelection = .automatic
+    /// 上次已提醒的「音源＋格式」組合（見 `noteBackendMismatch`）；切換音源時清除。
+    var lastBackendHintKey: String?
     public var standardOverride: MIDIStandard?
     /// This song's own standard from song_prefs.sqlite (nil = follow the
     /// global lock / detection). Replaced on every load.
@@ -327,7 +329,7 @@ public final class PlayerViewModel {
         DesignTokens.LCDTint(rawValue: settings.lcdTintRaw) ?? .green
     }
 
-    public private(set) var songMetadata: SongMetadata?
+    public internal(set) var songMetadata: SongMetadata?
     private(set) var scoreSnapshot: ScoreTimelineSnapshot? {
         didSet {
             scoreRevision += 1
@@ -621,6 +623,7 @@ public final class PlayerViewModel {
             durationSeconds = songMetadata?.durationSeconds
             refreshEngineLine()
             await noteFMFallback()
+            noteBackendMismatch()
         } catch {
             report(error)
         }
@@ -1199,6 +1202,8 @@ public final class PlayerViewModel {
             settings.backendSelection = backendSelection
             refreshEngineLine()
             await noteFMFallback(fallbackToast: "後端已切換")
+            lastBackendHintKey = nil
+            if hasSong { noteBackendMismatch() }
         } catch {
             report(error)
         }

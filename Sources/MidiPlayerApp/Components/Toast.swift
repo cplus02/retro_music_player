@@ -9,20 +9,28 @@ public struct ToastMessage: Sendable, Equatable, Identifiable {
     public var id: UUID
     public var text: String
     public var action: ToastAction?
+    /// 次要動作（例如「不再提醒」），顯示在主要動作右邊。
+    public var secondary: ToastAction?
 
-    public init(id: UUID = UUID(), text: String, action: ToastAction? = nil) {
+    public init(
+        id: UUID = UUID(), text: String, action: ToastAction? = nil,
+        secondary: ToastAction? = nil
+    ) {
         self.id = id
         self.text = text
         self.action = action
+        self.secondary = secondary
     }
 }
 
-public enum ToastAction: Sendable, Equatable {
-    case switchMT32, applyMT32, openMT32, openSoundFont, undoDeleteList, undoQueue
+public enum ToastAction: Sendable, Hashable {
+    case switchMT32, switchAutomatic, muteBackendHint, applyMT32, openMT32, openSoundFont, undoDeleteList, undoQueue
     var title: String {
         switch self {
         case .undoDeleteList, .undoQueue: DesignTokens.Copy.undo
         case .switchMT32: "改用 MT-32 播放"
+        case .switchAutomatic: "改用自動音源"
+        case .muteBackendHint: "不再提醒"
         case .applyMT32: "立即套用"
         case .openMT32, .openSoundFont: "開啟設定"
         }
@@ -38,8 +46,8 @@ public final class ToastCenter {
 
     public init() {}
 
-    public func enqueue(_ text: String, action: ToastAction? = nil) {
-        toasts.append(ToastMessage(text: text, action: action))
+    public func enqueue(_ text: String, action: ToastAction? = nil, secondary: ToastAction? = nil) {
+        toasts.append(ToastMessage(text: text, action: action, secondary: secondary))
         while toasts.count > DesignTokens.toastMaxCount {
             toasts.removeFirst()
         }
@@ -73,11 +81,13 @@ public struct ToastHost: View {
             ForEach(center.toasts) { toast in
                 HStack {
                     Text(toast.text)
-                    if let action = toast.action {
+                    ForEach([toast.action, toast.secondary].compactMap { $0 }, id: \.self) { action in
                         Button(action.title) {
                             center.dismiss(id: toast.id)
                             switch action {
                             case .switchMT32: Task { await player.setBackend(.fixed(.mt32)) }
+                            case .switchAutomatic: Task { await player.setBackend(.automatic) }
+                            case .muteBackendHint: player.settings.backendMismatchHintEnabled = false
                             case .applyMT32: Task { await player.applyMT32Selection() }
                             case .openMT32:
                                 player.settingsScrollTarget = "mt32"; player.settingsPinned = true

@@ -334,13 +334,16 @@ public struct SongMetadata: Sendable, Equatable {
     /// Effective detected standard per source port (selected segments merged;
     /// unused ports read .gm1 — the same array E19 routes with).
     public var standards: [MIDIStandard]
+    /// True when every selected segment's every port reads MT-32 — the same
+    /// strict rule the automatic engine uses to ask for the MT-32 emulator.
+    public var allSegmentsMT32: Bool
     /// Text encoding used for names/lyrics (nil = plain ASCII/UTF-8).
     public var encodingName: String?
 
     public init(
         title: String, url: URL? = nil, formatDescription: String, durationSeconds: Double,
         segmentCount: Int, trackCount: Int, standards: [MIDIStandard],
-        encodingName: String? = nil
+        allSegmentsMT32: Bool = false, encodingName: String? = nil
     ) {
         self.title = title
         self.url = url
@@ -349,6 +352,7 @@ public struct SongMetadata: Sendable, Equatable {
         self.segmentCount = segmentCount
         self.trackCount = trackCount
         self.standards = standards
+        self.allSegmentsMT32 = allSegmentsMT32
         self.encodingName = encodingName
     }
 }

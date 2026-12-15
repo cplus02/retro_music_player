@@ -127,6 +127,11 @@ private struct SourceSettingsPage: View {
                     }
                     .help("單曲指定優先於全域標準；可在播放面板的「音源」選單恢復自動")
                 }
+                Toggle("音源與曲目格式不符時提醒", isOn: Binding(
+                    get: { player.settings.backendMismatchHintEnabled },
+                    set: { player.settings.backendMismatchHintEnabled = $0 }
+                ))
+                .help("例如固定用 OPL3 卻播 MT-32 曲時提醒切換；按過「不再提醒」後在這裡重新開啟")
             } header: {
                 Text("合成引擎")
             } footer: {
