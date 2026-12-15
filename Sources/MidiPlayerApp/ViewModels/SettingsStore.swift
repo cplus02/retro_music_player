@@ -5,7 +5,6 @@
 
 import Foundation
 import MidiAudio
-import MidiEngineCore
 import MidiEngineKit
 
 /// SoundFont container extensions accepted by importers and panels.

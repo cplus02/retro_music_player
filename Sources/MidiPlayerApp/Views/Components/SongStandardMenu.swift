@@ -2,7 +2,7 @@
 // 「音源」選單：單曲指定 > 全域標準鎖定 > 自動偵測。播放面板與播放列表／
 // 待播清單右鍵共用同一個選單，選項與順序一致。
 
-import MidiEngineCore
+import MidiEngineKit
 import SwiftUI
 
 public struct SongStandardMenu<Label: View>: View {

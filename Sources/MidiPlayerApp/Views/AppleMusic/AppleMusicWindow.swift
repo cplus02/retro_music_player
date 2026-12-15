@@ -5,7 +5,7 @@
 // - Right side is a permanent plain queue column (no .inspector, no lyrics tab).
 // - All track lists support native single/multi-select; export follows selection.
 
-import MidiEngineCore
+import MidiEngineKit
 import SwiftUI
 import UniformTypeIdentifiers
 

@@ -8,7 +8,6 @@
 // is unit-testable without a view.
 
 import Foundation
-import MidiEngineCore
 import MidiEngineKit
 
 // MARK: - Styles

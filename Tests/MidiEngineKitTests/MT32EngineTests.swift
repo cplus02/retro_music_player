@@ -347,7 +347,7 @@ private func readPosition(
     _ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 3_000_000_000
 ) async throws -> SongPosition {
     let stream = await engine.playbackPositionStream()
-    return try await withThrowingTaskGroup(of: SongPosition?.self) { group in
+    return try await withThrowingTaskGroup(of: Optional<MidiEngineCore.SongPosition>.self) { group in
         group.addTask {
             var iterator = stream.makeAsyncIterator()
             return await iterator.next()?.payload

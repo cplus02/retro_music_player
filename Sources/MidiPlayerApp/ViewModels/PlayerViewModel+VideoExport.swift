@@ -4,7 +4,6 @@
 // songs use the background scan's category and the selected backend.
 
 import Foundation
-import MidiEngineCore
 import MidiEngineKit
 
 extension PlayerViewModel {

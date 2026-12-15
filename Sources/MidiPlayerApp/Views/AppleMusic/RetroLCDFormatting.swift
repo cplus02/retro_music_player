@@ -5,8 +5,6 @@
 // names (GS / MT-32 / GM / GM2 / XG) and the backend names.
 
 import Foundation
-import MidiCompat
-import MidiEngineCore
 import MidiEngineKit
 
 /// Snapshot of everything the retro LCD shows (value type → trivially testable).

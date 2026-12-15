@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SoundFont stack (grouped Form; keeps E26 bookmark / hot-swap / drag / guard).
 
-import MidiEngineCore
 import MidiEngineKit
 import SwiftUI
 import UniformTypeIdentifiers

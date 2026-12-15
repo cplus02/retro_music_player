@@ -7,7 +7,6 @@
 // are never stretched), every cell has a dim unlit pixel behind it, and lit
 // pixels get a soft phosphor halo (large views only, to stay cheap at 60 fps).
 
-import MidiCompat
 import MidiEngineKit
 import SwiftUI
 

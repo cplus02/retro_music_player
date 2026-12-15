@@ -4,7 +4,6 @@
 // video looks like".
 
 import Foundation
-import MidiEngineCore
 import MidiEngineKit
 
 public enum VideoResolution: String, CaseIterable, Identifiable, Sendable, Hashable {

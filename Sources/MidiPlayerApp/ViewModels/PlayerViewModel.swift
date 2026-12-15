@@ -5,10 +5,7 @@
 
 import Foundation
 import MidiAudio
-import MidiCompat
-import MidiEngineCore
 import MidiEngineKit
-import MidiSequencer
 import SwiftUI
 import UniformTypeIdentifiers
 

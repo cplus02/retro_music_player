@@ -10,9 +10,9 @@
 // `preferred_backend` columns for later features; tempo and the per-song
 // standard override are read and written today.
 
+import MidiEngineKit
 import CryptoKit
 import Foundation
-import MidiEngineCore
 import SQLite3
 
 public final class SongPreferencesStore: @unchecked Sendable {

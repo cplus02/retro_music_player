@@ -2,8 +2,8 @@
 // U09: Playlist persistence schema (design package p.10, exact JSON field
 // names; no invented keys). Queue items copy list items; edits set dirty.
 
+import MidiEngineKit
 import Foundation
-import MidiEngineCore
 
 /// Repeat mode for the playback queue (independent from in-song Loop).
 public enum RepeatMode: String, Sendable, Codable, CaseIterable {

@@ -9,7 +9,6 @@
 //  - 提醒附「不再提醒」，關閉後只能在設定頁「音源」重新開啟。
 
 import Foundation
-import MidiEngineCore
 import MidiEngineKit
 
 /// 提醒內容與可一鍵執行的動作。

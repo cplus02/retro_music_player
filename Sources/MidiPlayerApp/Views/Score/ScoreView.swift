@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import MidiEngineKit
-import MidiSequencer
 import SwiftUI
 
 @MainActor @Observable final class ScoreNavigation {

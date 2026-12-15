@@ -2,7 +2,6 @@
 // Native macOS Settings (TabView + grouped Forms, Apple HIG).
 // Use the system tab bar and form layout.
 
-import MidiEngineCore
 import MidiEngineKit
 import SwiftUI
 

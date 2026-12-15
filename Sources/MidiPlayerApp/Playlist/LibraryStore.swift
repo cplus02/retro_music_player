@@ -4,7 +4,6 @@
 // via the static inspectSong preflight (no engine, no audio, playback-safe).
 
 import Foundation
-import MidiEngineCore
 import MidiEngineKit
 
 /// One indexed song (the PlaylistItem stays the queue-compatible reference).

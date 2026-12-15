@@ -3,8 +3,8 @@
 // playlists + the queue by its detected MIDI standard. No UI, no engine, no
 // disk access here, so the grouping rules are unit-tested directly.
 
+import MidiEngineKit
 import Foundation
-import MidiEngineCore
 
 /// One sidebar bucket. Raw values are stable identifiers (never shown).
 public enum SynthCategory: String, CaseIterable, Hashable, Sendable {

@@ -5,10 +5,10 @@
 // dot-matrix ≥1.2 s override. Pure DSP/ballistics (unit-tested); the timer +
 // tap glue honors drop-old-frames and the ≤80 ms latency budget.
 
+import MidiEngineKit
 import Accelerate
 import Foundation
 import MidiAudio
-import MidiCompat
 import Synchronization
 
 // MARK: - Pure DSP (deterministic; SpectrumAnalyzerTests drives this)

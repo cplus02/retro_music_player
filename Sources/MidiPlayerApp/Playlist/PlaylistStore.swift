@@ -4,8 +4,8 @@
 // needs-update instead of crashing. Metadata warms in the background without
 // touching the playing engine.
 
+import MidiEngineKit
 import Foundation
-import MidiEngineCore
 
 /// Lightweight header metadata (title/duration/standard display string).
 public struct TrackHeaderInfo: Sendable, Equatable {

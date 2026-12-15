@@ -2,8 +2,8 @@
 // 合成器種類: glue between the saved playlists / queue, the background
 // library scan (static inspectSong preflight, playback-safe) and the sidebar.
 
+import MidiEngineKit
 import Foundation
-import MidiEngineCore
 
 extension PlayerViewModel {
     // MARK: - Sources
