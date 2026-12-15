@@ -148,4 +148,28 @@ import Testing
         #expect(reloaded.entries.allSatisfy { ($0.durationSeconds ?? 0) > 0 })
         #expect(reloaded.entries.allSatisfy { !$0.standards.isEmpty })
     }
+
+    /// Regression (architecture review P0 #1): a view model built around an
+    /// injected engine used to default to the user's real library index, so
+    /// every test load filed its temp file under the real library.json.
+    @Test func headlessViewModelNeverPersistsTheRealLibrary() throws {
+        let realLibrary = LibraryStore.defaultDirectory().appendingPathComponent("library.json")
+        let before = try? Data(contentsOf: realLibrary)
+        let root = try makeLibraryDir()
+        let suite = "midi-library-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        let player = PlayerViewModel(
+            engine: MIDIPlayerEngine(
+                soundFontProfile: settings.soundFontProfile(), startAudio: false),
+            settings: settings,
+            playlistStore: PlaylistStore(
+                baseDirectory: root.appendingPathComponent("lists")),
+            romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
+        player.library.add(urls: [try makeMusicDir()])
+        #expect(player.library.entries.count == 2)
+        let after = try? Data(contentsOf: realLibrary)
+        #expect(after == before)
+    }
 }

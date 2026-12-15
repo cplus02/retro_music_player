@@ -190,7 +190,7 @@ public final class PlayerViewModel {
     private var soundFontRevision = 0
     private var soundFontTask: Task<Void, Never>?
 
-    // MARK: Overlay + mode (migrated from U02 ShellState)
+    // MARK: Overlays (migrated from U02 ShellState)
 
     /// Drawer open (never persisted; always starts closed).
     public var playlistVisible = false
@@ -402,7 +402,9 @@ public final class PlayerViewModel {
         self.soundFontCommitted = initialFonts
         self.soundFontOverridesCommitted = initialOverrides
         self.playlistStore = playlistStore ?? PlaylistStore()
-        self.library = library ?? LibraryStore()
+        // Same rule for the library index: a headless-engine (test) view
+        // model must never file its temp files in the user's real library.json.
+        self.library = library ?? LibraryStore(persists: engine == nil)
         if let engine {
             self.engine = engine
         } else {

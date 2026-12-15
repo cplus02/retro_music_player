@@ -98,6 +98,8 @@ public final class LibraryStore {
     public let directory: URL
     private var fileURL: URL { directory.appendingPathComponent("library.json") }
     private let inspector: SongInspector
+    /// False = in-memory index: nothing is read from or written to disk.
+    private let persists: Bool
     private var inspectTask: Task<Void, Never>?
     /// Item id -> missing flag. View bodies only read this set; bookmark and
     /// file-system checks run on load / add / remove / inspect / foreground.
@@ -113,12 +115,19 @@ public final class LibraryStore {
             "MIDIPlayer", isDirectory: true)
     }
 
-    public init(directory: URL? = nil, inspector: SongInspector? = nil) {
+    /// - Parameter persists: false keeps the index in memory only (`library.json`
+    ///   is neither read nor written) — for tests and previews.
+    public init(
+        directory: URL? = nil, inspector: SongInspector? = nil, persists: Bool = true
+    ) {
         self.directory = directory ?? Self.defaultDirectory()
         self.inspector = inspector ?? { url in try await MIDIPlayerEngine.inspectSong(url: url) }
-        try? FileManager.default.createDirectory(
-            at: self.directory, withIntermediateDirectories: true)
-        load()
+        self.persists = persists
+        if persists {
+            try? FileManager.default.createDirectory(
+                at: self.directory, withIntermediateDirectories: true)
+            load()
+        }
         // Rows left unscanned by an earlier session (or invalidated by a newer
         // detector generation) finish in the background right away.
         if entries.contains(where: { !$0.inspected }) { scheduleInspect() }
@@ -328,6 +337,7 @@ public final class LibraryStore {
     }
 
     private func save() {
+        guard persists else { return }
         let file = LibraryFile(
             inspectorVersion: Self.currentInspectorVersion, entries: entries)
         guard let data = try? JSONEncoder().encode(file) else { return }
