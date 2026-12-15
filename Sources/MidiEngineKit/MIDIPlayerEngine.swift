@@ -618,6 +618,25 @@ public actor MIDIPlayerEngine {
         pacingIsMT32: Bool, newRouting: PortRouting?, newTracker: ActiveNoteTracker?
     ) async throws -> HandoffOutcome {
         let position = audio.core.currentTransportUpdate().position
+        // MT-32 fresh device: send the song's setup (custom timbres etc.) now,
+        // silently and faster than real time, while the candidate is still
+        // exclusive — exactly what `load` does. Left to the seek below, the
+        // transport would sit frozen until the wire pacing drained in real
+        // time (~15 s on a timbre-heavy song, e.g. stuck at 0:00 after
+        // switching the control ROM). The seek's diff then only adds what
+        // the setup did not already cover.
+        if pacingIsMT32,
+            let segmentPosition = candidate.prepared.segments.firstIndex(
+                where: { $0.index == position.segment }),
+            segmentPosition < candidate.keyframes.count
+        {
+            let setup = Self.mt32SetupWrites(
+                keyframes: candidate.keyframes[segmentPosition],
+                segments: candidate.prepared.segments,
+                segmentIndex: segmentPosition, backendCount: candidate.backends.count
+            )
+            _ = MT32SilentDrive.drive(backends: candidate.backends, writes: setup)
+        }
         var releasedOld = false
         var acquiredCandidate = false
         do {
@@ -1160,7 +1179,9 @@ public actor MIDIPlayerEngine {
         // has no catalog: its channels would resolve to nothing and go
         // silent, so rebuild the backend to load that stack instead.
         let lockNeedsStack: Bool = {
-            guard target == .fluidsynth, let locked = effectiveStandardOverride else { return false }
+            guard target == .fluidsynth, let locked = effectiveStandardOverride else {
+                return false
+            }
             return song.resolvedStacks[locked] == nil
         }()
         if song.backendIDs.count == 1, song.backendIDs.first == target, !lockNeedsStack {
@@ -1582,21 +1603,9 @@ public actor MIDIPlayerEngine {
             throw EngineError.fileReadFailed(url.lastPathComponent)
         }
         try budget.reserve(max(0, data.count - (statedSize ?? 0)), context: "song input growth")
-        let isRMI =
-            data.count >= 12 && data[0] == 0x52 && data[1] == 0x49
-            && data[2] == 0x46 && data[3] == 0x46 && data[8] == 0x52
-            && data[9] == 0x4D && data[10] == 0x49 && data[11] == 0x44
-        let file: ParsedMIDIFile
-        let riffInfo: [String: [UInt8]]
-        if isRMI {
-            let (rmi, _) = try RIFFMIDIParser().parse(data, budget: &budget)
-            file = rmi.midi
-            riffInfo = rmi.info
-        } else {
-            let (smf, _) = try SMFParser().parse(data, budget: &budget)
-            file = smf
-            riffInfo = [:]
-        }
+        let intake = try SongIntake.parse(data, budget: &budget, useEmbeddedDLS: false)
+        let file = intake.file
+        let riffInfo = intake.riffInfo
         let prescan = try PreScanner().scan(
             file, fileName: url.lastPathComponent, budget: &budget)
         // Default-load selection: Type 2 single(0), everything else whole.
@@ -1634,7 +1643,7 @@ public actor MIDIPlayerEngine {
         let detection = try EncodingDetector(forcedEncoding: forcedEncoding).detect(
             file: file, riffInfo: riffInfo, budget: &budget)
         let formatLabel =
-            (isRMI ? "RMI/" : "")
+            (intake.container == .rmi ? "RMI/" : intake.container == .play5 ? "PLAY5/" : "")
             + (file.format == .type0 ? "Type 0" : file.format == .type1 ? "Type 1" : "Type 2")
         return SongMetadata(
             title: url.deletingPathExtension().lastPathComponent, url: url,
@@ -2519,6 +2528,12 @@ extension MIDIPlayerEngine {
                 backend: made.backend, catalogs: [:], mt32ROMSet: nil,
                 resolvedID: made.fellBack ? .adlmidi : .opl3,
                 fmNotice: made.fellBack ? OPL3Backend.fallbackNotice : nil)
+        case .opna:
+            let backend = OPNABackend()
+            try backend.configure(sampleRate: 48_000)
+            return BuiltBackend(
+                backend: backend, catalogs: [:], mt32ROMSet: nil,
+                resolvedID: .opna, fmNotice: nil)
         case .audiounit:
             let backend = AudioUnitBackend(selection: auUnit)
             try backend.configure(sampleRate: 48_000)
@@ -2912,27 +2927,16 @@ extension MIDIPlayerEngine {
         // The file may have grown between stat and read; cover the delta.
         try budget.reserve(max(0, data.count - (statedSize ?? 0)), context: "song input growth")
         try Task.checkCancellation()
-        let isRMI =
-            data.count >= 12 && data[0] == 0x52 && data[1] == 0x49
-            && data[2] == 0x46 && data[3] == 0x46 && data[8] == 0x52
-            && data[9] == 0x4D && data[10] == 0x49 && data[11] == 0x44
-        var diagnostics: [Diagnostic] = []
-        let file: ParsedMIDIFile
-        let riffInfo: [String: [UInt8]]
-        let embeddedDLS: Data?
-        if isRMI {
-            let (rmi, rmiDiagnostics) = try RIFFMIDIParser().parse(data, budget: &budget)
-            diagnostics += rmiDiagnostics
-            file = rmi.midi
-            riffInfo = rmi.info
-            embeddedDLS = options.useEmbeddedDLS ? rmi.embeddedDLS : nil
-        } else {
-            let (smf, smfDiagnostics) = try SMFParser().parse(data, budget: &budget)
-            diagnostics += smfDiagnostics
-            file = smf
-            riffInfo = [:]
-            embeddedDLS = nil
-        }
+        let intake = try SongIntake.parse(
+            data, budget: &budget, useEmbeddedDLS: options.useEmbeddedDLS)
+        var diagnostics: [Diagnostic] = intake.diagnostics
+        let file = intake.file
+        let riffInfo = intake.riffInfo
+        let embeddedDLS = intake.embeddedDLS
+        // A PLAY5 (.M) sequence is not General MIDI: the OPNA engine is what
+        // reproduces the original driver, so the automatic choice follows the
+        // format. An explicit backend still wins and plays the converted notes.
+        let isPlay5 = intake.container == .play5
         try Task.checkCancellation()
         let prescan = try PreScanner().scan(
             file, fileName: url.lastPathComponent, budget: &budget
@@ -3011,9 +3015,17 @@ extension MIDIPlayerEngine {
         let target: BackendID
         switch selection {
         case .automatic:
-            target = automaticMT32 ? .mt32 : .fluidsynth
+            target = isPlay5 ? .opna : (automaticMT32 ? .mt32 : .fluidsynth)
         case .fixed(let id):
             target = id
+        }
+        if isPlay5, target != .opna {
+            diagnostics.append(
+                Diagnostic(
+                    severity: .info, code: .play5Sequence,
+                    message:
+                        "PLAY5 .M plays as the original driver only on OPNA; "
+                        + "\(target.rawValue) is playing the converted MIDI notes"))
         }
         if selection == .automatic, !automaticMT32, wantsMT32 {
             diagnostics.append(
@@ -3253,7 +3265,7 @@ extension MIDIPlayerEngine {
         )
         let score = buildScore(prepared: prepared)
         let formatLabel =
-            (isRMI ? "RMI/" : "")
+            (intake.container == .rmi ? "RMI/" : intake.container == .play5 ? "PLAY5/" : "")
             + (file.format == .type0 ? "Type 0" : file.format == .type1 ? "Type 1" : "Type 2")
         let metadata = SongMetadata(
             title: url.deletingPathExtension().lastPathComponent, url: url,

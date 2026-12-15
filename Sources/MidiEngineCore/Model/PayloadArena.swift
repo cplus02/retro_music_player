@@ -59,4 +59,22 @@ public struct PayloadArena: Sendable, Equatable {
         let lo = Int(slice.offset)
         return bytes[lo..<(lo + Int(slice.length))]
     }
+
+    /// First occurrence of `pattern`, as a slice; nil when absent or when the
+    /// arena is empty. Load/control side only (linear scan).
+    public func firstRange(of pattern: [UInt8]) -> PayloadSlice? {
+        guard !pattern.isEmpty, bytes.count >= pattern.count else { return nil }
+        for start in 0...(bytes.count - pattern.count)
+        where bytes[start] == pattern[0] {
+            if bytes[start..<(start + pattern.count)].elementsEqual(pattern) {
+                return PayloadSlice(offset: UInt32(start), length: UInt32(pattern.count))
+            }
+        }
+        return nil
+    }
+
+    /// Everything from a slice to the end of the arena. Load/control side only.
+    public func suffix(from slice: PayloadSlice) -> ArraySlice<UInt8> {
+        self[PayloadSlice(offset: slice.offset, length: UInt32(bytes.count) - slice.offset)]
+    }
 }

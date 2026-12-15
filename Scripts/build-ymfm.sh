@@ -1,0 +1,61 @@
+#!/bin/bash
+# Build Vendor/Frameworks/YMFM.xcframework: ymfm's YM2203 behind the C facade
+# in Scripts/ymfm/, as an arm64 static library. The OPNA backend (PLAY5 .M
+# playback) links it; nothing else does.
+#
+# ymfm is BSD-3-Clause, (c) 2021 Aaron Giles. Source is pinned by commit and
+# verified by SHA-256. Day-to-day swift build does not need network: run this
+# only when the pin changes or Vendor/ was cleaned (fetch-deps.sh --clean).
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+SRC="$(cd "$REPO/Scripts/ymfm" && pwd)"
+OUT="$REPO/Vendor/Frameworks/YMFM.xcframework"
+
+# ^ official (https://github.com/aaronsgiles/ymfm, branch main)
+YMFM_COMMIT="7c14828549bcfc0fde5347aa32518eb25386d68b"
+YMFM_URL="https://github.com/aaronsgiles/ymfm/archive/$YMFM_COMMIT.tar.gz"
+# ^ measured-20261215 (GitHub publishes no source hash; commit-anchored)
+YMFM_SHA256="d7d4d005bbf0b26ee00eae20609db08b5775e9071e1f47e79e1f1d0d53e10460"
+
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+
+if [[ -n "${YMFM_TARBALL:-}" ]]; then
+    # Offline rebuilds: a pre-downloaded archive at the pinned commit.
+    cp "$YMFM_TARBALL" "$STAGE/ymfm.tar.gz"
+else
+    curl -fsSL --retry 3 --retry-delay 2 -o "$STAGE/ymfm.tar.gz" "$YMFM_URL"
+fi
+echo "$YMFM_SHA256  $STAGE/ymfm.tar.gz" | shasum -a 256 --check --quiet -
+tar -xzf "$STAGE/ymfm.tar.gz" -C "$STAGE"
+YSRC="$STAGE/ymfm-$YMFM_COMMIT/src"
+if [[ ! -f "$YSRC/ymfm_opn.cpp" ]]; then
+    echo "build-ymfm: archive layout changed (no src/ymfm_opn.cpp)" >&2
+    exit 1
+fi
+
+echo "==> clang++ $(clang++ --version | head -1)"
+BUILD="$STAGE/build"
+mkdir -p "$BUILD"
+# ymfm_opn.cpp instantiates the OPNA/OPNB classes too, which need the ADPCM
+# engine; the linker never reaches that code from ym2203.
+for tu in "$SRC/cym2203.cpp" "$YSRC/ymfm_opn.cpp" "$YSRC/ymfm_ssg.cpp" \
+    "$YSRC/ymfm_misc.cpp" "$YSRC/ymfm_adpcm.cpp"; do
+    clang++ -std=c++17 -O2 -arch arm64 -mmacosx-version-min=27.0 -ffunction-sections -fdata-sections \
+        -isystem "$YSRC" -I "$SRC" -c "$tu" -o "$BUILD/$(basename "${tu%.cpp}").o"
+done
+libtool -static -no_warning_for_no_symbols -o "$BUILD/libymfm.a" "$BUILD"/*.o
+
+mkdir -p "$STAGE/headers"
+cp "$SRC/cym2203.h" "$STAGE/headers/cym2203.h"
+
+rm -rf "$OUT"
+mkdir -p "$REPO/Vendor/Frameworks"
+xcodebuild -create-xcframework \
+    -library "$BUILD/libymfm.a" \
+    -headers "$STAGE/headers" \
+    -output "$OUT"
+
+echo "==> $OUT"
+file "$BUILD/libymfm.a"

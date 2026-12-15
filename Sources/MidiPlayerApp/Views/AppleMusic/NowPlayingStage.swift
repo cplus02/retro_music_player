@@ -73,7 +73,9 @@ struct NowPlayingStage: View {
                             Task { await shell.setTempo(preset) }
                         } label: {
                             if abs(shell.tempoScale - preset) < 0.001 {
-                                Label(DesignTokens.Copy.tempoPresetText(preset), systemImage: "checkmark")
+                                Label(
+                                    DesignTokens.Copy.tempoPresetText(preset),
+                                    systemImage: "checkmark")
                             } else {
                                 Text(DesignTokens.Copy.tempoPresetText(preset))
                             }
@@ -95,7 +97,9 @@ struct NowPlayingStage: View {
                     Text("速度 \(DesignTokens.Copy.tempoText(shell.tempoScale))")
                         .monospacedDigit()
                         .frame(width: 76, alignment: .leading)
-                        .foregroundStyle(shell.tempoIsCustom ? DesignTokens.accentAmber : Color.secondary)
+                        .foregroundStyle(
+                            shell.tempoIsCustom ? DesignTokens.accentAmber : Color.secondary
+                        )
                         .help(shell.tempoIsCustom ? DesignTokens.Copy.tempoRememberedTip : "速度")
                 } onIncrement: {
                     Task { await shell.setTempo(shell.tempoScale + DesignTokens.tempoStep) }
@@ -110,6 +114,9 @@ struct NowPlayingStage: View {
                 SongStandardMenu(
                     currentStandard: shell.songStandardOverride,
                     detectedStandard: shell.detectedStandard,
+                    detectedFormat: shell.songMetadata?.formatDescription.hasPrefix("PLAY5/")
+                        == true
+                        ? "PLAY5" : nil,
                     action: { standard in
                         Task { await shell.setSongStandard(standard) }
                     }
@@ -138,7 +145,9 @@ struct NowPlayingStage: View {
                     Text(transposeText)
                         .monospacedDigit()
                         .frame(width: 64, alignment: .leading)
-                        .foregroundStyle(shell.transpose == 0 ? Color.secondary : DesignTokens.accentAmber)
+                        .foregroundStyle(
+                            shell.transpose == 0 ? Color.secondary : DesignTokens.accentAmber
+                        )
                         .help(DesignTokens.Copy.transposeTip)
                 } onIncrement: {
                     Task { await shell.setTranspose(shell.transpose + 1) }

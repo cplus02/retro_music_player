@@ -227,7 +227,9 @@ public struct AppleMusicWindow: View {
                     shell.playlistStore.moveSummaries(from: source, to: destination)
                 }
                 if shell.playlistStore.summaries.isEmpty {
-                    Button { beginCreate() } label: {
+                    Button {
+                        beginCreate()
+                    } label: {
                         Label("新增播放清單…", systemImage: "plus.circle")
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
@@ -240,7 +242,9 @@ public struct AppleMusicWindow: View {
                 HStack {
                     Text("播放清單")
                     Spacer()
-                    Button { beginCreate() } label: {
+                    Button {
+                        beginCreate()
+                    } label: {
                         Image(systemName: "plus")
                     }
                     .buttonStyle(.borderless)
@@ -464,7 +468,8 @@ public struct AppleMusicWindow: View {
                     }
                 }
                 .foregroundStyle(
-                    standardOverride == nil ? Color.secondary : DesignTokens.accentAmber)
+                    standardOverride == nil ? Color.secondary : DesignTokens.accentAmber
+                )
                 .frame(width: 20)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
@@ -525,88 +530,97 @@ public struct AppleMusicWindow: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollViewReader { proxy in
-                    let durationOf = shell.library.durationLookup()
-                    List(selection: $selectedIDs) {
-                        ForEach(items, id: \.element.id) { offset, item in
-                            let isHighlighted =
-                                highlightedTrack == HighlightedPlaylistTrack(playlistID: id, itemID: item.id)
-                            HStack(spacing: DesignTokens.space8) {
-                                Text(item.title).font(DesignTokens.bodyFont)
-                                    .lineLimit(1)
-                                Spacer(minLength: DesignTokens.space4)
-                                let category = shell.synthCategory(for: item)
-                                let chosenStandard = shell.standardOverride(for: item)
-                                HStack(spacing: 3) {
-                                    if chosenStandard != nil {
-                                        Image(systemName: "pin.fill")
-                                            .font(.system(size: 8))
-                                            .accessibilityHidden(true)
+                        let durationOf = shell.library.durationLookup()
+                        List(selection: $selectedIDs) {
+                            ForEach(items, id: \.element.id) { offset, item in
+                                let isHighlighted =
+                                    highlightedTrack
+                                    == HighlightedPlaylistTrack(playlistID: id, itemID: item.id)
+                                HStack(spacing: DesignTokens.space8) {
+                                    Text(item.title).font(DesignTokens.bodyFont)
+                                        .lineLimit(1)
+                                    Spacer(minLength: DesignTokens.space4)
+                                    let category = shell.synthCategory(for: item)
+                                    let chosenStandard = shell.standardOverride(for: item)
+                                    HStack(spacing: 3) {
+                                        if chosenStandard != nil {
+                                            Image(systemName: "pin.fill")
+                                                .font(.system(size: 8))
+                                                .accessibilityHidden(true)
+                                        }
+                                        Label(category.title, systemImage: category.symbolName)
+                                            .labelStyle(.titleAndIcon)
                                     }
-                                    Label(category.title, systemImage: category.symbolName)
-                                        .labelStyle(.titleAndIcon)
-                                }
-                                .font(DesignTokens.auxFont)
-                                .foregroundStyle(
-                                    chosenStandard == nil
-                                        ? Color.secondary : DesignTokens.accentAmber)
-                                .help(
-                                    chosenStandard.map {
-                                        "已指定 \(displayName(for: $0))，重新偵測不會清除"
-                                    } ?? category.detail)
-                                Text((item.durationSec ?? durationOf(item)).flatMap { $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil } ?? "--:--")
+                                    .font(DesignTokens.auxFont)
+                                    .foregroundStyle(
+                                        chosenStandard == nil
+                                            ? Color.secondary : DesignTokens.accentAmber
+                                    )
+                                    .help(
+                                        chosenStandard.map {
+                                            "已指定 \(displayName(for: $0))，重新偵測不會清除"
+                                        } ?? category.detail)
+                                    Text(
+                                        (item.durationSec ?? durationOf(item)).flatMap {
+                                            $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil
+                                        } ?? "--:--"
+                                    )
                                     .font(DesignTokens.auxFont)
                                     .monospacedDigit()
                                     .foregroundStyle(Color.secondary)
                                     .frame(width: 44, alignment: .trailing)
-                            }
-                            .tag(item.id)
-                            .contentShape(Rectangle())
-                            .overlay(alignment: .leading) {
-                                if isHighlighted {
-                                    Capsule().fill(Color.accentColor).frame(width: 3)
-                                        .padding(.vertical, 1).offset(x: -6)
                                 }
-                            }
-                            .listRowBackground(
-                                isHighlighted
-                                    ? RoundedRectangle(cornerRadius: 6)
-                                        .fill(Color.accentColor.opacity(0.22)).padding(.horizontal, 4)
-                                    : nil
-                            )
-                            .simultaneousGesture(
-                                TapGesture(count: 2).onEnded {
-                                    if shell.requestPlayPlaylistTrack(doc, at: offset) {
-                                        pendingTrackPlay = PendingTrackPlay(doc: doc, index: offset, item: item)
+                                .tag(item.id)
+                                .contentShape(Rectangle())
+                                .overlay(alignment: .leading) {
+                                    if isHighlighted {
+                                        Capsule().fill(Color.accentColor).frame(width: 3)
+                                            .padding(.vertical, 1).offset(x: -6)
                                     }
                                 }
-                            )
+                                .listRowBackground(
+                                    isHighlighted
+                                        ? RoundedRectangle(cornerRadius: 6)
+                                            .fill(Color.accentColor.opacity(0.22)).padding(
+                                                .horizontal, 4)
+                                        : nil
+                                )
+                                .simultaneousGesture(
+                                    TapGesture(count: 2).onEnded {
+                                        if shell.requestPlayPlaylistTrack(doc, at: offset) {
+                                            pendingTrackPlay = PendingTrackPlay(
+                                                doc: doc, index: offset, item: item)
+                                        }
+                                    }
+                                )
+                            }
+                            // Reordering only makes sense on the unfiltered list.
+                            .onMove(
+                                perform: query.isEmpty
+                                    ? { source, destination in
+                                        shell.movePlaylistItems(
+                                            from: source, to: destination, in: id)
+                                    }
+                                    : nil)
+                            Color.clear
+                                .frame(height: 72)
+                                .listRowSeparator(.hidden)
                         }
-                        // Reordering only makes sense on the unfiltered list.
-                        .onMove(
-                            perform: query.isEmpty
-                                ? { source, destination in
-                                    shell.movePlaylistItems(from: source, to: destination, in: id)
+                        .listStyle(.inset)
+                        .onDeleteCommand { removeSelected(from: doc) }
+                        .contextMenu(forSelectionType: UUID.self) { ids in
+                            playlistItemMenu(ids: ids, in: doc)
+                        }
+                        .onChange(of: highlightedTrack, initial: true) { _, target in
+                            guard let target, target.playlistID == id else { return }
+                            Task { @MainActor in
+                                // Let the list lay out its rows before scrolling.
+                                try? await Task.sleep(for: .milliseconds(120))
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    proxy.scrollTo(target.itemID, anchor: .center)
                                 }
-                                : nil)
-                        Color.clear
-                            .frame(height: 72)
-                            .listRowSeparator(.hidden)
-                    }
-                    .listStyle(.inset)
-                    .onDeleteCommand { removeSelected(from: doc) }
-                    .contextMenu(forSelectionType: UUID.self) { ids in
-                        playlistItemMenu(ids: ids, in: doc)
-                    }
-                    .onChange(of: highlightedTrack, initial: true) { _, target in
-                        guard let target, target.playlistID == id else { return }
-                        Task { @MainActor in
-                            // Let the list lay out its rows before scrolling.
-                            try? await Task.sleep(for: .milliseconds(120))
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                proxy.scrollTo(target.itemID, anchor: .center)
                             }
                         }
-                    }
                     }
                 }
             } else {
@@ -635,7 +649,9 @@ public struct AppleMusicWindow: View {
                         .font(DesignTokens.songTitleFont)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Button { beginRename(doc.id) } label: {
+                    Button {
+                        beginRename(doc.id)
+                    } label: {
                         Image(systemName: "pencil")
                     }
                     .buttonStyle(.plain)
@@ -655,18 +671,24 @@ public struct AppleMusicWindow: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            Button { shell.pickFilesForPlaylist(listID: doc.id) } label: {
+            Button {
+                shell.pickFilesForPlaylist(listID: doc.id)
+            } label: {
                 Image(systemName: "plus")
             }
             .help("新增曲目…")
             .accessibilityLabel("新增曲目")
-            Button { playPlaylistAndShowNowPlaying(id: doc.id) } label: {
+            Button {
+                playPlaylistAndShowNowPlaying(id: doc.id)
+            } label: {
                 Image(systemName: "play.fill")
             }
             .disabled(doc.items.isEmpty)
             .help("播放此清單")
             .accessibilityLabel("播放")
-            Button { shell.appendListToQueue(id: doc.id) } label: {
+            Button {
+                shell.appendListToQueue(id: doc.id)
+            } label: {
                 Image(systemName: "text.badge.plus")
             }
             .disabled(doc.items.isEmpty)
@@ -713,7 +735,7 @@ public struct AppleMusicWindow: View {
             Button("新增曲目…") { shell.pickFilesForPlaylist(listID: doc.id) }
         } else {
             if picked.count == 1, let item = picked.first,
-               let index = doc.items.firstIndex(where: { $0.id == item.id })
+                let index = doc.items.firstIndex(where: { $0.id == item.id })
             {
                 Button("播放") {
                     shell.openList(doc, force: true)
@@ -794,11 +816,15 @@ public struct AppleMusicWindow: View {
                     .font(DesignTokens.auxFont)
                     .foregroundStyle(Color.secondary)
                 Spacer()
-                Button { beginSaveQueue() } label: {
+                Button {
+                    beginSaveQueue()
+                } label: {
                     Image(systemName: "text.badge.plus")
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(shell.queue.queue.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor)
+                .foregroundStyle(
+                    shell.queue.queue.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor
+                )
                 .disabled(shell.queue.queue.isEmpty)
                 .help("將待播清單存成播放清單…")
                 .accessibilityLabel("存成播放清單")
@@ -825,7 +851,9 @@ public struct AppleMusicWindow: View {
                     Task { await shell.clearQueue() }
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(shell.queue.queue.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor)
+                .foregroundStyle(
+                    shell.queue.queue.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor
+                )
                 .disabled(shell.queue.queue.isEmpty)
             }
             .padding(.horizontal, DesignTokens.space12)
@@ -843,7 +871,8 @@ public struct AppleMusicWindow: View {
             } else {
                 let durationOf = shell.library.durationLookup()
                 List(selection: $queueSelectedIDs) {
-                    ForEach(Array(shell.queue.queue.enumerated()), id: \.element.id) { index, item in
+                    ForEach(Array(shell.queue.queue.enumerated()), id: \.element.id) {
+                        index, item in
                         QueueRow(
                             item: item, index: index,
                             isCurrent: shell.queue.currentIndex == index,
@@ -869,7 +898,7 @@ public struct AppleMusicWindow: View {
                 .contextMenu(forSelectionType: UUID.self) { ids in
                     let picked = shell.queue.queue.filter { ids.contains($0.id) }
                     if picked.count == 1, let item = picked.first,
-                       let idx = shell.queue.queue.firstIndex(where: { $0.id == item.id })
+                        let idx = shell.queue.queue.firstIndex(where: { $0.id == item.id })
                     {
                         Button("播放") { Task { await shell.playQueueItem(at: idx) } }
                         Button("匯出…") { prepareExport(items: [item]) }
@@ -879,9 +908,10 @@ public struct AppleMusicWindow: View {
                     addToPlaylistMenu(picked)
                     Divider()
                     Button("從待播清單移除", role: .destructive) {
-                        let offsets = IndexSet(picked.compactMap { item in
-                            shell.queue.queue.firstIndex(where: { $0.id == item.id })
-                        })
+                        let offsets = IndexSet(
+                            picked.compactMap { item in
+                                shell.queue.queue.firstIndex(where: { $0.id == item.id })
+                            })
                         if !offsets.isEmpty { shell.removeQueue(at: offsets) }
                     }
                     .disabled(picked.isEmpty)
@@ -972,8 +1002,10 @@ public struct AppleMusicWindow: View {
             currentTitle: shell.songTitle, currentURL: shell.songMetadata?.url,
             queue: shell.queue.queue, selected: [],
             listItems: doc.items, listName: doc.name)
-        guard let chosen = choices.first(where: { $0.scope == .wholeList }), chosen.isAvailable else {
-            let skipped = choices.first(where: { $0.scope == .wholeList })?.skipped ?? doc.items.count
+        guard let chosen = choices.first(where: { $0.scope == .wholeList }), chosen.isAvailable
+        else {
+            let skipped =
+                choices.first(where: { $0.scope == .wholeList })?.skipped ?? doc.items.count
             shell.toasts.enqueue("找不到檔案，已略過 \(skipped) 首")
             return
         }
@@ -992,7 +1024,9 @@ public struct AppleMusicWindow: View {
         ToolbarItemGroup(placement: .primaryAction) {
             BackendMenu(player: shell, openSettings: { openSettings() })
             exportMenu
-            Button { openSettings() } label: {
+            Button {
+                openSettings()
+            } label: {
                 Label("設定", systemImage: "gearshape")
             }
             .buttonStyle(.glass)
@@ -1053,7 +1087,6 @@ public struct AppleMusicWindow: View {
     }
 }
 
-
 /// Transport capsule isolated from `AppleMusicWindow.body`: it alone reads the
 /// 30 Hz playhead / playing state, so the sidebar and queue are not invalidated
 /// on every tick.
@@ -1075,7 +1108,8 @@ private struct TransportCapsule: View {
                     Capsule().fill(
                         dark
                             ? AnyShapeStyle(Color.white.opacity(0.12))
-                            : AnyShapeStyle(Color(nsColor: .controlBackgroundColor))))
+                            : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)))
+                )
                 .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                 .shadow(color: .black.opacity(dark ? 0.22 : 0.08), radius: 14, y: 4)
         } else {
@@ -1121,7 +1155,8 @@ private struct TransportCapsule: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!shell.hasSong && shell.queue.queue.isEmpty && !shell.isPlaying)
-                .accessibilityLabel(shell.isPlaying ? DesignTokens.Copy.pause : DesignTokens.Copy.play)
+                .accessibilityLabel(
+                    shell.isPlaying ? DesignTokens.Copy.pause : DesignTokens.Copy.play)
                 capsuleButton(icon: "forward.fill", tint: transportTint, label: "下一首") {
                     Task { await shell.stepNext() }
                 }
@@ -1145,10 +1180,15 @@ private struct TransportCapsule: View {
                             MarqueeLabel(
                                 text: shell.songTitle ?? "未載入歌曲",
                                 font: DesignTokens.bodyFont.weight(.semibold))
-                            Text(shell.exportBatchStatus ?? DesignTokens.Copy.timeLine(position: shell.displaySeconds, duration: shell.durationSeconds))
-                                .font(DesignTokens.auxFont)
-                                .foregroundStyle(Color.secondary)
-                                .monospacedDigit()
+                            Text(
+                                shell.exportBatchStatus
+                                    ?? DesignTokens.Copy.timeLine(
+                                        position: shell.displaySeconds,
+                                        duration: shell.durationSeconds)
+                            )
+                            .font(DesignTokens.auxFont)
+                            .foregroundStyle(Color.secondary)
+                            .monospacedDigit()
                         }
                         .frame(maxWidth: 220, alignment: .leading)
                         if shell.exportProgress != nil {
@@ -1236,7 +1276,6 @@ private struct CapsuleVolumeControl: View {
         }
     }
 }
-
 
 // MARK: - Playlist management (sidebar, dialogs, drop)
 

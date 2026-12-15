@@ -38,6 +38,10 @@ let package = Package(
             name: "OPL3",
             path: "Vendor/Frameworks/OPL3.xcframework"
         ),
+        .binaryTarget(
+            name: "YMFM",
+            path: "Vendor/Frameworks/YMFM.xcframework"
+        ),
         // C interop wrappers (modulemap + shim over xcframework headers).
         .target(
             name: "CFluidSynth",
@@ -59,11 +63,17 @@ let package = Package(
             dependencies: ["OPL3"],
             publicHeadersPath: "."
         ),
+        .target(
+            name: "CYMFM",
+            dependencies: ["YMFM"],
+            publicHeadersPath: "."
+        ),
         // Swift modules (single-direction DAG, no cycles).
         .target(name: "MidiEngineCore", swiftSettings: releaseExclusivity),
         // E21: malloc interpose hook for the RT zero-alloc test (test-only dep).
         .target(name: "CRTAllocHook"),
-        .target(name: "MidiCompat", dependencies: ["MidiEngineCore"], swiftSettings: releaseExclusivity),
+        .target(
+            name: "MidiCompat", dependencies: ["MidiEngineCore"], swiftSettings: releaseExclusivity),
         .target(
             name: "MidiSequencer",
             dependencies: ["MidiEngineCore", "MidiCompat"],
@@ -73,10 +83,10 @@ let package = Package(
             name: "MidiBackends",
             dependencies: [
                 "MidiEngineCore", "MidiCompat",
-                "CFluidSynth", "CMT32Emu", "CADLMIDI", "COPL3",
+                "CFluidSynth", "CMT32Emu", "CADLMIDI", "COPL3", "CYMFM",
             ],
             resources: [
-                .copy("OPL3/fatman.wopl"),
+                .copy("OPL3/fatman.wopl")
             ],
             swiftSettings: releaseExclusivity
         ),
@@ -125,7 +135,7 @@ let package = Package(
             name: "MidiCompatTests",
             dependencies: [
                 "MidiCompat", "MidiEngineCore", "MidiBackends", "CFluidSynth", "CMT32Emu",
-                "CADLMIDI", "COPL3",
+                "CADLMIDI", "COPL3", "CYMFM",
             ],
             // Binary blobs are read source-relative (#filePath); not resources.
             exclude: ["Fixtures/adlmidi-test.wopl"]

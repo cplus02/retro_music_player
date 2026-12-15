@@ -3,9 +3,10 @@
 import Foundation
 import MidiEngineCore
 import MidiEngineKit
-@testable import MidiPlayerAppKit
 import MidiSequencer
 import Testing
+
+@testable import MidiPlayerAppKit
 
 @Suite struct BPMLookupTests {
     private func snapshot(_ tempos: [TempoMap.TempoSegment]) -> ScoreTimelineSnapshot {
@@ -144,6 +145,13 @@ import Testing
         #expect(RetroLCDFormatting.headerLeft(i) == "FLUIDSYNTH")
         i.embeddedDLSOnTop = true
         #expect(RetroLCDFormatting.headerLeft(i) == "FLUIDSYNTH · EMBEDDED DLS")
+    }
+
+    @Test func play5IsNotReportedAsGM() {
+        var input = song([.gm1])
+        input.formatDescription = "PLAY5/Type 1"
+        #expect(RetroLCDFormatting.telemetry(input).standard == "PLAY5")
+        #expect(RetroLCDFormatting.detectedStandardName(input) == "PLAY5")
     }
 
     @Test func standardsGM_GM2_XG() {
@@ -323,9 +331,10 @@ import Testing
     }
 
     @Test func volumeIsFiveCharactersWithDBUnit() {
-        for (db, text) in [(0.0, "  0.0"), (-3.0, " -3.0"), (-12.5, "-12.5"), (6.0, "  6.0"),
-            (-0.04, "  0.0")]
-        {
+        for (db, text) in [
+            (0.0, "  0.0"), (-3.0, " -3.0"), (-12.5, "-12.5"), (6.0, "  6.0"),
+            (-0.04, "  0.0"),
+        ] {
             var i = song()
             i.masterGainDB = db
             let t = RetroLCDFormatting.telemetry(i)

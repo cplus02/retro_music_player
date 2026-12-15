@@ -6,7 +6,9 @@
 import Foundation
 
 /// Supported Finder-open extensions (v1.8 B3). `.m3u8` stays in-app only.
-public let systemOpenExtensions: Set<String> = ["mid", "midi", "smf", "rmi", "kar"]
+/// `.m` is a PLAY5 sequence (elf PC-98); macOS also knows it as Objective-C
+/// source, so the app registers as an alternate handler only.
+public let systemOpenExtensions: Set<String> = ["mid", "midi", "smf", "rmi", "kar", "m"]
 
 /// Outcome of a system-open request (single window, same ViewModel).
 public enum SystemOpenOutcome: Sendable, Equatable {

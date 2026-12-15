@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// OPNA backend: PLAY5 register synthesis against the driver's rules, and the
+// chip path producing sound from a converted .M.
+
+import Foundation
+import MidiCompat
+import MidiEngineCore
+import Testing
+
+@testable import MidiBackends
+
+private let fmVoice: [UInt8] = [
+    0x34,  // FB 3, ALG 4
+    0x12, 0x00, 0x01, 0x01,  // DT/ML per operator
+    0x0A, 0x1E, 0x28, 0x00,  // TL (carriers go silent until key-on)
+    0x31, 0x31, 0x31, 0x31,  // KS/AR
+    0x03, 0x03, 0x07, 0x08,  // AM/DR
+    0x00, 0x00, 0x0A, 0x0A,  // SR
+    0xF5, 0xF7, 0xF9, 0xA9,  // SL/RR
+    0xF0,  // key-on mask base
+    0x09, 15, 24,  // amplitude envelope: on, loops from depth 24; rate 15
+    0x00, 31, 63,  // pitch envelope: off
+]
+private let ssgVoice: [UInt8] = [8, 2, 0, 0, 0, 0, 0x10, 0]
+
+/// One YM2203 register write: address, data.
+private struct Reg: Equatable {
+    var address: UInt8
+    var data: UInt8
+}
+
+private func regs(_ pairs: [(UInt8, UInt8)]) -> [Reg] {
+    pairs.map { Reg(address: $0.0, data: $0.1) }
+}
+
+/// Register sink the test driver writes into.
+private final class RegisterLog {
+    var writes: [Reg] = []
+    func data(_ address: UInt8) -> [UInt8] { writes.filter { $0.address == address }.map(\.data) }
+}
+
+private func makeDriver(_ log: RegisterLog) -> Play5ChipDriver {
+    var driver = Play5ChipDriver()
+    driver.sink = { log.writes.append(Reg(address: $0, data: $1)) }
+    driver.loadVoices(fm: fmVoice, ssg: ssgVoice, tempo: 16)
+    return driver
+}
+
+/// A voice-blob arena for the real backend. `fm` defaults to the fixture voice.
+private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> PayloadArena {
+    var arena = PayloadArena()
+    arena.append(Play5.blobMagic + [16, UInt8(fm.count / 32), UInt8(ssg.count / 8)] + fm + ssg)
+    return arena
+}
+
+@Suite struct Play5ChipDriverTests {
+    @Test func voiceLoadWritesTheOperatorBlock() {
+        let log = RegisterLog()
+        var driver = makeDriver(log)
+        driver.programChange(0, 0)
+        #expect(
+            log.writes
+                == regs([
+                    (0xB0, 0x34),
+                    (0x30, 0x12), (0x34, 0x00), (0x38, 0x01), (0x3C, 0x01),
+                    (0x40, 0x0A), (0x44, 0x1E), (0x48, 0x7F), (0x4C, 0x7F),
+                    (0x50, 0x31), (0x54, 0x31), (0x58, 0x31), (0x5C, 0x31),
+                    (0x60, 0x03), (0x64, 0x03), (0x68, 0x07), (0x6C, 0x08),
+                    (0x70, 0x00), (0x74, 0x00), (0x78, 0x0A), (0x7C, 0x0A),
+                    (0x80, 0xF5), (0x84, 0xF7), (0x88, 0xF9), (0x8C, 0xA9),
+                ]))
+    }
+
+    @Test func keyOnWritesFrequencyThenLevelThenKeyOn() {
+        let log = RegisterLog()
+        var driver = makeDriver(log)
+        driver.programChange(1, 0)
+        driver.noteOn(1, key: 48, velocity: 68, legato: false, quarterTone: false)
+        // Block 3 code 0: F 618 → A4 = 0x18 | 2, A0 = 0x6A. Level 32 under
+        // the depth-24 envelope leaves 8 → TL 55. Then all operators on.
+        #expect(
+            Array(log.writes.suffix(5))
+                == regs([
+                    (0xA5, 0x22), (0xA1, 0x6A), (0x49, 0x37), (0x4D, 0x37), (0x28, 0xF1),
+                ]))
+    }
+
+    @Test func quarterToneAndOctaveSevenFollowTheDriverTables() {
+        let log = RegisterLog()
+        var driver = makeDriver(log)
+        driver.programChange(0, 0)
+        // F3 as code 5: F-number 805 = 0x325, block 3 → A4 = 0x18 | 0x03.
+        driver.noteOn(0, key: 53, velocity: 68, legato: false, quarterTone: true)
+        #expect(Array(log.writes.suffix(5).prefix(2)) == regs([(0xA4, 0x23), (0xA0, 0x25)]))
+        // C6 (block 7) as a slur: the driver's stored block bits
+        // ((7 + 1) << 3) & 0x38 wrap to 0; no key-on for a slur.
+        log.writes.removeAll()
+        driver.noteOn(0, key: 96, velocity: 68, legato: true, quarterTone: false)
+        #expect(Array(log.writes.prefix(2)) == regs([(0xA4, 0x02), (0xA0, 0x6A)]))
+        #expect(log.data(0x28).isEmpty)
+    }
+
+    @Test func keyOffOnlyMatchesTheSoundingKey() {
+        let log = RegisterLog()
+        var driver = makeDriver(log)
+        driver.programChange(0, 0)
+        driver.noteOn(0, key: 48, velocity: 68, legato: false, quarterTone: false)
+        driver.noteOff(0, key: 52)
+        driver.noteOff(0, key: 48)
+        #expect(log.data(0x28) == [0xF0, 0x00])
+    }
+
+    @Test func amplitudeEnvelopeLoopsAcrossInterrupts() {
+        let log = RegisterLog()
+        var driver = makeDriver(log)
+        driver.programChange(0, 0)
+        driver.noteOn(0, key: 48, velocity: 68, legato: false, quarterTone: false)
+        log.writes.removeAll()
+        // Depth 24 under a level of 32: one step per interrupt from the
+        // second on (rate 15 into a 16-step accumulator), each rewriting
+        // the level: value 23…19 → TL 54…50.
+        driver.advanceInterrupt()
+        #expect(log.data(0x48).isEmpty)
+        for _ in 0..<5 { driver.advanceInterrupt() }
+        #expect(log.data(0x48) == [0x36, 0x35, 0x34, 0x33, 0x32])
+        // Pitch envelope off: frequency is still rewritten every interrupt.
+        #expect(log.data(0xA4).count == 6)
+    }
+
+    @Test func ssgAttackSustainRelease() {
+        let log = RegisterLog()
+        var driver = makeDriver(log)
+        driver.programChange(3, 0)
+        #expect(log.writes.isEmpty)
+        log.writes.removeAll()
+        driver.noteOn(3, key: 41, velocity: 28, legato: false, quarterTone: true)
+        // Period 5668 >> 3 = 708 (0x2C4), amplitude 0, tone+noise on for A.
+        #expect(log.writes == regs([(0x00, 0xC4), (0x01, 0x02), (0x08, 0x00), (0x07, 0x36)]))
+        log.writes.removeAll()
+        driver.advanceInterrupt()  // 2 ticks: level 1
+        driver.advanceInterrupt()  // level 2
+        driver.advanceInterrupt()  // level 3 = target → sustain
+        #expect(log.data(0x08) == [1, 2, 3])
+        log.writes.removeAll()
+        driver.advanceInterrupt()
+        #expect(log.data(0x08).isEmpty)  // sustain holds
+        driver.noteOff(3, key: 41)  // release; decay rate 2 steps every 8 ticks
+        for _ in 0..<4 { driver.advanceInterrupt() }
+        #expect(log.data(0x08) == [2])
+    }
+
+    @Test func ssgChordUsesOriginalDriverPeriods() {
+        let log = RegisterLog()
+        var driver = makeDriver(log)
+        driver.programChange(3, 0)
+        driver.programChange(4, 0)
+        log.writes.removeAll()
+        driver.noteOn(3, key: 48, velocity: 68, legato: false, quarterTone: false)
+        driver.noteOn(4, key: 40, velocity: 68, legato: false, quarterTone: false)
+        #expect(log.data(0x00) == [0xD8])
+        #expect(log.data(0x01) == [0x01])
+        #expect(log.data(0x02) == [0xEE])
+        #expect(log.data(0x03) == [0x02])
+    }
+
+    @Test func noisePeriodFollowsDriverMixerFlag() {
+        for flag in UInt8(0)...UInt8(3) {
+            let log = RegisterLog()
+            var driver = makeDriver(log)
+            var voice = ssgVoice
+            voice[5] = flag
+            driver.loadVoices(fm: fmVoice, ssg: voice, tempo: 16)
+            driver.programChange(3, 0)
+            #expect(log.data(0x06) == (flag & 2 != 0 ? [0x10] : []))
+        }
+    }
+
+    @Test func heldEnvelopesDoNotStep() {
+        let log = RegisterLog()
+        var driver = makeDriver(log)
+        driver.programChange(0, 0)
+        driver.noteOn(0, key: 48, velocity: 68, legato: false, quarterTone: false)
+        driver.setHeld(0, true)
+        log.writes.removeAll()
+        for _ in 0..<10 { driver.advanceInterrupt() }
+        #expect(log.writes.isEmpty)
+        driver.setHeld(0, false)
+        driver.advanceInterrupt()
+        driver.advanceInterrupt()
+        #expect(log.data(0x48) == [0x36])
+    }
+}
+
+@Suite(.serialized) struct OPNABackendTests {
+    private func timed(_ event: BackendEvent, channel: UInt8 = 0) -> TimedBackendEvent {
+        TimedBackendEvent(sampleOffset: 0, port: 0, channel: channel, event: event)
+    }
+
+    private func render(
+        _ backend: OPNABackend, seconds: Double, rate: Double = 48_000, blockSize: Int = 512
+    ) -> [Float] {
+        let frames = max(1, Int(rate * seconds))
+        var l = [Float](repeating: 0, count: frames)
+        var r = [Float](repeating: 0, count: frames)
+        var done = 0
+        while done < frames {
+            let n = min(blockSize, frames - done)
+            l.withUnsafeMutableBufferPointer { lp in
+                r.withUnsafeMutableBufferPointer { rp in
+                    backend.render(
+                        left: lp.baseAddress! + done, right: rp.baseAddress! + done, frameCount: n)
+                }
+            }
+            done += n
+        }
+        #expect(l == r)  // mono chip
+        return l
+    }
+
+    private func rms(_ x: ArraySlice<Float>) -> Float {
+        sqrt(x.reduce(0) { $0 + $1 * $1 } / Float(x.count))
+    }
+
+    private func send(_ backend: OPNABackend, _ events: [TimedBackendEvent]) {
+        events.withUnsafeBufferPointer { backend.send($0) }
+    }
+
+    @Test func playsTheFirstInterruptOfASequence() throws {
+        var budget = MemoryBudget(limit: 1 << 20)
+        let file = try Play5.convert(play5File(), budget: &budget)
+        let backend = OPNABackend()
+        try backend.configure(sampleRate: 48_000)
+        backend.reset(port: 0, standard: .gm1)
+        backend.setActiveArena(file.arena)
+        #expect(backend.hasVoices)
+        #expect(backend.id == "opna" && backend.displayName == "OPNA (PLAY5)")
+        var first: [TimedBackendEvent] = []
+        for raw in file.tracks[1].events + file.tracks[4].events
+        where raw.tick == 32 && raw.kind != .meta {
+            let event: BackendEvent
+            switch raw.kind {
+            case .programChange: event = .programChange(raw.data1)
+            case .noteOn: event = .noteOn(note: raw.data1, velocity: raw.data2)
+            case .controlChange: event = .controlChange(controller: raw.data1, value: raw.data2)
+            default: continue
+            }
+            first.append(timed(event, channel: raw.channel))
+        }
+        send(backend, first)
+        let audio = render(backend, seconds: 0.3)
+        let body = rms(audio[4800..<14400])
+        #expect(body > 0.002)
+        #expect(audio.allSatisfy { $0.isFinite && abs($0) <= 1 })
+        #expect(backend.peak(port: 0, channel: 0).l > 0)
+        #expect(backend.peak(port: 0, channel: 3).l > 0)
+        backend.allSoundOff(port: nil)
+        let tail = render(backend, seconds: 0.4)
+        #expect(rms(tail[14400...]) < body * 0.02)
+    }
+
+    @Test func withoutVoicesItStaysSilent() throws {
+        let backend = OPNABackend()
+        try backend.configure(sampleRate: 48_000)
+        backend.setActiveArena(nil)
+        send(backend, [timed(.programChange(0)), timed(.noteOn(note: 48, velocity: 100))])
+        #expect(rms(render(backend, seconds: 0.1)[...]) == 0)
+    }
+
+    @Test func eachSSGChannelProducesAudio() throws {
+        for channel in UInt8(3)...UInt8(5) {
+            let backend = OPNABackend()
+            try backend.configure(sampleRate: 48_000)
+            backend.setActiveArena(voiceArena())
+            send(
+                backend,
+                [
+                    timed(.programChange(0), channel: channel),
+                    timed(.noteOn(note: 48, velocity: 100), channel: channel),
+                ])
+            let audio = render(backend, seconds: 0.1)
+            #expect(rms(audio[2400...]) > 0.0001)
+        }
+    }
+
+    @Test func envelopeTimingDoesNotDependOnRenderBlockSize() throws {
+        func makeBackend() throws -> OPNABackend {
+            let backend = OPNABackend()
+            try backend.configure(sampleRate: 48_000)
+            backend.setActiveArena(voiceArena())
+            send(backend, [timed(.programChange(0)), timed(.noteOn(note: 48, velocity: 100))])
+            return backend
+        }
+        let small = render(try makeBackend(), seconds: 0.2, blockSize: 128)
+        let large = render(try makeBackend(), seconds: 0.2, blockSize: 4096)
+        let maximumDifference = zip(small, large).map { abs($0 - $1) }.max() ?? 0
+        #expect(maximumDifference < 0.00003)
+    }
+
+    @Test func masterVolumeScalesTheOutput() throws {
+        // A steady voice (no envelopes) so the windows compare like for like.
+        var steady = fmVoice
+        steady[26] = 0  // no software envelope
+        steady.replaceSubrange(17..<21, with: [0, 0, 0, 0])  // sustain rate 0
+        steady.replaceSubrange(21..<25, with: [0x05, 0x05, 0x05, 0x05])  // sustain at 0 dB (SL 0)
+        let backend = OPNABackend()
+        try backend.configure(sampleRate: 48_000)
+        backend.setActiveArena(voiceArena(fm: steady, ssg: []))
+        send(backend, [timed(.programChange(0)), timed(.noteOn(note: 48, velocity: 68))])
+        let loud = rms(render(backend, seconds: 0.1)[2400...])
+        backend.setMasterVolume(port: 0, 0.25)
+        let quiet = rms(render(backend, seconds: 0.1)[2400...])
+        #expect(
+            abs(quiet / loud - 0.25) < 0.02, "loud \(loud) quiet \(quiet) ratio \(quiet / loud)")
+    }
+}
+
+/// The same .M as the converter test, built inline (test targets cannot share helpers).
+private func play5File() -> Data {
+    let tracks: [[UInt8]] = [
+        [0x86, 0xA8, 0xB0, 0xCE, 0x30, 0xE0, 0x34, 0x0E, 0xF1],
+        [0xF0], [0xF0],
+        [0x89, 0xA3, 0xB0, 0xC8, 0xD2, 0x25, 0xF0],
+        [0xF0], [0xF0],
+    ]
+    var bytes: [UInt8] = []
+    func u16(_ value: Int) { bytes += [UInt8(value & 0xFF), UInt8(value >> 8)] }
+    u16(6)
+    u16(38)
+    u16(46)
+    bytes += fmVoice + ssgVoice + [16, 4, 2, 0, 0, 0, 0, 0]
+    var offset = 20
+    for track in tracks {
+        u16(offset)
+        offset += track.count
+    }
+    for track in tracks { bytes += track }
+    return Data(bytes)
+}
+
+@Suite struct WindowedSincResamplerTests {
+    @Test func retainsWideInputHeadroom() throws {
+        let resampler = try #require(
+            WindowedSincResampler(inputRate: 48_000, outputRate: 48_000, maxInputPerCall: 2048))
+        let input = [Int32](repeating: 49_152, count: 2048)
+        var output = [Float](repeating: 0, count: 1024)
+        let count = input.withUnsafeBufferPointer { source in
+            output.withUnsafeMutableBufferPointer { destination in
+                resampler.process(
+                    source.baseAddress!, count: source.count,
+                    into: destination.baseAddress!, capacity: destination.count)
+            }
+        }
+        #expect(count == output.count)
+        #expect(abs(output[512] - 1.5) < 0.001)
+    }
+
+    @Test func sineSurvivesTheRateChange() throws {
+        let resampler = try #require(
+            WindowedSincResampler(inputRate: 332_800, outputRate: 48_000, maxInputPerCall: 4096))
+        var output: [Float] = []
+        var block = [Int32](repeating: 0, count: 4096)
+        var input = 0
+        while output.count < 50_000 {
+            for index in 0..<4096 {
+                block[index] = Int32(
+                    max(
+                        -32768,
+                        min(32767, 32000 * sin(2 * Double.pi * 1000 * Double(input) / 332_800))))
+                input += 1
+            }
+            var out = [Float](repeating: 0, count: 1024)
+            let produced = block.withUnsafeBufferPointer { b in
+                out.withUnsafeMutableBufferPointer {
+                    resampler.process(
+                        b.baseAddress!, count: 4096, into: $0.baseAddress!, capacity: 1024)
+                }
+            }
+            output += out[0..<produced]
+        }
+        let body = Array(output[2000..<(2000 + 48_000)])
+        let mean = Double(body.reduce(0) { $0 + Double($1) }) / Double(body.count)
+        let rmsValue = sqrt(
+            Double(body.reduce(0) { $0 + Double($1) * Double($1) }) / Double(body.count) - mean
+                * mean)
+        #expect(abs(rmsValue - 0.7071 * 32000 / 32768) < 0.01)
+        var crossings = 0
+        for index in 1..<body.count where body[index - 1] < 0 && body[index] >= 0 { crossings += 1 }
+        #expect(abs(Double(crossings) - 1000) <= 1.5)
+    }
+}

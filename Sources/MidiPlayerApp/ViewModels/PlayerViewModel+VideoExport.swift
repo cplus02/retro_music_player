@@ -11,23 +11,31 @@ extension PlayerViewModel {
     /// Info for one export target. Never touches the engine or disk.
     public func videoSongInfo(for target: ExportTarget) -> VideoSongInfo {
         let normalized = SynthTrackCatalog.normalizedPath(target.url.path)
-        let isCurrent = songMetadata?.url.map {
-            SynthTrackCatalog.normalizedPath($0.path) == normalized
-        } ?? false
+        let isCurrent =
+            songMetadata?.url.map {
+                SynthTrackCatalog.normalizedPath($0.path) == normalized
+            } ?? false
         // P3: a playlist/global standard wins on the card, like in playback.
-        let override: MIDIStandard? = isCurrent
+        let override: MIDIStandard? =
+            isCurrent
             ? effectiveStandardOverride
             : standardOverrideByPath[normalized]
         var info = VideoSongInfo(title: target.title, durationSeconds: 0)
         if isCurrent, let meta = songMetadata {
             info.durationSeconds = meta.durationSeconds ?? 0
-            info.standardBadge = override.map { displayName(for: $0) }
-                ?? VideoSongInfo.badge(for: meta.standards)
+            info.standardBadge =
+                meta.formatDescription.hasPrefix("PLAY5/")
+                ? "PLAY5"
+                : (override.map { displayName(for: $0) }
+                    ?? VideoSongInfo.badge(for: meta.standards))
             info.synthSource = currentSourceLabel()
             return info
         }
-        let category = override.map { SynthCategory.parse($0.rawValue) }
-            ?? synthCategoryByPath[normalized]
+        let detected = synthCategoryByPath[normalized]
+        let category =
+            detected == .play5
+            ? detected
+            : (override.map { SynthCategory.parse($0.rawValue) } ?? detected)
         info.standardBadge = (category == nil || category == .unidentified) ? nil : category?.title
         info.synthSource = estimatedSourceLabel(category: category)
         return info
@@ -45,7 +53,8 @@ extension PlayerViewModel {
         switch id {
         case .mt32: return BackendChoices.mt32Title(self)
         case .fluidsynth:
-            return [displayName(for: id), soundFontName()].compactMap { $0 }.joined(separator: " · ")
+            return [displayName(for: id), soundFontName()].compactMap { $0 }.joined(
+                separator: " · ")
         default: return displayName(for: id)
         }
     }
@@ -59,12 +68,18 @@ extension PlayerViewModel {
             switch id {
             case .mt32: return BackendChoices.mt32Title(self)
             case .fluidsynth:
-                return [displayName(for: id), soundFontName()].compactMap { $0 }.joined(separator: " · ")
-            default: return displayName(for: id)
+                return [displayName(for: id), soundFontName()].compactMap { $0 }.joined(
+                    separator: " · ")
+            default:
+                return displayName(for: id)
             }
         case .automatic:
-            if category == .mt32, !romLibrary.inspection.complete.isEmpty { return BackendChoices.mt32Title(self) }
-            return [displayName(for: .fluidsynth), soundFontName()].compactMap { $0 }.joined(separator: " · ")
+            if category == .play5 { return displayName(for: .opna) }
+            if category == .mt32, !romLibrary.inspection.complete.isEmpty {
+                return BackendChoices.mt32Title(self)
+            }
+            return [displayName(for: .fluidsynth), soundFontName()].compactMap { $0 }.joined(
+                separator: " · ")
         }
     }
 }

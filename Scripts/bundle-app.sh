@@ -96,6 +96,14 @@ cat > "$CONTENTS/Info.plist" <<PLIST
             <key>CFBundleTypeExtensions</key><array><string>kar</string></array>
             <key>CFBundleTypeIconFile</key><string>MidiDocument</string>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>PLAY5 Music Sequence</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>org.midiplayer.play5</string></array>
+            <key>CFBundleTypeExtensions</key><array><string>m</string></array>
+            <key>CFBundleTypeIconFile</key><string>MidiDocument</string>
+        </dict>
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>
@@ -119,6 +127,13 @@ cat > "$CONTENTS/Info.plist" <<PLIST
             <key>UTTypeConformsTo</key><array><string>public.midi-audio</string><string>public.data</string></array>
             <key>UTTypeTagSpecification</key>
             <dict><key>public.filename-extension</key><array><string>kar</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.midiplayer.play5</string>
+            <key>UTTypeDescription</key><string>PLAY5 Music Sequence</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>m</string></array></dict>
         </dict>
     </array>
 </dict>

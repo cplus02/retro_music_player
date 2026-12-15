@@ -41,7 +41,7 @@ import MidiSequencer
             midi-cli — MidiEngineKit acceptance tool
             Usage:
               midi-cli inspect <file.mid>
-              midi-cli play <file.mid> [--backend auto|fluidsynth|adlmidi|opl3|mt32|au]
+              midi-cli play <file.mid> [--backend auto|fluidsynth|adlmidi|opl3|mt32|au|opna]
                 [--fm-engine adlmidi|opl3]
                 [--sf2 <path[|path...]>] [--standard auto|gm|gm2|gs|xg|mt32] [--au <name>]
                 [--mt32-rom <dir>] [--mt32-machine <id>]
@@ -49,7 +49,7 @@ import MidiSequencer
                 [--loop-count N] [--fade-out S]
               midi-cli render <file.mid> -o out.wav [--format pcm16|pcm24|float32]
                 [--loop-count N] [--fade-out S] [--max-seconds S] [--sequence <index>|all]
-                [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|adlmidi|opl3|mt32|au]
+                [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|adlmidi|opl3|mt32|au|opna]
                 [--fm-engine adlmidi|opl3]
                 [--sf2 <path[|path...]>] [--au <name>] [--mt32-rom <dir>] [--mt32-machine <id>]
                 [--overwrite]
@@ -97,6 +97,7 @@ enum CLIFlags {
         case "adlmidi": return .fixed(.adlmidi)
         case "opl3": return .fixed(.opl3)
         case "mt32": return .fixed(.mt32)
+        case "opna": return .fixed(.opna)
         case "au": return .fixed(.audiounit)
         default:
             fputs("midi-cli: bad --backend '\(raw)'\n", stderr)

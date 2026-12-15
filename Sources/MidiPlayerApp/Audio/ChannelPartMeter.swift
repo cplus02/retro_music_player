@@ -38,10 +38,11 @@ public enum ChannelPartMeter {
         case .fluidsynth:
             guard hasNotes else { return -.infinity }
             return max(db(peak), activeMinimumDB)
-        case .mt32, .adlmidi, .opl3, .audiounit:
+        case .mt32, .adlmidi, .opl3, .audiounit, .opna:
             guard hasNotes || peak > 0 else { return -.infinity }
-            let active = Float(snapshot.activeMaskLo.nonzeroBitCount
-                + snapshot.activeMaskHi.nonzeroBitCount)
+            let active = Float(
+                snapshot.activeMaskLo.nonzeroBitCount
+                    + snapshot.activeMaskHi.nonzeroBitCount)
             let volumeGain = max(0.25, Float(snapshot.volume) / 127.0)
             let activityGain = min(1.0, 0.55 + 0.15 * active)
             let weighted = db(peak * volumeGain * activityGain)

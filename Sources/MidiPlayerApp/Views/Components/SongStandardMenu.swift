@@ -12,17 +12,20 @@ public struct SongStandardMenu<Label: View>: View {
     let currentStandard: MIDIStandard?
     let mixed: Bool
     let detectedStandard: MIDIStandard?
+    let detectedFormat: String?
     let action: (MIDIStandard?) -> Void
     let label: () -> Label
 
     public init(
         currentStandard: MIDIStandard?, mixed: Bool = false,
-        detectedStandard: MIDIStandard?, action: @escaping (MIDIStandard?) -> Void,
+        detectedStandard: MIDIStandard?, detectedFormat: String? = nil,
+        action: @escaping (MIDIStandard?) -> Void,
         @ViewBuilder label: @escaping () -> Label
     ) {
         self.currentStandard = currentStandard
         self.mixed = mixed
         self.detectedStandard = detectedStandard
+        self.detectedFormat = detectedFormat
         self.action = action
         self.label = label
     }
@@ -59,6 +62,7 @@ public struct SongStandardMenu<Label: View>: View {
     }
 
     private var autoTitle: String {
+        if let detectedFormat { return "自動（偵測：\(detectedFormat)）" }
         if let detectedStandard {
             return "自動（偵測：\(displayName(for: detectedStandard))）"
         }

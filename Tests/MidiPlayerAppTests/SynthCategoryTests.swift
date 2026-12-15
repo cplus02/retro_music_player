@@ -53,7 +53,7 @@ private func scanned(
     }
 
     @Test func categoryMetadata() {
-        #expect(SynthCategory.primaryCategories == [.mt32, .gs, .xg, .gm2, .gm])
+        #expect(SynthCategory.primaryCategories == [.mt32, .gs, .xg, .gm2, .gm, .play5])
         #expect(SynthCategory.mt32.title == "MT-32")
         #expect(SynthCategory.mt32.symbolName == "cpu")
         #expect(SynthCategory.gs.symbolName == "dial.medium")
@@ -63,6 +63,16 @@ private func scanned(
         #expect(SynthCategory.unidentified.title == "待辨識")
         #expect(SynthCategory.unidentified.symbolName == "questionmark.circle")
         #expect(Set(SynthCategory.allCases.map(\.symbolName)).count == SynthCategory.allCases.count)
+    }
+
+    @Test func play5FormatWinsOverFallbackGM() {
+        let track = item("PLAY5", path: "/m/entry_21.M", standard: "GM")
+        let entry = LibraryEntry(
+            item: track, folderName: "m", formatDescription: "PLAY5/Type 1",
+            standards: ["gm1"], inspected: true)
+        #expect(SynthTrackCatalog.category(for: track, inspected: entry) == .play5)
+        #expect(entry.primaryStandardLabel == "PLAY5")
+        #expect(SynthCategory.parse("PLAY5") == .play5)
     }
 
     // MARK: Catalog
@@ -145,7 +155,8 @@ private func scanned(
     @Test func emptyInputsGiveEmptyCatalog() {
         #expect(SynthTrackCatalog.build(playlists: [], queue: [], inspectedByPath: [:]).isEmpty)
         let blank = PlaylistDocument(name: "空")
-        #expect(SynthTrackCatalog.build(playlists: [blank], queue: [], inspectedByPath: [:]).isEmpty)
+        #expect(
+            SynthTrackCatalog.build(playlists: [blank], queue: [], inspectedByPath: [:]).isEmpty)
     }
 
     @Test func manualOverrideBeatsScanAndStoredLabel() {
@@ -184,8 +195,11 @@ private final class Detected: @unchecked Sendable {
 @Suite @MainActor struct SynthLibraryHookTests {
     private func midi() -> Data {
         let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
-        return Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
-                     0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+        return Data(
+            [
+                0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+            ] + track)
     }
 
     private func tempDir() throws -> URL {
@@ -200,7 +214,9 @@ private final class Detected: @unchecked Sendable {
         return url
     }
 
-    private func wait(_ timeout: TimeInterval = 10, _ condition: @MainActor () -> Bool) async -> Bool {
+    private func wait(_ timeout: TimeInterval = 10, _ condition: @MainActor () -> Bool) async
+        -> Bool
+    {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -430,12 +446,14 @@ private final class Detected: @unchecked Sendable {
         let player = try makePlayer(library: library, root: root)
         player.queue.appendItems([player.playlistStore.makeItem(for: a)])
         player.playlistStore.createPlaylist(
-            named: "L", items: [player.playlistStore.makeItem(for: a), player.playlistStore.makeItem(for: b)])
+            named: "L",
+            items: [player.playlistStore.makeItem(for: a), player.playlistStore.makeItem(for: b)])
         player.refreshSynthCatalog()
         #expect(player.synthEntries.count == 2)
         player.appendSynthEntriesToQueue(player.synthEntries)
         #expect(player.queue.queue.count == 2)  // a was already queued
-        let paths = Set(player.queue.queue.map { SynthTrackCatalog.normalizedPath($0.fallbackPath) })
+        let paths = Set(
+            player.queue.queue.map { SynthTrackCatalog.normalizedPath($0.fallbackPath) })
         #expect(paths == Set([a, b].map { SynthTrackCatalog.normalizedPath($0.path) }))
     }
 }

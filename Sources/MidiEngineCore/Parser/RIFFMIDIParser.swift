@@ -34,6 +34,13 @@ public struct RIFFMIDIParser: Sendable {
         self.lenientRunningStatus = lenientRunningStatus
     }
 
+    /// Leading bytes say RIFF RMID (`RIFF` at 0, `RMID` at 8).
+    public static func isRMI(_ data: Data) -> Bool {
+        data.count >= 12 && data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46
+            && data[3] == 0x46 && data[8] == 0x52 && data[9] == 0x4D && data[10] == 0x49
+            && data[11] == 0x44
+    }
+
     /// Parse RIFF RMID bytes. Throws `invalidMIDIFormat` for non-RMID input
     /// or a missing `data` chunk; truncations degrade to diagnostics.
     public func parse(

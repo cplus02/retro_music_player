@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Queue row: slot number (the queue is a real sequence), title, duration on
-// the right; standard / missing on a quiet second line only when present.
+// the right; a missing-file warning on a quiet second line only when present.
 // Current track gets an amber bar + speaker in place of its number.
 
 import SwiftUI
@@ -56,11 +56,15 @@ public struct QueueRow: View {
                 }
             }
             Spacer(minLength: DesignTokens.space4)
-            Text((item.durationSec ?? scannedDuration).flatMap { $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil } ?? "--:--")
-                .font(DesignTokens.auxFont)
-                .monospacedDigit()
-                .foregroundStyle(Color.secondary)
-                .frame(width: 44, alignment: .trailing)
+            Text(
+                (item.durationSec ?? scannedDuration).flatMap {
+                    $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil
+                } ?? "--:--"
+            )
+            .font(DesignTokens.auxFont)
+            .monospacedDigit()
+            .foregroundStyle(Color.secondary)
+            .frame(width: 44, alignment: .trailing)
         }
         .padding(.vertical, DesignTokens.space4)
         .padding(.trailing, DesignTokens.space4)
@@ -95,9 +99,6 @@ public struct QueueRow: View {
     }
 
     private var detail: String? {
-        var parts: [String] = []
-        if let s = item.standard, !s.isEmpty { parts.append(s) }
-        if isMissing { parts.append(DesignTokens.Copy.missingFile) }
-        return parts.isEmpty ? nil : parts.joined(separator: DesignTokens.Copy.listSeparator)
+        isMissing ? DesignTokens.Copy.missingFile : nil
     }
 }

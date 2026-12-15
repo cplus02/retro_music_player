@@ -21,6 +21,7 @@
 | libsoxr | 0.1.3 | LGPL-2.1-or-later | Resampler for mt32emu 32kHz → 48kHz (static) |
 | libADLMIDI | 1.6.2.1 | GPL-3.0-or-later (core) | OPL3 FM synth (Nuked), dynamic `.dylib` |
 | GeneralUser GS | 2.0.3 rev.6 | Custom permissive (see below) | Default bundled SoundFont |
+| ymfm | commit 7c14828 (2026-12) | BSD-3-Clause | YM2203 emulation for PLAY5 (OPNA backend), static |
 
 ## License notes
 
@@ -138,3 +139,67 @@ Thank you!
   embedded in libADLMIDI (GPL-3.0-or-later). It is not part of the MIT
   engine. Shipping it does not change the app's GPL-3.0-or-later license.
 - Default FM engine remains libADLMIDI. The in-house engine is opt-in.
+
+## ymfm (BSD-3-Clause) — OPNA backend for PLAY5
+
+- Aaron Giles' Yamaha FM/SSG emulation (https://github.com/aaronsgiles/ymfm),
+  the MAME chip cores. Only the YM2203 (3 FM + 3 SSG) is linked, through the
+  C facade in `Scripts/ymfm/` (GPL-3.0-or-later, this project).
+- Pinned by commit and SHA-256 in `Scripts/build-ymfm.sh`; built as a static
+  archive into `Vendor/Frameworks/YMFM.xcframework`. No ROMs, no tables
+  beyond ymfm's own BSD-licensed source.
+- It plays elf's PLAY5 `.M` sequences, whose voice parameters travel inside
+  each song file. Nothing from the original games ships with the app.
+
+ymfm license text (BSD 3-Clause), reproduced as its terms require:
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2021, Aaron Giles
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## PLAY5 `.M` format and driver behavior (specification credit)
+
+- The PLAY5 `.M` format and the sounding behavior of its driver are the work
+  of the original authors: the PLAY5 music driver for the NEC PC-98
+  (`PLAY5.COM`, INT F2h, "(C)TAM") and the games published by elf that use
+  it. All rights to the driver, the games and their music remain with their
+  respective owners.
+- This project's PLAY5 support (`Play5.swift`, `OPNABackend`,
+  `Play5ChipDriver`) is an independent implementation, written from a
+  specification the project derived itself: by analyzing the driver's
+  behavior (disassembly for interoperability) and by measuring real `.M`
+  files. It is licensed GPL-3.0-or-later with the rest of the app.
+- No original driver code, driver binary, game data or song data is bundled
+  or redistributed. The app only reads `.M` files the user supplies, and the
+  FM/SSG voice parameters are read from inside those files at playback time.
+- "PLAY5", "elf", "PC-98" and "YM2203/OPNA" are names of their respective
+  owners, used here only to describe compatibility. This project is not
+  affiliated with or endorsed by them.

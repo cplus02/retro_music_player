@@ -13,11 +13,12 @@ public enum SynthCategory: String, CaseIterable, Hashable, Sendable {
     case xg
     case gm2
     case gm
+    case play5
     /// Not detected yet (background scan running) or the file cannot be read.
     case unidentified
 
-    /// The five always-listed categories, in sidebar order.
-    public static let primaryCategories: [SynthCategory] = [.mt32, .gs, .xg, .gm2, .gm]
+    /// Always-listed categories, in sidebar order.
+    public static let primaryCategories: [SynthCategory] = [.mt32, .gs, .xg, .gm2, .gm, .play5]
 
     public var title: String {
         switch self {
@@ -26,6 +27,7 @@ public enum SynthCategory: String, CaseIterable, Hashable, Sendable {
         case .xg: "XG"
         case .gm2: "GM2"
         case .gm: "GM"
+        case .play5: "PLAY5"
         case .unidentified: "待辨識"
         }
     }
@@ -37,6 +39,7 @@ public enum SynthCategory: String, CaseIterable, Hashable, Sendable {
         case .xg: "Yamaha XG（MU 系列）"
         case .gm2: "General MIDI Level 2"
         case .gm: "General MIDI"
+        case .play5: "elf PLAY5（PC-98 .M）"
         case .unidentified: "背景偵測中或無法讀取檔案"
         }
     }
@@ -49,6 +52,7 @@ public enum SynthCategory: String, CaseIterable, Hashable, Sendable {
         case .xg: "waveform"
         case .gm2: "pianokeys.inverse"
         case .gm: "pianokeys"
+        case .play5: "waveform.path"
         case .unidentified: "questionmark.circle"
         }
     }
@@ -63,6 +67,7 @@ public enum SynthCategory: String, CaseIterable, Hashable, Sendable {
         case "gs": return .gs
         case "xg": return .xg
         case "gm2": return .gm2
+        case "play5": return .play5
         case "gm1", "gm": return .gm
         default: return .unidentified
         }
@@ -118,6 +123,7 @@ public enum SynthTrackCatalog {
         for item: PlaylistItem, inspected: LibraryEntry?,
         standardOverride: MIDIStandard? = nil
     ) -> SynthCategory {
+        if inspected?.formatDescription?.hasPrefix("PLAY5/") == true { return .play5 }
         if let standardOverride {
             let found = SynthCategory.parse(standardOverride.rawValue)
             if found != .unidentified { return found }

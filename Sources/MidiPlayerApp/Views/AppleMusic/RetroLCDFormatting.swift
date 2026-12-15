@@ -95,8 +95,10 @@ public enum RetroLCDFormatting {
 
     public static func telemetry(_ input: RetroLCDInput) -> RetroLCDTelemetry {
         let std = input.hasSong ? (standardName(input) ?? "--") : "--"
-        let mode: String? = input.hasSong
-            ? (input.songStandard != nil ? "SONG" : (input.standardOverride != nil ? "LOCK" : "AUTO"))
+        let mode: String? =
+            input.hasSong
+            ? (input.songStandard != nil
+                ? "SONG" : (input.standardOverride != nil ? "LOCK" : "AUTO"))
             : nil
         var bpmText = "---"
         var scaleText: String?
@@ -127,6 +129,7 @@ public enum RetroLCDFormatting {
     /// Effective standard for the readout: song override, then the user lock,
     /// otherwise the most specific detected standard (MT-32 > XG > GS > GM2 > GM).
     public static func standardName(_ input: RetroLCDInput) -> String? {
+        if input.formatDescription?.hasPrefix("PLAY5/") == true { return "PLAY5" }
         if let song = input.songStandard { return displayName(for: song) }
         if let lock = input.standardOverride { return displayName(for: lock) }
         return detectedStandardName(input)
@@ -134,6 +137,7 @@ public enum RetroLCDFormatting {
 
     /// What the detector said, ignoring manual standards.
     public static func detectedStandardName(_ input: RetroLCDInput) -> String? {
+        if input.formatDescription?.hasPrefix("PLAY5/") == true { return "PLAY5" }
         let rank: [MIDIStandard] = [.mt32, .xg, .gs, .gm2, .gm1]
         for standard in rank where input.standards.contains(standard) {
             return displayName(for: standard)
@@ -162,6 +166,8 @@ public enum RetroLCDFormatting {
             return "ADLMIDI" + separator + "OPL3"
         case .opl3:
             return "自製 OPL3"
+        case .opna:
+            return "OPNA" + separator + "PLAY5"
         case .audiounit:
             return "APPLE AUDIO UNIT"
         case .coremidi:
@@ -190,8 +196,11 @@ public enum RetroLCDFormatting {
         }
         if input.channelCount > 0 { parts.append("\(input.channelCount)CH") }
         parts.append("48kHz")
-        if input.songStandard != nil { parts.append("SONG") }
-        else if input.standardOverride != nil { parts.append("LOCK") }
+        if input.songStandard != nil {
+            parts.append("SONG")
+        } else if input.standardOverride != nil {
+            parts.append("LOCK")
+        }
         return parts.joined(separator: separator)
     }
 
@@ -210,7 +219,8 @@ public enum RetroLCDFormatting {
             let name = (input.songFileName ?? input.songTitle ?? "").uppercased()
             return name.isEmpty ? "STD " + std : "STD " + std + separator + name
         }
-        let mode = input.songStandard != nil
+        let mode =
+            input.songStandard != nil
             ? " (SONG)" : (input.standardOverride != nil ? " (LOCK)" : " (AUTO)")
         var parts = ["STD " + std + mode]
         // Manual standards must not hide what the detector actually said.

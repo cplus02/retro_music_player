@@ -35,7 +35,8 @@ public struct LibraryEntry: Sendable, Codable, Equatable, Identifiable {
 
     /// Badge + grouping label for the primary detected standard.
     public var primaryStandardLabel: String {
-        Self.displayName(for: standards.first)
+        if formatDescription?.hasPrefix("PLAY5/") == true { return "PLAY5" }
+        return Self.displayName(for: standards.first)
     }
 
     public static func displayName(for raw: String?) -> String {
@@ -108,13 +109,15 @@ public final class LibraryStore {
         if let app = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
             return app.appendingPathComponent("MIDIPlayer", isDirectory: true)
         }
-        return URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("MIDIPlayer", isDirectory: true)
+        return URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(
+            "MIDIPlayer", isDirectory: true)
     }
 
     public init(directory: URL? = nil, inspector: SongInspector? = nil) {
         self.directory = directory ?? Self.defaultDirectory()
         self.inspector = inspector ?? { url in try await MIDIPlayerEngine.inspectSong(url: url) }
-        try? FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: self.directory, withIntermediateDirectories: true)
         load()
         // Rows left unscanned by an earlier session (or invalidated by a newer
         // detector generation) finish in the background right away.
@@ -143,8 +146,9 @@ public final class LibraryStore {
                 bookmark: bookmark, fallbackPath: url.path)
             addedItems.append(item)
             let folder = url.deletingLastPathComponent().lastPathComponent
-            entries.append(LibraryEntry(
-                item: item, folderName: folder.isEmpty ? "未分類" : folder))
+            entries.append(
+                LibraryEntry(
+                    item: item, folderName: folder.isEmpty ? "未分類" : folder))
             added += 1
         }
         if added > 0 {
@@ -288,7 +292,7 @@ public final class LibraryStore {
             entry.standards = meta.standards.map(\.rawValue)
             var item = entry.item
             item.durationSec = meta.durationSeconds
-            let primary = LibraryEntry.displayName(for: entry.standards.first)
+            let primary = entry.primaryStandardLabel
             item.standard = primary == "待辨識" ? nil : primary
             entry.item = item
             entry.inspected = true
@@ -314,8 +318,8 @@ public final class LibraryStore {
 
     private func load() {
         guard let data = try? Data(contentsOf: fileURL),
-              let file = try? JSONDecoder().decode(LibraryFile.self, from: data),
-              file.schemaVersion <= 1
+            let file = try? JSONDecoder().decode(LibraryFile.self, from: data),
+            file.schemaVersion <= 1
         else { return }
         entries = file.entries
         if (file.inspectorVersion ?? 0) < Self.currentInspectorVersion {

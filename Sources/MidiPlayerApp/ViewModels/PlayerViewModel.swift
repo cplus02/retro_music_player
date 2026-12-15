@@ -33,6 +33,7 @@ public func displayName(for backend: BackendID) -> String {
     case .opl3: "自製 OPL3"
     case .mt32: "MT-32"
     case .audiounit: "AU"
+    case .opna: "OPNA (PLAY5)"
     case .coremidi: "CoreMIDI"
     }
 }
@@ -82,7 +83,8 @@ public func barAndMeter(
     guard !measures.isEmpty else { return (nil, nil) }
     // Binary searches keep the 30 Hz transport poll independent of song length.
     func upperBound(_ count: Int, includes: (Int) -> Bool) -> Int {
-        var lo = 0, hi = count
+        var lo = 0
+        var hi = count
         while lo < hi {
             let mid = (lo + hi) / 2
             if includes(mid) { lo = mid + 1 } else { hi = mid }
@@ -270,6 +272,7 @@ public final class PlayerViewModel {
     }
     /// The detector's answer for the current song (most specific).
     public var detectedStandard: MIDIStandard? {
+        if songMetadata?.formatDescription.hasPrefix("PLAY5/") == true { return nil }
         let rank: [MIDIStandard] = [.mt32, .xg, .gs, .gm2, .gm1]
         guard let standards = songMetadata?.standards else { return nil }
         return rank.first { standards.contains($0) }
@@ -345,7 +348,9 @@ public final class PlayerViewModel {
 
     func scoreSeconds(at date: Date) -> Double {
         guard isPlaying else { return position.songSeconds }
-        return interpolatedSeconds(base:pollBaseSeconds,baseDate:pollBaseDate,now:date,tempoScale:tempoScale,duration:durationSeconds)
+        return interpolatedSeconds(
+            base: pollBaseSeconds, baseDate: pollBaseDate, now: date, tempoScale: tempoScale,
+            duration: durationSeconds)
     }
     private var streamTasks: [Task<Void, Never>] = []
     /// Windows that can be seen right now; the main one is assumed until its
@@ -388,10 +393,14 @@ public final class PlayerViewModel {
         self.settings = settings
         // Tests inject a headless engine: never let them touch the user's
         // real preference database.
-        self.songPreferences = songPreferences
-            ?? (engine == nil ? SongPreferencesStore.standard() : (try? SongPreferencesStore(url: nil))!)
+        self.songPreferences =
+            songPreferences
+            ?? (engine == nil
+                ? SongPreferencesStore.standard() : (try? SongPreferencesStore(url: nil))!)
         self.romLibrary = romLibrary ?? MT32ROMLibrary()
-        self.demoDirectory = demoDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        self.demoDirectory =
+            demoDirectory
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MIDIPlayer/Demos", isDirectory: true)
         let initialProfile = settings.soundFontProfile()
         let initialFonts = settings.soundFontEntries
@@ -419,7 +428,9 @@ public final class PlayerViewModel {
             await self?.prepareROMLibrary()
         }
         if let session = self.playlistStore.loadSession(), !session.items.isEmpty {
-            let sourceName = session.sourceListID.flatMap { self.playlistStore.loadDocument(id: $0)?.name }
+            let sourceName = session.sourceListID.flatMap {
+                self.playlistStore.loadDocument(id: $0)?.name
+            }
             self.queue.restore(session: session, sourceListName: sourceName)
             syncQueueState()
         }
@@ -583,7 +594,8 @@ public final class PlayerViewModel {
         flushPendingStandardSave()
         // Remembered tempo for this song, else 1.0× (a new song never
         // inherits the previous song's speed).
-        tempoScale = songPreferences.tempoScale(for: url)
+        tempoScale =
+            songPreferences.tempoScale(for: url)
             .map { min(max($0, DesignTokens.tempoMin), DesignTokens.tempoMax) } ?? 1.0
         // Per-song standard, else the global lock, else detection. The song
         // value rides in `songStandard`, so it does not stick to the next load.
@@ -602,8 +614,9 @@ public final class PlayerViewModel {
         do {
             try await engine.load(url: url, options: options)
             if settings.masterGainDB != 0 {
-                do { try await engine.setMasterGainDB(Float(settings.masterGainDB)) }
-                catch { report(error) }
+                do { try await engine.setMasterGainDB(Float(settings.masterGainDB)) } catch {
+                    report(error)
+                }
             }
             // The load awaited seconds; any previous song's in-flight
             // telemetry landed during it (stream latency is ~ms). Release so
@@ -642,7 +655,8 @@ public final class PlayerViewModel {
                 settings.mt32ROMDirectory = nil
             }
             await romLibrary.refresh()
-            await engine.setMT32ROM(directory: romLibrary.directory, machineID: settings.mt32MachineID)
+            await engine.setMT32ROM(
+                directory: romLibrary.directory, machineID: settings.mt32MachineID)
         } catch {
             toasts.enqueue("MT-32 ROM 資料庫準備失敗：\(error.localizedDescription)")
         }
@@ -672,7 +686,9 @@ public final class PlayerViewModel {
         } catch { report(error) }
     }
 
-    public func exportWAV(to output: URL, format: WAVFormat, rounds: Int, fade: Double, limit: Double?) {
+    public func exportWAV(
+        to output: URL, format: WAVFormat, rounds: Int, fade: Double, limit: Double?
+    ) {
         guard let url = songMetadata?.url else { return }
         let target = ExportTarget(title: songTitle ?? "MIDI", url: url)
         exportWAV(
@@ -814,7 +830,8 @@ public final class PlayerViewModel {
             guard let self else { return }
             if !isBatch, let target = targets.first {
                 do {
-                    try await renderOne(target, to: destination, overwrite: true) { [weak self] progress in
+                    try await renderOne(target, to: destination, overwrite: true) {
+                        [weak self] progress in
                         Task { @MainActor in
                             guard let self, self.exportID == id else { return }
                             self.exportProgress = progress
@@ -830,7 +847,10 @@ public final class PlayerViewModel {
                 var taken = Set<String>()
                 var stopped = false
                 for (index, target) in targets.enumerated() {
-                    if Task.isCancelled { stopped = true; break }
+                    if Task.isCancelled {
+                        stopped = true
+                        break
+                    }
                     exportBatchStatus = "\(index + 1) / \(total) · \(target.title)"
                     let base = sanitizedExportBaseName(target.title)
                     let dest = Self.uniqueBatchURL(
@@ -838,7 +858,8 @@ public final class PlayerViewModel {
                         taken: &taken)
                     let fileIndex = index
                     do {
-                        try await renderOne(target, to: dest, overwrite: false) { [weak self] progress in
+                        try await renderOne(target, to: dest, overwrite: false) {
+                            [weak self] progress in
                             Task { @MainActor in
                                 guard let self, self.exportID == id else { return }
                                 self.exportProgress = (Double(fileIndex) + progress) / Double(total)
@@ -921,18 +942,23 @@ public final class PlayerViewModel {
                 let canonical = url.resolvingSymlinksInPath().standardizedFileURL
                 if list.contains(where: { item in
                     var copy = item
-                    let resolved = settings.resolveSoundFont(&copy) ?? URL(fileURLWithPath: item.fallbackPath)
+                    let resolved =
+                        settings.resolveSoundFont(&copy) ?? URL(fileURLWithPath: item.fallbackPath)
                     return resolved.resolvingSymlinksInPath().standardizedFileURL == canonical
                 }) {
                     toasts.enqueue("音色庫已存在：\(url.lastPathComponent)")
-                } else { list.append(SoundFontEntry(url: url, isEnabled: false)) }
+                } else {
+                    list.append(SoundFontEntry(url: url, isEnabled: false))
+                }
             }
             if target == "default" { defaults = list } else { overrides[target] = list }
             editSoundFonts(defaultStack: defaults, overrides: overrides)
         } catch { toasts.enqueue("音色庫無效：\(error.localizedDescription)") }
     }
 
-    public func editSoundFonts(defaultStack: [SoundFontEntry], overrides: [String: [SoundFontEntry]]) {
+    public func editSoundFonts(
+        defaultStack: [SoundFontEntry], overrides: [String: [SoundFontEntry]]
+    ) {
         soundFontDefault = defaultStack
         soundFontOverrides = overrides.filter { !$0.value.isEmpty }
         settings.soundFontEntries = soundFontDefault
@@ -969,7 +995,9 @@ public final class PlayerViewModel {
                 settings.soundFontEntries = soundFontCommitted
                 settings.perStandardEntries = soundFontOverridesCommitted
                 soundFontApplying = false
-                if !(error is CancellationError) { toasts.enqueue("音色庫套用失敗：\(error.localizedDescription)") }
+                if !(error is CancellationError) {
+                    toasts.enqueue("音色庫套用失敗：\(error.localizedDescription)")
+                }
             }
         }
     }
@@ -1045,7 +1073,9 @@ public final class PlayerViewModel {
             try await engine.setTempoScale(clamped)
             tempoScale = clamped
             // Only remember it if the song did not change while we awaited.
-            if let songURL, songMetadata?.url == songURL { scheduleTempoSave(clamped, for: songURL) }
+            if let songURL, songMetadata?.url == songURL {
+                scheduleTempoSave(clamped, for: songURL)
+            }
         } catch {
             report(error)
         }
@@ -1445,7 +1475,7 @@ public final class PlayerViewModel {
     public func saveQueue() async {
         defer { syncPlaylistStandardsToInspector() }
         if let sid = queue.sourceListID,
-           var doc = playlistStore.loadDocument(id: sid)
+            var doc = playlistStore.loadDocument(id: sid)
         {
             doc.items = queue.queue
             playlistStore.save(doc)
@@ -1479,7 +1509,10 @@ public final class PlayerViewModel {
     public func setQueueAutoSort(_ mode: QueueAutoSort) {
         settings.queueAutoSort = mode
         // 切換到 A→Z／Z→A 時立刻套用一次，讓畫面與選擇一致。
-        if mode != .off { applyAutoSort(); syncQueueState() }
+        if mode != .off {
+            applyAutoSort()
+            syncQueueState()
+        }
     }
 
     /// Sorts the whole queue (alphabetical by title). The playing song keeps
@@ -1498,7 +1531,8 @@ public final class PlayerViewModel {
         let fixed = BookmarkResolver.relinked(item, newURL: url)
         var syncedToSource = false
         if let sid = queue.sourceListID {
-            let inList = playlistStore.loadDocument(id: sid)?.items.contains { $0.id == item.id } == true
+            let inList =
+                playlistStore.loadDocument(id: sid)?.items.contains { $0.id == item.id } == true
             playlistStore.relink(item, in: sid, to: url)  // no-op when not in the list
             syncedToSource = inList && !queue.isDirty
         }
@@ -1838,8 +1872,11 @@ public final class PlayerViewModel {
             return
         }
         let standards = Array(Set(metadata.standards.map(displayName))).sorted()
-        let standardText = effectiveStandardOverride.map(displayName)
-            ?? standards.joined(separator: DesignTokens.Copy.listSeparator)
+        let standardText =
+            metadata.formatDescription.hasPrefix("PLAY5/")
+            ? "PLAY5"
+            : (effectiveStandardOverride.map(displayName)
+                ?? standards.joined(separator: DesignTokens.Copy.listSeparator))
         let prefix = backendSelection == .automatic ? "自動 · " : ""
         let backends = Array(Set(channels.values.map { displayName(for: $0.key.backend) })).sorted()
         // Preserve across stop/seek/ended/rests: empty channels mean "no live
@@ -1862,8 +1899,11 @@ public final class PlayerViewModel {
             return
         }
         let standards = Array(Set((songMetadata?.standards ?? []).map(displayName))).sorted()
-        let standardText = effectiveStandardOverride.map(displayName)
-            ?? standards.joined(separator: "/")
+        let standardText =
+            songMetadata?.formatDescription.hasPrefix("PLAY5/") == true
+            ? "PLAY5"
+            : (effectiveStandardOverride.map(displayName)
+                ?? standards.joined(separator: "/"))
         var voices = 0
         for snap in channels.values {
             voices += snap.activeMaskLo.nonzeroBitCount + snap.activeMaskHi.nonzeroBitCount
@@ -1917,7 +1957,8 @@ public final class PlayerViewModel {
 
     /// A window reporter's visibility change (closed, minimized, covered).
     func setWindowVisible(_ surface: DisplaySurface, _ visible: Bool) {
-        let changed = visible
+        let changed =
+            visible
             ? visibleSurfaces.insert(surface).inserted
             : visibleSurfaces.remove(surface) != nil
         if changed || !windowsReporting {

@@ -32,8 +32,12 @@ public struct PlaylistDrawerView: View {
             SegmentedGlass(
                 selection: Bindable(shell).drawerTab,
                 options: [
-                    .init(value: DrawerTab.queue, title: DesignTokens.Copy.queueTab, tip: DesignTokens.Copy.queueTip),
-                    .init(value: DrawerTab.library, title: DesignTokens.Copy.libraryTab, tip: DesignTokens.Copy.librarySection),
+                    .init(
+                        value: DrawerTab.queue, title: DesignTokens.Copy.queueTab,
+                        tip: DesignTokens.Copy.queueTip),
+                    .init(
+                        value: DrawerTab.library, title: DesignTokens.Copy.libraryTab,
+                        tip: DesignTokens.Copy.librarySection),
                 ]
             )
             .frame(maxWidth: .infinity)
@@ -104,7 +108,9 @@ public struct PlaylistDrawerView: View {
             Button("確定") {
                 if let id = renameTarget, !renameText.isEmpty {
                     shell.playlistStore.rename(id: id, to: renameText)
-                    if expandedListID == id { expandedDoc = shell.playlistStore.loadDocument(id: id) }
+                    if expandedListID == id {
+                        expandedDoc = shell.playlistStore.loadDocument(id: id)
+                    }
                 }
                 renameTarget = nil
             }
@@ -139,16 +145,23 @@ public struct PlaylistDrawerView: View {
                 .font(DesignTokens.songTitleFont)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            TipIconButton(icon: "square.and.arrow.down", label: DesignTokens.Copy.importList, tip: DesignTokens.Copy.importList) {
+            TipIconButton(
+                icon: "square.and.arrow.down", label: DesignTokens.Copy.importList,
+                tip: DesignTokens.Copy.importList
+            ) {
                 importM3U()
             }
             TipIconButton(
-                icon: "square.and.arrow.up", label: DesignTokens.Copy.exportM3U, tip: DesignTokens.Copy.exportM3U,
+                icon: "square.and.arrow.up", label: DesignTokens.Copy.exportM3U,
+                tip: DesignTokens.Copy.exportM3U,
                 disabled: shell.queue.sourceListID == nil && shell.queue.queue.isEmpty
             ) {
                 exportM3U()
             }
-            TipIconButton(icon: "xmark", label: DesignTokens.Copy.closeDrawer, tip: DesignTokens.Copy.closeDrawer) {
+            TipIconButton(
+                icon: "xmark", label: DesignTokens.Copy.closeDrawer,
+                tip: DesignTokens.Copy.closeDrawer
+            ) {
                 shell.playlistVisible = false
             }
         }
@@ -202,7 +215,8 @@ public struct PlaylistDrawerView: View {
                 Button(DesignTokens.Copy.addToQueue + "…") { shell.addFilesToQueue() }
                 Divider()
                 Button(DesignTokens.Copy.removeMissing) { shell.removeMissingTracks() }
-                    .disabled(!shell.queue.queue.contains(where: { shell.playlistStore.isMissing($0) }))
+                    .disabled(
+                        !shell.queue.queue.contains(where: { shell.playlistStore.isMissing($0) }))
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -232,7 +246,14 @@ public struct PlaylistDrawerView: View {
                 }
                 .contextMenu { queueMenu(idx: idx, item: item) }
             }
-            .onMove(perform: searching ? nil : { shell.queue.move(from: $0, to: $1); shell.syncQueueState() })
+            .onMove(
+                perform: searching
+                    ? nil
+                    : {
+                        shell.queue.move(from: $0, to: $1)
+                        shell.syncQueueState()
+                    }
+            )
             .onDelete { offsets in
                 shell.removeQueue(at: IndexSet(offsets.map { indices[$0] }))
             }
@@ -274,11 +295,12 @@ public struct PlaylistDrawerView: View {
     }
 
     private var repeatButton: some View {
-        let (icon, label): (String, String) = switch shell.queue.repeatMode {
-        case .off: ("repeat", "重複：關")
-        case .all: ("repeat.circle.fill", "重複：全部")
-        case .one: ("repeat.1.circle.fill", "重複：單曲")
-        }
+        let (icon, label): (String, String) =
+            switch shell.queue.repeatMode {
+            case .off: ("repeat", "重複：關")
+            case .all: ("repeat.circle.fill", "重複：全部")
+            case .one: ("repeat.1.circle.fill", "重複：單曲")
+            }
         return TipIconButton(
             icon: icon, label: label,
             tip: "重複播放佇列（與曲內 Loop 獨立）：關／全部／單曲",
@@ -294,8 +316,11 @@ public struct PlaylistDrawerView: View {
         VStack(alignment: .leading, spacing: DesignTokens.space8) {
             HStack(spacing: DesignTokens.space8) {
                 searchField($librarySearch, prompt: DesignTokens.Copy.searchLibrary)
-                TipIconButton(icon: "plus", label: DesignTokens.Copy.newList, tip: DesignTokens.Copy.newList) {
-                    let doc = shell.playlistStore.createPlaylist(named: DesignTokens.Copy.untitledList)
+                TipIconButton(
+                    icon: "plus", label: DesignTokens.Copy.newList, tip: DesignTokens.Copy.newList
+                ) {
+                    let doc = shell.playlistStore.createPlaylist(
+                        named: DesignTokens.Copy.untitledList)
                     renameTarget = doc.id
                     renameText = doc.name
                 }
@@ -342,7 +367,10 @@ public struct PlaylistDrawerView: View {
         Button(DesignTokens.Copy.exportM3U) { exportM3U(listID: sum.id) }
         Divider()
         Button(DesignTokens.Copy.delete, role: .destructive) {
-            if expandedListID == sum.id { expandedListID = nil; expandedDoc = nil }
+            if expandedListID == sum.id {
+                expandedListID = nil
+                expandedDoc = nil
+            }
             shell.deleteList(id: sum.id)
         }
     }
@@ -401,7 +429,8 @@ public struct PlaylistDrawerView: View {
     // MARK: - Dialogs / panels
 
     private var confirmBinding: Binding<Bool> {
-        Binding(get: { shell.pendingListDoc != nil }, set: { if !$0 { shell.pendingListDoc = nil } })
+        Binding(
+            get: { shell.pendingListDoc != nil }, set: { if !$0 { shell.pendingListDoc = nil } })
     }
 
     private var renameBinding: Binding<Bool> {
@@ -411,7 +440,9 @@ public struct PlaylistDrawerView: View {
     private func importM3U() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = MIDIFileIntake.playlistExtensions.map { UTType(filenameExtension: $0) ?? .data }
+        panel.allowedContentTypes = MIDIFileIntake.playlistExtensions.map {
+            UTType(filenameExtension: $0) ?? .data
+        }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         shell.drawerTab = .queue
         Task { await shell.importPlaylist(from: url) }

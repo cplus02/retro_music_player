@@ -27,8 +27,12 @@ public struct FileSheetView: View {
                 SegmentedGlass(
                     selection: $tab,
                     options: [
-                        .init(value: FileSheetTab.open, title: DesignTokens.Copy.openTab, tip: DesignTokens.Copy.openFileOrFolder),
-                        .init(value: FileSheetTab.current, title: currentTabTitle, tip: DesignTokens.Copy.currentFileTab),
+                        .init(
+                            value: FileSheetTab.open, title: DesignTokens.Copy.openTab,
+                            tip: DesignTokens.Copy.openFileOrFolder),
+                        .init(
+                            value: FileSheetTab.current, title: currentTabTitle,
+                            tip: DesignTokens.Copy.currentFileTab),
                     ]
                 )
                 Spacer()
@@ -41,7 +45,9 @@ public struct FileSheetView: View {
         }
         .padding(DesignTokens.panelInset)
         .frame(width: DesignTokens.fileSheetWidth, height: DesignTokens.fileSheetHeight)
-        .overlay(alignment: .top) { ToastHost(center: player.toasts).padding(.top, DesignTokens.space8) }
+        .overlay(alignment: .top) {
+            ToastHost(center: player.toasts).padding(.top, DesignTokens.space8)
+        }
         .onAppear {
             tab = player.hasSong && player.fileWarningCount > 0 ? .current : .open
         }
@@ -106,13 +112,18 @@ public struct FileSheetView: View {
         .frame(maxWidth: .infinity, minHeight: DesignTokens.dropZoneHeight)
         .background(
             RoundedRectangle(cornerRadius: DesignTokens.radiusPanel)
-                .fill(DesignTokens.accentAmber.opacity(dropTargeted ? DesignTokens.selectedPillOpacity : 0))
+                .fill(
+                    DesignTokens.accentAmber.opacity(
+                        dropTargeted ? DesignTokens.selectedPillOpacity : 0))
         )
         .overlay(
             RoundedRectangle(cornerRadius: DesignTokens.radiusPanel)
                 .strokeBorder(
-                    dropTargeted ? DesignTokens.accentAmber : Color.secondary.opacity(DesignTokens.disabledGlyphOpacity),
-                    style: StrokeStyle(lineWidth: dropTargeted ? 2 : 1, dash: [DesignTokens.dropZoneDash])
+                    dropTargeted
+                        ? DesignTokens.accentAmber
+                        : Color.secondary.opacity(DesignTokens.disabledGlyphOpacity),
+                    style: StrokeStyle(
+                        lineWidth: dropTargeted ? 2 : 1, dash: [DesignTokens.dropZoneDash])
                 )
         )
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
@@ -129,12 +140,22 @@ public struct FileSheetView: View {
     private var currentPane: some View {
         if let metadata = player.songMetadata {
             Form {
-                Section(player.songTitle ?? metadata.url?.deletingPathExtension().lastPathComponent ?? DesignTokens.Copy.currentFileTab) {
+                Section(
+                    player.songTitle ?? metadata.url?.deletingPathExtension().lastPathComponent
+                        ?? DesignTokens.Copy.currentFileTab
+                ) {
                     LabeledContent("格式", value: metadata.formatDescription)
                     LabeledContent("Port", value: "\(metadata.standards.count)")
-                    LabeledContent("偵測標準", value: metadata.standards.map(displayName).joined(separator: " / "))
-                    LabeledContent("時長", value: DesignTokens.Copy.formatClock(metadata.durationSeconds))
-                    if let measures = player.scoreSnapshot?.segments.reduce(0, { $0 + $1.measures.count }) {
+                    LabeledContent(
+                        "偵測標準",
+                        value: metadata.formatDescription.hasPrefix("PLAY5/")
+                            ? "PLAY5" : metadata.standards.map(displayName).joined(separator: " / ")
+                    )
+                    LabeledContent(
+                        "時長", value: DesignTokens.Copy.formatClock(metadata.durationSeconds))
+                    if let measures = player.scoreSnapshot?.segments.reduce(
+                        0, { $0 + $1.measures.count })
+                    {
                         LabeledContent("小節數", value: "\(measures)")
                     }
                     if let folder = metadata.url?.deletingLastPathComponent().path {
@@ -147,10 +168,17 @@ public struct FileSheetView: View {
                 }
                 Section("文字編碼") {
                     LabeledContent("偵測結果", value: metadata.encodingName ?? "UTF-8 / ASCII")
-                    Picker("強制編碼", selection: Binding(get: { player.settings.encodingRegion }, set: { value in
-                        player.settings.encodingRegion = value
-                        if let url = player.songMetadata?.url { Task { await player.load(url: url) } }
-                    })) {
+                    Picker(
+                        "強制編碼",
+                        selection: Binding(
+                            get: { player.settings.encodingRegion },
+                            set: { value in
+                                player.settings.encodingRegion = value
+                                if let url = player.songMetadata?.url {
+                                    Task { await player.load(url: url) }
+                                }
+                            })
+                    ) {
                         Text("自動").tag("auto")
                         Text("UTF-8").tag("UTF-8")
                         Text("Big5").tag("Big5")
@@ -180,33 +208,47 @@ public struct FileSheetView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading) {
-                    ForEach(Array(player.lyricTimeline.lines.enumerated()), id: \.offset) { index, line in
+                    ForEach(Array(player.lyricTimeline.lines.enumerated()), id: \.offset) {
+                        index, line in
                         Text(line.text).fontWeight(line == player.currentLyric ? .bold : .regular)
-                            .foregroundStyle(line == player.currentLyric ? DesignTokens.accentAmber : Color.primary).id(index)
+                            .foregroundStyle(
+                                line == player.currentLyric
+                                    ? DesignTokens.accentAmber : Color.primary
+                            ).id(index)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 120)
-            .onChange(of: player.currentLyric) { _, current in
-                if let current, let index = player.lyricTimeline.lines.lastIndex(of: current) {
-                    withAnimation { proxy.scrollTo(index, anchor: .center) }
+                .onChange(of: player.currentLyric) { _, current in
+                    if let current, let index = player.lyricTimeline.lines.lastIndex(of: current) {
+                        withAnimation { proxy.scrollTo(index, anchor: .center) }
+                    }
                 }
-            }
         }
     }
 
     private func demoURL() -> URL? {
         let dir = player.demoDirectory
         let url = dir.appendingPathComponent("Demo.mid")
-        let track: [UInt8] = [0, 0x90, 60, 96, 0x83, 0x60, 0x80, 60, 0,
-                              0, 0x90, 64, 96, 0x83, 0x60, 0x80, 64, 0,
-                              0, 0x90, 67, 96, 0x83, 0x60, 0x80, 67, 0, 0, 0xff, 0x2f, 0]
-        let data = Data([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
-                         0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count)] + track)
+        let track: [UInt8] = [
+            0, 0x90, 60, 96, 0x83, 0x60, 0x80, 60, 0,
+            0, 0x90, 64, 96, 0x83, 0x60, 0x80, 64, 0,
+            0, 0x90, 67, 96, 0x83, 0x60, 0x80, 67, 0, 0, 0xff, 0x2f, 0,
+        ]
+        let data = Data(
+            [
+                0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+            ] + track)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            if !FileManager.default.fileExists(atPath: url.path) { try data.write(to: url, options: .atomic) }
+            if !FileManager.default.fileExists(atPath: url.path) {
+                try data.write(to: url, options: .atomic)
+            }
             return url
-        } catch { player.toasts.enqueue("無法建立示範曲：\(error.localizedDescription)"); return nil }
+        } catch {
+            player.toasts.enqueue("無法建立示範曲：\(error.localizedDescription)")
+            return nil
+        }
     }
 }
 
@@ -222,16 +264,26 @@ private struct RecentFileRow: View {
                 Text(url.deletingPathExtension().lastPathComponent)
                     .font(DesignTokens.bodyFont)
                     .lineLimit(1).truncationMode(.tail)
-                Text(exists ? url.deletingLastPathComponent().lastPathComponent : DesignTokens.Copy.missingFile)
-                    .font(DesignTokens.auxFont)
-                    .foregroundStyle(exists ? Color.secondary : Color.orange)
-                    .lineLimit(1)
+                Text(
+                    exists
+                        ? url.deletingLastPathComponent().lastPathComponent
+                        : DesignTokens.Copy.missingFile
+                )
+                .font(DesignTokens.auxFont)
+                .foregroundStyle(exists ? Color.secondary : Color.orange)
+                .lineLimit(1)
             }
             Spacer(minLength: 0)
-            TipIconButton(icon: "play.fill", label: DesignTokens.Copy.play, tip: DesignTokens.Copy.play, disabled: !exists) {
+            TipIconButton(
+                icon: "play.fill", label: DesignTokens.Copy.play, tip: DesignTokens.Copy.play,
+                disabled: !exists
+            ) {
                 Task { await player.playNow(url: url) }
             }
-            TipIconButton(icon: "text.badge.plus", label: DesignTokens.Copy.addToQueue, tip: DesignTokens.Copy.addToQueue, disabled: !exists) {
+            TipIconButton(
+                icon: "text.badge.plus", label: DesignTokens.Copy.addToQueue,
+                tip: DesignTokens.Copy.addToQueue, disabled: !exists
+            ) {
                 player.appendToQueue(urls: [url])
                 player.toasts.enqueue(DesignTokens.Copy.addedToQueue(1))
             }

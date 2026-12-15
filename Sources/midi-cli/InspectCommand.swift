@@ -24,29 +24,23 @@ enum InspectCommand {
             return 1
         }
         var budget = MemoryBudget()
-        let isRMI =
-            data.count >= 12 && data[0] == 0x52 && data[1] == 0x49
-            && data[2] == 0x46 && data[3] == 0x46 && data[8] == 0x52
-            && data[9] == 0x4D && data[10] == 0x49 && data[11] == 0x44
         let file: ParsedMIDIFile
         let riffInfo: [String: [UInt8]]
         var diagnostics: [Diagnostic] = []
         do {
-            if isRMI {
-                let (rmi, diags) = try RIFFMIDIParser().parse(data, budget: &budget)
-                file = rmi.midi
-                riffInfo = rmi.info
-                diagnostics += diags
+            let intake = try SongIntake.parse(data, budget: &budget, useEmbeddedDLS: false)
+            file = intake.file
+            riffInfo = intake.riffInfo
+            diagnostics += intake.diagnostics
+            switch intake.container {
+            case .rmi:
                 print("container: RMI (RIFF RMID)")
-                if !rmi.info.isEmpty {
-                    print("riff info: \(rmi.info.keys.sorted().joined(separator: ", "))")
+                if !riffInfo.isEmpty {
+                    print("riff info: \(riffInfo.keys.sorted().joined(separator: ", "))")
                 }
-                print("embedded DLS: \(rmi.embeddedDLS == nil ? "no" : "yes")")
-            } else {
-                let (smf, diags) = try SMFParser().parse(data, budget: &budget)
-                file = smf
-                riffInfo = [:]
-                diagnostics += diags
+            case .play5:
+                print("container: PLAY5 (elf PC-98 .M)")
+            case .smf:
                 print("container: SMF")
             }
         } catch {
