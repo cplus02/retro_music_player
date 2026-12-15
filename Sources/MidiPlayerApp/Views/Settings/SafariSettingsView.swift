@@ -115,9 +115,9 @@ private struct SourceSettingsPage: View {
                 Picker(
                     "MIDI 標準",
                     selection: Binding(
-                        get: { player.standardOverride?.rawValue ?? "auto" },
+                        get: { player.transport.standardOverride?.rawValue ?? "auto" },
                         set: { raw in
-                            Task { await player.setStandardOverride(MIDIStandard(rawValue: raw)) }
+                            Task { await player.transport.setStandardOverride(MIDIStandard(rawValue: raw)) }
                         }
                     )
                 ) {
@@ -126,7 +126,7 @@ private struct SourceSettingsPage: View {
                         Text(displayName(for: standard)).tag(standard.rawValue)
                     }
                 }
-                if let songStandard = player.songStandardOverride {
+                if let songStandard = player.transport.songStandardOverride {
                     LabeledContent("此曲") {
                         Text("已指定 \(displayName(for: songStandard))")
                             .foregroundStyle(DesignTokens.accentAmber)

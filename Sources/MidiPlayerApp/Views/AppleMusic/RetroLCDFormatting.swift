@@ -305,13 +305,13 @@ extension PlayerViewModel {
         input.formatDescription = songMetadata?.formatDescription
         input.container = songMetadata?.container
         input.standards = songMetadata?.standards ?? []
-        input.standardOverride = standardOverride
-        input.songStandard = songStandardOverride
+        input.standardOverride = transport.standardOverride
+        input.songStandard = transport.songStandardOverride
         input.trackCount = songMetadata?.trackCount ?? 0
         input.bar = bar
         input.meter = meter
         input.bpm = currentBPM
-        input.tempoScale = tempoScale
+        input.tempoScale = transport.tempoScale
         var voices = 0
         for snap in channels.values {
             voices += snap.activeMaskLo.nonzeroBitCount + snap.activeMaskHi.nonzeroBitCount
@@ -319,7 +319,7 @@ extension PlayerViewModel {
         input.voices = voices
         input.channelCount = staffChannels.count
         input.masterGainDB = settings.masterGainDB
-        input.state = playbackState
+        input.state = transport.playbackState
         return input
     }
 }

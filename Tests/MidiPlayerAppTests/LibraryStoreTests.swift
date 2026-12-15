@@ -121,7 +121,7 @@ import Testing
         store.add(urls: [music])
         #expect(await store.waitForInspection())
         // The static preflight parsed the files; no engine ever loaded them.
-        #expect(player.playbackState == .idle)
+        #expect(player.transport.playbackState == .idle)
         #expect(player.songMetadata == nil)
         #expect(player.displaySeconds == 0)
         #expect(player.library.entries.count == 2)

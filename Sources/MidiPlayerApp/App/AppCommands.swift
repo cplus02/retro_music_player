@@ -48,14 +48,14 @@ struct AppCommands: Commands {
         }
         // App menu: system Settings scene owns ⌘, (Safari-style window).
         CommandMenu(DesignTokens.Copy.menuPlayback) {
-            Button(viewModel?.isPlaying == true ? DesignTokens.Copy.pause : DesignTokens.Copy.play)
+            Button(viewModel?.transport.isPlaying == true ? DesignTokens.Copy.pause : DesignTokens.Copy.play)
             {
-                Task { [viewModel] in await viewModel?.togglePlay() }
+                Task { [viewModel] in await viewModel?.transport.togglePlay() }
             }
             .keyboardShortcut(.space, modifiers: [])
             .disabled(viewModel?.hasSong != true && (viewModel?.queue.queue.isEmpty ?? true))
             Button(DesignTokens.Copy.stop) {
-                Task { [viewModel] in await viewModel?.stop() }
+                Task { [viewModel] in await viewModel?.transport.stop() }
             }
             .disabled(viewModel?.hasSong != true && (viewModel?.queue.queue.isEmpty ?? true))
             Divider()
@@ -71,20 +71,20 @@ struct AppCommands: Commands {
             .disabled(viewModel?.canStep != true)
             Divider()
             Button(DesignTokens.Copy.seekBack5) {
-                Task { [viewModel] in await viewModel?.seekBy(seconds: -DesignTokens.seekStepShort)
+                Task { [viewModel] in await viewModel?.transport.seekBy(seconds: -DesignTokens.seekStepShort)
                 }
             }
             .keyboardShortcut(.leftArrow, modifiers: [])
             Button(DesignTokens.Copy.seekForward5) {
-                Task { [viewModel] in await viewModel?.seekBy(seconds: DesignTokens.seekStepShort) }
+                Task { [viewModel] in await viewModel?.transport.seekBy(seconds: DesignTokens.seekStepShort) }
             }
             .keyboardShortcut(.rightArrow, modifiers: [])
             Button(DesignTokens.Copy.seekBack30) {
-                Task { [viewModel] in await viewModel?.seekBy(seconds: -DesignTokens.seekStepLong) }
+                Task { [viewModel] in await viewModel?.transport.seekBy(seconds: -DesignTokens.seekStepLong) }
             }
             .keyboardShortcut(.leftArrow, modifiers: .shift)
             Button(DesignTokens.Copy.seekForward30) {
-                Task { [viewModel] in await viewModel?.seekBy(seconds: DesignTokens.seekStepLong) }
+                Task { [viewModel] in await viewModel?.transport.seekBy(seconds: DesignTokens.seekStepLong) }
             }
             .keyboardShortcut(.rightArrow, modifiers: .shift)
         }

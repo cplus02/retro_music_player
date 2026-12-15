@@ -163,12 +163,12 @@ private func makeSnap(
         try midi.write(to: song)
         await player.load(url: song)
         try #require(player.hasSong, "載歌失敗：\(player.toasts.toasts.map(\.text))")
-        await player.play()
+        await player.transport.play()
         let sounding: @MainActor () -> Bool = {
             player.channels.values.contains { $0.activeMaskLo != 0 || $0.activeMaskHi != 0 }
         }
         #expect(await wait(5, sounding), "播放後應收到發聲頻道")
-        await player.seek(to: 1)  // a note starts exactly on this beat
+        await player.transport.seek(to: 1)  // a note starts exactly on this beat
         #expect(await wait(2, sounding), "播放中 seek 後頻道遙測應繼續流通")
     }
 

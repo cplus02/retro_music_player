@@ -87,7 +87,7 @@ public struct MiniPlayerView: View {
     public init() {}
 
     private var canPlay: Bool {
-        shell.hasSong || !shell.queue.queue.isEmpty || shell.isPlaying
+        shell.hasSong || !shell.queue.queue.isEmpty || shell.transport.isPlaying
     }
 
     public var body: some View {
@@ -274,10 +274,10 @@ public struct MiniPlayerView: View {
                 Task { await shell.stepPrevious() }
             }
             transportButton(
-                shell.isPlaying ? "pause.fill" : "play.fill", size: 22,
-                label: shell.isPlaying ? DesignTokens.Copy.pause : DesignTokens.Copy.play
+                shell.transport.isPlaying ? "pause.fill" : "play.fill", size: 22,
+                label: shell.transport.isPlaying ? DesignTokens.Copy.pause : DesignTokens.Copy.play
             ) {
-                Task { await shell.togglePlay() }
+                Task { await shell.transport.togglePlay() }
             }
             transportButton("forward.fill", size: 14, label: DesignTokens.Copy.next) {
                 Task { await shell.stepNext() }
@@ -398,7 +398,7 @@ private struct MiniSeekRow: View {
             let fraction = dragging ? dragFraction : currentFraction
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.14))
-                if let loop = shell.loopRange {
+                if let loop = shell.transport.loopRange {
                     Capsule()
                         .fill(DesignTokens.accentAmber.opacity(0.28))
                         .padding(.leading, geo.size.width * loop.lowerBound)
@@ -422,7 +422,7 @@ private struct MiniSeekRow: View {
                     }
                     .onEnded { value in
                         let f = clamp(value.location.x / max(1, geo.size.width))
-                        if duration != nil { Task { await shell.seek(fraction: f) } }
+                        if duration != nil { Task { await shell.transport.seek(fraction: f) } }
                         dragging = false
                     }
             )
@@ -433,7 +433,7 @@ private struct MiniSeekRow: View {
         .accessibilityValue(DesignTokens.Copy.formatClock(shownSeconds))
         .accessibilityAdjustableAction { direction in
             Task {
-                await shell.seekBy(
+                await shell.transport.seekBy(
                     seconds: direction == .increment
                         ? DesignTokens.seekStepShort : -DesignTokens.seekStepShort)
             }

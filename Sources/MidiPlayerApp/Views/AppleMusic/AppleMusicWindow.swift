@@ -1146,18 +1146,18 @@ private struct TransportCapsule: View {
                     Task { await shell.stepPrevious() }
                 }
                 Button {
-                    Task { await shell.togglePlay() }
+                    Task { await shell.transport.togglePlay() }
                 } label: {
-                    Image(systemName: shell.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: shell.transport.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: DesignTokens.secondaryGlyphSize, weight: .semibold))
                         .frame(width: DesignTokens.minHeatSize, height: DesignTokens.minHeatSize)
                         .foregroundStyle(transportTint)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!shell.hasSong && shell.queue.queue.isEmpty && !shell.isPlaying)
+                .disabled(!shell.hasSong && shell.queue.queue.isEmpty && !shell.transport.isPlaying)
                 .accessibilityLabel(
-                    shell.isPlaying ? DesignTokens.Copy.pause : DesignTokens.Copy.play)
+                    shell.transport.isPlaying ? DesignTokens.Copy.pause : DesignTokens.Copy.play)
                 capsuleButton(icon: "forward.fill", tint: transportTint, label: "下一首") {
                     Task { await shell.stepNext() }
                 }

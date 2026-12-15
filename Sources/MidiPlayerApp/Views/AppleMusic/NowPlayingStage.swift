@@ -47,7 +47,7 @@ struct NowPlayingStage: View {
     }
 
     private var transposeText: String {
-        shell.transpose == 0 ? "移調 ±0" : "移調 \(shell.transpose > 0 ? "+" : "")\(shell.transpose)"
+        shell.transport.transpose == 0 ? "移調 ±0" : "移調 \(shell.transport.transpose > 0 ? "+" : "")\(shell.transport.transpose)"
     }
 
     /// Compact in-song controls wired to the existing VM methods.
@@ -55,24 +55,24 @@ struct NowPlayingStage: View {
     private var transportStrip: some View {
         HStack(spacing: 28) {
             Button {
-                Task { await shell.toggleLoop() }
+                Task { await shell.transport.toggleLoop() }
             } label: {
                 HStack(spacing: DesignTokens.space8) {
-                    stripIcon(shell.loopMode != .off ? "repeat.circle.fill" : "repeat.circle")
-                    Text(shell.loopMode != .off ? "循環：開" : "循環：關")
+                    stripIcon(shell.transport.loopMode != .off ? "repeat.circle.fill" : "repeat.circle")
+                    Text(shell.transport.loopMode != .off ? "循環：開" : "循環：關")
                         .frame(width: 52, alignment: .leading)
                 }
                 .font(DesignTokens.auxFont)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(shell.loopMode != .off ? DesignTokens.accentAmber : Color.secondary)
+            .foregroundStyle(shell.transport.loopMode != .off ? DesignTokens.accentAmber : Color.secondary)
             HStack(spacing: DesignTokens.space8) {
                 Menu {
                     ForEach(DesignTokens.tempoPresets, id: \.self) { preset in
                         Button {
-                            Task { await shell.setTempo(preset) }
+                            Task { await shell.transport.setTempo(preset) }
                         } label: {
-                            if abs(shell.tempoScale - preset) < 0.001 {
+                            if abs(shell.transport.tempoScale - preset) < 0.001 {
                                 Label(
                                     DesignTokens.Copy.tempoPresetText(preset),
                                     systemImage: "checkmark")
@@ -83,9 +83,9 @@ struct NowPlayingStage: View {
                     }
                     Divider()
                     Button(DesignTokens.Copy.tempoResetItem) {
-                        Task { await shell.resetTempoToDefault() }
+                        Task { await shell.transport.resetTempoToDefault() }
                     }
-                    .disabled(!shell.tempoIsCustom)
+                    .disabled(!shell.transport.tempoIsCustom)
                 } label: {
                     stripIcon("gauge.with.dots.needle.33percent")
                 }
@@ -94,17 +94,17 @@ struct NowPlayingStage: View {
                 .fixedSize()
                 .help("速度：點圖示快速選擇（0.5× 到 2×）")
                 Stepper {
-                    Text("速度 \(DesignTokens.Copy.tempoText(shell.tempoScale))")
+                    Text("速度 \(DesignTokens.Copy.tempoText(shell.transport.tempoScale))")
                         .monospacedDigit()
                         .frame(width: 76, alignment: .leading)
                         .foregroundStyle(
-                            shell.tempoIsCustom ? DesignTokens.accentAmber : Color.secondary
+                            shell.transport.tempoIsCustom ? DesignTokens.accentAmber : Color.secondary
                         )
-                        .help(shell.tempoIsCustom ? DesignTokens.Copy.tempoRememberedTip : "速度")
+                        .help(shell.transport.tempoIsCustom ? DesignTokens.Copy.tempoRememberedTip : "速度")
                 } onIncrement: {
-                    shell.stepTempo(by: DesignTokens.tempoStep)
+                    shell.transport.stepTempo(by: DesignTokens.tempoStep)
                 } onDecrement: {
-                    shell.stepTempo(by: -DesignTokens.tempoStep)
+                    shell.transport.stepTempo(by: -DesignTokens.tempoStep)
                 }
                 .font(DesignTokens.auxFont)
             }
@@ -112,24 +112,24 @@ struct NowPlayingStage: View {
                 stripIcon("pianokeys")
                     .help("音源種類：此曲指定 > 全域鎖定 > 自動偵測")
                 SongStandardMenu(
-                    currentStandard: shell.songStandardOverride,
-                    detectedStandard: shell.detectedStandard,
+                    currentStandard: shell.transport.songStandardOverride,
+                    detectedStandard: shell.transport.detectedStandard,
                     detectedFormat: shell.songMetadata?.container == .play5 ? "PLAY5" : nil,
                     action: { standard in
-                        Task { await shell.setSongStandard(standard) }
+                        Task { await shell.transport.setSongStandard(standard) }
                     }
                 ) {
                     HStack(spacing: 3) {
-                        if shell.songStandardOverride != nil {
+                        if shell.transport.songStandardOverride != nil {
                             Image(systemName: "pin.fill").font(.system(size: 8))
                         }
-                        Text(shell.effectiveStandardOverride.map(displayName) ?? "自動")
+                        Text(shell.transport.effectiveStandardOverride.map(displayName) ?? "自動")
                             .lineLimit(1)
                     }
                     .font(DesignTokens.auxFont)
                     .frame(width: 64, alignment: .leading)
                     .foregroundStyle(
-                        shell.effectiveStandardOverride == nil
+                        shell.transport.effectiveStandardOverride == nil
                             ? Color.secondary : DesignTokens.accentAmber)
                 }
                 .menuStyle(.borderlessButton)
@@ -144,13 +144,13 @@ struct NowPlayingStage: View {
                         .monospacedDigit()
                         .frame(width: 64, alignment: .leading)
                         .foregroundStyle(
-                            shell.transpose == 0 ? Color.secondary : DesignTokens.accentAmber
+                            shell.transport.transpose == 0 ? Color.secondary : DesignTokens.accentAmber
                         )
                         .help(DesignTokens.Copy.transposeTip)
                 } onIncrement: {
-                    shell.stepTranspose(by: 1)
+                    shell.transport.stepTranspose(by: 1)
                 } onDecrement: {
-                    shell.stepTranspose(by: -1)
+                    shell.transport.stepTranspose(by: -1)
                 }
                 .font(DesignTokens.auxFont)
             }

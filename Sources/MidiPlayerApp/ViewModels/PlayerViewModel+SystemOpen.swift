@@ -8,8 +8,8 @@ import Foundation
 
 extension PlayerViewModel {
     /// Handles Finder/LaunchServices open URLs (cold start + running).
-    /// - Single supported file: replace queue with that track, load + play.
-    /// - Multiple: sort by path, append to queue, load + play the first
+    /// - Single supported file: replace queue with that track, load + transport.play.
+    /// - Multiple: sort by path, append to queue, load + transport.play the first
     ///   playable track, skip missing/corrupt files with one toast.
     @discardableResult
     public func handleSystemOpen(urls: [URL]) async -> SystemOpenOutcome {
@@ -50,7 +50,7 @@ extension PlayerViewModel {
             syncQueueState()
             await load(url: url)
             if hasSong {
-                await play()
+                await transport.play()
                 if skipped > 0 { toasts.enqueue("已略過 \(skipped) 個不支援的檔案") }
                 return .openedSingle(url)
             }
@@ -86,7 +86,7 @@ extension PlayerViewModel {
             toasts.enqueue("所選檔案皆無法開啟，已略過")
             return .ignored(skipped: skipped + supported.count)
         }
-        await play()
+        await transport.play()
         let totalSkipped = skipped + failed
         if totalSkipped > 0 { toasts.enqueue("已略過 \(totalSkipped) 個不支援或損壞的檔案") }
         return .openedQueue(start: firstOK, total: supported.count, skipped: totalSkipped)

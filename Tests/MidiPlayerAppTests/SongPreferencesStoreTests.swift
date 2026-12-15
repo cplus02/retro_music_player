@@ -153,15 +153,15 @@ private func tempDir() throws -> URL {
         let a = try h.song("a.mid", note: 60)
         let b = try h.song("b.mid", note: 64)
         await p.load(url: a)
-        #expect(p.tempoScale == 1.0 && !p.tempoIsCustom)
-        await p.setTempo(1.5)
-        #expect(p.tempoIsCustom)
-        p.flushPendingTempoSave()
+        #expect(p.transport.tempoScale == 1.0 && !p.transport.tempoIsCustom)
+        await p.transport.setTempo(1.5)
+        #expect(p.transport.tempoIsCustom)
+        p.transport.flushPendingTempoSave()
         #expect(h.store.tempoScale(for: a) == 1.5)
         await p.load(url: b)  // unrecorded song: back to 1.0x, not inherited
-        #expect(p.tempoScale == 1.0 && !p.tempoIsCustom)
+        #expect(p.transport.tempoScale == 1.0 && !p.transport.tempoIsCustom)
         await p.load(url: a)  // remembered song: speed comes back by itself
-        #expect(p.tempoScale == 1.5 && p.tempoIsCustom)
+        #expect(p.transport.tempoScale == 1.5 && p.transport.tempoIsCustom)
     }
 
     @Test @MainActor func quickSongChangeDoesNotMisfileDebouncedWrite() async throws {
@@ -171,11 +171,11 @@ private func tempDir() throws -> URL {
         let a = try h.song("a.mid", note: 60)
         let b = try h.song("b.mid", note: 64)
         await p.load(url: a)
-        await p.setTempo(0.75)  // debounce still pending…
+        await p.transport.setTempo(0.75)  // debounce still pending…
         await p.load(url: b)  // …song changes: flushed to A, B untouched
         #expect(h.store.tempoScale(for: a) == 0.75)
         #expect(h.store.tempoScale(for: b) == nil)
-        #expect(p.tempoScale == 1.0)
+        #expect(p.transport.tempoScale == 1.0)
         try await Task.sleep(for: .milliseconds(400))  // the old timer must not fire into B
         #expect(h.store.tempoScale(for: b) == nil && h.store.rowCount() == 1)
     }
@@ -188,17 +188,17 @@ private func tempDir() throws -> URL {
         let b = try h.song("b.mid", note: 64)
         try h.store.setStandardOverride(.gs, for: a)
         await p.load(url: a)
-        #expect(p.songStandardOverride == .gs)
-        #expect(p.effectiveStandardOverride == .gs)
+        #expect(p.transport.songStandardOverride == .gs)
+        #expect(p.transport.effectiveStandardOverride == .gs)
 
-        await p.setSongStandard(.mt32)
-        #expect(p.songStandardOverride == .mt32 && p.effectiveStandardOverride == .mt32)
-        p.flushPendingStandardSave()
+        await p.transport.setSongStandard(.mt32)
+        #expect(p.transport.songStandardOverride == .mt32 && p.transport.effectiveStandardOverride == .mt32)
+        p.transport.flushPendingStandardSave()
         #expect(h.store.standardOverride(for: a) == .mt32)
 
         await p.load(url: b)  // unrecorded song: no override, not inherited
-        #expect(p.songStandardOverride == nil)
-        #expect(p.effectiveStandardOverride == p.standardOverride)
+        #expect(p.transport.songStandardOverride == nil)
+        #expect(p.transport.effectiveStandardOverride == p.transport.standardOverride)
         try await Task.sleep(for: .milliseconds(400))
         #expect(h.store.standardOverride(for: b) == nil)
         #expect(h.store.standardOverride(for: a) == .mt32)
@@ -210,13 +210,13 @@ private func tempDir() throws -> URL {
         let p = h.player
         let a = try h.song("a.mid", note: 60)
         await p.load(url: a)
-        await p.setTempo(1.25)
-        await p.setTempo(1.75)  // rapid changes collapse into one write
+        await p.transport.setTempo(1.25)
+        await p.transport.setTempo(1.75)  // rapid changes collapse into one write
         try await Task.sleep(for: .milliseconds(500))
         #expect(h.store.tempoScale(for: a) == 1.75 && h.store.rowCount() == 1)
-        await p.resetTempoToDefault()
-        #expect(p.tempoScale == 1.0 && !p.tempoIsCustom)
-        p.flushPendingTempoSave()
+        await p.transport.resetTempoToDefault()
+        #expect(p.transport.tempoScale == 1.0 && !p.transport.tempoIsCustom)
+        p.transport.flushPendingTempoSave()
         #expect(h.store.tempoScale(for: a) == nil && h.store.rowCount() == 0)
     }
 }

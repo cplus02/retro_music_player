@@ -58,4 +58,21 @@ private func makePlayer() throws -> PlayerViewModel {
         player.soundFontEditor.soundFontDefault = []
         #expect(box.get(), "soundFontDefault did not invalidate observers on write")
     }
+
+    @Test @MainActor func transportTempoScaleInvalidatesOnWrite() throws {
+        let player = try makePlayer()
+        let box = FlagBox()
+        withObservationTracking {
+            _ = player.transport.tempoScale
+        } onChange: {
+            box.set()
+        }
+        player.transport.tempoScale = 1.5
+        #expect(box.get(), "tempoScale did not invalidate observers on write")
+        // The computed mirror reads the tracked stored property.
+        player.transport.tempoScale = 1.0
+        #expect(!player.transport.tempoIsCustom)
+        player.transport.tempoScale = 1.25
+        #expect(player.transport.tempoIsCustom)
+    }
 }

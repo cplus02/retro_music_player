@@ -367,7 +367,7 @@ private final class Detected: @unchecked Sendable {
 
         // The scan never loaded anything into the player.
         #expect(player.songMetadata == nil)
-        #expect(player.playbackState == .idle)
+        #expect(player.transport.playbackState == .idle)
     }
 
     @Test func unscannedSongsShowAsUnidentifiedUntilTheScanFinishes() async throws {

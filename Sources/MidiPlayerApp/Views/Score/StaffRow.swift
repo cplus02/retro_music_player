@@ -108,10 +108,10 @@ struct StaffRow: View {
                 for source in sources {
                     guard vm.scoreRevision == revision else { return }
                     if mute {
-                        await vm.setMute(
+                        await vm.transport.setMute(
                             sourcePort: source.port, sourceChannel: source.channel, muted: !on)
                     } else {
-                        await vm.setSolo(
+                        await vm.transport.setSolo(
                             sourcePort: source.port, sourceChannel: source.channel, soloed: !on)
                     }
                 }

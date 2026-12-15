@@ -375,7 +375,7 @@ private final class Harness {
         let b = try h.song("new.mid")
         p.appendToQueue(urls: [b])
         // 播放鍵 fallback：沒有載入歌曲但佇列有歌時，先載入目前曲目再播。
-        await p.play()
+        await p.transport.play()
         try #require(p.hasSong)
         #expect(p.songMetadata?.url?.standardizedFileURL == b.standardizedFileURL)
         #expect(p.queue.currentItem?.title == "new")
@@ -396,7 +396,7 @@ private final class Harness {
 
         let b = try h.song("b.mid")
         p.appendToQueue(urls: [b])
-        await p.play()
+        await p.transport.play()
         try #require(p.hasSong)
         #expect(p.songMetadata?.url?.standardizedFileURL == b.standardizedFileURL)
     }
@@ -439,8 +439,8 @@ private final class Harness {
 private func waitForPlaying(_ p: PlayerViewModel, timeout: TimeInterval = 5) async -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
-        if p.playbackState == .playing { return true }
+        if p.transport.playbackState == .playing { return true }
         try? await Task.sleep(for: .milliseconds(20))
     }
-    return p.playbackState == .playing
+    return p.transport.playbackState == .playing
 }

@@ -191,9 +191,8 @@ public final class PlayerViewModel {
 
     // MARK: Engine mirrors (event streams + call results only)
 
-    public var playbackState: MIDIPlayerState = .idle
     /// False while the main window cannot be seen (closed, minimized, fully
-    /// covered, app hidden): its per-frame views pause.
+    /// covered, app hidden): its per-frame views transport.pause.
     public var uiActive = true
     /// Same flag for the mini player window (false until it reports visible).
     public private(set) var miniPlayerUIActive = false
@@ -232,32 +231,10 @@ public final class PlayerViewModel {
     public var lyricTimeline = LyricsTimeline()
     public var diagnostics: [Diagnostic] = []
     public var fileWarningCount = 0
-    public var tempoScale = 1.0
-    public var transpose = 0
-    public var loopMode: LoopMode = .off
     /// Loop band fractions (nil until U06 wires score loop ranges).
-    public var loopRange: ClosedRange<Double>?
-    public private(set) var loopRanges: [LoopRange] = []
     public var backendSelection: BackendSelection = .automatic
     /// 上次已提醒的「音源＋格式」組合（見 `noteBackendMismatch`）；切換音源時清除。
     var lastBackendHintKey: String?
-    public var standardOverride: MIDIStandard?
-    /// This song's own standard from song_prefs.sqlite (nil = follow the
-    /// global lock / detection). Replaced on every load.
-    public private(set) var songStandardOverride: MIDIStandard?
-    /// What the song actually interprets with: single song > global lock.
-    public var effectiveStandardOverride: MIDIStandard? {
-        songStandardOverride ?? standardOverride
-    }
-    /// The detector's answer for the current song (most specific).
-    public var detectedStandard: MIDIStandard? {
-        if songMetadata?.container == .play5 { return nil }
-        let rank = MIDIStandard.priorityOrder
-        guard let standards = songMetadata?.standards else { return nil }
-        return rank.first { standards.contains($0) }
-    }
-    /// Normalised path → per-song standard, refreshed with the catalog.
-    public internal(set) var standardOverrideByPath: [String: MIDIStandard] = [:]
     public private(set) var activeROMReport: MT32ROMActiveReport = .notInUse
     public var romMigrationWarning: String?
     public var queueIndex: Int?
@@ -265,6 +242,8 @@ public final class PlayerViewModel {
     public private(set) var recentFiles: [URL] = []
     /// Export flow (progress + rendering); views read it directly.
     public let exports: ExportCoordinator
+    /// Playback commands and per-song performance parameters; views read it directly.
+    public let transport: TransportController
     // MARK: - Playlist queue (U09–U10)
 
     public let playlistStore: PlaylistStore
@@ -296,13 +275,9 @@ public final class PlayerViewModel {
     /// Source used when ⌘S has no origin (created on demand).
     public var queueIndexMirrorNote = ""
     /// Source keys (port << 8 | channel) muted/soloed this song.
-    public var mutedSources = Set<UInt16>()
-    public var soloedSources = Set<UInt16>()
 
     public var hasSong: Bool { songMetadata != nil }
     public var canStep: Bool { queueCount != nil }
-    public var isStandardLocked: Bool { standardOverride != nil }
-    public var isPlaying: Bool { playbackState == .playing }
     public var lcdTint: DesignTokens.LCDTint {
         DesignTokens.LCDTint(rawValue: settings.lcdTintRaw) ?? .green
     }
@@ -322,12 +297,12 @@ public final class PlayerViewModel {
     }
 
     func scoreSeconds(at date: Date) -> Double {
-        guard isPlaying else { return position.songSeconds }
+        guard transport.isPlaying else { return position.songSeconds }
         return interpolatedSeconds(
-            base: pollBaseSeconds, baseDate: pollBaseDate, now: date, tempoScale: tempoScale,
+            base: pollBaseSeconds, baseDate: pollBaseDate, now: date, tempoScale: transport.tempoScale,
             duration: durationSeconds)
     }
-    // Written on the main actor (init/start/stop), read once in deinit.
+    // Written on the main actor (init/start/transport.stop), read once in deinit.
     nonisolated(unsafe) private var streamTasks: [Task<Void, Never>] = []
     /// Windows that can be seen right now; the main one is assumed until its
     /// reporter says otherwise (tests and previews never report).
@@ -344,7 +319,7 @@ public final class PlayerViewModel {
     @ObservationIgnored nonisolated(unsafe) private var displayClockObserver: UUID?
     @ObservationIgnored private var pollBaseSeconds = 0.0
     @ObservationIgnored private var pollBaseDate = Date()
-    /// Drops in-flight telemetry after stop/seek/ended/load: sweeps only run
+    /// Drops in-flight telemetry after transport.stop/transport.seek/ended/load: sweeps only run
     /// while playing, so anything arriving later is stale and must not
     /// resurrect cleared voices. Released on the next `.playing`.
     private var telemetrySuppressed = false
@@ -352,15 +327,10 @@ public final class PlayerViewModel {
     let songPreferences: SongPreferencesStore
     /// Debounced tempo write: the value and the song it belongs to are
     /// captured when scheduled, so a quick song change cannot misfile it.
-    private var pendingTempoSave: (url: URL, value: Double, task: Task<Void, Never>)?
     /// Same debounce for the per-song standard (value nil = clear).
-    private var pendingStandardSave: (url: URL, value: MIDIStandard?, task: Task<Void, Never>)?
     // Latest requested (not yet engine-confirmed) stepper values, so
     // rapid taps accumulate instead of re-reading the stale confirmed one.
-    private var requestedTempo: Double?
-    private var requestedTranspose: Int?
     private var masterGainTask: Task<Void, Never>?
-    static let tempoSaveDebounce: Duration = .milliseconds(250)
     private var lcdTintOverride: DesignTokens.LCDTint?
 
     /// - Parameter engine: nil creates a live engine (startAudio: true).
@@ -402,9 +372,12 @@ public final class PlayerViewModel {
         }
         self.recentFiles = settings.recentFilePaths.map { URL(fileURLWithPath: $0) }
         self.backendSelection = settings.backendSelection
-        self.standardOverride = MIDIStandard(rawValue: settings.standardRaw)
         self.analyzer = SpectrumAnalyzer()
         self.soundStage = settings.soundStage
+        self.transport = TransportController(
+            engine: self.engine, settings: settings, toasts: toasts,
+            analyzer: self.analyzer, persistenceHealth: persistenceHealth,
+            songPreferences: self.songPreferences)
         self.soundFontEditor = SoundFontEditor(
             engine: self.engine, settings: settings, toasts: toasts)
         self.exports = ExportCoordinator(
@@ -416,24 +389,43 @@ public final class PlayerViewModel {
         self.exports.contextProvider = { [weak self] in
             guard let self else { return ExportCoordinator.Context() }
             return ExportCoordinator.Context(
-                tempoScale: tempoScale, transpose: transpose,
-                mutedSources: mutedSources, soloedSources: soloedSources,
-                backendSelection: backendSelection, standardOverride: standardOverride,
+                tempoScale: transport.tempoScale, transpose: transport.transpose,
+                mutedSources: transport.mutedSources, soloedSources: transport.soloedSources,
+                backendSelection: backendSelection, standardOverride: transport.standardOverride,
                 currentSongURL: songMetadata?.url, songTitle: songTitle,
                 synthCategoryByPath: synthCategoryByPath, songMetadata: songMetadata,
-                effectiveStandardOverride: effectiveStandardOverride,
-                standardOverrideByPath: standardOverrideByPath,
+                effectiveStandardOverride: transport.effectiveStandardOverride,
+                standardOverrideByPath: transport.standardOverrideByPath,
                 activeBackendID: activeBackendID, backendName: backendName,
                 soundFontReport: soundFontEditor.soundFontReport,
                 mt32Title: BackendChoices.mt32Title(self),
                 romAvailable: !self.romLibrary.inspection.complete.isEmpty)
         }
         self.exports.flushPendingStandardSaveAction = { [weak self] in
-            self?.flushPendingStandardSave()
+            self?.transport.flushPendingStandardSave()
         }
         self.exports.reportErrorAction = { [weak self] error in self?.report(error) }
         self.soundFontEditor.isBackendChanging = { [weak self] in
             self?.backendChanging ?? false
+        }
+        self.transport.currentQueueItem = { [weak self] in self?.queue.currentItem }
+        self.transport.loadQueueItemAction = { [weak self] item in
+            await self?.loadQueueItem(item)
+        }
+        self.transport.hasSongProvider = { [weak self] in self?.hasSong ?? false }
+        self.transport.currentSongURL = { [weak self] in self?.songMetadata?.url }
+        self.transport.currentSongMetadata = { [weak self] in self?.songMetadata }
+        self.transport.durationProvider = { [weak self] in self?.durationSeconds }
+        self.transport.displaySecondsProvider = { [weak self] in self?.displaySeconds ?? 0 }
+        self.transport.reportErrorAction = { [weak self] error in self?.report(error) }
+        self.transport.clearVoicesAction = { [weak self] in self?.clearVoices() }
+        self.transport.liftTelemetrySuppressionAction = { [weak self] in
+            self?.telemetrySuppressed = false
+        }
+        self.transport.refreshEngineLineAction = { [weak self] in self?.refreshEngineLine() }
+        self.transport.refreshSynthCatalogAction = { [weak self] in self?.refreshSynthCatalog() }
+        self.transport.onEndedAction = { [weak self] in
+            Task { [weak self] in await self?.autoAdvance() }
         }
         if let session = self.playlistStore.loadSession(), !session.items.isEmpty {
             let sourceName = session.sourceListID.flatMap {
@@ -451,8 +443,8 @@ public final class PlayerViewModel {
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.flushPendingTempoSave()
-                self?.flushPendingStandardSave()
+                self?.transport.flushPendingTempoSave()
+                self?.transport.flushPendingStandardSave()
             }
         }
         // Hiding the app pauses every window's per-frame views (see
@@ -576,7 +568,7 @@ public final class PlayerViewModel {
             queue.loadSingle(item)
             syncQueueState()
             await load(url: url)
-            if hasSong { await play() }
+            if hasSong { await transport.play() }
         } else {
             // Keep queue and player in sync: the song joins right after the
             // current one (queue shows ●) and plays from there.
@@ -602,11 +594,11 @@ public final class PlayerViewModel {
         await pushOplControls()
         // A tempo change still waiting for its debounce belongs to the song
         // we are leaving: write it now, before the tempo is replaced.
-        flushPendingTempoSave()
-        flushPendingStandardSave()
+        transport.flushPendingTempoSave()
+        transport.flushPendingStandardSave()
         // Remembered tempo for this song, else 1.0× (a new song never
         // inherits the previous song's speed).
-        tempoScale =
+        transport.tempoScale =
             songPreferences.tempoScale(for: url)
             .map { min(max($0, DesignTokens.tempoMin), DesignTokens.tempoMax) } ?? 1.0
         // Per-song standard, else the global lock, else detection. The song
@@ -614,15 +606,15 @@ public final class PlayerViewModel {
         let rememberedStandard = songPreferences.standardOverride(for: url)
         var options = LoadOptions()
         options.backend = backendSelection
-        options.standardOverride = standardOverride
+        options.standardOverride = transport.standardOverride
         options.songStandard = rememberedStandard
-        options.transpose = Int8(transpose)
-        options.tempoScale = tempoScale
-        options.loopMode = loopMode
+        options.transpose = Int8(transport.transpose)
+        options.tempoScale = transport.tempoScale
+        options.loopMode = transport.loopMode
         options.trimLeadingSilence = settings.trimLeadingSilence
         options.forcedEncoding = forcedTextEncoding
         resetSongState()
-        songStandardOverride = rememberedStandard
+        transport.songStandardOverride = rememberedStandard
         do {
             try await engine.load(url: url, options: options)
             if settings.masterGainDB != 0 {
@@ -632,7 +624,7 @@ public final class PlayerViewModel {
             }
             // The load awaited seconds; any previous song's in-flight
             // telemetry landed during it (stream latency is ~ms). Release so
-            // this song's pre-play backend polls flow (subtitle completeness).
+            // this song's pre-transport.play backend polls flow (subtitle completeness).
             telemetrySuppressed = false
             songMetadata = await engine.currentSongMetadata()
             recentFiles.removeAll { $0 == url }
@@ -641,7 +633,7 @@ public final class PlayerViewModel {
             settings.recentFilePaths = recentFiles.map(\.path)
             lyricTimeline = await engine.currentLyricsTimeline() ?? LyricsTimeline()
             scoreSnapshot = await engine.currentScoreSnapshot()
-            loopRanges = await engine.currentLoopRanges()
+            transport.loopRanges = await engine.currentLoopRanges()
             soundFontEditor.soundFontReport = await engine.activeSoundFontReport()
             activeROMReport = await engine.activeMT32ROMReport()
             songTitle = songMetadata?.title
@@ -722,160 +714,6 @@ public final class PlayerViewModel {
 
     /// 匯入的音色庫一律先以「未啟用」加入（只有預設那組維持啟用），
     /// 避免一匯入就改變現有音色；要使用時由使用者手動開啟。
-    public func play() async {
-        // Queue/engine sync (清空後加歌仍播舊歌)：沒有載入歌曲但佇列有歌時，
-        // 先載入佇列目前曲目再播，避免殘留舊引擎狀態或空播。
-        if !hasSong, let item = queue.currentItem {
-            await loadQueueItem(item)
-            guard hasSong else { return }
-        }
-        do {
-            try await engine.play()
-        } catch {
-            report(error)
-        }
-    }
-
-    public func togglePlay() async {
-        if playbackState == .playing {
-            await pause()
-        } else {
-            await play()
-        }
-    }
-
-    public func pause() async {
-        do {
-            try await engine.pause()
-        } catch {
-            report(error)
-        }
-    }
-
-    public func stop() async {
-        do {
-            try await engine.stop()
-            // Engine truth, not a guess: stop releases all voices, and no
-            // telemetry sweep can report it (sweeps only run while playing).
-            clearVoices()
-        } catch {
-            report(error)
-        }
-    }
-
-    public func seek(to seconds: Double) async {
-        do {
-            try await engine.seek(to: seconds)
-            analyzer.clearTransient()
-            clearVoices()  // new cursor, new voices; stale ones must not linger
-            // Seeking while playing never re-enters `.playing`, so nothing
-            // would lift the suppression: without this every sweep stays
-            // dropped and the score lamps stay dark until the next pause/play.
-            if isPlaying { telemetrySuppressed = false }
-        } catch {
-            report(error)
-        }
-    }
-
-    public func seek(fraction: Double) async {
-        guard let duration = durationSeconds, duration > 0 else { return }
-        await seek(to: min(max(fraction, 0), 1) * duration)
-    }
-
-    public func seekBy(seconds: Double) async {
-        await seek(to: displaySeconds + seconds)
-    }
-
-    public func setTempo(_ value: Double) async {
-        let clamped = min(max(value, DesignTokens.tempoMin), DesignTokens.tempoMax)
-        requestedTempo = clamped
-        let songURL = songMetadata?.url
-        do {
-            try await engine.setTempoScale(clamped)
-            tempoScale = clamped
-            // Only remember it if the song did not change while we awaited.
-            if let songURL, songMetadata?.url == songURL {
-                scheduleTempoSave(clamped, for: songURL)
-            }
-        } catch {
-            requestedTempo = tempoScale
-            report(error)
-        }
-    }
-
-    /// Back to 1.0× and forget the remembered speed of the current song.
-    public func resetTempoToDefault() async {
-        await setTempo(1.0)
-    }
-
-    /// True while the current song plays at a non-default (remembered) speed.
-    public var tempoIsCustom: Bool {
-        abs(tempoScale - 1.0) >= SongPreferencesStore.defaultTempoTolerance
-    }
-
-    private func scheduleTempoSave(_ value: Double, for url: URL) {
-        pendingTempoSave?.task.cancel()
-        let task = Task { [weak self] in
-            try? await Task.sleep(for: Self.tempoSaveDebounce)
-            guard !Task.isCancelled else { return }
-            self?.flushPendingTempoSave()
-        }
-        pendingTempoSave = (url, value, task)
-    }
-
-    /// Writes the waiting tempo now (also on song change and app quit).
-    public func flushPendingTempoSave() {
-        guard let pending = pendingTempoSave else { return }
-        pending.task.cancel()
-        pendingTempoSave = nil
-        do {
-            try songPreferences.setTempoScale(pending.value, for: pending.url)
-        } catch {
-            persistenceHealth.record(.songPreferences, error)
-        }
-    }
-
-    /// 指定這首歌的音源種類（nil = 恢復自動）。套用後與速度一樣 debounce 寫入。
-    public func setSongStandard(_ standard: MIDIStandard?) async {
-        let songURL = songMetadata?.url
-        do {
-            try await engine.setSongStandard(standard)
-            songStandardOverride = standard
-            if let songURL, songMetadata?.url == songURL {
-                scheduleStandardSave(standard, for: songURL)
-            }
-            refreshEngineLine()
-            refreshSynthCatalog()
-            toasts.enqueue(
-                standard.map { "此曲已指定 \(displayName(for: $0))" } ?? "此曲已恢復自動偵測"
-            )
-        } catch {
-            report(error)
-        }
-    }
-
-    private func scheduleStandardSave(_ value: MIDIStandard?, for url: URL) {
-        pendingStandardSave?.task.cancel()
-        let task = Task { [weak self] in
-            try? await Task.sleep(for: Self.tempoSaveDebounce)
-            guard !Task.isCancelled else { return }
-            self?.flushPendingStandardSave()
-        }
-        pendingStandardSave = (url, value, task)
-    }
-
-    /// Writes the waiting per-song standard now (song change / app quit).
-    public func flushPendingStandardSave() {
-        guard let pending = pendingStandardSave else { return }
-        pending.task.cancel()
-        pendingStandardSave = nil
-        do {
-            try songPreferences.setStandardOverride(pending.value, for: pending.url)
-        } catch {
-            persistenceHealth.record(.songPreferences, error)
-        }
-    }
-
     /// Watches the shared persistence record and toasts new failures
     /// (throttled per source+message by `PersistenceHealth`).
     /// Re-registers after every change; stops when the VM goes away.
@@ -907,36 +745,7 @@ public final class PlayerViewModel {
 
     /// Per-song standard resolved from the cached fingerprints (nil = auto).
     public func standardOverride(for item: PlaylistItem) -> MIDIStandard? {
-        standardOverrideByPath[SynthTrackCatalog.key(for: item)]
-    }
-
-    public func setTranspose(_ value: Int) async {
-        let clamped = min(max(value, DesignTokens.transposeMin), DesignTokens.transposeMax)
-        requestedTranspose = clamped
-        do {
-            try await engine.setTranspose(Int8(clamped))
-            transpose = clamped
-        } catch {
-            requestedTranspose = transpose
-            report(error)
-        }
-    }
-
-    /// Synchronous stepper entry points: accumulate onto the latest
-    /// requested (not yet confirmed) value so rapid taps are not lost
-    /// while an earlier set is still awaiting the engine.
-    public func stepTempo(by delta: Double) {
-        let base = requestedTempo ?? tempoScale
-        let next = min(max(base + delta, DesignTokens.tempoMin), DesignTokens.tempoMax)
-        requestedTempo = next
-        Task { await setTempo(next) }
-    }
-
-    public func stepTranspose(by delta: Int) {
-        let base = requestedTranspose ?? transpose
-        let next = min(max(base + delta, DesignTokens.transposeMin), DesignTokens.transposeMax)
-        requestedTranspose = next
-        Task { await setTranspose(next) }
+        transport.standardOverrideByPath[SynthTrackCatalog.key(for: item)]
     }
 
     /// Coalescing master-gain push for slider drags (latest value wins);
@@ -946,48 +755,6 @@ public final class PlayerViewModel {
         masterGainTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             await self?.setMasterGain(db)
-        }
-    }
-
-    public func toggleLoop() async {
-        let next: LoopMode = loopMode == .off ? .infinite : .off
-        do {
-            try await engine.setLoopMode(next)
-            loopMode = next
-        } catch {
-            report(error)
-        }
-    }
-
-    public func setMute(sourcePort: UInt8, sourceChannel: UInt8, muted: Bool) async {
-        do {
-            try await engine.setMute(
-                sourcePort: sourcePort, sourceChannel: sourceChannel, muted: muted
-            )
-            let key = UInt16(sourcePort) << 8 | UInt16(sourceChannel)
-            if muted {
-                mutedSources.insert(key)
-            } else {
-                mutedSources.remove(key)
-            }
-        } catch {
-            report(error)
-        }
-    }
-
-    public func setSolo(sourcePort: UInt8, sourceChannel: UInt8, soloed: Bool) async {
-        do {
-            try await engine.setSolo(
-                sourcePort: sourcePort, sourceChannel: sourceChannel, soloed: soloed
-            )
-            let key = UInt16(sourcePort) << 8 | UInt16(sourceChannel)
-            if soloed {
-                soloedSources.insert(key)
-            } else {
-                soloedSources.remove(key)
-            }
-        } catch {
-            report(error)
         }
     }
 
@@ -1073,18 +840,6 @@ public final class PlayerViewModel {
         }
     }
 
-    public func setStandardOverride(_ standard: MIDIStandard?) async {
-        do {
-            try await engine.setStandardOverride(standard)
-            standardOverride = standard
-            settings.standardRaw = standard?.rawValue ?? "auto"
-            refreshEngineLine()
-            toasts.enqueue(standard.map { "已鎖定 \(displayName(for: $0))" } ?? "已切換至自動偵測")
-        } catch {
-            report(error)
-        }
-    }
-
     public func setMasterGain(_ db: Double) async {
         do {
             try await engine.setMasterGainDB(Float(db))
@@ -1146,7 +901,7 @@ public final class PlayerViewModel {
         let expected = BookmarkResolver.resolve(item).url?.standardizedFileURL
         await loadQueueItem(item)
         if hasSong, let expected, songMetadata?.url?.standardizedFileURL == expected {
-            await play()
+            await transport.play()
         }
     }
 
@@ -1204,8 +959,8 @@ public final class PlayerViewModel {
         }
         syncPlaylistStandardsToInspector()
         // 不在此自動載入：載入是 latest-wins，一個 fire-and-forget 的背景載入會
-        // 與隨後的 playQueueItem/play() 互cancel（測試與快速連點都會遇到）。
-        // 清空後加歌的情境由 play() 的 fallback（awaited）負責載入目前曲目。
+        // 與隨後的 playQueueItem/transport.play() 互cancel（測試與快速連點都會遇到）。
+        // 清空後加歌的情境由 transport.play() 的 fallback（awaited）負責載入目前曲目。
     }
 
     // MARK: - Library index playback (E29)
@@ -1364,7 +1119,7 @@ public final class PlayerViewModel {
         queue.undoRemove()
         syncQueueState()
         // 不在此自動載入（同 appendToQueue 的 latest-wins 考量）；
-        // 復原後按播放會由 play() fallback 載入目前曲目。
+        // 復原後按播放會由 transport.play() fallback 載入目前曲目。
     }
 
     /// Clears the whole pending queue: keeps an undo snapshot, saves the
@@ -1429,8 +1184,8 @@ public final class PlayerViewModel {
                 continue
             }
             await load(url: url)
-            // Only auto-play when the load actually produced a song.
-            if hasSong { await play() }
+            // Only auto-transport.play when the load actually produced a song.
+            if hasSong { await transport.play() }
             if skipped > 0 {
                 toasts.enqueue("已跳過 \(skipped) 首找不到的曲目")
             }
@@ -1495,7 +1250,7 @@ public final class PlayerViewModel {
                 guard let stream = await self?.engine.stateChangesStream() else { return }
                 for await item in stream {
                     guard let self else { break }
-                    self.noteState(item.payload)
+                    self.transport.noteState(item.payload)
                 }
             },
             Task { [weak self] in
@@ -1587,7 +1342,7 @@ public final class PlayerViewModel {
     }
 
     /// Clears voices and suppresses late telemetry until the next `.playing`
-    /// (a seek that lands while already playing lifts it itself).
+    /// (a transport.seek that lands while already playing lifts it itself).
     private func clearVoices() {
         if !channels.isEmpty {
             silentChannels = channels.mapValues { value in
@@ -1617,27 +1372,6 @@ public final class PlayerViewModel {
         }
     }
 
-    private func noteState(_ state: MIDIPlayerState) {
-        playbackState = state
-        switch state {
-        case .playing:
-            telemetrySuppressed = false  // fresh sweeps resume; accept them
-            analyzer.setRunning(true)
-        case .paused:
-            analyzer.freeze()  // truth table: hold the last frame
-        case .idle, .loading, .ready:
-            analyzer.toBaseline()
-        case .ended:
-            analyzer.toBaseline()
-            clearVoices()  // engine silenced backends; no sweep will say so
-            Task { [weak self] in await self?.autoAdvance() }
-        case .failed(let error):
-            analyzer.toBaseline()
-            clearVoices()
-            toasts.enqueue(String(describing: error))
-        }
-    }
-
     private func refreshEngineLine() {
         guard let metadata = songMetadata else {
             engineLine = nil
@@ -1648,11 +1382,11 @@ public final class PlayerViewModel {
         let standardText =
             metadata.container == .play5
             ? "PLAY5"
-            : (effectiveStandardOverride.map(displayName)
+            : (transport.effectiveStandardOverride.map(displayName)
                 ?? standards.joined(separator: DesignTokens.Copy.listSeparator))
         let prefix = backendSelection == .automatic ? "自動 · " : ""
         let backends = Array(Set(channels.values.map { displayName(for: $0.key.backend) })).sorted()
-        // Preserve across stop/seek/ended/rests: empty channels mean "no live
+        // Preserve across transport.stop/transport.seek/ended/rests: empty channels mean "no live
         // voices", not "no backend" (only a new load re-resolves the backend).
         if let resolved = backends.first {
             backendName = resolved
@@ -1675,7 +1409,7 @@ public final class PlayerViewModel {
         let standardText =
             songMetadata?.container == .play5
             ? "PLAY5"
-            : (effectiveStandardOverride.map(displayName)
+            : (transport.effectiveStandardOverride.map(displayName)
                 ?? standards.joined(separator: "/"))
         var voices = 0
         for snap in channels.values {
@@ -1690,11 +1424,11 @@ public final class PlayerViewModel {
     }
 
     private func resetSongState() {
-        songStandardOverride = nil
+        transport.songStandardOverride = nil
         songMetadata = nil
         lyricTimeline = LyricsTimeline()
         scoreSnapshot = nil
-        loopRanges = []
+        transport.loopRanges = []
         silentChannels = [:]
         staffKeys = []
         songTitle = nil
@@ -1714,8 +1448,8 @@ public final class PlayerViewModel {
         currentLyric = nil
         diagnostics = []
         fileWarningCount = 0
-        mutedSources = []
-        soloedSources = []
+        transport.mutedSources = []
+        transport.soloedSources = []
         position = SongPosition(segment: 0, tick: 0, songSeconds: 0)
         pollBaseSeconds = 0
         pollBaseDate = Date()
@@ -1790,10 +1524,10 @@ public final class PlayerViewModel {
             pendingTelemetry = []
             for snapshots in batches { applyTelemetry(snapshots) }
         }
-        if playbackState == .playing {
+        if transport.playbackState == .playing {
             displaySeconds = interpolatedSeconds(
                 base: pollBaseSeconds, baseDate: pollBaseDate,
-                now: Date(), tempoScale: tempoScale,
+                now: Date(), tempoScale: transport.tempoScale,
                 duration: durationSeconds
             )
         }

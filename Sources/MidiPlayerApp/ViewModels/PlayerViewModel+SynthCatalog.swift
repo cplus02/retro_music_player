@@ -60,7 +60,7 @@ extension PlayerViewModel {
         if entries != synthEntries { synthEntries = entries }
         if counts != synthCounts { synthCounts = counts }
         if byPath != synthCategoryByPath { synthCategoryByPath = byPath }
-        if overrides != standardOverrideByPath { standardOverrideByPath = overrides }
+        if overrides != transport.standardOverrideByPath { transport.standardOverrideByPath = overrides }
     }
 
     /// 指定音源種類（列表右鍵，可多選）。Hashes are computed off-main; the
@@ -109,7 +109,7 @@ extension PlayerViewModel {
             if let current = self.songMetadata?.url {
                 let key = SynthTrackCatalog.normalizedPath(current.path)
                 if urls.contains(where: { SynthTrackCatalog.normalizedPath($0.path) == key }) {
-                    await self.setSongStandard(standard)
+                    await self.transport.setSongStandard(standard)
                 }
             }
         }

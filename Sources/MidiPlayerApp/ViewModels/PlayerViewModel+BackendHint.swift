@@ -55,9 +55,9 @@ extension PlayerViewModel {
     /// 提醒用的曲目格式：使用者指定 > 嚴格 MT-32 > 其他明確格式。
     /// 只有部分段落是 MT-32 時不當成 MT-32 曲（引擎也不會自動選 MT-32）。
     var hintStandard: MIDIStandard? {
-        if let override = effectiveStandardOverride { return override }
+        if let override = transport.effectiveStandardOverride { return override }
         if songMetadata?.allSegmentsMT32 == true { return .mt32 }
-        let detected = detectedStandard
+        let detected = transport.detectedStandard
         return detected == .mt32 ? nil : detected
     }
 }

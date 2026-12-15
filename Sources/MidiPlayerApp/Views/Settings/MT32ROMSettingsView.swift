@@ -157,7 +157,7 @@ struct MT32ROMSettingsView: View {
         do {
             try await player.romLibrary.importPreview()
             await player.saveMT32ROMSettings()
-            if player.isPlaying, !player.romLibrary.inspection.complete.isEmpty,
+            if player.transport.isPlaying, !player.romLibrary.inspection.complete.isEmpty,
                 case .fallbackMapping = player.activeROMReport,
                 player.backendSelection == .automatic || player.backendSelection == .fixed(.mt32)
             {

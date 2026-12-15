@@ -38,7 +38,7 @@ struct ProgressSlider: View {
                     }
                     .onEnded { value in
                         Task {
-                            await shell.seek(
+                            await shell.transport.seek(
                                 fraction: clampedFraction(
                                     at: value.location.x, width: geo.size.width
                                 )
@@ -81,7 +81,7 @@ struct ProgressSlider: View {
         .frame(height: height)
         .overlay {
             ZStack(alignment: .leading) {
-                if let loop = shell.loopRange {
+                if let loop = shell.transport.loopRange {
                     // Soft translucent A-B band.
                     Capsule()
                         .fill(DesignTokens.accentAmber.opacity(reduceTransparency ? 0.5 : 0.28))

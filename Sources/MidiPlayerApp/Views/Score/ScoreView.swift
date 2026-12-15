@@ -62,8 +62,8 @@ struct ScoreView: View {
     var body: some View {
         let states = layout.rows.map {
             StaffState(
-                $0, playing: vm.isPlaying, mutedSources: vm.mutedSources,
-                soloedSources: vm.soloedSources,
+                $0, playing: vm.transport.isPlaying, mutedSources: vm.transport.mutedSources,
+                soloedSources: vm.transport.soloedSources,
                 sources: $0.key.flatMap { rowSources[$0] } ?? [])
         }
         // No song (or nothing to show): no staff lines, no ruler, just the hint.
@@ -253,15 +253,15 @@ private struct MeasureRuler: View {
         var out: [ClosedRange<Double>] = []
         if let seg = layout.segment {
             let ranges: [LoopRange]
-            if seg.index < vm.loopRanges.count {
-                ranges = [vm.loopRanges[seg.index]]
+            if seg.index < vm.transport.loopRanges.count {
+                ranges = [vm.transport.loopRanges[seg.index]]
             } else {
-                ranges = vm.loopRanges
+                ranges = vm.transport.loopRanges
             }
             for r in ranges {
                 if let s = ScoreLayoutModel.loopSeconds(r, measures: seg.measures) { out.append(s) }
             }
-            if let loop = vm.loopRange, let dur = vm.durationSeconds, dur > 0 {
+            if let loop = vm.transport.loopRange, let dur = vm.durationSeconds, dur > 0 {
                 let lo = max(0, loop.lowerBound) * dur
                 let hi = min(1, loop.upperBound) * dur
                 if hi > lo { out.append(lo...hi) }
@@ -272,7 +272,7 @@ private struct MeasureRuler: View {
 
     var body: some View {
         DisplayTimeline(
-            paused: !vm.isPlaying || reduced || nav.center != nil || scenePhase != .active
+            paused: !vm.transport.isPlaying || reduced || nav.center != nil || scenePhase != .active
                 || !uiActive
         ) { date in
             let now = vm.scoreSeconds(at: date)
@@ -330,7 +330,7 @@ private struct MeasureRuler: View {
                                 let target = min(
                                     hi, max(lo, center + (value.location.x - cursor) / density))
                                 preview = nil
-                                Task { await vm.seek(to: target) }
+                                Task { await vm.transport.seek(to: target) }
                             }
                     )
                     .accessibilityLabel("小節尺，拖曳可跳轉")
@@ -574,7 +574,7 @@ private struct Notation: View {
 
     var body: some View {
         DisplayTimeline(
-            paused: !vm.isPlaying || reduced || nav.center != nil || scenePhase != .active
+            paused: !vm.transport.isPlaying || reduced || nav.center != nil || scenePhase != .active
                 || !uiActive
         ) { date in
             let now = vm.scoreSeconds(at: date)
@@ -715,7 +715,7 @@ private struct Notation: View {
         var accDim = Path()
         var accQuiet = Path()
         var accLit = Path()
-        let transpose = vm.transpose
+        let transpose = vm.transport.transpose
         let tailH = S.head * 0.35
         for i in range {
             let nearby = layout.drawMeasure(i, around: current)

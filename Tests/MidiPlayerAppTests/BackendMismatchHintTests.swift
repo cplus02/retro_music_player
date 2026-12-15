@@ -76,7 +76,7 @@ private final class Harness {
         defer { h.tearDown() }
         let p = h.player
         p.backendSelection = .fixed(.adlmidi)
-        p.standardOverride = .mt32
+        p.transport.standardOverride = .mt32
 
         p.noteBackendMismatch()
         #expect(p.toasts.toasts.filter { $0.action == .switchMT32 }.count == 1)
@@ -96,7 +96,7 @@ private final class Harness {
         defer { h.tearDown() }
         let p = h.player
         p.backendSelection = .fixed(.mt32)
-        p.standardOverride = .gs
+        p.transport.standardOverride = .gs
 
         p.noteBackendMismatch()
         #expect(p.toasts.toasts.contains { $0.action == .switchAutomatic })
@@ -107,7 +107,7 @@ private final class Harness {
         defer { h.tearDown() }
         let p = h.player
         p.backendSelection = .fixed(.adlmidi)
-        p.standardOverride = .mt32
+        p.transport.standardOverride = .mt32
 
         p.settings.backendMismatchHintEnabled = false  // 按下「不再提醒」
         p.noteBackendMismatch()
@@ -143,7 +143,7 @@ private final class Harness {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.standardOverride = .mt32
+        p.transport.standardOverride = .mt32
         p.backendSelection = .automatic
         p.noteBackendMismatch()
         p.backendSelection = .fixed(.mt32)
