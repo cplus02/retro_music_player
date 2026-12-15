@@ -742,7 +742,7 @@ private final class PumpDriver: Sendable {
             )
             var arena = file.arena
             let before = arena.count
-            let streams = try MIDIPlayerEngine.buildStreams(
+            let streams = try SongPreparer.buildStreams(
                 prepared: prepared, routing: routing, arena: &arena, budget: &budget
             )
             var saw = false
@@ -1038,7 +1038,7 @@ private final class PumpDriver: Sendable {
             livePinned: Set<FluidPresetKey>? = nil,
             required: Set<FluidPresetKey>? = nil
         ) -> Bool {
-            MIDIPlayerEngine.shouldReuseFluid(
+            SongPreparer.shouldReuseFluid(
                 target: target, liveIDs: liveIDs, liveStacks: liveStacks,
                 liveCatalogs: liveCatalogs, liveDLS: liveDLS, wanted: wanted,
                 candidateDLS: candidateDLS, liveDynamicPinned: livePinned,
