@@ -705,6 +705,17 @@ public final class MT32Backend: PeakReportingBackend, MT32PacingBackend,
     /// Routes a live short message through the pacer while unmatured paced
     /// traffic is queued, or straight to the emulator when the wire is clear.
     private func emitLiveShort(status: UInt8, data1: UInt8, data2: UInt8) {
+        // While a seek diff is streaming in, stream notes must not sound:
+        // the differ feeds the pacer lazily per render, so a note arriving
+        // now would overtake not-yet-fed diff chunks and play with stale
+        // timbres. Notes issued during the drain are dropped (counted);
+        // chase shorts re-establish target state when the diff lands.
+        // (Fold paths never reach here: the sequencer freezes position.)
+        let kind = status & 0xF0
+        if kind == 0x90 || kind == 0x80, differ.isActive {
+            droppedLiveShortCount += 1
+            return
+        }
         if pacer.pendingCount > 0 {
             let queued = withShort(status: status, data1: data1, data2: data2) {
                 pacer.enqueue($0)

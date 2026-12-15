@@ -301,4 +301,127 @@ import Testing
         #expect(unfrozen?.awaitingPacing == false)
         #expect(unfrozen?.pacingFreezeID == 0)
     }
+
+    /// Seek with a large MT-32 diff (the control-version-switch shape that
+    /// used to take ~2.5 s of wire time): the position jumps immediately,
+    /// the diff drains through the pacer at wire rate (sample-counted, so
+    /// deterministic under pumped blocks), and chase shorts + stream
+    /// notes queued behind it are released only after the diff lands.
+    @Test func seekDiffDrainsBeforeChaseShorts() throws {
+        let fake = MT32FakeEmulator()
+        let backend = MT32Backend(emulator: fake)
+        try backend.configure(sampleRate: 48_000)
+        let compat = CompatEngine(
+            profiles: [
+                (
+                    standard: MIDIStandard.mt32,
+                    caps: [.masterVolume, .rawSysEx], catalogs: [:]
+                )
+            ]
+        )
+        let tempoMap = TempoMap(events: [], division: .ppq(24000), endTick: 4800)
+        let routing = makeRouting()
+        let score = ScoreTimelineBuilder.build(
+            events: [], tempoMap: tempoMap, routing: routing, standards: [.mt32],
+            arena: PayloadArena(), endTick: 4800
+        )
+        let segment = PreparedSegment(
+            index: 0, events: [], endTick: 4800, tempoMap: tempoMap,
+            loop: .disabled, loopDiagnostics: [], score: score,
+            durationSeconds: tempoMap.durationSeconds, startSeconds: 0
+        )
+        let song = PreparedSong(
+            segments: [segment], mode: .concatenate,
+            totalSeconds: tempoMap.durationSeconds
+        )
+        let note = voice(.noteOn, tick: 2400, channel: 0, data1: 60, data2: 90)
+        let off = voice(.noteOff, tick: 4700, channel: 0, data1: 60)
+        let streams: [[ScheduledEvent]] = [
+            [
+                ScheduledEvent(tick: 2400, input: .voice(note)),
+                ScheduledEvent(tick: 4700, input: .voice(off)),
+            ]
+        ]
+        let tracker = try scanTracker([note, off], routing: routing)
+        let empty = LoopApply(events: [], calls: [])
+        let seq = SequencerEngine(
+            onLyric: { _, _ in }, onDisplay: { _ in },
+            onDiagnostic: { _, _ in }, onTelemetry: { _ in }
+        )
+        seq.loadSong(
+            SequencerSong(
+                prepared: song, streams: streams, loopApplies: [[empty]],
+                loopNeedsPacing: [false], lyrics: [[]]
+            ),
+            backends: [backend], engines: [compat], tracker: tracker
+        )
+        // Control-version-scale diff: 32 writes x 256 bytes (~8 KB of wire
+        // time, the size that froze playback for ~2.5 s on real hardware).
+        var writes: [MT32TargetWrite] = []
+        for index in 0..<32 {
+            writes.append(
+                MT32TargetWrite(
+                    device: 0x10, address: UInt32(0x030000 + index * 256),
+                    data: [UInt8](repeating: 0x5A, count: 256)))
+        }
+        let chase: [MT32ChaseShort] = [
+            MT32ChaseShort(status: 0xB0, data1: 7, data2: 90),  // CC7 ch0
+            MT32ChaseShort(status: 0xC0, data1: 12, data2: 0),  // program ch0
+        ]
+        seq.applySeek(
+            SeekPackage(
+                engines: [compat],
+                applies: [(events: [], calls: [])],
+                mt32Writes: [writes],
+                mt32ChaseShorts: [chase],
+                segment: 0, eventIndex: 0,
+                songSeconds: Double(2400) / 24000 * 0.5, tick: 2400
+            ))
+        // The seek lands immediately and the diff is queued, not dumped.
+        #expect(backend.isMT32DiffActive)
+        // (Pacer pending fills on the first render feed; the diff is
+        // already active and position has jumped — asserted below.)
+        var left = [Float](repeating: 0, count: 512)
+        var right = [Float](repeating: 0, count: 512)
+        let clock = OfflineClock(sampleRate: 48_000)
+        func pump() -> TransportUpdate {
+            seq.advance(
+                frameCount: 512, clock: clock, router: routing,
+                renderBlock: { n, _, _ in
+                    left.withUnsafeMutableBufferPointer { lp in
+                        right.withUnsafeMutableBufferPointer { rp in
+                            backend.render(
+                                left: lp.baseAddress!, right: rp.baseAddress!,
+                                frameCount: n
+                            )
+                        }
+                    }
+                    return -20
+                }
+            )
+        }
+        let first = pump()
+        #expect(first.position.tick >= 2400)
+        #expect(fake.sysex.count < writes.count)  // paced, not dumped at once
+        var blocks = 0
+        while (backend.isMT32DiffActive || backend.pacingPendingCount > 0) && blocks < 2000 {
+            _ = pump()
+            blocks += 1
+        }
+        #expect(blocks < 2000)
+        #expect(!backend.isMT32DiffActive)
+        let lastSysexFrame = fake.sysex.last?.frame ?? -1
+        #expect(fake.sysex.count == writes.count)
+        // Chase shorts arrive only after the diff has landed.
+        let cc7 = fake.messages.first { $0.packed == 0x5A07B0 }
+        let pc = fake.messages.first { $0.packed == 0x000CC0 }
+        #expect(cc7 != nil)
+        #expect(pc != nil)
+        #expect((cc7?.frame ?? -1) >= lastSysexFrame)
+        #expect((pc?.frame ?? -1) >= lastSysexFrame)
+        // Stream notes issued during the drain are dropped, not sounded
+        // with stale timbres ahead of the chase snapshot.
+        #expect(fake.messages.first { $0.packed == 0x5A3C90 } == nil)
+        print("E23 seek-diff blocks=\(blocks) sysex=\(fake.sysex.count)")
+    }
 }
