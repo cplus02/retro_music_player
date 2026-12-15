@@ -93,16 +93,16 @@ struct LiveBackendFactory: BackendFactory {
             } else if emulator != nil {
                 // Fake-emulator tests need no copyrighted bytes; use a real
                 // set when one happens to resolve so reports stay honest.
-                if let resolved = try? MIDIPlayerEngine.resolveMT32ROMSet(
+                if let resolved = try? MT32ROMCoordinator.resolveMT32ROMSet(
                     directory: context.mt32ROMDirectory, machineID: context.mt32MachineID)
                 {
                     set = resolved
                 } else {
-                    set = MIDIPlayerEngine.syntheticMT32Set(
+                    set = MT32ROMCoordinator.syntheticMT32Set(
                         directory: context.mt32ROMDirectory, machineID: context.mt32MachineID)
                 }
             } else {
-                set = try MIDIPlayerEngine.resolveMT32ROMSet(
+                set = try MT32ROMCoordinator.resolveMT32ROMSet(
                     directory: context.mt32ROMDirectory, machineID: context.mt32MachineID)
             }
             try backend.loadROMs(set)

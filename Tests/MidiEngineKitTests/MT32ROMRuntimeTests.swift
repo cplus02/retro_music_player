@@ -109,19 +109,19 @@ private final class E27FakeBox: @unchecked Sendable {
     @Test func resolveSetHonoursManualMachine() throws {
         let scan = e27Scan()
         #expect(
-            try MIDIPlayerEngine.resolveMT32ROMSet(scan: scan, machineID: nil).machineID
+            try MT32ROMCoordinator.resolveMT32ROMSet(scan: scan, machineID: nil).machineID
                 == "cm32l_1_02")
         #expect(
-            try MIDIPlayerEngine.resolveMT32ROMSet(
+            try MT32ROMCoordinator.resolveMT32ROMSet(
                 scan: scan, machineID: "mt32_1_07"
             ).machineID == "mt32_1_07")
         // Missing manual machine: never silently picks CM-32L.
         #expect(throws: EngineError.romUnavailable) {
-            try MIDIPlayerEngine.resolveMT32ROMSet(
+            try MT32ROMCoordinator.resolveMT32ROMSet(
                 scan: scan, machineID: "mt32_2_07")
         }
         #expect(throws: EngineError.romUnavailable) {
-            try MIDIPlayerEngine.resolveMT32ROMSet(
+            try MT32ROMCoordinator.resolveMT32ROMSet(
                 scan: MT32ROMScan(), machineID: nil)
         }
     }

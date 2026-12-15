@@ -131,7 +131,7 @@ enum SongPreparer {
             && perSegmentSource.allSatisfy({ $0.allSatisfy({ $0 == .mt32 }) })
         let romsAvailable =
             hasFakeMT32
-            || MIDIPlayerEngine.mt32ROMsAvailable(
+            || MT32ROMCoordinator.mt32ROMsAvailable(
                 directory: mt32ROMDirectory, machineID: mt32MachineID)
         // Manual standards (song override, then global lock) decide the
         // automatic engine too; only an explicit MT-32 choice asks for the
@@ -368,7 +368,7 @@ enum SongPreparer {
         // repeat it (which would clobber just-applied programs).
         var setupPreloaded = false
         if isMT32, !prepared.segments.isEmpty {
-            let setup = MIDIPlayerEngine.mt32SetupWrites(
+            let setup = MT32ROMCoordinator.mt32SetupWrites(
                 keyframes: keyframes[0], segments: prepared.segments,
                 backendCount: backends.count
             )
@@ -651,7 +651,7 @@ enum SongPreparer {
                     }
                     var cleanPlan: (needsPreload: Bool, events: [CompatEvent])? = nil
                     if isMT32 {
-                        cleanPlan = MIDIPlayerEngine.mt32CleanFoldPlan(
+                        cleanPlan = MT32ROMCoordinator.mt32CleanFoldPlan(
                             entry: keyframes[position][backendIndex].loopEntryState,
                             end: keyframes[position][backendIndex].loopEndState,
                             segment: segment, segmentPosition: position,
@@ -659,7 +659,7 @@ enum SongPreparer {
                         )
                         // Setup union (folds reset toward loop-start: without
                         // setup the device would lose its timbres for good).
-                        let foldSetup = MIDIPlayerEngine.mt32SetupWrites(
+                        let foldSetup = MT32ROMCoordinator.mt32SetupWrites(
                             keyframes: keyframes[position],
                             segments: prepared.segments, segmentIndex: position,
                             backendCount: backends.count
@@ -670,9 +670,9 @@ enum SongPreparer {
                                 MT32TargetWrite(
                                     device: $0.device, address: $0.address, data: $0.data)
                             }
-                        let split = MIDIPlayerEngine.splitMT32Chase(
+                        let split = MT32ROMCoordinator.splitMT32Chase(
                             applied.events,
-                            explicitLevels: MIDIPlayerEngine.explicitMT32LevelControllers(
+                            explicitLevels: MT32ROMCoordinator.explicitMT32LevelControllers(
                                 events: segment.events, beforeTick: segment.loop.startTick
                             )
                         )
@@ -791,7 +791,7 @@ enum SongPreparer {
                     guard position == 0, event.tick <= firstNoteTick,
                         event.kind == .sysEx, let slice = event.payloadSlice
                     else { return false }
-                    return MIDIPlayerEngine.isPreloadedSetupDT1(arena[slice])
+                    return MT32ROMCoordinator.isPreloadedSetupDT1(arena[slice])
                 }()
                 switch event.kind {
                 case .noteOn, .noteOff, .polyPressure, .controlChange,
