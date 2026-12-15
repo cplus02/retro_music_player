@@ -84,7 +84,11 @@ private enum MockCompletion: Sendable, Equatable {
         let queue = CommandQueue<MockCommand, MockCompletion>(commandCapacity: 8)
         let group = DispatchGroup()
         group.enter()
-        DispatchQueue.global().async {
+        // A dedicated thread, not GCD's global pool: under full-suite
+        // parallel load every pool worker can be occupied by spinning
+        // siblings, starving a queued block past the receive deadlines
+        // below (the original flake: completions timed out at 15 s).
+        let consumer = Thread {
             // RT role: receive, execute, confirm — in order, infallibly.
             // (Yields when idle: a bare spin burns a core and starves
             // siblings under full-suite parallel load — R3 flaked once.)
@@ -109,29 +113,43 @@ private enum MockCompletion: Sendable, Equatable {
                 }
             }
         }
+        consumer.start()
+        // Completions must arrive in order; retry against a generous total
+        // deadline instead of failing on one slow slice under load. The
+        // assertions check the protocol (order and values), not timing.
+        func receive() -> Sequenced<MockCompletion>? {
+            for _ in 0..<12 {
+                if let completion = queue.receiveCompletion(timeout: 5) { return completion }
+            }
+            return nil
+        }
         var gen1Alive = true
         let s0 = queue.post(.releaseBackend, generation: 1, timeout: 15)
         #expect(s0 == 0)
-        let c0 = queue.receiveCompletion(timeout: 15)
+        let c0 = receive()
         #expect(c0?.payload == .released)
         #expect(c0?.sequence == 0)
         #expect(c0?.generation == 1)
         let s1 = queue.post(.acquireBackend, generation: 2, timeout: 15)
         #expect(s1 == 1)
-        let c1 = queue.receiveCompletion(timeout: 15)
+        let c1 = receive()
         #expect(c1?.payload == .acquired)
         #expect(c1?.sequence == 1)
         #expect(c1?.generation == 2)
         #expect(gen1Alive)  // still referenced until retirement confirms
         let s2 = queue.post(.retireGeneration, generation: 1, timeout: 15)
         #expect(s2 == 2)
-        let c2 = queue.receiveCompletion(timeout: 15)
+        let c2 = receive()
         #expect(c2?.payload == .retired)
         #expect(c2?.sequence == 2)
         #expect(c2?.generation == 1)
         gen1Alive = false  // old generation recyclable only now
         #expect(!gen1Alive)
-        _ = queue.post(.stop, generation: 2, timeout: 15)
+        var stopPosted = false
+        for _ in 0..<12 where !stopPosted {
+            stopPosted = queue.post(.stop, generation: 2, timeout: 5) != nil
+        }
+        #expect(stopPosted)
         group.wait()
     }
 
