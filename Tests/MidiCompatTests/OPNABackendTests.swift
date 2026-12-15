@@ -119,9 +119,9 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         // Depth 24 under a level of 32: one step per interrupt from the
         // second on (rate 15 into a 16-step accumulator), each rewriting
         // the level: value 23…19 → TL 54…50.
-        driver.advanceInterrupt()
+        driver.envelopePass(0)
         #expect(log.data(0x48).isEmpty)
-        for _ in 0..<5 { driver.advanceInterrupt() }
+        for _ in 0..<5 { driver.envelopePass(0) }
         #expect(log.data(0x48) == [0x36, 0x35, 0x34, 0x33, 0x32])
         // Pitch envelope off: frequency is still rewritten every interrupt.
         #expect(log.data(0xA4).count == 6)
@@ -134,19 +134,84 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         #expect(log.writes.isEmpty)
         log.writes.removeAll()
         driver.noteOn(3, key: 41, velocity: 28, legato: false, quarterTone: true)
-        // Period 5668 >> 3 = 708 (0x2C4), amplitude 0, tone+noise on for A.
-        #expect(log.writes == regs([(0x00, 0xC4), (0x01, 0x02), (0x08, 0x00), (0x07, 0x36)]))
+        // Period 5668 >> 4 = 354 (0x162), amplitude 0, tone+noise on for A.
+        // The folded tick steps once (attack acc 8, no carry yet).
+        #expect(
+            log.writes == regs([(0x00, 0x62), (0x01, 0x01), (0x08, 0x00), (0x07, 0x36)]))
         log.writes.removeAll()
-        driver.advanceInterrupt()  // 2 ticks: level 1
-        driver.advanceInterrupt()  // level 2
-        driver.advanceInterrupt()  // level 3 = target → sustain
+        driver.stepSSG(3, ticks: 5)  // attack completes: level 1, 2, 3
         #expect(log.data(0x08) == [1, 2, 3])
         log.writes.removeAll()
-        driver.advanceInterrupt()
+        driver.stepSSG(3, ticks: 10)
         #expect(log.data(0x08).isEmpty)  // sustain holds
-        driver.noteOff(3, key: 41)  // release; decay rate 2 steps every 8 ticks
-        for _ in 0..<4 { driver.advanceInterrupt() }
+        // Release; decay rate 2 carries every 8 ticks. Level hits 0 on the
+        // third carry but idles only on the borrow after that (driver 0x4DAA).
+        driver.noteOff(3, key: 41)
+        driver.stepSSG(3, ticks: 7)
         #expect(log.data(0x08) == [2])
+        log.writes.removeAll()
+        driver.stepSSG(3, ticks: 8)
+        #expect(log.data(0x08) == [1])
+        driver.stepSSG(3, ticks: 8)
+        #expect(log.data(0x08) == [1, 0])
+        log.writes.removeAll()
+        driver.stepSSG(3, ticks: 7)
+        #expect(log.data(0x08).isEmpty)
+        driver.stepSSG(3, ticks: 1)
+        #expect(log.data(0x08) == [0])  // borrow → idle
+        log.writes.removeAll()
+        driver.stepSSG(3, ticks: 8)
+        #expect(log.data(0x08).isEmpty)
+    }
+
+    @Test func ssgFoldedStepSoundsInstantNotes() {
+        // Attack 197 reaches level 9 in the note-on tick itself: the
+        // folded step writes it, so a note released in the same window
+        // still sounds (the entry_09 CH06 shape).
+        let log = RegisterLog()
+        var driver = makeDriver(log)
+        var voice = ssgVoice
+        voice[0] = 0xC5
+        voice[1] = 3
+        driver.loadVoices(fm: fmVoice, ssg: voice, tempo: 35)
+        driver.programChange(3, 0)
+        log.writes.removeAll()
+        driver.noteOn(3, key: 48, velocity: 76, legato: false, quarterTone: false)
+        #expect(log.data(0x08) == [0, 9])
+        driver.noteOff(3, key: 48)
+        driver.stepSSG(3, ticks: 20)  // release tail: 9 → 6 over 20 ticks
+        #expect(log.data(0x08) == [0, 9, 8, 7, 6])
+    }
+
+    @Test func retouchReactivatesAndSteps() {
+        let log = RegisterLog()
+        var driver = makeDriver(log)
+        driver.programChange(3, 0)
+        driver.noteOn(3, key: 48, velocity: 68, legato: false, quarterTone: false)
+        driver.setActive(3, false)
+        log.writes.removeAll()
+        driver.envelopePass(3)
+        #expect(log.writes.isEmpty)  // idle channels are skipped
+        driver.retouch(3, velocity: 68)
+        #expect(log.data(0x00).count == 1)  // period rewritten, active again
+        log.writes.removeAll()
+        driver.envelopePass(3)
+        #expect(log.data(0x00).count == 1)
+    }
+
+    @Test func killSSGCutsTheTail() {
+        let log = RegisterLog()
+        var driver = makeDriver(log)
+        driver.programChange(3, 0)
+        driver.noteOn(3, key: 48, velocity: 68, legato: false, quarterTone: false)
+        driver.stepSSG(3, ticks: 5)
+        log.writes.removeAll()
+        driver.killSSG(3)
+        #expect(log.data(0x08) == [0])
+        #expect(driver.channels[3].soundingKey == nil)
+        log.writes.removeAll()
+        driver.stepSSG(3, ticks: 10)
+        #expect(log.writes.isEmpty)
     }
 
     @Test func ssgChordUsesOriginalDriverPeriods() {
@@ -157,10 +222,12 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         log.writes.removeAll()
         driver.noteOn(3, key: 48, velocity: 68, legato: false, quarterTone: false)
         driver.noteOn(4, key: 40, velocity: 68, legato: false, quarterTone: false)
-        #expect(log.data(0x00) == [0xD8])
-        #expect(log.data(0x01) == [0x01])
-        #expect(log.data(0x02) == [0xEE])
-        #expect(log.data(0x03) == [0x02])
+        // Driver 0x470A shifts octave + 2: 7564 >> 5 = 236 (0xEC),
+        // 6006 >> 4 = 375 (0x177).
+        #expect(log.data(0x00) == [0xEC])
+        #expect(log.data(0x01) == [0x00])
+        #expect(log.data(0x02) == [0x77])
+        #expect(log.data(0x03) == [0x01])
     }
 
     @Test func noisePeriodFollowsDriverMixerFlag() {
@@ -182,11 +249,11 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         driver.noteOn(0, key: 48, velocity: 68, legato: false, quarterTone: false)
         driver.setHeld(0, true)
         log.writes.removeAll()
-        for _ in 0..<10 { driver.advanceInterrupt() }
+        for _ in 0..<10 { driver.envelopePass(0) }
         #expect(log.writes.isEmpty)
         driver.setHeld(0, false)
-        driver.advanceInterrupt()
-        driver.advanceInterrupt()
+        driver.envelopePass(0)
+        driver.envelopePass(0)
         #expect(log.data(0x48) == [0x36])
     }
 }
@@ -236,12 +303,13 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         #expect(backend.id == "opna" && backend.displayName == "OPNA (PLAY5)")
         var first: [TimedBackendEvent] = []
         for raw in file.tracks[1].events + file.tracks[4].events
-        where raw.tick == 32 && raw.kind != .meta {
+        where raw.tick <= 96 && raw.kind != .meta {
             let event: BackendEvent
             switch raw.kind {
             case .programChange: event = .programChange(raw.data1)
             case .noteOn: event = .noteOn(note: raw.data1, velocity: raw.data2)
             case .controlChange: event = .controlChange(controller: raw.data1, value: raw.data2)
+            case .channelPressure: event = .channelPressure(raw.data1)
             default: continue
             }
             first.append(timed(event, channel: raw.channel))
@@ -257,6 +325,48 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         let tail = render(backend, seconds: 0.4)
         #expect(rms(tail[14400...]) < body * 0.02)
     }
+    @Test func stalledStreamDecaysReleaseTails() throws {
+        // Pause sends note-offs then renders with no further events: the
+        // free-running fallback must decay the release instead of
+        // freezing it audibly.
+        let backend = OPNABackend()
+        try backend.configure(sampleRate: 48_000)
+        backend.setActiveArena(voiceArena())
+        send(
+            backend,
+            [
+                timed(.programChange(0), channel: 3),
+                timed(.noteOn(note: 48, velocity: 100), channel: 3),
+                timed(.channelPressure(30), channel: 3),
+            ])
+        _ = render(backend, seconds: 0.05)
+        send(backend, [timed(.noteOff(note: 48, velocity: 64), channel: 3)])
+        // Release from 12 at decay 2 needs 96 ticks ≈ 1.23 s to silence.
+        let tail = render(backend, seconds: 1.5)
+        #expect(rms(tail[0..<4800]) > 0.0001)
+        #expect(rms(tail[(tail.count - 4800)...]) < 0.0001)
+    }
+
+    @Test func deactivatedChannelReleaseStillDecays() throws {
+        // Song end: the last token's deactivate marker (0x60) lands BEFORE
+        // the EOT note-off. The stall fallback must still step the
+        // release, or the final SSG note rings into the next song.
+        let backend = OPNABackend()
+        try backend.configure(sampleRate: 48_000)
+        backend.setActiveArena(voiceArena())
+        send(
+            backend,
+            [
+                timed(.programChange(0), channel: 3),
+                timed(.noteOn(note: 48, velocity: 100), channel: 3),
+                timed(.channelPressure(30), channel: 3),
+                timed(.channelPressure(0x60), channel: 3),
+                timed(.noteOff(note: 48, velocity: 64), channel: 3),
+            ])
+        let tail = render(backend, seconds: 1.5)
+        #expect(rms(tail[(tail.count - 4800)...]) < 0.0001)
+        #expect(rms(tail[0..<4800]) > 0.0001)
+    }
 
     @Test func withoutVoicesItStaysSilent() throws {
         let backend = OPNABackend()
@@ -271,11 +381,14 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
             let backend = OPNABackend()
             try backend.configure(sampleRate: 48_000)
             backend.setActiveArena(voiceArena())
+            // Attack to level 12 takes 23 ticks past the folded note-on
+            // tick; the converter's step marker carries them.
             send(
                 backend,
                 [
                     timed(.programChange(0), channel: channel),
                     timed(.noteOn(note: 48, velocity: 100), channel: channel),
+                    timed(.channelPressure(30), channel: channel),
                 ])
             let audio = render(backend, seconds: 0.1)
             #expect(rms(audio[2400...]) > 0.0001)

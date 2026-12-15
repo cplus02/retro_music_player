@@ -58,6 +58,9 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
     private var slur = [Bool](repeating: false, count: channelCount)
     /// Keyed on earlier in the send batch being processed.
     private var keyedInBatch = [Bool](repeating: false, count: channelCount)
+    /// A marker arrived since the last render: the stream is driving the
+    /// envelopes, so the free-running fallback stays off this block.
+    private var markersSinceRender = false
 
     public init() {}
 
@@ -153,6 +156,21 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
                 case Play5.CC.retouch: driver.retouch(channel, velocity: value)
                 default: break
                 }
+            case .channelPressure(let value):
+                // PLAY5 markers (converter-owned; other songs never carry
+                // them once voices are loaded). Below 0x40: step that SSG
+                // channel's amplitude envelope; 0x40: its Timer B pass,
+                // deactivating it first when the song went idle.
+                guard hasVoices else { break }
+                markersSinceRender = true
+                if value & Play5.Marker.envelopePass != 0 {
+                    if value & Play5.Marker.deactivate != 0 {
+                        driver.setActive(channel, false)
+                    }
+                    driver.envelopePass(channel)
+                } else if value > 0 {
+                    driver.stepSSG(channel, ticks: Int(value))
+                }
             default:
                 break
             }
@@ -175,6 +193,7 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
         cym2203_reset(chip)
         cym2203_write(chip, 0x07, 0x3F)
         driver.silence()
+        clockAccumulator = 0
         resampler?.reset()
         for index in 0..<Self.channelCount {
             quarterTone[index] = false
@@ -198,7 +217,11 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
     public func allNotesOff(port: UInt8?) {
         guard chip != nil, port == nil || port == 0 else { return }
         for index in driver.channels.indices {
-            if let key = driver.channels[index].soundingKey { driver.noteOff(index, key: key) }
+            if driver.channels[index].isSSG {
+                driver.killSSG(index)
+            } else if let key = driver.channels[index].soundingKey {
+                driver.noteOff(index, key: key)
+            }
         }
     }
 
@@ -221,24 +244,57 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
             right.initialize(repeating: 0, count: frameCount)
             return
         }
-        // Render up to the next interrupt before updating the envelopes.
-        // Otherwise the result depends on the host's audio block size.
+        // Free-run only when the stream stalls: mid-song every pass
+        // arrives as a marker, but pause and tails send nothing while
+        // audio keeps rendering, so releases must keep decaying there.
+        // Straight blocks still track the interrupt phase so a later
+        // stall resumes on grid instead of firing spuriously.
+        let stalled = hasVoices && !markersSinceRender
+        markersSinceRender = false
+        if !hasVoices || stalled {
+            renderSplit(
+                left: left, right: right, frameCount: frameCount, chip: chip, resampler: resampler)
+            return
+        }
+        let period = Double(Play5.irqClocks)
+        clockAccumulator += clocksPerFrame * Double(frameCount)
+        while clockAccumulator >= period { clockAccumulator -= period }
+        renderStraight(
+            left: left, right: right, frameCount: frameCount, chip: chip, resampler: resampler)
+    }
+
+    /// Render up to the next interrupt before updating the envelopes.
+    /// Otherwise the result depends on the host's audio block size.
+    private func renderSplit(
+        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+        frameCount: Int, chip: OpaquePointer, resampler: WindowedSincResampler
+    ) {
         let period = Double(Play5.irqClocks)
         while clockAccumulator >= period {
             clockAccumulator -= period
-            driver.advanceInterrupt()
+            driver.advanceStall()
         }
         let untilInterrupt = max(1, Int(ceil((period - clockAccumulator) / clocksPerFrame)))
         if untilInterrupt < frameCount {
-            render(left: left, right: right, frameCount: untilInterrupt)
+            renderSplit(
+                left: left, right: right, frameCount: untilInterrupt, chip: chip,
+                resampler: resampler)
             let firstPeak = mixPeak
-            render(
+            renderSplit(
                 left: left + untilInterrupt, right: right + untilInterrupt,
-                frameCount: frameCount - untilInterrupt)
+                frameCount: frameCount - untilInterrupt, chip: chip, resampler: resampler)
             mixPeak = (max(firstPeak.l, mixPeak.l), max(firstPeak.r, mixPeak.r))
             return
         }
         clockAccumulator += clocksPerFrame * Double(frameCount)
+        renderStraight(
+            left: left, right: right, frameCount: frameCount, chip: chip, resampler: resampler)
+    }
+
+    private func renderStraight(
+        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+        frameCount: Int, chip: OpaquePointer, resampler: WindowedSincResampler
+    ) {
         // Exactly the native samples the resampler asks for: its window then
         // stays the same size from block to block, so the delay never drifts.
         let nativeCount = min(resampler.inputNeeded(forOutputs: frameCount), nativeBuffer.count)

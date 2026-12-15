@@ -29,14 +29,16 @@ private enum Play5Fixture {
     static let track0: [UInt8] = [0x86, 0xA8, 0xB0, 0xCE, 0x30, 0xE0, 0x34, 0x0E, 0xF1]
     static let track3: [UInt8] = [0x89, 0xA3, 0xB0, 0xC8, 0xD2, 0x25, 0xF0]
 
-    static func file(tracks custom: [[UInt8]]? = nil) -> Data {
+    static func file(tracks custom: [[UInt8]]? = nil, tempo: UInt8 = 16, ssg: [UInt8]? = nil)
+        -> Data
+    {
         let tracks = custom ?? [track0, [0xF0], [0xF0], track3, [0xF0], [0xF0]]
         var bytes: [UInt8] = []
         func u16(_ value: Int) { bytes += [UInt8(value & 0xFF), UInt8(value >> 8)] }
         u16(6)
         u16(38)
         u16(46)
-        bytes += fmVoice + ssgVoice + [16, 4, 2, 0, 0, 0, 0, 0]
+        bytes += fmVoice + (ssg ?? ssgVoice) + [tempo, 4, 2, 0, 0, 0, 0, 0]
         var offset = 20
         for track in tracks {
             u16(offset)
@@ -73,15 +75,22 @@ private enum Play5Fixture {
     }
 
     @Test func irqGridAndTempo() {
-        // tempo 16: 2 ticks per interrupt, 32 sub-ticks apart; the first
-        // interrupt lands one period after the start.
+        // tempo 16: 2 ticks per interrupt; events sit ahead of the
+        // interrupt's end boundary, every tick distinct.
         var grid = Play5.IRQGrid(tempo: 16)
-        #expect(grid.position(ofTick: 0) == 32)
-        #expect(grid.position(ofTick: 1) == 32)
-        #expect(grid.position(ofTick: 2) == 64)
-        #expect(grid.position(ofTick: 89) == 45 * 32)
+        #expect(grid.position(ofTick: 0) == 30)
+        #expect(grid.position(ofTick: 1) == 31)
+        #expect(grid.position(ofTick: 2) == 62)
+        #expect(grid.position(ofTick: 89) == 1439)
+        #expect(grid.boundary(ofIrq: 0) == 32)
+        let located = grid.locate(tick: 89)
+        #expect(located.irq == 44 && located.offset == 1 && located.count == 2)
+        let spans = grid.irqSpans(through: 95)
+        #expect(spans.count == 48)
+        #expect(spans.first?.boundary == 32 && spans.first?.lastTick == 1)
+        #expect(spans.last?.boundary == 1536 && spans.last?.lastTick == 95)
         var slower = Play5.IRQGrid(tempo: 0)  // 1 tick per interrupt
-        #expect(slower.position(ofTick: 7) == 8 * 16)
+        #expect(slower.position(ofTick: 7) == 127)
         // 38.9513 Hz × (1 + tempo/16) × 60/96.
         #expect(abs(Play5.bpm(tempo: 16) - 48.689139) < 0.0001)
         #expect(abs(Play5.bpm(tempo: 55) - 108.029026) < 0.0001)
@@ -93,6 +102,11 @@ private enum Play5Fixture {
         #expect(Play5.gateTicks(total: 48, gate: 8) == 20)
         #expect(Play5.gateTicks(total: 16, gate: 7) == 0)
         #expect(Play5.gateTicks(total: 16, gate: 0) == 1)
+        // Below 16 ticks the step is 0 (driver 0x460C): gate stays total.
+        #expect(Play5.gateTicks(total: 12, gate: 8) == 12)
+        #expect(Play5.gateTicks(total: 6, gate: 0) == 6)
+        #expect(Play5.gateTicks(total: 4, gate: 15) == 4)
+        #expect(Play5.gateTicks(total: 18, gate: 14) == 16)
     }
 
     @Test func convertsTracksInDriverOrder() throws {
@@ -112,40 +126,164 @@ private enum Play5Fixture {
         }
         #expect(Int(microseconds) == 1_232_308)
 
-        // FM track (MIDI channel 0): voice, C3 keyed at the first interrupt
-        // and keyed off at its gate (tick 89 → interrupt 44); E3 keyed at
-        // tick 96 with no key-off of its own; the rest that follows is a
-        // legato continuation (level rewritten, then keyed off at its gate).
-        let fm = events(file, track: 1).filter { $0.kind != .meta }
+        // FM track (MIDI channel 0): voice, C3 keyed at the first tick
+        // and keyed off at its gate (tick 89); E3 keyed at tick 96 with no
+        // key-off of its own; the rest that follows is a legato
+        // continuation (level rewritten, then keyed off at its gate).
+        // Zero delay emits no hold events.
+        let fm = events(file, track: 1).filter { $0.kind != .meta && $0.kind != .channelPressure }
         let expectedFM: [Event] = [
-            (32, .programChange, 0, 0),
-            (32, .controlChange, 19, 1),
-            (32, .noteOn, 48, 68),
-            (45 * 32, .noteOff, 48, 0),
-            (49 * 32, .controlChange, 19, 1),
-            (49 * 32, .noteOn, 52, 68),
-            (97 * 32, .controlChange, 20, 68),
-            (141 * 32, .noteOff, 52, 0),
+            (30, .programChange, 0, 0),
+            (30, .noteOn, 48, 68),
+            (1439, .noteOff, 48, 0),
+            (1566, .noteOn, 52, 68),
+            (3102, .controlChange, 20, 68),
+            (4511, .noteOff, 52, 0),
         ].map(Event.init)
         #expect(fm == expectedFM)
+        // One envelope marker per interrupt; deactivation where a token
+        // ends (ticks 95, 191, 287 → boundaries 48, 96, 144 × 32).
+        let fmPasses = events(file, track: 1).filter { $0.kind == .channelPressure }
+        #expect(fmPasses.count == 144)
+        #expect(fmPasses.allSatisfy { $0.tick % 32 == 0 })
+        let fmDeactivated = fmPasses.filter { $0.d1 & 0x20 != 0 }.map(\.tick)
+        #expect(fmDeactivated == ([48 * 32, 96 * 32, 144 * 32] as [UInt32]))
+        #expect(fmPasses.allSatisfy { $0.d1 & 0x40 != 0 })
 
         // SSG track (MIDI channel 3): F3 with the quarter-tone flag,
-        // envelopes held for the delay (2 × 4 = 8 ticks; released at tick 7),
-        // keyed off at tick 20.
-        let ssg = events(file, track: 4).filter { $0.kind != .meta }
+        // envelopes held for the delay (2 × 4 = 8 ticks; released at
+        // tick 7), keyed off at tick 20.
+        let ssg = events(file, track: 4).filter { $0.kind != .meta && $0.kind != .channelPressure }
         let expectedSSG: [Event] = [
-            (32, .programChange, 0, 0),
-            (32, .controlChange, 19, 0),
-            (32, .controlChange, 16, 1),
-            (32, .noteOn, 41, 28),
-            (32, .controlChange, 16, 0),
-            (4 * 32, .controlChange, 19, 1),
-            (11 * 32, .noteOff, 41, 0),
+            (30, .programChange, 0, 0),
+            (30, .controlChange, 16, 1),
+            (30, .noteOn, 41, 28),
+            (30, .controlChange, 16, 0),
+            (30, .controlChange, 19, 0),
+            (127, .controlChange, 19, 1),
+            (350, .noteOff, 41, 0),
         ].map(Event.init)
         #expect(ssg == expectedSSG)
+        // Attack (rate 8 to level 3) steps ticks 1-5; release (rate 2
+        // from 3) steps ticks 21-47 (level hits 0 at 43, idles on the
+        // borrow at 51, past the track end); the envelope pass
+        // deactivates at the track end (tick 47 → boundary 768).
+        let ssgSteps = events(file, track: 4).filter {
+            $0.kind == .channelPressure && $0.d1 & 0x40 == 0
+        }
+        let expectedSteps: [Event] = [(95, .channelPressure, 5, 0), (767, .channelPressure, 27, 0)]
+            .map(Event.init)
+        #expect(ssgSteps == expectedSteps)
+        let ssgPasses = events(file, track: 4).filter {
+            $0.kind == .channelPressure && $0.d1 & 0x40 != 0
+        }
+        #expect(ssgPasses.count == 24)
+        #expect(ssgPasses.filter { $0.d1 & 0x20 != 0 }.map(\.tick) == [768])
         for track in [2, 3, 5, 6] {
             #expect(events(file, track: track).filter { $0.kind != .meta }.isEmpty)
         }
+    }
+
+    @Test func ssgKeyOffLossHasNoNoteOff() throws {
+        // c=15 (gate = total) and G=0 lose the SSG key-off; FM falls back
+        // to the last tick in both cases.
+        let tracks = [
+            [0x86, 0xA8, 0xB0, 0xCF, 0x30, 0xF0] as [UInt8],
+            [0x8E, 0xA8, 0xB0, 0xC7, 0x30, 0xF0],
+            [0xF0],
+            [0x86, 0xA8, 0xB0, 0xCF, 0x30, 0xF0],
+            [0x8E, 0xA8, 0xB0, 0xC7, 0x30, 0xF0],
+            [0xF0],
+        ]
+        var budget = MemoryBudget(limit: 1 << 20)
+        let file = try Play5.convert(Play5Fixture.file(tracks: tracks), budget: &budget)
+        let fmLost = events(file, track: 1).filter { $0.kind == .noteOff }
+        #expect(fmLost.map(\.tick) == [1535])  // tick 95
+        let fmZero = events(file, track: 2).filter { $0.kind == .noteOff }
+        #expect(fmZero.map(\.tick) == [255])  // tick 15
+        #expect(events(file, track: 4).filter { $0.kind == .noteOff }.isEmpty)
+        #expect(events(file, track: 5).filter { $0.kind == .noteOff }.isEmpty)
+    }
+    @Test func restGateReleasesLostSustain() throws {
+        // A c=15 note never keys off; the rest after it (fresh gate 8)
+        // releases the sustain at tick 68; the tail runs to the rest end.
+        let tracks =
+            [[0xF0], [0xF0], [0xF0]] as [[UInt8]]
+            + [[0x89, 0xA3, 0xB0, 0xCF, 0x25, 0xC8, 0x0E, 0xF0]] + [[0xF0], [0xF0]]
+        var budget = MemoryBudget(limit: 1 << 20)
+        let file = try Play5.convert(Play5Fixture.file(tracks: tracks), budget: &budget)
+        let offs = events(file, track: 4).filter { $0.kind == .noteOff }
+        #expect(offs.map(\.tick) == [1118])  // tick 68
+        let steps = events(file, track: 4).filter {
+            $0.kind == .channelPressure && $0.d1 & 0x40 == 0
+        }
+        let expectedSteps: [Event] = [
+            (95, .channelPressure, 5, 0), (1535, .channelPressure, 27, 0),
+        ]
+        .map(Event.init)
+        #expect(steps == expectedSteps)
+    }
+
+    @Test func delayHoldsLegatoAndRests() throws {
+        // The delay counter reloads on every token (driver 0x464B).
+        let tracks =
+            [[0x86, 0xA8, 0xB0, 0xCE, 0xD2, 0x30, 0xE0, 0x34, 0xD1, 0x0E, 0xF0]]
+            as [[UInt8]] + [[0xF0], [0xF0], [0xF0], [0xF0], [0xF0]]
+        var budget = MemoryBudget(limit: 1 << 20)
+        let file = try Play5.convert(Play5Fixture.file(tracks: tracks), budget: &budget)
+        let holds = events(file, track: 1).filter { $0.kind == .controlChange && $0.d1 == 19 }
+        #expect(
+            holds
+                == [
+                    (30, .controlChange, 19, 0), (223, .controlChange, 19, 1),
+                    (1566, .controlChange, 19, 0), (1759, .controlChange, 19, 1),
+                    (3102, .controlChange, 19, 0), (3198, .controlChange, 19, 1),
+                ].map(Event.init))
+    }
+
+    @Test func missingGateDefaultsTo14() throws {
+        // No cX anywhere: G = 96 − 7, not a 1-tick blip.
+        let tracks =
+            [[0x86, 0xA8, 0xB0, 0x30, 0xF0]] as [[UInt8]]
+            + [[0xF0], [0xF0], [0xF0], [0xF0], [0xF0]]
+        var budget = MemoryBudget(limit: 1 << 20)
+        let file = try Play5.convert(Play5Fixture.file(tracks: tracks), budget: &budget)
+        #expect(events(file, track: 1).filter { $0.kind == .noteOff }.map(\.tick) == [1439])
+    }
+
+    @Test func loopTailRingsWithoutNoteOff() throws {
+        // A slurred looping tail has no key-off of its own and gets none
+        // appended: only C3's key-off exists.
+        let tracks =
+            [[0x86, 0xA8, 0xB0, 0xCE, 0x30, 0xE0, 0x34, 0xF1]] as [[UInt8]]
+            + [[0xF0], [0xF0], [0xF0], [0xF0], [0xF0]]
+        var budget = MemoryBudget(limit: 1 << 20)
+        let file = try Play5.convert(Play5Fixture.file(tracks: tracks), budget: &budget)
+        #expect(events(file, track: 1).filter { $0.kind == .noteOff }.map(\.tick) == [1439])
+    }
+
+    @Test func entry09StyleReleaseFreezesAtTrackEnd() throws {
+        // Tempo 35, attack 197 to level 9 (done in the folded tick, so no
+        // attack markers), gate 12 → release at tick 75; the tail runs
+        // 20 ticks to the track end and freezes there (no markers past it).
+        let tracks =
+            [[0xF0], [0xF0], [0xF0]] as [[UInt8]]
+            + [[0x86, 0xA9, 0xB0, 0xCC, 0xD0, 0x18, 0xF0]] + [[0xF0], [0xF0]]
+        var budget = MemoryBudget(limit: 1 << 20)
+        let file = try Play5.convert(
+            Play5Fixture.file(
+                tracks: tracks, tempo: 35, ssg: [0xC5, 3, 0x0A, 8, 1, 1, 0, 0]),
+            budget: &budget)
+        #expect(events(file, track: 4).filter { $0.kind == .noteOff }.map(\.tick) == [1223])
+        let steps = events(file, track: 4).filter {
+            $0.kind == .channelPressure && $0.d1 & 0x40 == 0
+        }
+        #expect(steps == [(1578, .channelPressure, 20, 0)].map(Event.init))
+        let passes = events(file, track: 4).filter {
+            $0.kind == .channelPressure && $0.d1 & 0x40 != 0
+        }
+        #expect(passes.count == 31)
+        #expect(passes.filter { $0.d1 & 0x20 != 0 }.map(\.tick) == [1581])
     }
 
     @Test func voiceBlobRidesTheArena() throws {

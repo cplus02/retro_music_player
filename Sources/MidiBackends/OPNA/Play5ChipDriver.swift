@@ -116,8 +116,8 @@ struct Play5ChipDriver {
     var channels: [Channel] = []
     /// Mixer register shadow ([0x2F2]).
     var mixer: UInt8 = 0x3F
+    /// Free-run interrupt phase ([0x2F4]); only the stall fallback advances it.
     private var irqAcc: UInt8 = 0
-
     init() {
         channels = (0..<6).map { Channel(index: UInt8($0 % 3), isSSG: $0 >= 3) }
     }
@@ -205,7 +205,8 @@ struct Play5ChipDriver {
         c.level = c.isSSG ? velocity >> 3 : Play5.volumeLevel[Int(velocity >> 3)]
         let (block, code) = pitchCode(key: key, quarterTone: quarterTone, ssg: c.isSSG)
         if c.isSSG {
-            c.pitch = Play5.ssgPeriod[code] >> (block + 1)
+            // Driver 0x470A: two increments, so octave + 2 shifts.
+            c.pitch = Play5.ssgPeriod[code] >> (block + 2)
         } else {
             c.pitch = Play5.fnum[code] & 0x7FF
             // [si+6] & 0x38 of the stored word: octave 7 wraps to 0 in the driver.
@@ -236,6 +237,7 @@ struct Play5ChipDriver {
                 mixer = (mixer & keep) | pattern
                 write(0x07, mixer)
             }
+            ssgStep(&c)  // folded: the driver's (C) pass steps this same tick
         } else {
             writeFrequency(c)
             writeTotalLevel(c)
@@ -246,18 +248,17 @@ struct Play5ChipDriver {
     }
 
     /// The [si] == 1 pass of a rest or a same-pitch tie: frequency and level
-    /// with the current volume, nothing keyed.
+    /// with the current volume, nothing keyed. A rest still counts as an
+    /// active token: counters run and the envelope pass keeps stepping.
     mutating func retouch(_ channel: Int, velocity: UInt8) {
         guard channels.indices.contains(channel) else { return }
         var c = channels[channel]
         c.level = c.isSSG ? velocity >> 3 : Play5.volumeLevel[Int(velocity >> 3)]
-        guard c.active else {
-            channels[channel] = c
-            return
-        }
+        c.active = true
         if c.isSSG {
             writePeriod(c)
             writeAmplitude(c)
+            ssgStep(&c)  // folded: attack/release continues through the rest
         } else {
             writeFrequency(c)
             writeTotalLevel(c)
@@ -285,6 +286,10 @@ struct Play5ChipDriver {
         guard channels.indices.contains(channel) else { return }
         channels[channel].held = held
     }
+    mutating func setActive(_ channel: Int, _ active: Bool) {
+        guard channels.indices.contains(channel) else { return }
+        channels[channel].active = active
+    }
     mutating func allSoundOff() {
         for index in channels.indices {
             var c = channels[index]
@@ -301,28 +306,59 @@ struct Play5ChipDriver {
 
     // MARK: - Clock
 
-    /// One Timer B interrupt: its ticks, then the envelope pass (0x4990).
-    mutating func advanceInterrupt() {
+    /// Step markers from the converter: the eventless ticks' share of the
+    /// driver's per-tick amplitude stepping (event ticks fold theirs into
+    /// the note events).
+    mutating func stepSSG(_ channel: Int, ticks: Int) {
+        guard channels.indices.contains(channel), channels[channel].isSSG else { return }
+        for _ in 0..<ticks { ssgStep(&channels[channel]) }
+    }
+
+    /// One channel's share of the Timer B envelope pass (driver 0x4990):
+    /// software envelopes step, then frequency and level are rewritten.
+    /// Idle channels are skipped, as the driver skips [si] == 0.
+    mutating func envelopePass(_ channel: Int) {
+        guard channels.indices.contains(channel) else { return }
+        var c = channels[channel]
+        guard c.active, !c.held else { return }
+        _ = c.pitchEnvelope.step()
+        if c.isSSG {
+            writePeriod(c)
+        } else {
+            if c.amplitude.step() { writeTotalLevel(c) }
+            writeFrequency(c)
+        }
+        channels[channel] = c
+    }
+
+    /// Stall fallback: the ticks' SSG stepping without the envelope pass
+    /// (pause and tails; markers own every pass mid-song, so sharing it
+    /// here would double-step). Stepping follows the envelope state, not
+    /// the active flag: a channel deactivated at its last token still has
+    /// its EOT-released tail to decay, or it freezes audibly forever.
+    mutating func advanceStall() {
         irqAcc = irqAcc &+ tempo
         let ticks = Int(irqAcc >> 4) + 1
         irqAcc &= 0x0F
         for _ in 0..<ticks {
-            for index in channels.indices where channels[index].isSSG && channels[index].active {
+            for index in channels.indices where channels[index].isSSG {
                 ssgStep(&channels[index])
             }
         }
-        for index in channels.indices {
-            var c = channels[index]
-            guard c.active, !c.held else { continue }
-            _ = c.pitchEnvelope.step()
-            if c.isSSG {
-                writePeriod(c)
-            } else {
-                if c.amplitude.step() { writeTotalLevel(c) }
-                writeFrequency(c)
-            }
-            channels[index] = c
-        }
+    }
+
+    /// Transport silence for an SSG channel (mute/stop): the stream's
+    /// release tail will never arrive, so cut straight to silent.
+    mutating func killSSG(_ channel: Int) {
+        guard channels.indices.contains(channel), channels[channel].isSSG else { return }
+        var c = channels[channel]
+        c.ssgLevel = 0
+        c.ssgState = 0
+        c.ssgAcc = 0
+        c.soundingKey = nil
+        c.active = false
+        writeAmplitude(c)
+        channels[channel] = c
     }
 
     /// 0x4DAA: attack ramps to the level and holds; release is the decay rate.

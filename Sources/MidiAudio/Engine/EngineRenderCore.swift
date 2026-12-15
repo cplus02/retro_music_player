@@ -472,6 +472,15 @@ public final class EngineRenderCore: @unchecked Sendable {
                     // block's tail write (p.8 baseline flatline holds).
                     playing = false
                     clearTap()
+                    // The tail already decayed through the sequencer's
+                    // wait; anything still sounding is stuck or has a
+                    // release longer than the cap. Silence the backends
+                    // so idle renders stay silent instead of ringing the
+                    // last note into the next song (sequencer design:
+                    // "E19 silences backends on ended").
+                    for b in 0..<adoptedCount {
+                        slots[b]?.allSoundOff(port: nil)
+                    }
                 }
             }
             publishTelemetryIfDirty()

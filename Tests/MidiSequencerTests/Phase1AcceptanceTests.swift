@@ -294,6 +294,32 @@ private func p1Run(
         print("E25 acceptance pause offs ok")
     }
 
+    @Test func naturalEndSilencesBackends() throws {
+        // reachedEnd: after the sequencer's tail wait, backends get All
+        // Sound Off so a stuck/last note cannot ring through the idle
+        // renders into the next song.
+        let core = EngineRenderCore()
+        let backend = RecordingBackend(supportedPortCount: 1, capabilities: fullCaps)
+        var (payload, routing) = try commitPayload(noteKey: 60)
+        payload.midiBackends = [backend]
+        core.loadSongStopped(
+            payload.song, backends: [backend], engines: payload.engines,
+            tracker: payload.tracker, router: routing
+        )
+        #expect(run(core, .play) == .done)
+        var guards = 0
+        while !core.currentTransportUpdate().reachedEnd, guards < 400 {
+            _ = renderBlock(core)
+            guards += 1
+        }
+        #expect(core.currentTransportUpdate().reachedEnd)
+        #expect(
+            backend.calls.contains(where: {
+                if case .allSoundOff = $0 { return true }
+                return false
+            }))
+    }
+
     @Test func dualPortResetDoesNotCutOtherPort() throws {
         // §9.2 isolation bullet: a GS reset on port 1 must not cut port 0's
         // long note; port-1 drum flags stay on port 1.
