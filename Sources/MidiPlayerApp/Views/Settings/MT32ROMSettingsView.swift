@@ -156,8 +156,7 @@ struct MT32ROMSettingsView: View {
     private func commit() async {
         do {
             try await player.romLibrary.importPreview()
-            await player.engine.setMT32ROM(
-                directory: player.romLibrary.directory, machineID: player.settings.mt32MachineID)
+            await player.saveMT32ROMSettings()
             if player.isPlaying, !player.romLibrary.inspection.complete.isEmpty,
                 case .fallbackMapping = player.activeROMReport,
                 player.backendSelection == .automatic || player.backendSelection == .fixed(.mt32)

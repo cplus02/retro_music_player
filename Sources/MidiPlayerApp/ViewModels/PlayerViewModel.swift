@@ -674,6 +674,18 @@ public final class PlayerViewModel {
 
     public func ensureROMLibraryReady() async { await romSetupTask?.value }
 
+    /// Saves the managed ROM directory + selected machine into the engine
+    /// (pure settings; never rebuilds or switches the live backend).
+    public func saveMT32ROMSettings() async {
+        await engine.setMT32ROM(directory: romLibrary.directory, machineID: settings.mt32MachineID)
+    }
+
+    /// Header-only SoundFont preflight, forwarded to the engine statics so
+    /// views never reach the engine directly.
+    public func inspectSoundFont(at url: URL) async throws -> SoundFontInfo {
+        try await MIDIPlayerEngine.inspectSoundFont(at: url)
+    }
+
     public func applyMT32Selection() async {
         guard !backendChanging else { return }
         await waitForSoundFontEdits()

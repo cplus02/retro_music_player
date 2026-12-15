@@ -240,7 +240,7 @@ struct SoundFontStackView: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
             do {
-                _ = try await MIDIPlayerEngine.inspectSoundFont(at: url)
+                _ = try await player.inspectSoundFont(at: url)
                 var defaults = player.soundFontDefault
                 var overrides = player.soundFontOverrides
                 var list = destination == "default" ? defaults : overrides[destination] ?? defaults
@@ -259,6 +259,7 @@ struct SoundFontStackView: View {
 }
 
 private struct SoundFontInfoButton: View {
+    @Environment(PlayerViewModel.self) private var player
     let url: URL
     let bundled: Bool
     @State private var showing = false
@@ -281,7 +282,7 @@ private struct SoundFontInfoButton: View {
                 } else {
                     ProgressView()
                 }
-            }.padding().task { info = try? await MIDIPlayerEngine.inspectSoundFont(at: url) }
+            }.padding().task { info = try? await player.inspectSoundFont(at: url) }
         }
     }
 }
