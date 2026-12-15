@@ -3,6 +3,7 @@
 // persist-drawer rule. Uses an ephemeral suite (scrubbed after each test).
 
 import Foundation
+import MidiAudio
 import MidiEngineKit
 import MidiPlayerAppKit
 import Testing
@@ -135,5 +136,71 @@ private struct EphemeralDefaults {
         let keys = ephemeral.defaults.dictionaryRepresentation().keys
         #expect(!keys.contains(where: { $0.localizedCaseInsensitiveContains("drawer") }))
         #expect(!keys.contains(where: { $0.localizedCaseInsensitiveContains("playlist") }))
+    }
+
+    /// Observation contract: every persisted setting must invalidate
+    /// readers when written, whatever its storage pattern. Pure-computed
+    /// UserDefaults properties used to skip tracking entirely, so views
+    /// reading them could go stale unless a tracked sibling changed too.
+    @Test @MainActor func everySettingInvalidatesOnWrite() {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        // Pre-warm lazy migrations so getter-side writes don't fire early.
+        _ = store.soundFontEntries
+        final class FlagBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = false
+            func set() {
+                lock.lock()
+                value = true
+                lock.unlock()
+            }
+            func get() -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return value
+            }
+        }
+        _ = store.perStandardEntries
+        func fired<T>(
+            _ name: String, _ keyPath: KeyPath<SettingsStore, T>,
+            _ mutate: (SettingsStore) -> Void
+        ) {
+            let box = FlagBox()
+            withObservationTracking {
+                _ = store[keyPath: keyPath]
+            } onChange: {
+                box.set()
+            }
+            mutate(store)
+            #expect(box.get(), "\(name) did not invalidate observers on write")
+        }
+        // Pattern A (stored + didSet) and B (manual access/withMutation)
+        // controls — these tracked correctly before the fix.
+        fired("queueAutoSort", \.queueAutoSort) { $0.queueAutoSort = .descending }
+        fired("mt32MachineID", \.mt32MachineID) { $0.mt32MachineID = "cm32l" }
+        fired("scoreZoom", \.scoreZoom) { $0.scoreZoom = 2.0 }
+        // Pattern C (pure computed over UserDefaults) — the fix targets.
+        fired("fmEngine", \.fmEngine) { $0.fmEngine = .opl3 }
+        fired("oplSmartClarity", \.oplSmartClarity) { $0.oplSmartClarity = 0.5 }
+        fired("oplHonkyTrim", \.oplHonkyTrim) { $0.oplHonkyTrim = false }
+        fired("oplModTremoloTrim", \.oplModTremoloTrim) { $0.oplModTremoloTrim = false }
+        fired("masterGainDB", \.masterGainDB) { $0.masterGainDB = -6 }
+        fired("encodingRegion", \.encodingRegion) { $0.encodingRegion = "Big5" }
+        fired("backendRaw", \.backendRaw) { $0.backendRaw = "mt32" }
+        fired("polyphony", \.polyphony) { $0.polyphony = 256 }
+        fired("recentFilePaths", \.recentFilePaths) { $0.recentFilePaths = ["/a.mid"] }
+        fired("standardRaw", \.standardRaw) { $0.standardRaw = "gs" }
+        fired("mt32ROMDirectory", \.mt32ROMDirectory) {
+            $0.mt32ROMDirectory = URL(fileURLWithPath: "/roms")
+        }
+        fired("sf2Stack", \.sf2Stack) { $0.sf2Stack = ["/a.sf2"] }
+        fired("perStandardStacks", \.perStandardStacks) {
+            $0.perStandardStacks = ["gs": ["/g.sf2"]]
+        }
+        fired("soundFontEntries", \.soundFontEntries) { $0.soundFontEntries = [] }
+        fired("perStandardEntries", \.perStandardEntries) { $0.perStandardEntries = [:] }
+        fired("soundStage", \.soundStage) { $0.soundStage = SoundStageSettings() }
     }
 }

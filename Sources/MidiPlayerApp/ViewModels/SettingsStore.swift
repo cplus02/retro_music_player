@@ -91,8 +91,15 @@ public final class SettingsStore {
 
     /// "auto" or a BackendID raw value.
     public var backendRaw: String {
-        get { defaults.string(forKey: Key.backend) ?? "auto" }
-        set { defaults.set(newValue, forKey: Key.backend) }
+        get {
+            access(keyPath: \.backendRaw)
+            return defaults.string(forKey: Key.backend) ?? "auto"
+        }
+        set {
+            withMutation(keyPath: \.backendRaw) {
+                defaults.set(newValue, forKey: Key.backend)
+            }
+        }
     }
 
     public var backendSelection: BackendSelection {
@@ -112,22 +119,33 @@ public final class SettingsStore {
 
     public var sf2Stack: [String] {
         get {
-            defaults.stringArray(forKey: Key.sf2Stack) ?? [Self.bundledGUPath()]
+            access(keyPath: \.sf2Stack)
+            return defaults.stringArray(forKey: Key.sf2Stack) ?? [Self.bundledGUPath()]
         }
-        set { defaults.set(newValue, forKey: Key.sf2Stack) }
+        set {
+            withMutation(keyPath: \.sf2Stack) {
+                defaults.set(newValue, forKey: Key.sf2Stack)
+            }
+        }
     }
 
     /// Per-standard stacks keyed by MIDIStandard raw value.
     public var perStandardStacks: [String: [String]] {
         get {
-            (defaults.dictionary(forKey: Key.perStandard) as? [String: [String]]) ?? [:]
+            access(keyPath: \.perStandardStacks)
+            return (defaults.dictionary(forKey: Key.perStandard) as? [String: [String]]) ?? [:]
         }
-        set { defaults.set(newValue, forKey: Key.perStandard) }
+        set {
+            withMutation(keyPath: \.perStandardStacks) {
+                defaults.set(newValue, forKey: Key.perStandard)
+            }
+        }
     }
 
     /// Legacy paths are retained until both structured values have been saved.
     public var soundFontEntries: [SoundFontEntry] {
         get {
+            access(keyPath: \.soundFontEntries)
             if let data = defaults.data(forKey: Key.structuredStack),
                 let entries = try? JSONDecoder().decode([SoundFontEntry].self, from: data)
             {
@@ -143,18 +161,25 @@ public final class SettingsStore {
                         == bundledURL.resolvingSymlinksInPath().standardizedFileURL
                 return SoundFontEntry(url: url, isBundled: isBundled)
             }
-            self.soundFontEntries = entries
+            // Legacy migration writes straight to defaults: mutating
+            // through the setter here would fire observers mid-read.
+            if let migrated = try? JSONEncoder().encode(entries) {
+                defaults.set(migrated, forKey: Key.structuredStack)
+            }
             return entries
         }
         set {
             if let data = try? JSONEncoder().encode(newValue) {
-                defaults.set(data, forKey: Key.structuredStack)
+                withMutation(keyPath: \.soundFontEntries) {
+                    defaults.set(data, forKey: Key.structuredStack)
+                }
             }
         }
     }
 
     public var perStandardEntries: [String: [SoundFontEntry]] {
         get {
+            access(keyPath: \.perStandardEntries)
             if let data = defaults.data(forKey: Key.structuredPerStandard),
                 let entries = try? JSONDecoder().decode([String: [SoundFontEntry]].self, from: data)
             {
@@ -163,12 +188,18 @@ public final class SettingsStore {
             let entries = perStandardStacks.mapValues {
                 $0.map { SoundFontEntry(url: URL(fileURLWithPath: $0)) }
             }
-            self.perStandardEntries = entries
+            // Legacy migration writes straight to defaults: mutating
+            // through the setter here would fire observers mid-read.
+            if let migrated = try? JSONEncoder().encode(entries) {
+                defaults.set(migrated, forKey: Key.structuredPerStandard)
+            }
             return entries
         }
         set {
             if let data = try? JSONEncoder().encode(newValue) {
-                defaults.set(data, forKey: Key.structuredPerStandard)
+                withMutation(keyPath: \.perStandardEntries) {
+                    defaults.set(data, forKey: Key.structuredPerStandard)
+                }
             }
         }
     }
@@ -244,9 +275,14 @@ public final class SettingsStore {
 
     public var mt32ROMDirectory: URL? {
         get {
-            defaults.string(forKey: Key.mt32ROMDir).map { URL(fileURLWithPath: $0) }
+            access(keyPath: \.mt32ROMDirectory)
+            return defaults.string(forKey: Key.mt32ROMDir).map { URL(fileURLWithPath: $0) }
         }
-        set { defaults.set(newValue?.path, forKey: Key.mt32ROMDir) }
+        set {
+            withMutation(keyPath: \.mt32ROMDirectory) {
+                defaults.set(newValue?.path, forKey: Key.mt32ROMDir)
+            }
+        }
     }
 
     public var mt32MachineID: String? {
@@ -264,10 +300,15 @@ public final class SettingsStore {
     /// Persisted only (no engine API yet; applied when FluidSynth exposes it).
     public var polyphony: Int {
         get {
+            access(keyPath: \.polyphony)
             let value = defaults.integer(forKey: Key.polyphony)
             return value > 0 ? value : 512
         }
-        set { defaults.set(newValue, forKey: Key.polyphony) }
+        set {
+            withMutation(keyPath: \.polyphony) {
+                defaults.set(newValue, forKey: Key.polyphony)
+            }
+        }
     }
 
     /// 音源與曲目格式不符時是否提醒（預設開；提醒上的「不再提醒」會關掉，設定頁可重新開啟）。
@@ -329,8 +370,15 @@ public final class SettingsStore {
 
     /// "auto" or an encoding region tag (U11 maps it to forcedEncoding).
     public var encodingRegion: String {
-        get { defaults.string(forKey: Key.encodingRegion) ?? "auto" }
-        set { defaults.set(newValue, forKey: Key.encodingRegion) }
+        get {
+            access(keyPath: \.encodingRegion)
+            return defaults.string(forKey: Key.encodingRegion) ?? "auto"
+        }
+        set {
+            withMutation(keyPath: \.encodingRegion) {
+                defaults.set(newValue, forKey: Key.encodingRegion)
+            }
+        }
     }
 
     /// Score zoom steps (0.5 / 1.0 / 2.0); persisted, snapped on write.
@@ -353,13 +401,27 @@ public final class SettingsStore {
     }
 
     public var recentFilePaths: [String] {
-        get { defaults.stringArray(forKey: "recentFilePaths") ?? [] }
-        set { defaults.set(Array(newValue.prefix(10)), forKey: "recentFilePaths") }
+        get {
+            access(keyPath: \.recentFilePaths)
+            return defaults.stringArray(forKey: "recentFilePaths") ?? []
+        }
+        set {
+            withMutation(keyPath: \.recentFilePaths) {
+                defaults.set(Array(newValue.prefix(10)), forKey: "recentFilePaths")
+            }
+        }
     }
 
     public var standardRaw: String {
-        get { defaults.string(forKey: "standardOverride") ?? "auto" }
-        set { defaults.set(newValue, forKey: "standardOverride") }
+        get {
+            access(keyPath: \.standardRaw)
+            return defaults.string(forKey: "standardOverride") ?? "auto"
+        }
+        set {
+            withMutation(keyPath: \.standardRaw) {
+                defaults.set(newValue, forKey: "standardOverride")
+            }
+        }
     }
 
     /// P2-06c: whole 「音色與音場」 state as one JSON blob (tolerant decoding:
@@ -367,6 +429,7 @@ public final class SettingsStore {
     /// the bit-exact 原音 bypass). Write-through like every other setting.
     public var soundStage: SoundStageSettings {
         get {
+            access(keyPath: \.soundStage)
             guard let data = defaults.data(forKey: Key.soundStage),
                 let value = try? JSONDecoder().decode(SoundStageSettings.self, from: data)
             else { return SoundStageSettings() }
@@ -374,48 +437,79 @@ public final class SettingsStore {
         }
         set {
             if let data = try? JSONEncoder().encode(newValue) {
-                defaults.set(data, forKey: Key.soundStage)
+                withMutation(keyPath: \.soundStage) {
+                    defaults.set(data, forKey: Key.soundStage)
+                }
             }
         }
     }
 
     public var masterGainDB: Double {
-        get { defaults.double(forKey: "masterGainDB") }
-        set { defaults.set(newValue, forKey: "masterGainDB") }
+        get {
+            access(keyPath: \.masterGainDB)
+            return defaults.double(forKey: "masterGainDB")
+        }
+        set {
+            withMutation(keyPath: \.masterGainDB) {
+                defaults.set(newValue, forKey: "masterGainDB")
+            }
+        }
     }
 
     /// FM engine behind the OPL3 sound-source row. Default is libADLMIDI.
     public var fmEngine: FMEngineChoice {
-        get { FMEngineChoice(rawValue: defaults.string(forKey: Key.fmEngine) ?? "") ?? .adlmidi }
-        set { defaults.set(newValue.rawValue, forKey: Key.fmEngine) }
+        get {
+            access(keyPath: \.fmEngine)
+            return FMEngineChoice(rawValue: defaults.string(forKey: Key.fmEngine) ?? "") ?? .adlmidi
+        }
+        set {
+            withMutation(keyPath: \.fmEngine) {
+                defaults.set(newValue.rawValue, forKey: Key.fmEngine)
+            }
+        }
     }
 
     /// 0 is the chip algorithm. 1 opens smart clarity all the way.
     public var oplSmartClarity: Double {
         get {
+            access(keyPath: \.oplSmartClarity)
             let raw = defaults.object(forKey: Key.oplSmart) as? Double ?? 0
             guard raw.isFinite else { return 0 }
             return min(1, max(0, raw))
         }
-        set { defaults.set(min(1, max(0, newValue)), forKey: Key.oplSmart) }
+        set {
+            withMutation(keyPath: \.oplSmartClarity) {
+                defaults.set(min(1, max(0, newValue)), forKey: Key.oplSmart)
+            }
+        }
     }
 
     /// Honky-tonk modulator ×0.75. Missing key stays on, matching the verified renders.
     public var oplHonkyTrim: Bool {
         get {
+            access(keyPath: \.oplHonkyTrim)
             if defaults.object(forKey: Key.oplHonky) == nil { return true }
             return defaults.bool(forKey: Key.oplHonky)
         }
-        set { defaults.set(newValue, forKey: Key.oplHonky) }
+        set {
+            withMutation(keyPath: \.oplHonkyTrim) {
+                defaults.set(newValue, forKey: Key.oplHonky)
+            }
+        }
     }
 
     /// Modulator tremolo at half depth. Missing key stays on.
     public var oplModTremoloTrim: Bool {
         get {
+            access(keyPath: \.oplModTremoloTrim)
             if defaults.object(forKey: Key.oplModTrem) == nil { return true }
             return defaults.bool(forKey: Key.oplModTrem)
         }
-        set { defaults.set(newValue, forKey: Key.oplModTrem) }
+        set {
+            withMutation(keyPath: \.oplModTremoloTrim) {
+                defaults.set(newValue, forKey: Key.oplModTrem)
+            }
+        }
     }
 
     // MARK: - Bundled SoundFont lookup (mirrors midi-cli candidates)
