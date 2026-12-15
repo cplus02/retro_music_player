@@ -20,14 +20,18 @@ final class DisplayClock {
     private(set) var now = Date()
 
     @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private var onTick: (() -> Void)?
+    @ObservationIgnored private var observers: [UUID: () -> Void] = [:]
 
     var isRunning: Bool { timer != nil }
 
-    /// Starts ticking; `onTick` runs before `now` advances on every frame.
-    func start(onTick: @escaping () -> Void) {
-        self.onTick = onTick
-        guard timer == nil else { return }
+    /// Registers a tick observer (runs before `now` advances) and returns
+    /// a token for `stop(observer:)`. Multiple observers may register —
+    /// a second start never replaces the first.
+    @discardableResult
+    func start(onTick: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        observers[id] = onTick
+        guard timer == nil else { return id }
         let timer = Timer(timeInterval: Self.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -35,16 +39,20 @@ final class DisplayClock {
         // Common modes: keeps ticking while a menu or a slider drag is tracking.
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        return id
     }
 
-    func stop() {
-        timer?.invalidate()
-        timer = nil
-        onTick = nil
+    /// Removes one observer; the timer stops when the last one leaves.
+    func stop(observer id: UUID) {
+        observers[id] = nil
+        if observers.isEmpty {
+            timer?.invalidate()
+            timer = nil
+        }
     }
 
     private func tick() {
-        onTick?()
+        for observer in observers.values { observer() }
         now = Date()
     }
 }

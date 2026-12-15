@@ -347,7 +347,8 @@ public final class PlayerViewModel {
             base: pollBaseSeconds, baseDate: pollBaseDate, now: date, tempoScale: tempoScale,
             duration: durationSeconds)
     }
-    private var streamTasks: [Task<Void, Never>] = []
+    // Written on the main actor (init/start/stop), read once in deinit.
+    nonisolated(unsafe) private var streamTasks: [Task<Void, Never>] = []
     /// Windows that can be seen right now; the main one is assumed until its
     /// reporter says otherwise (tests and previews never report).
     @ObservationIgnored private var visibleSurfaces: Set<DisplaySurface> = [.main]
@@ -360,6 +361,7 @@ public final class PlayerViewModel {
     @ObservationIgnored private var pendingPosition: SongPosition?
     @ObservationIgnored private var pendingTelemetry: [[ChannelTelemetrySnapshot]] = []
     @ObservationIgnored private var displayClockRunning = false
+    @ObservationIgnored nonisolated(unsafe) private var displayClockObserver: UUID?
     @ObservationIgnored private var pollBaseSeconds = 0.0
     @ObservationIgnored private var pollBaseDate = Date()
     /// Drops in-flight telemetry after stop/seek/ended/load: sweeps only run
@@ -481,8 +483,16 @@ public final class PlayerViewModel {
         observePersistenceHealth()
     }
 
-    // Lifetime: app-scoped (owned by the Scene). Stream tasks hold weak self
-    // and self-terminate; no explicit teardown needed.
+    deinit {
+        streamTasks.forEach { $0.cancel() }
+        if let displayClockObserver {
+            Task { @MainActor in DisplayClock.shared.stop(observer: displayClockObserver) }
+        }
+    }
+
+    // Lifetime: app-scoped (owned by the Scene). Stream tasks hold weak
+    // self per item and break when it is gone; deinit cancels them and
+    // unregisters the display-clock observer.
 
     // MARK: - Overlays
 
@@ -1721,46 +1731,47 @@ public final class PlayerViewModel {
     // MARK: - Streams (one task each; bufferingNewest self-heals staleness)
 
     private func startStreams() {
+        streamTasks.forEach { $0.cancel() }
         streamTasks = [
             Task { [weak self] in
-                guard let self else { return }
-                let stream = await self.engine.playbackPositionStream()
+                guard let stream = await self?.engine.playbackPositionStream() else { return }
                 for await item in stream {
+                    guard let self else { break }
                     self.notePosition(item.payload)
                 }
             },
             Task { [weak self] in
-                guard let self else { return }
-                let stream = await self.engine.channelTelemetryStream()
+                guard let stream = await self?.engine.channelTelemetryStream() else { return }
                 for await item in stream {
+                    guard let self else { break }
                     self.noteTelemetry(item.payload)
                 }
             },
             Task { [weak self] in
-                guard let self else { return }
-                let stream = await self.engine.hardwareDisplayStream()
+                guard let stream = await self?.engine.hardwareDisplayStream() else { return }
                 for await item in stream {
+                    guard let self else { break }
                     self.noteDisplay(item.payload)
                 }
             },
             Task { [weak self] in
-                guard let self else { return }
-                let stream = await self.engine.stateChangesStream()
+                guard let stream = await self?.engine.stateChangesStream() else { return }
                 for await item in stream {
+                    guard let self else { break }
                     self.noteState(item.payload)
                 }
             },
             Task { [weak self] in
-                guard let self else { return }
-                let stream = await self.engine.lyricsStream()
+                guard let stream = await self?.engine.lyricsStream() else { return }
                 for await item in stream {
+                    guard let self else { break }
                     self.currentLyric = item.payload
                 }
             },
             Task { [weak self] in
-                guard let self else { return }
-                let stream = await self.engine.diagnosticsStream()
+                guard let stream = await self?.engine.diagnosticsStream() else { return }
                 for await item in stream {
+                    guard let self else { break }
                     self.diagnostics.append(item.payload)
                     if item.payload.code == .oplEngineFailed {
                         self.fmFallbackNotice = item.payload.message
@@ -2017,7 +2028,7 @@ public final class PlayerViewModel {
         guard !displayClockRunning else { return }
         displayClockRunning = true
         analyzer.setDeferredPublishing(true)
-        DisplayClock.shared.start { [weak self] in self?.displayTick() }
+        displayClockObserver = DisplayClock.shared.start { [weak self] in self?.displayTick() }
     }
 
     private func stopDisplayClock() {
@@ -2025,7 +2036,10 @@ public final class PlayerViewModel {
         displayTick()  // nothing pending is lost
         displayClockRunning = false
         analyzer.setDeferredPublishing(false)
-        DisplayClock.shared.stop()
+        if let displayClockObserver {
+            DisplayClock.shared.stop(observer: displayClockObserver)
+            self.displayClockObserver = nil
+        }
     }
 
     /// One frame: coalesced stream values, then the interpolated playhead.

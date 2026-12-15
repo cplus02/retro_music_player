@@ -7,8 +7,8 @@
 // bounded streams add a manual pending queue (drop-newest + exact overflow
 // counts — AsyncStream cannot report its own drops, §2.3 requires queryable
 // counts). Every notification carries the song generation + a per-stream
-// sequence (§2.3). E19 owns one publisher for app scope (the loop runs until
-// the process exits — no shutdown ceremony for an app singleton).
+// E19 owns one publisher per engine; `finish()` ends the loop and every
+// stream on engine teardown, so consumers' loops terminate.
 
 import Foundation
 import MidiAudio
@@ -53,6 +53,7 @@ public actor TelemetryPublisher {
     private var enrichment: [TelemetryEnrichment] = []
     private var generation: UInt64 = 0
     private var started = false
+    private var finished = false
     /// Poll cadence inputs: window shown (E19/UI sets it) and transport state
     /// (from publishState). Full 30 Hz only when both are active.
     private var displayActive = true
@@ -135,13 +136,26 @@ public actor TelemetryPublisher {
         peakBuffer = [PeakEntry](repeating: PeakEntry(), count: 4 * 16 * 16)
     }
 
-    /// Starts the 30 Hz poll loop (idempotent; runs for app scope).
+    /// Starts the 30 Hz poll loop (idempotent; ends at `finish()`).
     public func start() {
-        guard !started else { return }
+        guard !started, !finished else { return }
         started = true
         Task.detached { [weak self] in
             await self?.pollLoop()
         }
+    }
+
+    /// Finishes every stream and stops the poll loop (engine teardown).
+    /// Idempotent; a finished publisher never restarts (streams are done).
+    public func finish() {
+        guard !finished else { return }
+        finished = true
+        positionContinuation.finish()
+        telemetryContinuation.finish()
+        displayContinuation.finish()
+        stateContinuation.finish()
+        lyricContinuation.finish()
+        diagnosticContinuation.finish()
     }
 
     /// E19 sets the transport hook once (first load — no song, no updates).
@@ -215,7 +229,7 @@ public actor TelemetryPublisher {
     // MARK: - Poll loop (detached task, 30 Hz)
 
     private func pollLoop() async {
-        while !Task.isCancelled {
+        while !finished && !Task.isCancelled {
             pollOnce()
             let hertz = Self.cadence(displayActive: displayActive, isPlaying: isPlaying)
             let interval = UInt64(1_000_000_000.0 / hertz)

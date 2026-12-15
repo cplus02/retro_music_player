@@ -178,7 +178,12 @@ public actor MIDIPlayerEngine {
     public nonisolated var unownedExecutor: UnownedSerialExecutor {
         executor.asUnownedSerialExecutor()
     }
-    deinit { executor.stop() }
+    deinit {
+        executor.stop()
+        // End the telemetry streams so consumers' loops terminate.
+        let publisher = publisher
+        Task { await publisher.finish() }
+    }
 
     private var state: MIDIPlayerState = .idle
     private var generation: UInt64 = 0

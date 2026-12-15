@@ -1620,3 +1620,25 @@ private final class LockIsolated<T: Sendable>: @unchecked Sendable {
         _value = newValue
     }
 }
+
+@Suite struct TelemetryFinishTests {
+    /// Engine teardown finishes the telemetry streams so consumers'
+    /// for-await loops terminate (previously they ran until process exit).
+    @Test func streamsFinishWhenEngineDeallocates() async throws {
+        var engine: MIDIPlayerEngine? = makeEngine()
+        // Temporary force-unwrap: no strong reference may outlive this
+        // line, or the engine would never deallocate below.
+        let stream = await engine!.playbackPositionStream()
+        let ended = LockIsolated(false)
+        let consumer = Task {
+            for await _ in stream {}
+            ended.setValue(true)
+        }
+        engine = nil  // deinit hops to publisher.finish()
+        for _ in 0..<100 where !ended.value {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(ended.value)
+        consumer.cancel()
+    }
+}

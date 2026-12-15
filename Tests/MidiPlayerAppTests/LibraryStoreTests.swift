@@ -245,4 +245,31 @@ import Testing
         #expect(player.songPreferences.isDegraded)
         #expect(player.toasts.toasts.contains { $0.text.contains("無法儲存") })
     }
+
+    /// The view model must deallocate after release: stream tasks hold it
+    /// weakly per item (a top-level `guard let self` used to form a cycle
+    /// through the stored tasks) and deinit cancels them.
+    @Test func viewModelDeallocatesAfterRelease() async throws {
+        let root = try makeLibraryDir()
+        let suite = "midi-dealloc-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        weak var weakPlayer: PlayerViewModel?
+        do {
+            let player = PlayerViewModel(
+                engine: MIDIPlayerEngine(
+                    soundFontProfile: settings.soundFontProfile(), startAudio: false),
+                settings: settings,
+                playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
+                romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
+            weakPlayer = player
+            // Let the stream tasks enter their loops before releasing.
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        for _ in 0..<40 where weakPlayer != nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(weakPlayer == nil)
+    }
 }
