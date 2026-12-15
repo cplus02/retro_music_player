@@ -22,11 +22,11 @@ public enum SynthCategory: String, CaseIterable, Hashable, Sendable {
 
     public var title: String {
         switch self {
-        case .mt32: "MT-32"
-        case .gs: "GS"
-        case .xg: "XG"
-        case .gm2: "GM2"
-        case .gm: "GM"
+        case .mt32: displayName(for: MIDIStandard.mt32)
+        case .gs: displayName(for: MIDIStandard.gs)
+        case .xg: displayName(for: MIDIStandard.xg)
+        case .gm2: displayName(for: MIDIStandard.gm2)
+        case .gm: displayName(for: MIDIStandard.gm1)
         case .play5: "PLAY5"
         case .unidentified: "待辨識"
         }

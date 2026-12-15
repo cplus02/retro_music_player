@@ -149,7 +149,7 @@ public final class MasterFXChain: @unchecked Sendable {
     }
 
     private static func linear(_ db: Float) -> Float {
-        db == 0 ? 1 : Float(pow(10, Double(db) / 20))
+        AudioMath.linearGain(fromDB: db)
     }
 
     private func startRamp(to target: Float) {

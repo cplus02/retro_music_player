@@ -1756,7 +1756,7 @@ public actor MIDIPlayerEngine {
 
     public func setMasterGainDB(_ db: Float) throws {
         // dB → linear; E17 applies it as a 5 ms smoothed gain (no zipper).
-        let linear = pow(10, db / 20)
+        let linear = AudioMath.linearGain(fromDB: db)
         if startAudio, !audio.isRunning {
             // No render callback yet (launch: the volume slider restores its
             // saved value before any song loads). Posting now would wait the

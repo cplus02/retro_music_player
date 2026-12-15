@@ -222,7 +222,7 @@ struct SoundFontStackView: View {
     private func chooseFiles() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = ["sf2", "sf3", "dls"].compactMap {
+        panel.allowedContentTypes = SoundFontFile.extensions.compactMap {
             UTType(filenameExtension: $0)
         }
         if panel.runModal() == .OK { Task { await add(panel.urls) } }
@@ -235,7 +235,7 @@ struct SoundFontStackView: View {
         let original = entries[index]
         let destination = target
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["sf2", "sf3", "dls"].compactMap {
+        panel.allowedContentTypes = SoundFontFile.extensions.compactMap {
             UTType(filenameExtension: $0)
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }

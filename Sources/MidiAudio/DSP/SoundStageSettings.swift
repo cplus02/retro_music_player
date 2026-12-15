@@ -220,8 +220,8 @@ public struct SoundStageSettings: Codable, Equatable, Sendable {
                     / 1000,
                 rt60: c.rt60, hfRatio: c.hfRatio, delayScale: 1.0,
                 erTapCount: 10, erMinSeconds: 0.010, erMaxSeconds: 0.055,
-                erGain: Float(pow(10, (c.erLevelDB + s.erDB) / 20)),
-                lateGain: Float(pow(10, (c.lateLevelDB + s.lateDB) / 20)),
+                erGain: Float(AudioMath.linearGain(fromDB: c.erLevelDB + s.erDB)),
+                lateGain: Float(AudioMath.linearGain(fromDB: c.lateLevelDB + s.lateDB)),
                 wetHPFHz: c.wetHPFHz,
                 wetLPFHz: min(c.wetLPFHz * s.wetLPFScale, nyquistCap),
                 wetShelfDB: 0, diffusion: 0.4 + 0.3 * c.diffusion)

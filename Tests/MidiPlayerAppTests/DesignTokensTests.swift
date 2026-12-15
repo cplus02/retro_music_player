@@ -131,6 +131,8 @@ import Testing
     @Test func formatters() {
         #expect(DesignTokens.Copy.formatClock(0) == "00:00")
         #expect(DesignTokens.Copy.formatClock(83) == "01:23")
+        #expect(DesignTokens.Copy.formatClock(59.6) == "00:59")  // truncates, never rounds up
+        #expect(DesignTokens.Copy.formatClock(61.5) == "01:01")
         #expect(DesignTokens.Copy.timeLine(position: 83, duration: 222) == "01:23 / 03:42")
         #expect(DesignTokens.Copy.timeLine(position: 0, duration: nil) == "00:00 / --:--")
         #expect(DesignTokens.Copy.measureLine(bar: 12, meter: "4/4") == "小節 12 · 4/4")

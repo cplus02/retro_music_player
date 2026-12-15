@@ -46,14 +46,7 @@ public struct LibraryEntry: Sendable, Codable, Equatable, Identifiable {
     }
 
     public static func displayName(for raw: String?) -> String {
-        switch raw {
-        case "mt32": "MT-32"
-        case "gs": "GS"
-        case "xg": "XG"
-        case "gm2": "GM2"
-        case "gm1", "gm": "GM"
-        default: "待辨識"
-        }
+        SynthCategory.parse(raw).title
     }
 }
 

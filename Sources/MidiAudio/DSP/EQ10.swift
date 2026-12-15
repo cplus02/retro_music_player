@@ -263,7 +263,7 @@ public final class EQ10: @unchecked Sendable {
         hCur = hTgt
         hRem = 0
         hStep = 0
-        hNowLin = Float(pow(10, hCur / 20))
+        hNowLin = Float(AudioMath.linearGain(fromDB: hCur))
         hPrevLin = hNowLin
         counter = 0
     }
@@ -293,7 +293,7 @@ public final class EQ10: @unchecked Sendable {
             hCur += hStep * Double(n)
             hRem -= n
             if hRem == 0 { hCur = hTgt }
-            hNowLin = hCur == 0 ? 1 : Float(pow(10, hCur / 20))
+            hNowLin = hCur == 0 ? 1 : Float(AudioMath.linearGain(fromDB: hCur))
         }
         for b in 0..<Self.bands where rem[b] > 0 {
             let n = min(interval, rem[b])

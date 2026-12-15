@@ -103,15 +103,10 @@ public final class VideoFrameRenderer: @unchecked Sendable {
 
     /// "01:12 / 03:45" (h:mm:ss once the song reaches an hour).
     public static func timeText(position: Double, duration: Double) -> String {
-        func fmt(_ seconds: Double, hours: Bool) -> String {
-            let total = max(0, Int(seconds.isFinite ? seconds : 0))
-            if hours {
-                return String(format: "%d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
-            }
-            return String(format: "%02d:%02d", total / 60, total % 60)
-        }
         let hours = duration >= 3600
-        return "\(fmt(position, hours: hours)) / \(fmt(duration, hours: hours))"
+        let positionText = DesignTokens.Copy.clockText(position, hours: hours)
+        let durationText = DesignTokens.Copy.clockText(duration, hours: hours)
+        return "\(positionText) / \(durationText)"
     }
 
     /// Decodes a picture (PNG/JPG/HEIC/WebP/TIFF…) no larger than `maxPixel`

@@ -8,6 +8,11 @@ import MidiAudio
 import MidiEngineCore
 import MidiEngineKit
 
+/// SoundFont container extensions accepted by importers and panels.
+enum SoundFontFile {
+    static let extensions = ["sf2", "sf3", "dls"]
+}
+
 /// LCD hardware family preference (display + dot-matrix flavor).
 public enum LCDModel: String, Sendable, CaseIterable {
     case mt32

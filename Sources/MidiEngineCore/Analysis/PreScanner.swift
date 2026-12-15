@@ -751,7 +751,7 @@ public struct PreScanner: Sendable {
         _ scores: [MIDIStandard: Int], _ source: String,
         diagnostics: inout [Diagnostic], budget: inout MemoryBudget
     ) throws {
-        let order: [MIDIStandard] = [.mt32, .xg, .gs, .gm2, .gm1]
+        let order = MIDIStandard.priorityOrder
         let scoreText =
             order.map { "\($0.rawValue)=\(scores[$0, default: 0])" }
             .joined(separator: " ")

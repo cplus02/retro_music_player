@@ -139,7 +139,7 @@ enum PlayCommand {
     }
 
     private static func formatTime(_ seconds: Double) -> String {
-        let total = Int(seconds)
+        let total = max(0, Int(seconds.isFinite ? seconds : 0))
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 }

@@ -268,7 +268,7 @@ public final class PlayerViewModel {
     /// The detector's answer for the current song (most specific).
     public var detectedStandard: MIDIStandard? {
         if songMetadata?.container == .play5 { return nil }
-        let rank: [MIDIStandard] = [.mt32, .xg, .gs, .gm2, .gm1]
+        let rank = MIDIStandard.priorityOrder
         guard let standards = songMetadata?.standards else { return nil }
         return rank.first { standards.contains($0) }
     }
@@ -926,7 +926,7 @@ public final class PlayerViewModel {
     public func importSoundFonts(_ urls: [URL], target: String) async {
         do {
             for url in urls {
-                guard ["sf2", "sf3", "dls"].contains(url.pathExtension.lowercased()) else {
+                guard SoundFontFile.extensions.contains(url.pathExtension.lowercased()) else {
                     throw EngineError.fileReadFailed("不支援的音色庫格式")
                 }
                 _ = try await MIDIPlayerEngine.inspectSoundFont(at: url)

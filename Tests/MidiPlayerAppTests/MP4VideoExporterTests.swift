@@ -136,6 +136,7 @@ private func meanBrightness(_ image: CGImage) -> Double {
         #expect(VideoFrameRenderer.timeText(position: 72, duration: 225) == "01:12 / 03:45")
         #expect(
             VideoFrameRenderer.timeText(position: 3_700, duration: 7_200) == "1:01:40 / 2:00:00")
+        #expect(VideoFrameRenderer.timeText(position: 59.6, duration: 120.9) == "00:59 / 02:00")
     }
 
     @Test func spectrumLevelsClampAndMap() {

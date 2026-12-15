@@ -140,7 +140,7 @@ public enum RetroLCDFormatting {
     /// What the detector said, ignoring manual standards.
     public static func detectedStandardName(_ input: RetroLCDInput) -> String? {
         if input.container == .play5 { return "PLAY5" }
-        let rank: [MIDIStandard] = [.mt32, .xg, .gs, .gm2, .gm1]
+        let rank = MIDIStandard.priorityOrder
         for standard in rank where input.standards.contains(standard) {
             return displayName(for: standard)
         }

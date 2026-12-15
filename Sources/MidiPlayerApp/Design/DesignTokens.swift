@@ -397,7 +397,18 @@ public enum DesignTokens {
         }
 
         public static func formatClock(_ seconds: Double) -> String {
-            let total = max(0, Int(seconds.rounded()))
+            clockText(seconds, hours: false)
+        }
+
+        /// Zero-padded clock ("01:23", or "1:01:23" with hours).
+        /// Truncates toward zero (never rounds): a position display must
+        /// not claim the next second early. Shared with the video
+        /// renderer's burned-in timecode so UI and export agree.
+        public static func clockText(_ seconds: Double, hours: Bool) -> String {
+            let total = max(0, Int(seconds.isFinite ? seconds : 0))
+            if hours {
+                return String(format: "%d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
+            }
             return String(format: "%02d:%02d", total / 60, total % 60)
         }
 

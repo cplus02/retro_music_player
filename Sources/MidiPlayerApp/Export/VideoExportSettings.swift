@@ -130,7 +130,7 @@ public struct VideoSongInfo: Equatable, Sendable {
 
     /// Most specific standard of a song's ports (MT-32 > XG > GS > GM2 > GM).
     public static func badge(for standards: [MIDIStandard]) -> String? {
-        let order: [MIDIStandard] = [.mt32, .xg, .gs, .gm2, .gm1]
+        let order = MIDIStandard.priorityOrder
         for candidate in order where standards.contains(candidate) {
             return displayName(for: candidate)
         }

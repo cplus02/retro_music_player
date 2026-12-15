@@ -9,4 +9,7 @@ public enum MIDIStandard: String, Sendable, CaseIterable, Codable {
     case gs
     case xg
     case mt32
+    /// Detection-strength order (most specific first), used wherever
+    /// several standards match and one must win.
+    public static let priorityOrder: [MIDIStandard] = [.mt32, .xg, .gs, .gm2, .gm1]
 }
