@@ -1182,7 +1182,7 @@ private struct TransportCapsule: View {
                                 text: shell.songTitle ?? "未載入歌曲",
                                 font: DesignTokens.bodyFont.weight(.semibold))
                             Text(
-                                shell.exportBatchStatus
+                                shell.exports.exportBatchStatus
                                     ?? DesignTokens.Copy.timeLine(
                                         position: shell.displaySeconds,
                                         duration: shell.durationSeconds)
@@ -1192,26 +1192,26 @@ private struct TransportCapsule: View {
                             .monospacedDigit()
                         }
                         .frame(maxWidth: 220, alignment: .leading)
-                        if shell.exportProgress != nil {
-                            ProgressView(value: shell.exportProgress)
+                        if shell.exports.exportProgress != nil {
+                            ProgressView(value: shell.exports.exportProgress)
                                 .frame(width: 56)
                                 .controlSize(.small)
                                 .accessibilityLabel("匯出進度")
                         }
-                    } else if shell.exportProgress != nil {
+                    } else if shell.exports.exportProgress != nil {
                         // Background batch export with no song loaded (item: 膠囊進度).
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("正在匯出 \(shell.exportFormatLabel ?? "音訊")…")
+                            Text("正在匯出 \(shell.exports.exportFormatLabel ?? "音訊")…")
                                 .font(DesignTokens.bodyFont)
                                 .fontWeight(.semibold)
                                 .lineLimit(1)
-                            Text(shell.exportBatchStatus ?? "")
+                            Text(shell.exports.exportBatchStatus ?? "")
                                 .font(DesignTokens.auxFont)
                                 .foregroundStyle(Color.secondary)
                                 .monospacedDigit()
                         }
                         .frame(maxWidth: 220, alignment: .leading)
-                        ProgressView(value: shell.exportProgress)
+                        ProgressView(value: shell.exports.exportProgress)
                             .frame(width: 56)
                             .controlSize(.small)
                             .accessibilityLabel("匯出進度")

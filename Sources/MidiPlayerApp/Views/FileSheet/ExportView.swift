@@ -186,12 +186,12 @@ struct ExportView: View {
                 }
             }
             Section {
-                if player.exportProgress != nil {
-                    if let status = player.exportBatchStatus {
+                if player.exports.exportProgress != nil {
+                    if let status = player.exports.exportBatchStatus {
                         Text(status).font(.body)
                     }
-                    ProgressView(value: player.exportProgress)
-                    Button("取消", role: .cancel) { player.cancelExport() }
+                    ProgressView(value: player.exports.exportProgress)
+                    Button("取消", role: .cancel) { player.exports.cancelExport() }
                 } else {
                     Button(isBatch ? "選擇資料夾並匯出…" : "選擇位置並匯出…") {
                         startExport()
@@ -336,7 +336,7 @@ struct ExportView: View {
         if Task.isCancelled { return }
         let settings = video
         let info =
-            targets.first.map { player.videoSongInfo(for: $0) }
+            targets.first.map { player.exports.videoSongInfo(for: $0) }
             ?? VideoSongInfo(title: "曲名", standardBadge: "GS", synthSource: "FluidSynth")
         let image = await Task.detached(priority: .userInitiated) {
             VideoFrameRenderer.renderPreviewImage(
@@ -373,7 +373,7 @@ struct ExportView: View {
             panel.canCreateDirectories = true
             panel.prompt = "匯出到此資料夾"
             guard panel.runModal() == .OK, let dir = panel.url else { return }
-            player.exportMedia(
+            player.exports.exportMedia(
                 targets: targets, to: dir, mediaFormat: mediaFormat, quality: q,
                 rounds: rounds, fade: fade, limit: limit > 0 ? limit : nil,
                 applyCurrentPerformance: applyPerformance, videoSettings: video)
@@ -383,7 +383,7 @@ struct ExportView: View {
             panel.nameFieldStringValue = mediaFormat.fileName(
                 base: sanitizedExportBaseName(target.title))
             guard panel.runModal() == .OK, let url = panel.url else { return }
-            player.exportMedia(
+            player.exports.exportMedia(
                 targets: [target], to: url, mediaFormat: mediaFormat, quality: q,
                 rounds: rounds, fade: fade, limit: limit > 0 ? limit : nil,
                 applyCurrentPerformance: applyPerformance, videoSettings: video)

@@ -166,13 +166,13 @@ private actor FontSwapGate {
             (.pcm16, "16.wav", 1, 16), (.pcm24, "24.wav", 1, 24), (.float32, "float.wav", 3, 32),
         ] {
             let output = root.appendingPathComponent(name)
-            player.exportWAV(to: output, format: format, rounds: 1, fade: 0, limit: 1)
-            #expect(player.exportProgress != nil)
+            player.exports.exportWAV(to: output, format: format, rounds: 1, fade: 0, limit: 1)
+            #expect(player.exports.exportProgress != nil)
             let deadline = Date().addingTimeInterval(20)
-            while player.exportProgress != nil && Date() < deadline {
+            while player.exports.exportProgress != nil && Date() < deadline {
                 try await Task.sleep(for: .milliseconds(20))
             }
-            #expect(player.exportProgress == nil)
+            #expect(player.exports.exportProgress == nil)
             let bytes = try Data(contentsOf: output)
             #expect(bytes.count > 44)
             #expect(bytes[20] == tag)
@@ -195,13 +195,13 @@ private actor FontSwapGate {
         #expect(player.soundFontDefault == original)
         #expect(settings.soundFontEntries == original)
         let cancelled = root.appendingPathComponent("cancelled.wav")
-        player.exportWAV(to: cancelled, format: .float32, rounds: 99, fade: 0, limit: 120)
-        player.cancelExport()
+        player.exports.exportWAV(to: cancelled, format: .float32, rounds: 99, fade: 0, limit: 120)
+        player.exports.cancelExport()
         let cancelDeadline = Date().addingTimeInterval(20)
-        while player.exportProgress != nil && Date() < cancelDeadline {
+        while player.exports.exportProgress != nil && Date() < cancelDeadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(player.exportProgress == nil)
+        #expect(player.exports.exportProgress == nil)
         #expect(!FileManager.default.fileExists(atPath: cancelled.path))
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: root.path)
         #expect(!leftovers.contains { $0.contains("cancelled") })

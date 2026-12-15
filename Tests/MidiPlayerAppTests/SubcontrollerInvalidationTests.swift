@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Observation contract for the view-model subcontrollers: a write to a
+// tracked stored property must invalidate readers (the computed-property
+// trap in SettingsStoreTests.everySettingInvalidatesOnWrite).
+
+import Foundation
+import MidiEngineKit
+import Testing
+
+@testable import MidiPlayerAppKit
+
+private final class FlagBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() {
+        lock.lock()
+        value = true
+        lock.unlock()
+    }
+    func get() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
+@MainActor
+private func makePlayer() throws -> PlayerViewModel {
+    let suite = "midi-subctl-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let settings = SettingsStore(defaults: defaults)
+    let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+    return PlayerViewModel(engine: engine, settings: settings)
+}
+
+@Suite struct SubcontrollerInvalidationTests {
+    @Test @MainActor func exportProgressInvalidatesOnWrite() throws {
+        let player = try makePlayer()
+        let box = FlagBox()
+        withObservationTracking {
+            _ = player.exports.exportProgress
+        } onChange: {
+            box.set()
+        }
+        player.exports.exportProgress = 0.5
+        #expect(box.get(), "exportProgress did not invalidate observers on write")
+        #expect(player.exports.exportProgress == 0.5)
+    }
+}

@@ -269,12 +269,8 @@ public final class PlayerViewModel {
     public var queueIndex: Int?
     public var queueCount: Int?
     public private(set) var recentFiles: [URL] = []
-    public private(set) var exportProgress: Double?
-    public private(set) var exportBatchStatus: String?
-    /// Short name of the format being exported ("FLAC"…); nil when idle.
-    public private(set) var exportFormatLabel: String?
-    private var exportTask: Task<Void, Never>?
-    private var exportID: UUID?
+    /// Export flow (progress + rendering); views read it directly.
+    public let exports: ExportCoordinator
     // MARK: - Playlist queue (U09–U10)
 
     public let playlistStore: PlaylistStore
@@ -421,6 +417,28 @@ public final class PlayerViewModel {
         self.standardOverride = MIDIStandard(rawValue: settings.standardRaw)
         self.analyzer = SpectrumAnalyzer()
         self.soundStage = settings.soundStage
+        self.exports = ExportCoordinator(
+            engine: self.engine, settings: settings, toasts: toasts,
+            songPreferences: self.songPreferences)
+        self.exports.contextProvider = { [weak self] in
+            guard let self else { return ExportCoordinator.Context() }
+            return ExportCoordinator.Context(
+                tempoScale: tempoScale, transpose: transpose,
+                mutedSources: mutedSources, soloedSources: soloedSources,
+                backendSelection: backendSelection, standardOverride: standardOverride,
+                currentSongURL: songMetadata?.url, songTitle: songTitle,
+                synthCategoryByPath: synthCategoryByPath, songMetadata: songMetadata,
+                effectiveStandardOverride: effectiveStandardOverride,
+                standardOverrideByPath: standardOverrideByPath,
+                activeBackendID: activeBackendID, backendName: backendName,
+                soundFontReport: soundFontReport,
+                mt32Title: BackendChoices.mt32Title(self),
+                romAvailable: !self.romLibrary.inspection.complete.isEmpty)
+        }
+        self.exports.flushPendingStandardSaveAction = { [weak self] in
+            self?.flushPendingStandardSave()
+        }
+        self.exports.reportErrorAction = { [weak self] error in self?.report(error) }
         self.romSetupTask = Task { [weak self] in
             await self?.prepareROMLibrary()
         }
@@ -698,235 +716,6 @@ public final class PlayerViewModel {
             toasts.enqueue(result == .cancelledBySongChange ? "曲目已變更，請重新套用" : "MT-32 設定已套用")
         } catch { report(error) }
     }
-
-    public func exportWAV(
-        to output: URL, format: WAVFormat, rounds: Int, fade: Double, limit: Double?
-    ) {
-        guard let url = songMetadata?.url else { return }
-        let target = ExportTarget(title: songTitle ?? "MIDI", url: url)
-        exportWAV(
-            targets: [target], to: output, format: format, rounds: rounds,
-            fade: fade, limit: limit, applyCurrentPerformance: true)
-    }
-
-    /// WAV-only entry point kept for existing callers; same as
-    /// `exportMedia(... mediaFormat: .wav ...)`.
-    public func exportWAV(
-        targets: [ExportTarget], to destination: URL, format: WAVFormat,
-        rounds: Int, fade: Double, limit: Double?, applyCurrentPerformance: Bool = false
-    ) {
-        exportMedia(
-            targets: targets, to: destination, mediaFormat: .wav,
-            quality: ExportQuality(bitDepth: ExportBitDepth(wav: format)),
-            rounds: rounds, fade: fade, limit: limit,
-            applyCurrentPerformance: applyCurrentPerformance)
-    }
-
-    /// Exports one or more resolved targets in any `ExportMediaFormat`.
-    /// Single target writes straight to `destination` (file); multiple
-    /// targets treat it as a folder and render each song in turn (never in
-    /// parallel). File names are sanitized and auto-numbered (` (2)`,
-    /// ` (3)`) so nothing is silently overwritten. Progress is
-    /// `(completed + currentSong) / total` with a per-song status line;
-    /// `cancelExport()` stops between or inside songs. Non-WAV formats
-    /// render a temporary 24-bit WAV first (0–75 %) and transcode it
-    /// (75–100 %); the temporary files are always removed.
-    public func exportMedia(
-        targets: [ExportTarget], to destination: URL, mediaFormat: ExportMediaFormat,
-        quality: ExportQuality, rounds: Int, fade: Double, limit: Double?,
-        applyCurrentPerformance: Bool = false,
-        videoSettings: VideoExportSettings = VideoExportSettings()
-    ) {
-        guard exportTask == nil, !targets.isEmpty else { return }
-        // A just-made per-song standard change must ride in the export.
-        flushPendingStandardSave()
-        let total = targets.count
-        let isBatch = total > 1
-        let quality = quality.normalized(for: mediaFormat)
-        exportProgress = 0
-        exportFormatLabel = mediaFormat.shortName
-        exportBatchStatus = isBatch ? "1 / \(total) · \(targets[0].title)" : nil
-        let id = UUID()
-        exportID = id
-        let liveTempo = tempoScale
-        let liveTranspose = Int8(transpose)
-        let liveMuted = mutedSources
-        let liveSoloed = soloedSources
-        let backend = backendSelection
-        let standard = standardOverride
-        let trim = settings.trimLeadingSilence
-        let encoding = forcedTextEncoding
-        let renderFormat: WAVFormat =
-            mediaFormat.needsTranscode ? .pcm24 : quality.bitDepth.wavFormat
-        let renderShare = mediaFormat.isVideo ? 0.40 : (mediaFormat.needsTranscode ? 0.75 : 1.0)
-        // MP4 cards show each song's own standard / sound source, resolved
-        // here on the main actor (the export task itself runs off it).
-        let videoInfos: [UUID: VideoSongInfo] =
-            mediaFormat.isVideo
-            ? Dictionary(uniqueKeysWithValues: targets.map { ($0.id, videoSongInfo(for: $0)) })
-            : [:]
-
-        /// Renders one song into `dest` in the chosen format. `report` takes
-        /// that song's own 0...1 progress.
-        func renderOne(
-            _ target: ExportTarget, to dest: URL, overwrite: Bool,
-            report: @escaping @Sendable (Double) -> Void
-        ) async throws {
-            var loadOptions = LoadOptions()
-            loadOptions.backend = backend
-            loadOptions.standardOverride = standard
-            // P3: each exported song uses its own playlist standard when set.
-            loadOptions.songStandard = songPreferences.standardOverride(for: target.url)
-            loadOptions.trimLeadingSilence = trim
-            loadOptions.forcedEncoding = encoding
-            if applyCurrentPerformance {
-                loadOptions.transpose = liveTranspose
-                loadOptions.tempoScale = liveTempo
-            }
-            func options(_ overwrite: Bool, _ share: Double) -> ExportOptions {
-                ExportOptions(
-                    format: renderFormat, maxOutputSeconds: limit,
-                    loopMode: .count(max(1, rounds), fadeOutSeconds: max(0, fade)),
-                    overwrite: overwrite,
-                    tempoScale: applyCurrentPerformance ? liveTempo : 1.0,
-                    transpose: applyCurrentPerformance ? liveTranspose : 0,
-                    mutedSources: applyCurrentPerformance ? liveMuted : [],
-                    soloedSources: applyCurrentPerformance ? liveSoloed : [],
-                    progress: { report($0 * share) })
-            }
-            guard mediaFormat.needsTranscode else {
-                try await engine.renderOffline(
-                    url: target.url, loadOptions: loadOptions,
-                    to: dest, exportOptions: options(overwrite, 1.0))
-                return
-            }
-            let tempDir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("midiplayer-export-\(UUID().uuidString)", isDirectory: true)
-            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: tempDir) }
-            let tempWAV = tempDir.appendingPathComponent("render.wav")
-            try await engine.renderOffline(
-                url: target.url, loadOptions: loadOptions,
-                to: tempWAV, exportOptions: options(true, renderShare))
-            try Task.checkCancellation()
-            report(renderShare)
-            if mediaFormat.isVideo {
-                let settings = videoSettings
-                let info = videoInfos[target.id] ?? VideoSongInfo(title: target.title)
-                let videoWork = Task.detached(priority: .userInitiated) {
-                    try MP4VideoExporter.export(
-                        wav: tempWAV, to: dest, settings: settings, info: info,
-                        overwrite: overwrite,
-                        progress: { report(renderShare + $0 * (1 - renderShare)) })
-                }
-                try await withTaskCancellationHandler {
-                    try await videoWork.value
-                } onCancel: {
-                    videoWork.cancel()
-                }
-                return
-            }
-            let work = Task.detached(priority: .userInitiated) {
-                try AudioFileTranscoder.transcode(
-                    source: tempWAV, to: dest, format: mediaFormat, quality: quality,
-                    overwrite: overwrite,
-                    progress: { report(renderShare + $0 * (1 - renderShare)) })
-            }
-            try await withTaskCancellationHandler {
-                try await work.value
-            } onCancel: {
-                work.cancel()
-            }
-        }
-
-        exportTask = Task { [weak self] in
-            guard let self else { return }
-            if !isBatch, let target = targets.first {
-                do {
-                    try await renderOne(target, to: destination, overwrite: true) {
-                        [weak self] progress in
-                        Task { @MainActor in
-                            guard let self, self.exportID == id else { return }
-                            self.exportProgress = progress
-                        }
-                    }
-                    toasts.enqueue("\(mediaFormat.shortName) 匯出完成")
-                } catch is CancellationError {
-                    toasts.enqueue("已取消匯出")
-                } catch { report(error) }
-            } else {
-                var completed = 0
-                var failed = 0
-                var taken = Set<String>()
-                var stopped = false
-                for (index, target) in targets.enumerated() {
-                    if Task.isCancelled {
-                        stopped = true
-                        break
-                    }
-                    exportBatchStatus = "\(index + 1) / \(total) · \(target.title)"
-                    let base = sanitizedExportBaseName(target.title)
-                    let dest = Self.uniqueBatchURL(
-                        in: destination, base: base, fileExtension: mediaFormat.fileExtension,
-                        taken: &taken)
-                    let fileIndex = index
-                    do {
-                        try await renderOne(target, to: dest, overwrite: false) {
-                            [weak self] progress in
-                            Task { @MainActor in
-                                guard let self, self.exportID == id else { return }
-                                self.exportProgress = (Double(fileIndex) + progress) / Double(total)
-                            }
-                        }
-                        completed += 1
-                        taken.insert(dest.lastPathComponent.lowercased())
-                        exportProgress = Double(completed) / Double(total)
-                    } catch is CancellationError {
-                        stopped = true
-                        break
-                    } catch {
-                        failed += 1
-                        report(error)
-                    }
-                }
-                if stopped || Task.isCancelled {
-                    toasts.enqueue("已取消匯出")
-                } else if failed > 0 {
-                    toasts.enqueue("批次匯出完成（\(completed) 首，\(failed) 首失敗）")
-                } else {
-                    toasts.enqueue("批次匯出完成（\(completed) 首）")
-                }
-            }
-            exportProgress = nil
-            exportBatchStatus = nil
-            exportFormatLabel = nil
-            exportID = nil
-            exportTask = nil
-        }
-    }
-
-    /// Picks a non-colliding `base.<ext>` inside `directory` (existing files
-    /// and earlier batch siblings both reserve names; appends ` (2)`…).
-    nonisolated static func uniqueBatchURL(
-        in directory: URL, base: String, fileExtension: String = "wav",
-        taken: inout Set<String>
-    ) -> URL {
-        func candidate(_ n: Int) -> URL {
-            let name = n == 1 ? "\(base).\(fileExtension)" : "\(base) (\(n)).\(fileExtension)"
-            return directory.appendingPathComponent(name)
-        }
-        var n = 1
-        while true {
-            let url = candidate(n)
-            let key = url.lastPathComponent.lowercased()
-            if !taken.contains(key) && !FileManager.default.fileExists(atPath: url.path) {
-                return url
-            }
-            n += 1
-        }
-    }
-
-    public func cancelExport() { exportTask?.cancel() }
 
     private var forcedTextEncoding: String.Encoding? {
         switch settings.encodingRegion {

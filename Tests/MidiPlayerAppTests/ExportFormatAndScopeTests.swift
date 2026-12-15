@@ -62,7 +62,7 @@ private final class Harness {
 
     func waitForExportIdle(timeout: TimeInterval = 60) async {
         let deadline = Date().addingTimeInterval(timeout)
-        while player.exportProgress != nil && Date() < deadline {
+        while player.exports.exportProgress != nil && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -235,14 +235,14 @@ private final class Harness {
         defer { try? FileManager.default.removeItem(at: dir) }
         try Data().write(to: dir.appendingPathComponent("Song.flac"))
         var taken: Set<String> = ["song (2).flac"]
-        let url = PlayerViewModel.uniqueBatchURL(
+        let url = ExportCoordinator.uniqueBatchURL(
             in: dir, base: "Song", fileExtension: "flac", taken: &taken)
         #expect(url.lastPathComponent == "Song (3).flac")
         // A same-named .wav does not collide with the .flac namespace.
         try Data().write(to: dir.appendingPathComponent("Other.wav"))
         var none = Set<String>()
         #expect(
-            PlayerViewModel.uniqueBatchURL(
+            ExportCoordinator.uniqueBatchURL(
                 in: dir, base: "Other", fileExtension: "m4a", taken: &none
             )
             .lastPathComponent == "Other.m4a")
@@ -263,12 +263,12 @@ private final class Harness {
         for format in ExportMediaFormat.allCases where !format.isVideo {
             let out = h.root.appendingPathComponent(
                 "single-\(format.rawValue).\(format.fileExtension)")
-            p.exportMedia(
+            p.exports.exportMedia(
                 targets: targets, to: out, mediaFormat: format,
                 quality: .default(for: format), rounds: 1, fade: 0, limit: 1)
-            #expect(p.exportFormatLabel == format.shortName)
+            #expect(p.exports.exportFormatLabel == format.shortName)
             await h.waitForExportIdle()
-            #expect(p.exportFormatLabel == nil)
+            #expect(p.exports.exportFormatLabel == nil)
             let file = try AVAudioFile(forReading: out)
             #expect(file.fileFormat.channelCount == 2, "\(format)")
             #expect(file.length > 0, "\(format)")
@@ -292,7 +292,7 @@ private final class Harness {
         let (targets, _) = ExportTarget.resolve(items: [h.item(one), h.item(two), h.item(one)])
         let outDir = h.root.appendingPathComponent("out", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-        p.exportMedia(
+        p.exports.exportMedia(
             targets: targets, to: outDir, mediaFormat: .flac,
             quality: .default(for: .flac), rounds: 1, fade: 0, limit: 1)
         await h.waitForExportIdle()
@@ -310,12 +310,12 @@ private final class Harness {
         let p = h.player
         let (targets, _) = ExportTarget.resolve(items: [h.item(try h.song("slow.mid"))])
         let out = h.root.appendingPathComponent("slow.m4a")
-        p.exportMedia(
+        p.exports.exportMedia(
             targets: targets, to: out, mediaFormat: .m4aAAC,
             quality: .default(for: .m4aAAC), rounds: 99, fade: 0, limit: 120)
-        p.cancelExport()
+        p.exports.cancelExport()
         await h.waitForExportIdle()
-        #expect(p.exportProgress == nil)
+        #expect(p.exports.exportProgress == nil)
         #expect(!FileManager.default.fileExists(atPath: out.path))
         let hidden = try FileManager.default.contentsOfDirectory(atPath: h.root.path)
             .filter { $0.hasPrefix(".") }
@@ -334,11 +334,11 @@ private final class Harness {
         let two = try h.song("two.mid")
         let (single, _) = ExportTarget.resolve(items: [h.item(one)])
         let out = h.root.appendingPathComponent("single.mp4")
-        p.exportMedia(
+        p.exports.exportMedia(
             targets: single, to: out, mediaFormat: .mp4Video,
             quality: .default(for: .mp4Video), rounds: 1, fade: 0, limit: 1,
             videoSettings: video)
-        #expect(p.exportFormatLabel == "MP4")
+        #expect(p.exports.exportFormatLabel == "MP4")
         await h.waitForExportIdle()
         let asset = AVURLAsset(url: out)
         #expect(try await asset.loadTracks(withMediaType: .video).count == 1)
@@ -348,7 +348,7 @@ private final class Harness {
         let (targets, _) = ExportTarget.resolve(items: [h.item(one), h.item(two)])
         let outDir = h.root.appendingPathComponent("mp4s", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-        p.exportMedia(
+        p.exports.exportMedia(
             targets: targets, to: outDir, mediaFormat: .mp4Video,
             quality: .default(for: .mp4Video), rounds: 1, fade: 0, limit: 1,
             videoSettings: video)
@@ -370,7 +370,7 @@ private final class Harness {
         let p = h.player
         let (targets, _) = ExportTarget.resolve(items: [h.item(try h.song("legacy.mid"))])
         let out = h.root.appendingPathComponent("legacy.wav")
-        p.exportWAV(targets: targets, to: out, format: .pcm16, rounds: 1, fade: 0, limit: 1)
+        p.exports.exportWAV(targets: targets, to: out, format: .pcm16, rounds: 1, fade: 0, limit: 1)
         await h.waitForExportIdle()
         #expect(try Data(contentsOf: out).count > 44)
         #expect(p.toasts.toasts.contains { $0.text == "WAV 匯出完成" })

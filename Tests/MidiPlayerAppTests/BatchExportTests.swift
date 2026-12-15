@@ -53,7 +53,7 @@ private final class ExportHarness {
 
     func waitForExportIdle(timeout: TimeInterval = 30) async {
         let deadline = Date().addingTimeInterval(timeout)
-        while player.exportProgress != nil && Date() < deadline {
+        while player.exports.exportProgress != nil && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -82,7 +82,7 @@ private final class ExportHarness {
         #expect(skipped == 0)
         #expect(targets.count == 1)
         let out = h.root.appendingPathComponent("single.wav")
-        p.exportWAV(targets: targets, to: out, format: .pcm16, rounds: 1, fade: 0, limit: 1)
+        p.exports.exportWAV(targets: targets, to: out, format: .pcm16, rounds: 1, fade: 0, limit: 1)
         await h.waitForExportIdle()
         #expect(FileManager.default.fileExists(atPath: out.path))
         let bytes = try Data(contentsOf: out)
@@ -117,10 +117,10 @@ private final class ExportHarness {
         #expect(dupes.count == 2)
         #expect(dupes[0].title == dupes[1].title)
         let all = dupes + [weird]
-        p.exportWAV(targets: all, to: outDir, format: .pcm16, rounds: 1, fade: 0, limit: 1)
+        p.exports.exportWAV(targets: all, to: outDir, format: .pcm16, rounds: 1, fade: 0, limit: 1)
         await h.waitForExportIdle()
-        #expect(p.exportProgress == nil)
-        #expect(p.exportBatchStatus == nil)
+        #expect(p.exports.exportProgress == nil)
+        #expect(p.exports.exportBatchStatus == nil)
         // Pre-existing file untouched; batch siblings auto-numbered.
         #expect(try Data(contentsOf: preoccupied) == Data("original".utf8))
         #expect(
@@ -148,10 +148,10 @@ private final class ExportHarness {
         #expect(targets.count == 4)
         let outDir = h.root.appendingPathComponent("cancelOut", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-        p.exportWAV(targets: targets, to: outDir, format: .float32, rounds: 99, fade: 0, limit: 120)
-        p.cancelExport()
+        p.exports.exportWAV(targets: targets, to: outDir, format: .float32, rounds: 99, fade: 0, limit: 120)
+        p.exports.cancelExport()
         await h.waitForExportIdle()
-        #expect(p.exportProgress == nil)
+        #expect(p.exports.exportProgress == nil)
         let produced =
             (try? FileManager.default.contentsOfDirectory(atPath: outDir.path))?.filter {
                 $0.hasSuffix(".wav")
@@ -177,7 +177,7 @@ private final class ExportHarness {
         #expect(targets.count == 2)
         let outDir = h.root.appendingPathComponent("skipOut", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-        p.exportWAV(targets: targets, to: outDir, format: .pcm16, rounds: 1, fade: 0, limit: 1)
+        p.exports.exportWAV(targets: targets, to: outDir, format: .pcm16, rounds: 1, fade: 0, limit: 1)
         await h.waitForExportIdle()
         #expect(
             FileManager.default.fileExists(atPath: outDir.appendingPathComponent("good1.wav").path))
