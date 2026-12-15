@@ -1286,13 +1286,24 @@ private final class PumpDriver: Sendable {
         let pump = PumpDriver(engine)
         defer { await pump.stop() }
         let dls = e19MinimalDLS()
-        let urlA = try writeTemp(
-            e19RMI(smf: SMF.file(tracks: [SMF.track(noteLength: 2880)]), dls: dls),
-            name: "dlsa"
-        )
-        let urlB = try writeTemp(
-            SMF.file(tracks: [SMF.track(noteLength: 2880)]), name: "dlsb"
-        )
+        // The note loops and loop mode is on, so the fast pump can never
+        // render past it: the tap ring always holds the sustained note
+        // whenever it is read. (A finite note raced the pump; reads
+        // sometimes landed on the post-note silence and the frequency
+        // estimate drifted. Detection alone does not fold — `.infinite`
+        // is required.)
+        func loopedNote() -> Data {
+            var body: [UInt8] = []
+            body += SMF.vlq(0) + [0xFF, 0x06] + SMF.vlq(9) + Array("LoopStart".utf8)
+            body += SMF.vlq(0) + [0x90, 60, 90]
+            body += SMF.vlq(480) + [0x80, 60, 0]
+            body += SMF.vlq(0) + [0xFF, 0x06] + SMF.vlq(7) + Array("LoopEnd".utf8)
+            body += SMF.vlq(480)  // postlude: EOT after LoopEnd (same-tick EOT disarms the fold)
+            body += SMF.vlq(0) + [0xFF, 0x2F, 0x00]
+            return SMF.file(tracks: [body])
+        }
+        let urlA = try writeTemp(e19RMI(smf: loopedNote(), dls: dls), name: "dlsa")
+        let urlB = try writeTemp(loopedNote(), name: "dlsb")
         func tapPeak() async throws -> Double {
             let tap = await engine.realtimePCMTap()
             let base = tap.totalWritten
@@ -1306,11 +1317,13 @@ private final class PumpDriver: Sendable {
             return mtsFundamental(window, lo: 200, hi: 600)
         }
         try await engine.load(url: urlA)
+        try await engine.setLoopMode(.infinite)  // loop playback is opt-in (default .off)
         try await engine.play()
         let sine = try await tapPeak()
         print("dls-leak: songA=\(sine)Hz")
         #expect(sine / 440.0 > 0.97 && sine / 440.0 < 1.03)
         try await engine.load(url: urlB)  // must NOT reuse A's DLS synth
+        try await engine.setLoopMode(.infinite)
         #expect(await engine.currentState() == .ready)
         try await engine.play()
         let piano = try await tapPeak()
