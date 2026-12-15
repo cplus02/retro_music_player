@@ -70,9 +70,17 @@ struct ChannelFloatBar: View {
         HStack(spacing: DesignTokens.space16) {
             VStack(alignment: .leading, spacing: DesignTokens.space4) {
                 if let c = live {
-                    Text(
-                        "\(state.row.id.label)   \(StaffState.displayName(row: state.row, live: c, playing: state.playing))   Bank \(c.bankMSB)/\(c.bankLSB)   Prog \(Int(c.program)+1)"
-                    ).bold()
+                    HStack(spacing: DesignTokens.space12) {
+                        Text(state.row.id.label)
+                        Text(
+                            StaffState.displayName(row: state.row, live: c, playing: state.playing)
+                        )
+                        .lineLimit(1)
+                        Text("Bank \(c.bankMSB)/\(c.bankLSB)").monospacedDigit()
+                            .frame(width: 100, alignment: .trailing)
+                        Text("Prog \(Int(c.program) + 1)").monospacedDigit()
+                            .frame(width: 68, alignment: .trailing)
+                    }.bold()
                     HStack(spacing: DesignTokens.space12) {
                         HStack(spacing: 4) {
                             Text("Vol").font(DesignTokens.auxFont).foregroundStyle(.secondary)
@@ -114,7 +122,7 @@ struct ChannelFloatBar: View {
                         Text(hint).font(DesignTokens.auxFont)
                     }
                 } else {
-                    Text("\(state.row.id.label)   \(state.nameFallback)")
+                    Text("\(state.row.id.label)   \(state.nameFallback)").lineLimit(1)
                 }
             }.font(DesignTokens.bodyFont)
             Spacer(minLength: 0)

@@ -495,6 +495,7 @@ public struct AppleMusicWindow: View {
                     .font(DesignTokens.auxFont)
                     .monospacedDigit()
                     .foregroundStyle(Color.secondary)
+                    .frame(width: 48, alignment: .trailing)
             }
             .padding(.vertical, DesignTokens.space4)
             .padding(.trailing, DesignTokens.space4)

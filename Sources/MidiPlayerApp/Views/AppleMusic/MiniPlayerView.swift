@@ -372,6 +372,7 @@ private struct MiniSeekRow: View {
                         .font(DesignTokens.auxFont)
                         .foregroundStyle(Color.secondary)
                         .monospacedDigit()
+                        .frame(width: 52)
                 }
                 .padding(DesignTokens.space12)
             }
