@@ -83,6 +83,9 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     /// re-acquiring the synth; the engine re-acquired it (or does so once the
     /// audio device is back) instead of leaving the song silent.
     case presetServiceFailed
+    /// A loose MT-32 .syx patch bank beside the song was applied, skipped
+    /// (the song already embeds DT1 writes), deduplicated, or unreadable.
+    case mt32SyxPatchBank
 }
 
 /// Optional source location of a diagnostic.

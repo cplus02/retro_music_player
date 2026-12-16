@@ -247,7 +247,7 @@ enum SongPreparer {
         let perSegmentStandards: [[DestPortStandard]] = perSegmentSource.map {
             routing.initialStandards(for: $0)
         }
-        let prepared = try PreparedSong.build(
+        var prepared = try PreparedSong.build(
             file: file, mode: options.sequenceMode, routing: routing, standards: standards,
             budget: &budget
         )
@@ -256,6 +256,14 @@ enum SongPreparer {
         }
         // MTS 改寫需要可變 arena（CoW：無改寫時零拷貝；有改寫時 load 期拷貝一次）。
         var arena = file.arena
+        // Loose MT-32 patch bank beside the song (same folder or its
+        // original-syx/ subfolder): prepended to the first segment so it
+        // takes the same silent-drive preload as embedded DT1 writes.
+        // MT-32 target only — other backends never see a .syx.
+        if target == .mt32 {
+            diagnostics += injectMT32SyxBank(
+                songURL: url, prepared: &prepared, arena: &arena, budget: &budget)
+        }
         let streams = try buildStreams(
             prepared: prepared, routing: routing, arena: &arena, budget: &budget,
             backendIDs: [liveID], segmentStandards: perSegmentStandards
@@ -282,7 +290,7 @@ enum SongPreparer {
                 perEngine.append(
                     try KeyframeIndex.build(
                         events: segment.events, tempoMap: segment.tempoMap,
-                        routing: routing, arena: file.arena,
+                        routing: routing, arena: arena,
                         baseEngine: baseEngines[position][backendIndex], loop: segment.loop,
                         budget: &budget
                     ))
@@ -336,7 +344,7 @@ enum SongPreparer {
                         perEngine.append(
                             try KeyframeIndex.build(
                                 events: segment.events, tempoMap: segment.tempoMap,
-                                routing: routing, arena: file.arena,
+                                routing: routing, arena: arena,
                                 baseEngine: baseEngines[position][backendIndex],
                                 loop: segment.loop, budget: &budget))
                     }
@@ -429,6 +437,74 @@ enum SongPreparer {
             mt32ROMSet: isMT32 ? mt32ROMSet : nil,
             setupSysExPreloaded: setupPreloaded
         )
+    }
+
+    /// Prepends the loose MT-32 patch bank found beside the song to the
+    /// first segment. Skipped when the song already embeds DT1 writes
+    /// (the .syx is then just a backup copy), when the bank cannot be
+    /// read or parsed, or when it would exceed the load budget — every
+    /// outcome is a diagnostic, never a load failure.
+    private static func injectMT32SyxBank(
+        songURL: URL, prepared: inout PreparedSong, arena: inout PayloadArena,
+        budget: inout MemoryBudget
+    ) -> [Diagnostic] {
+        guard !prepared.segments.isEmpty else { return [] }
+        let candidates = MT32SyxBank.candidates(forSongAt: songURL)
+        guard let bankURL = MT32SyxBank.preferred(candidates) else { return [] }
+        let bankName = bankURL.lastPathComponent
+        if MT32SyxBank.containsEmbeddedDT1(segments: prepared.segments, arena: arena) {
+            return [
+                Diagnostic(
+                    severity: .info, code: .mt32SyxPatchBank,
+                    message:
+                        "曲目已內嵌 MT-32 音色設定，略過同資料夾音色檔 \(bankName)")
+            ]
+        }
+        guard let data = try? Data(contentsOf: bankURL),
+            let messages = MT32SyxBank.parse(data: data)
+        else {
+            return [
+                Diagnostic(
+                    severity: .warning, code: .mt32SyxPatchBank,
+                    message: "無法讀取音色檔 \(bankName)，已略過並繼續播放")
+            ]
+        }
+        do {
+            try budget.reserve(data.count, context: "MT-32 patch bank")
+        } catch {
+            return [
+                Diagnostic(
+                    severity: .warning, code: .mt32SyxPatchBank,
+                    message: "音色檔 \(bankName) 過大，已略過並繼續播放")
+            ]
+        }
+        var prepended: [MergedEvent] = []
+        prepended.reserveCapacity(messages.count)
+        for message in messages {
+            let slice = arena.append(message)
+            let raw = RawMIDIEvent(
+                tick: 0, kind: .sysEx, channel: 0, port: 0, data1: 0, data2: 0,
+                payload: .arena(slice))
+            prepended.append(
+                MergedEvent(
+                    event: raw, track: 0,
+                    priority: MergeOrder.priority(raw, arena: arena)))
+        }
+        prepared.segments[0].events.insert(contentsOf: prepended, at: 0)
+        var diagnostics = [
+            Diagnostic(
+                severity: .info, code: .mt32SyxPatchBank,
+                message: "已套用 MT-32 音色設定：\(bankName)（\(messages.count) 則）")
+        ]
+        let ignored = candidates.filter { $0 != bankURL }
+        if !ignored.isEmpty {
+            diagnostics.append(
+                Diagnostic(
+                    severity: .info, code: .mt32SyxPatchBank,
+                    message:
+                        "同資料夾另有 \(ignored.count) 份音色檔未套用（已優先採用 \(bankName)）"))
+        }
+        return diagnostics
     }
 
     /// CompatEngines for adopted backends. E26: each standard's own ordered
