@@ -2,13 +2,17 @@
 
 <h1 align="center">Retro Music Player</h1>
 
-> 把 1990 年代的音源機請回來，放進現代的 macOS 介面。
+**[繁體中文](#繁體中文)** ｜ **[日本語](#日本語)** ｜ **[English](#english)**
 
-A retro MIDI music player for macOS, with real hardware-era synth backends, a live score, and a retro LCD panel with a dot-matrix spectrum.
+---
+
+## 繁體中文
+
+> 把 1990 年代的音源機請回來，放進現代的 macOS 介面。
 
 Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「一段音訊」，而是當成一份樂譜加上一組音源設定：同一首曲子交給不同的音源機，聽起來就是完全不同的世界。
 
-## 畫面
+### 畫面
 
 從播放清單、兩種音源的即時總譜，到設定，都在同一個視窗裡完成。
 
@@ -18,13 +22,13 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | ![MT-32 自訂音色播放中的琥珀色 LCD 與總譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 自訂音色播放中。** 套用同資料夾的 `.syx` 或曲目內嵌的自訂音色時，LCD 與總譜會標示「自訂音色」，琥珀色主題呈現另一種年代的質感。 |
 | ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」；音源、MT-32 ROM、FM 音源與外觀則各有獨立分頁。 |
 
-## 我們在意的事
+### 我們在意的事
 
 - **每一種音源都當真的做。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）不是取樣拼貼，而是各自驅動對應的合成器，保留每個年代的音色個性。
 - **聽到的和看到的一致。** 總譜、復古 LCD、播放頭與時間顯示都跟聲音對齊，不是裝飾。
 - **老檔案能開、能聽、能帶走。** 從 `.mid`、`.rmi`、`.kar` 到 PC-98 的 `.m`，聽完還能匯出成音檔或影片。
 
-## 其他播放器少見的特色
+### 其他播放器少見的特色
 
 1. **四種音源，一個 App。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）可手動指定，也能在 MT-32 與 GM/GS 之間自動選擇。
 2. **支援自訂音色。** MT-32 曲目可以搭配自訂音色（`.syx` patch bank），套用時總譜與 LCD 會標示「自訂音色」。
@@ -35,7 +39,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 7. **像 Apple Music 一樣順手。** 完整鍵盤熱鍵、待播佇列、搜尋、拖放與播放清單管理。
 8. **原生、乾淨、單一檔案。** 以 Swift 6 與 SwiftUI 寫成，不依賴 Homebrew，一個 DMG 就能安裝。
 
-## 音源一覽
+### 音源一覽
 
 | 音源 | 聽起來像 | 需要什麼 |
 |---|---|---|
@@ -48,7 +52,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 支援的曲目格式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5）。
 
-## XG 支援度
+### XG 支援度
 
 XG 曲目可以辨識、手動指定與播放，但我們沒有 Yamaha 的 XG 音源引擎，實際聽感取決於載入的音色庫。
 
@@ -68,7 +72,7 @@ XG 曲目可以辨識、手動指定與播放，但我們沒有 Yamaha 的 XG �
 - **外部 MIDI 裝置、XMI 容器**：分別新增後端與轉換器。
 - **MIDI 2.0、同時多音源發聲**：屬架構層級的大改，列為後續。
 
-## 聽聽看：MT-32 自訂音色的差別
+### 聽聽看：MT-32 自訂音色的差別
 
 同一首 KQ5《Oasis》的前 60 秒，音符完全相同，只差在 MT-32 音色（兩版沒有做音量正規化，平均約差 2 dB，方便直接 A/B 比較）：
 
@@ -81,7 +85,7 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 
 > **版權聲明**：上方兩支影片是《King's Quest V》的音樂節錄，音樂、音色與 patch 的權利屬原作者與權利人所有（© Sierra On-Line，權利現屬 Activision）。它們僅為比較播放器的音色處理而上傳，**不受本專案的 GPL 授權涵蓋**，請勿再散布或用於商業用途。影片由專案作者上傳至其 YouTube 頻道，權利人若要求移除，將立即下架。
 
-## 系統需求與安裝
+### 系統需求與安裝
 
 - macOS 27 以上，Apple Silicon。
 - 下載 DMG，把 App 拖到「應用程式」。
@@ -89,7 +93,7 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 - 若系統說 App 已損毀，在終端機執行一次：
   `xattr -dr com.apple.quarantine "/Applications/Retro Music Player.app"`
 
-## 從原始碼建置
+### 從原始碼建置
 
 ```sh
 swift run MidiPlayerApp
@@ -99,7 +103,7 @@ sh Scripts/bundle-app.sh
 
 需要 Xcode 與 Swift 6。原生相依的 xcframework 由 `Scripts/fetch-deps.sh` 取得（版本鎖在 `Scripts/deps.lock`）；自製的 OPL3 FM 引擎則以預先編譯好的 binary 放在 `Binaries/OPL3.xcframework`（`Scripts/build-opl3.sh` 可在有引擎原始碼時重新產生），一般建置不需要 Rust。
 
-## 授權
+### 授權
 
 GPL-3.0-or-later。第三方元件與授權見 `THIRD_PARTY_LICENSES.md`，App 內的「關於與授權」也能直接查看。上方比較影片是他人作品的節錄，不在 GPL 授權範圍內，詳見上方的版權聲明。
 
@@ -108,3 +112,221 @@ GPL-3.0-or-later。第三方元件與授權見 `THIRD_PARTY_LICENSES.md`，App �
 **非官方聲明**：本專案是獨立的開源專案，與 Roland、Yamaha、Apple、elf、Sierra On-Line、Activision 及文中提到的任何遊戲或硬體廠商都沒有隸屬、贊助或背書關係。文中的產品與公司名稱僅用於說明相容性，商標與著作權屬各自所有人。
 
 Copyright © 2026 Retro Music Player contributors. 原始碼：https://github.com/cplus02/retro_music_player
+
+---
+
+## 日本語
+
+> 1990 年代の音源モジュールを、現代の macOS インターフェースに取り戻す。
+
+Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです。MIDI を「音声の断片」としてではなく、「楽譜と音源設定の一式」として扱います。同じ曲でも音源モジュールが変われば、まったく違う世界に聞こえます。
+
+### スクリーンショット
+
+プレイリスト、2つの音源のリアルタイム楽譜、設定まで、すべて1つのウィンドウで完結します。
+
+| 画面 | 見どころ |
+| :---: | --- |
+| ![プレイリストと再生キュー](Assets/Screenshots/playlist-queue.png) | **プレイリストと再生キュー。** 左側はシンセサイザーの種類ごとに分類し、右側は今回の再生順です。各曲には使用する音源と長さが表示され、ダブルクリックで切り替えられます。 |
+| ![MT-32 カスタム音色の再生中の琥珀色 LCD と楽譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 カスタム音色の再生中。** 同じフォルダーの `.syx` や曲に埋め込まれたカスタム音色を適用すると、LCD と楽譜に「カスタム音色」と表示されます。琥珀色のテーマは別の時代の質感を演出します。 |
+| ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** マスター音量、曲頭の無音をスキップ、文字コード、空のパートの表示は「一般」に。音源、MT-32 ROM、FM 音源、外観はそれぞれ別のタブです。 |
+
+### 大切にしていること
+
+- **すべての音源を本気で作る。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）はサンプルの寄せ集めではなく、それぞれのシンセサイザーを動かし、時代ごとの音色の個性を残します。
+- **聞こえるものと見えるものは一致する。** 楽譜、レトロな LCD、再生ヘッド、時間表示は音に揃っています。飾りではありません。
+- **古いファイルを開けて、聴けて、持ち帰れる。** `.mid`、`.rmi`、`.kar` から PC-98 の `.m` まで。聴いた後は音声ファイルや動画に書き出せます。
+
+### 他のプレイヤーにはない特徴
+
+1. **4つの音源を1つの App で。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）を手動で指定でき、MT-32 と GM/GS の自動選択も行えます。
+2. **カスタム音色に対応。** MT-32 の曲にはカスタム音色（`.syx` パッチバンク）を組み合わせられます。適用すると楽譜と LCD に「カスタム音色」と表示されます。
+3. **PC-98 をネイティブにサポート。** PLAY5（`.m`）の曲を OPNA 音源でそのまま再生します。
+4. **本物のリアルタイム楽譜。** 五線譜、再生ヘッド、発音中の音符が光り、画面のリフレッシュ（vsync）に合わせてスクロールします。遅れて表示されるプレビュー画像ではありません。
+5. **レトロな LCD。** 情報パネル、ドットマトリックスのスペクトラム、緑と琥珀色の2テーマで、90年代の質感を残します。
+6. **聴いた後は持ち帰れる。** WAV、FLAC、M4A、ALAC、AIFF に書き出し、画面を MP4 動画として録画できます。バッチ書き出しにも対応。
+7. **Apple Music のように軽快。** 充実したキーボードショートカット、再生キュー、検索、ドラッグ＆ドロップ、プレイリスト管理。
+8. **ネイティブでクリーン、単一ファイル。** Swift 6 と SwiftUI で作られ、Homebrew に依存しません。1つの DMG でインストールできます。
+
+### 音源一覧
+
+| 音源 | 聞こえ方 | 必要なもの |
+|---|---|---|
+| GM/GS 音源 | 現代の一般的な MIDI | 内蔵 SoundFont（カスタムで積み重ね可能） |
+| FM 音源（OPL3） | 90年代ゲームの FM 音源カード | なし |
+| MT-32 音源 | 名機 Roland MT-32 | ROM を自分で用意 |
+| PC-98 音源 | 日本 PC-98 の OPNA | なし |
+| システム内蔵音源 | macOS のフォールバック音色 | なし |
+| XG 音源 | Yamaha XG 風のアレンジ | 内蔵またはカスタム SoundFont |
+
+対応する曲の形式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5）。
+
+### XG 対応状況
+
+XG の曲は認識・手動指定・再生ができますが、Yamaha の XG 音源エンジンは搭載していません。実際の聞こえ方は読み込む音色ライブラリに依存します。
+
+| 項目 | 対応状況 |
+|---|---|
+| 自動認識、手動指定、画面表示 | 完全 |
+| XG SysEx（マスター音量、チューニング、トランスポーズ、エフェクト、LCD テキストなど） | ほぼ対応 |
+| 音色選択（ドラムキット、SFX を含む） | 一部：バリエーション音色（LSB）は現在 LSB 0 のみ対応 |
+| エフェクト（リバーブ、コーラス、バリエーションエフェクト） | 近似：機種には対応するが、Yamaha のオリジナルアルゴリズムではない |
+| ドラムの NRPN（ピッチ、音量、パンなど） | 一部：キーごとのフィルターやエンベロープは未対応 |
+
+多くの不足分は代替手段で処理するか、書き換えを進めています：
+
+- **音色**：内蔵音色ライブラリに XG の音色セットがあるか確認し、なければライセンス上許される XG 対応 SoundFont を使います。
+- **バリエーション音色の対応表、トラックごとの Detune、ドラム NRPN**：既存の設計内で拡張します。
+- **バリエーションエフェクト**：DSP の種類を増やします。トラックごとのインサートエフェクトにはエフェクト設計の書き換えが必要です。
+- **外部 MIDI 機器、XMI コンテナ**：バックエンドとコンバーターをそれぞれ追加します。
+- **MIDI 2.0、複数音源の同時発音**：設計レベルの大きな変更になるため、今後の課題とします。
+
+### 聴き比べ：MT-32 カスタム音色の違い
+
+KQ5「Oasis」の最初の60秒、音符はまったく同じで、違うのは MT-32 の音色だけです（2版は音量正規化をしていません。平均で約 2 dB 差があり、そのまま A/B 比較できます）：
+
+GitHub の README ではプレイヤーを埋め込めません。サムネイルか下の「YouTube で再生」をクリックすると動画が開きます。
+
+| カスタム音色あり（ゲーム原本の音色とパッチ） | カスタム音色なし（MT-32 の出荷時音色） |
+| --- | --- |
+| [![カスタム音色あり](https://img.youtube.com/vi/XY0uVnhQGMg/maxresdefault.jpg)](https://youtu.be/XY0uVnhQGMg) | [![カスタム音色なし](https://img.youtube.com/vi/CsPGHJTWH7I/maxresdefault.jpg)](https://youtu.be/CsPGHJTWH7I) |
+| [▶ YouTube で再生](https://youtu.be/XY0uVnhQGMg) | [▶ YouTube で再生](https://youtu.be/CsPGHJTWH7I) |
+
+> **著作権表示**：上の2本の動画は『King's Quest V』の音楽の抜粋です。音楽、音色、パッチの権利は原作者と権利者に帰属します（© Sierra On-Line、権利は現在 Activision）。プレイヤーの音色処理を比較するためにアップロードしたもので、**本プロジェクトの GPL ライセンスには含まれません**。再配布や商用利用はしないでください。動画はプロジェクト作者が自身の YouTube チャンネルにアップロードしたものです。権利者から削除を求められた場合は直ちに取り下げます。
+
+### 動作環境とインストール
+
+- macOS 27 以降、Apple Silicon。
+- DMG をダウンロードし、App を「アプリケーション」にドラッグ。
+- ad-hoc 署名のビルドです。初回起動時は右クリック →「開く」→「開く」。
+- 「App は壊れているため開けません」と表示されたら、ターミナルで一度実行：
+  `xattr -dr com.apple.quarantine "/Applications/Retro Music Player.app"`
+
+### ソースからビルド
+
+```sh
+swift run MidiPlayerApp
+# または App と DMG にパッケージ
+sh Scripts/bundle-app.sh
+```
+
+Xcode と Swift 6 が必要です。ネイティブ依存の xcframework は `Scripts/fetch-deps.sh` が取得します（バージョンは `Scripts/deps.lock` で固定）。自作の OPL3 FM エンジンは事前ビルド済みバイナリとして `Binaries/OPL3.xcframework` に置いています（エンジンのソースがある場合は `Scripts/build-opl3.sh` で再生成可能）。通常のビルドに Rust は不要です。
+
+### ライセンス
+
+GPL-3.0-or-later。サードパーティ製コンポーネントとライセンスは `THIRD_PARTY_LICENSES.md` を参照してください。App 内の「情報」画面でも確認できます。上の比較動画は他者の作品の抜粋で、GPL の対象外です。詳しくは上の著作権表示をご覧ください。
+
+本プロジェクトは Roland／Yamaha の ROM を同梱せず、手元の資産を尊重します。MT-32 は ROM を自分で用意し、設定から取り込んでください。ROM がなくても他の音源で聴けます。
+
+**非公式の声明**：本プロジェクトは独立したオープンソースプロジェクトであり、Roland、Yamaha、Apple、elf、Sierra On-Line、Activision、および本文中のゲームやハードウェアメーカーとは提携・スポンサー・推奨関係にありません。製品名と会社名は互換性の説明にのみ使用しており、商標と著作権はそれぞれの所有者に帰属します。
+
+Copyright © 2026 Retro Music Player contributors. ソースコード：https://github.com/cplus02/retro_music_player
+
+---
+
+## English
+
+> Bring the 1990s sound modules back, inside a modern macOS interface.
+
+Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chunk of audio" but as a score plus a set of sound source settings: give the same song to a different sound module and it becomes an entirely different world.
+
+### Screenshots
+
+From the playlist and live scores for two sound sources to settings, everything happens in one window.
+
+| Screen | Highlights |
+| :---: | --- |
+| ![Playlist and queue](Assets/Screenshots/playlist-queue.png) | **Playlist and Up Next queue.** The left side groups songs by synthesizer type; the right side is this session's play order. Each song shows its sound source and length, and you can double-click to switch. |
+| ![Amber LCD and score while playing an MT-32 custom timbre](Assets/Screenshots/mt32-custom-timbre.png) | **Playing an MT-32 custom timbre.** When you apply a `.syx` from the same folder or a custom timbre embedded in a song, the LCD and score show "Custom Timbre", and the amber theme brings the feel of another era. |
+| ![Settings (General)](Assets/Screenshots/settings-general.png) | **Settings.** Master volume, skipping leading silence, text encoding and empty-part display live under "General"; Sound Source, MT-32 ROM, FM Sound Source and Appearance each have their own tab. |
+
+### What We Care About
+
+- **Every sound source is done for real.** GM/GS, FM (OPL3), MT-32 and PC-98 (OPNA) are not sample collages: each drives its own synthesizer and keeps the character of its era.
+- **What you hear matches what you see.** The score, retro LCD, playhead and time display are aligned with the sound, not decoration.
+- **Old files open, play, and come with you.** From `.mid`, `.rmi` and `.kar` to PC-98 `.m` files, and when you're done you can export audio or video.
+
+### Features You Rarely See Elsewhere
+
+1. **Four sound sources, one app.** Choose GM/GS, FM (OPL3), MT-32 or PC-98 (OPNA) by hand, or let it pick automatically between MT-32 and GM/GS.
+2. **Custom timbres.** MT-32 songs can use custom timbres (`.syx` patch banks); when applied, the score and LCD show "Custom Timbre".
+3. **Native PC-98 support.** Plays PLAY5 (`.m`) songs directly through OPNA.
+4. **A real live score.** The staff, playhead and sounding notes light up, and scrolling is synced to the display refresh (vsync) instead of being a preview image half a beat behind.
+5. **Retro LCD.** An info panel, a dot-matrix spectrum, and green and amber themes keep the 1990s feel.
+6. **Take it with you.** Export WAV, FLAC, M4A, ALAC or AIFF, or record the screen as an MP4 video; batch export included.
+7. **As smooth as Apple Music.** Full keyboard shortcuts, Up Next queue, search, drag and drop, and playlist management.
+8. **Native, clean, single file.** Written in Swift 6 and SwiftUI, no Homebrew needed, one DMG to install.
+
+### Sound Sources
+
+| Sound Source | Sounds Like | Needs |
+|---|---|---|
+| GM/GS Sound Source | Modern general MIDI | Built-in SoundFont (custom stacking supported) |
+| FM Sound Source (OPL3) | 1990s game FM sound cards | Nothing |
+| MT-32 Sound Source | The classic Roland MT-32 | Your own ROM |
+| PC-98 Sound Source | The OPNA of Japanese PC-98 | Nothing |
+| System Built-in Sound Source | macOS fallback timbres | Nothing |
+| XG Sound Source | Yamaha XG-style arrangements | Built-in or custom SoundFont |
+
+Supported song formats: `.mid`, `.midi`, `.smf`, `.rmi`, `.kar`, `.m` (PLAY5).
+
+### XG Support
+
+XG songs can be detected, selected by hand and played, but we don't have Yamaha's XG sound engine, so what you hear depends on the timbre library you load.
+
+| Item | Support |
+|---|---|
+| Auto-detection, manual selection, UI display | Full |
+| XG SysEx (master volume, tuning, transpose, effects, LCD text, etc.) | Most |
+| Timbre selection (including drum kits and SFX) | Partial: for variation timbres (LSB), only LSB 0 is mapped |
+| Effects (reverb, chorus, variation effects) | Approximate: the models map, but they are not Yamaha's original algorithms |
+| Drum NRPN (pitch, volume, pan, etc.) | Partial: per-key filter and envelope are not supported yet |
+
+Most gaps are being handled with alternatives or are being rewritten:
+
+- **Timbres**: first check whether the built-in library has XG tone sets; if not, use a license-compatible XG-arranged SoundFont.
+- **Variation timbre mapping, per-track detune, drum NRPN**: extend within the existing architecture.
+- **Variation effects**: add more DSP types; per-track insert effects need a rewrite of the effect architecture.
+- **External MIDI devices, XMI containers**: add a backend and a converter respectively.
+- **MIDI 2.0, simultaneous multi-source playback**: architecture-level changes, listed for later.
+
+### Listen: MT-32 Custom Timbre Difference
+
+The first 60 seconds of KQ5 "Oasis", with identical notes, differing only in MT-32 timbre (the two versions are not volume-normalized; they differ by about 2 dB on average, for direct A/B comparison):
+
+GitHub doesn't support an embedded player in README; clicking a thumbnail or "Play on YouTube" below opens the video.
+
+| With custom timbre (original game timbre and patch) | Without custom timbre (MT-32 factory timbres) |
+| --- | --- |
+| [![With custom timbre](https://img.youtube.com/vi/XY0uVnhQGMg/maxresdefault.jpg)](https://youtu.be/XY0uVnhQGMg) | [![Without custom timbre](https://img.youtube.com/vi/CsPGHJTWH7I/maxresdefault.jpg)](https://youtu.be/CsPGHJTWH7I) |
+| [▶ Play on YouTube](https://youtu.be/XY0uVnhQGMg) | [▶ Play on YouTube](https://youtu.be/CsPGHJTWH7I) |
+
+> **Copyright notice**: The two videos above are music excerpts from *King's Quest V*. The rights to the music, timbres and patches belong to the original authors and rights holders (© Sierra On-Line; rights now held by Activision). They were uploaded only to compare the player's timbre handling, and **are not covered by this project's GPL license**. Do not redistribute them or use them commercially. The videos were uploaded by the project author to their YouTube channel, and will be taken down immediately if a rights holder asks.
+
+### Requirements and Installation
+
+- macOS 27 or later, Apple Silicon.
+- Download the DMG and drag the app into "Applications".
+- This build is ad-hoc signed; on first launch, right-click → "Open" → "Open".
+- If macOS says the app is damaged, run this once in Terminal:
+  `xattr -dr com.apple.quarantine "/Applications/Retro Music Player.app"`
+
+### Building from Source
+
+```sh
+swift run MidiPlayerApp
+# or package into an app and DMG
+sh Scripts/bundle-app.sh
+```
+
+Requires Xcode and Swift 6. Native dependency xcframeworks come from `Scripts/fetch-deps.sh` (versions pinned in `Scripts/deps.lock`); the in-house OPL3 FM engine ships as a prebuilt binary in `Binaries/OPL3.xcframework` (`Scripts/build-opl3.sh` can regenerate it when the engine sources are available). A normal build does not need Rust.
+
+### License
+
+GPL-3.0-or-later. Third-party components and licenses are in `THIRD_PARTY_LICENSES.md`, also viewable in the app under "About & Licenses". The comparison videos above are excerpts of others' work and are outside the GPL; see the copyright notice above.
+
+This project does not bundle Roland or Yamaha ROMs and respects what you own: MT-32 needs your own ROM, imported in Settings; without a ROM you can still listen with other sound sources.
+
+**Unofficial statement**: This is an independent open-source project with no affiliation, sponsorship or endorsement by Roland, Yamaha, Apple, elf, Sierra On-Line, Activision, or any game or hardware vendor mentioned. Product and company names are used only to describe compatibility; trademarks and copyrights belong to their owners.
+
+Copyright © 2026 Retro Music Player contributors. Source: https://github.com/cplus02/retro_music_player
