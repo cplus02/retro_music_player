@@ -1,4 +1,4 @@
-# Retro Music Player
+# <img src="Design/AppIcon/AppIcon.iconset/icon_128x128@2x.png" width="64" height="64" alt="Retro Music Player logo"> Retro Music Player
 
 > 把 1990 年代的音源機請回來，放進現代的 macOS 介面。
 
