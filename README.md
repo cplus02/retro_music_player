@@ -54,9 +54,12 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 同一首 KQ5《Oasis》的前 60 秒，音符完全相同，只差在 MT-32 音色（兩版沒有做音量正規化，平均約差 2 dB，方便直接 A/B 比較）：
 
+GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube 播放」會開啟影片。
+
 | 有自訂音色（遊戲原版音色與 patch） | 無自訂音色（MT-32 出廠音色） |
 | --- | --- |
-| [![有自訂音色](https://img.youtube.com/vi/XY0uVnhQGMg/hqdefault.jpg)](https://youtu.be/XY0uVnhQGMg) | [![無自訂音色](https://img.youtube.com/vi/CsPGHJTWH7I/hqdefault.jpg)](https://youtu.be/CsPGHJTWH7I) |
+| [![有自訂音色](https://img.youtube.com/vi/XY0uVnhQGMg/maxresdefault.jpg)](https://youtu.be/XY0uVnhQGMg) | [![無自訂音色](https://img.youtube.com/vi/CsPGHJTWH7I/maxresdefault.jpg)](https://youtu.be/CsPGHJTWH7I) |
+| [▶ 在 YouTube 播放](https://youtu.be/XY0uVnhQGMg) | [▶ 在 YouTube 播放](https://youtu.be/CsPGHJTWH7I) |
 
 > **版權聲明**：上方兩支影片是《King's Quest V》的音樂節錄，音樂、音色與 patch 的權利屬原作者與權利人所有（© Sierra On-Line，權利現屬 Activision）。它們僅為比較播放器的音色處理而上傳，**不受本專案的 GPL 授權涵蓋**，請勿再散布或用於商業用途。影片由專案作者上傳至其 YouTube 頻道，權利人若要求移除，將立即下架。
 
