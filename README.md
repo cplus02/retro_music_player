@@ -1,36 +1,60 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// U12: project README (Gatekeeper first-open steps for the unsigned .dmg build).
+# Retro Music Player
 
-# MIDIPlayer (Phase 1)
+> 把 1990 年代的音源機請回來，放進現代的 macOS 介面。
 
-GPL-3.0-or-later original MIDI player for macOS 27+ (arm64, Swift 6 strict concurrency).
-Four software backends (FluidSynth / OPL3 / MT-32 BYOR / AU), dot-matrix LCD, score view,
-playlist queue with dirty-queue protection, WAV export. No Roland/Yamaha ROMs bundled.
+A retro MIDI music player for macOS, with real hardware-era synth backends, a live score, and a dot-matrix LCD.
 
-## Run from source
+Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「一段音訊」，而是當成一份樂譜加上一組音源設定：同一首曲子交給不同的音源機，聽起來就是完全不同的世界。
+
+## 我們在意的事
+
+- **每一種音源都當真的做。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）不是取樣拼貼，而是各自驅動對應的合成器，保留每個年代的音色個性。
+- **聽到的和看到的一致。** 總譜、復古 LCD、播放頭與時間顯示都跟聲音對齊，不是裝飾。
+- **老檔案能開、能聽、能帶走。** 從 `.mid`、`.rmi`、`.kar` 到 PC-98 的 `.m`，聽完還能匯出成音檔或影片。
+
+## 其他播放器少見的特色
+
+1. **四種音源，一個 App。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）可手動指定，也能在 MT-32 與 GM/GS 之間自動選擇。
+2. **MT-32 自訂音色自動上身。** 播放時自動找同資料夾（含 `original-syx/`）的 `.syx` patch bank，在第一個音符前送進音源。曲子本身已內嵌音色就跳過；像 `HOF_SYX` 那種 SMF 變長格式也讀得懂。套用時總譜與 LCD 會亮起「自訂音色」。
+3. **PC-98 原生支援。** 直接播放 PLAY5（`.m`）曲目，走 OPNA 音源。
+4. **不附 ROM，尊重你手上的資源。** 不隨附 Roland／Yamaha 的 ROM；MT-32 需要你自備 ROM，在設定裡匯入即可。沒有 ROM 也能用其他音源聽。
+5. **真正的即時總譜。** 五線譜、播放頭、正在發聲的音符會發亮，捲動對齊螢幕刷新（vsync），不是慢半拍的預覽圖。
+6. **復古 LCD。** 點陣式資訊面板、頻譜、綠與琥珀兩種主題，把 90 年代的質感留下來。
+7. **聽完可以帶走。** 匯出 WAV、FLAC、M4A、ALAC、AIFF，或把畫面錄成 MP4 影片；支援批次匯出。
+8. **像 Apple Music 一樣順手。** 完整鍵盤熱鍵、待播佇列、搜尋、拖放與播放清單管理。
+9. **原生、乾淨、單一檔案。** 以 Swift 6 與 SwiftUI 寫成，不依賴 Homebrew，一個 DMG 就能安裝。
+
+## 音源一覽
+
+| 音源 | 聽起來像 | 需要什麼 |
+|---|---|---|
+| GM/GS 音源 | 現代的一般 MIDI | 內建 SoundFont（可自訂堆疊） |
+| FM 音源（OPL3） | 90 年代遊戲的 FM 音效卡 | 無 |
+| MT-32 音源 | 經典 Roland MT-32 | 自備 ROM |
+| PC-98 音源 | 日本 PC-98 的 OPNA | 無 |
+| 系統內建音源 | macOS 的備援音色 | 無 |
+| 外部 MIDI 裝置 | 你接上的真實音源機 | MIDI 裝置 |
+
+支援的曲目格式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5）。
+
+## 系統需求與安裝
+
+- macOS 27 以上，Apple Silicon。
+- 下載 DMG，把 App 拖到「應用程式」。
+- 這是 ad-hoc 簽章的版本，第一次開啟請右鍵 →「打開」→「打開」。
+- 若系統說 App 已損毀，在終端機執行一次：
+  `xattr -dr com.apple.quarantine "/Applications/MIDIPlayer.app"`
+
+## 從原始碼建置
 
 ```sh
 swift run MidiPlayerApp
+# 或打包成 App 與 DMG
+sh Scripts/bundle-app.sh
 ```
 
-## Standalone build (U12)
+需要 Xcode 與 Swift 6。原生相依的 xcframework 由 `Scripts/fetch-deps.sh` 取得（版本鎖在 `Scripts/deps.lock`）。
 
-```sh
-sh Scripts/render-icon.sh        # AppIcon.icns + MidiDocument.icns (system iconutil only)
-sh Scripts/bundle-app.sh         # dist/MIDIPlayer.app + dist/MIDIPlayer.dmg
-```
+## 授權
 
-The bundle is **ad-hoc signed** (`codesign --sign -`, no Apple Developer ID):
-`plutil -lint`, `codesign --verify --deep --strict`, zero `/opt/homebrew` deps and
-zero `.rom` payload are enforced inside `bundle-app.sh`.
-
-## First open (Gatekeeper, ad-hoc build)
-
-1. Open `dist/MIDIPlayer.dmg`, drag `MIDIPlayer.app` to `/Applications` (or Desktop).
-2. **Do not double-click yet.** Right-click `MIDIPlayer.app` → **Open** → **Open**.
-   (One-time approval for the ad-hoc signature; afterwards double-click works.)
-3. If macOS says the app is damaged or unverifiable, run once in Terminal:
-   `xattr -dr com.apple.quarantine /Applications/MIDIPlayer.app`
-   then repeat step 2.
-4. File associations (`.mid/.midi/.smf/.rmi/.kar`, Viewer/Alternate) activate on
-   first launch; `.m3u8` is intentionally **not** claimed (in-app import only).
+GPL-3.0-or-later。第三方元件與授權見 `THIRD_PARTY_LICENSES.md`，App 內的「關於與授權」也能直接查看。
