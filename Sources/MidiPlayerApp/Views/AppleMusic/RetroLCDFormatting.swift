@@ -31,6 +31,9 @@ public struct RetroLCDInput: Equatable, Sendable {
     public var tempoScale = 1.0
     public var voices = 0
     public var state: MIDIPlayerState = .idle
+    /// MT-32 custom timbres are sounding (loose .syx bank applied or
+    /// DT1 writes embedded in the file) on the real MT-32 backend.
+    public var isMT32CustomTimbres = false
 
     public init() {}
 }
@@ -150,6 +153,9 @@ public enum RetroLCDFormatting {
         if case .fallbackMapping = input.romReport {
             parts.append("降級映射")
         }
+        if input.isMT32CustomTimbres {
+            parts.append("自訂音色")
+        }
         if input.lcdText != nil, input.displaySource != nil {
             parts.append("SysEx")
         }
@@ -189,6 +195,8 @@ extension PlayerViewModel {
         }
         input.voices = voices
         input.state = transport.playbackState
+        input.isMT32CustomTimbres =
+            (songMetadata?.mt32CustomTimbres ?? false) && activeBackendID == .mt32
         return input
     }
 }

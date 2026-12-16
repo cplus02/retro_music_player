@@ -345,12 +345,20 @@ public struct SongMetadata: Sendable, Equatable {
     public var allSegmentsMT32: Bool
     /// Text encoding used for names/lyrics (nil = plain ASCII/UTF-8).
     public var encodingName: String?
+    /// The song sounds with custom MT-32 timbres: either a loose .syx
+    /// patch bank beside the file was applied at load, or the file
+    /// itself embeds MT-32 DT1 writes. Display layers badge this; the
+    /// flag is backend-independent (the MT-32 gate is the UI's).
+    public var mt32CustomTimbres: Bool
+    /// File name of the applied .syx bank, when one was applied.
+    public var mt32SyxBankName: String?
 
     public init(
         title: String, url: URL? = nil, formatDescription: String, container: SongContainer,
         durationSeconds: Double,
         segmentCount: Int, trackCount: Int, standards: [MIDIStandard],
-        allSegmentsMT32: Bool = false, encodingName: String? = nil
+        allSegmentsMT32: Bool = false, encodingName: String? = nil,
+        mt32CustomTimbres: Bool = false, mt32SyxBankName: String? = nil
     ) {
         self.title = title
         self.url = url
@@ -362,6 +370,8 @@ public struct SongMetadata: Sendable, Equatable {
         self.standards = standards
         self.allSegmentsMT32 = allSegmentsMT32
         self.encodingName = encodingName
+        self.mt32CustomTimbres = mt32CustomTimbres
+        self.mt32SyxBankName = mt32SyxBankName
     }
 }
 

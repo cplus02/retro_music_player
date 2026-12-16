@@ -119,6 +119,15 @@ import Testing
         #expect(RetroLCDFormatting.secondaryInfo(i) == "4/4")
     }
 
+    @Test func customTimbresMarker() {
+        var i = song([.mt32])
+        #expect(RetroLCDFormatting.secondaryInfo(i) == "4/4")
+        i.isMT32CustomTimbres = true
+        #expect(RetroLCDFormatting.secondaryInfo(i) == "4/4 · 自訂音色")
+        i.hasSong = false
+        #expect(RetroLCDFormatting.secondaryInfo(i) == "")
+    }
+
     @Test func mt32FallbackMappingMarker() {
         var i = song([.mt32])
         i.romReport = .active(mt32Info(.cm32l))

@@ -51,23 +51,41 @@ enum MT32SyxBank {
             }
     }
 
-    /// The one bank to apply when several sit side by side: a plain name
-    /// beats a parenthesised annotation (``CNI.SYX`` over
-    /// ``CNI (2026-12-14 Sierra批).SYX``), then the shorter file name,
-    /// then name order for determinism.
-    static func preferred(_ urls: [URL]) -> URL? {
-        urls.min { lhs, rhs in
-            let l = lhs.lastPathComponent
-            let r = rhs.lastPathComponent
-            let lAnnotated = l.contains("(")
-            let rAnnotated = r.contains("(")
-            if lAnnotated != rAnnotated { return !lAnnotated }
-            if l.count != r.count { return l.count < r.count }
-            return l < r
+    /// The one bank to apply when several sit side by side. Ranking:
+    /// a same-stem pair (``xxx.mid`` ↔ ``xxx.syx``) beats the shared
+    /// pool; then a plain name beats a parenthesised annotation
+    /// (``CNI.SYX`` over ``CNI (2026-12-14 Sierra批).SYX``); then the
+    /// shorter file name; then name order for determinism.
+    static func preferred(_ urls: [URL], songURL: URL? = nil) -> URL? {
+        let songStem = songURL?.deletingPathExtension().lastPathComponent.lowercased()
+        func rank(_ url: URL) -> (sameStem: Int, annotated: Int, length: Int, name: String) {
+            let name = url.lastPathComponent
+            let stem = url.deletingPathExtension().lastPathComponent.lowercased()
+            return (
+                sameStem: stem == songStem ? 0 : 1,
+                annotated: name.contains("(") ? 1 : 0,
+                length: name.count,
+                name: name)
+        }
+        return urls.min { lhs, rhs in
+            let l = rank(lhs)
+            let r = rank(rhs)
+            if l.sameStem != r.sameStem { return l.sameStem < r.sameStem }
+            if l.annotated != r.annotated { return l.annotated < r.annotated }
+            if l.length != r.length { return l.length < r.length }
+            return l.name < r.name
         }
     }
 
-    /// Parses a .syx file: concatenated F0…F7 messages, nothing else.
+    /// Parses a .syx file into normalised F0…F7 messages. Two framings
+    /// occur in the wild: the raw SyX stream (``F0 <data…> F7``) and the
+    /// SMF-style framing (``F0 <varlen length> <data…> F7``, as shipped
+    /// in HOF_SYX.syx) whose length prefix is stripped here — synths
+    /// reject it if sent verbatim. Short SMF messages (<128 payload
+    /// bytes) have a single varlen byte indistinguishable from data by
+    /// size alone, so framing is decided per message: a DT1 header
+    /// immediately after F0 means raw; otherwise a varlen that lands
+    /// exactly on F7 wins; anything else falls back to the next F7.
     /// Returns nil for empty, oversize, or malformed input (the caller
     /// then skips the bank and keeps playing).
     static func parse(data: Data) -> [[UInt8]]? {
@@ -77,11 +95,56 @@ enum MT32SyxBank {
         var start = 0
         while start < bytes.count {
             guard bytes[start] == 0xF0 else { return nil }
+            if isRawDT1Header(at: start, in: bytes) {
+                guard let end = bytes[start...].firstIndex(of: 0xF7) else { return nil }
+                messages.append(Array(bytes[start...end]))
+                start = end + 1
+                continue
+            }
+            if let framed = parseVarlenFramed(at: start, in: bytes) {
+                messages.append(framed.message)
+                start = framed.nextIndex
+                continue
+            }
             guard let end = bytes[start...].firstIndex(of: 0xF7) else { return nil }
             messages.append(Array(bytes[start...end]))
             start = end + 1
         }
         return messages.isEmpty ? nil : messages
+    }
+
+    /// `F0 41 <device> 16 12` at `start` — the message is already raw.
+    private static func isRawDT1Header(at start: Int, in bytes: [UInt8]) -> Bool {
+        start + 4 < bytes.count
+            && bytes[start + 1] == 0x41
+            && bytes[start + 3] == 0x16
+            && bytes[start + 4] == 0x12
+    }
+
+    /// Parses one SMF-framed message at `start` (`F0 <varlen> <data…> F7`)
+    /// and returns it normalised (`F0 <data…> F7`). Succeeds only when
+    /// the announced length lands exactly on an F7 — the validation
+    /// that keeps raw messages from being misread as framed ones.
+    private static func parseVarlenFramed(
+        at start: Int, in bytes: [UInt8]
+    ) -> (message: [UInt8], nextIndex: Int)? {
+        var index = start + 1
+        var length = 0
+        var varlenBytes = 0
+        while index < bytes.count, varlenBytes < 4 {
+            let byte = bytes[index]
+            length = (length << 7) | Int(byte & 0x7F)
+            index += 1
+            varlenBytes += 1
+            if byte & 0x80 == 0 { break }
+        }
+        guard varlenBytes > 0, bytes[index - 1] & 0x80 == 0,
+            length >= 2, index + length <= bytes.count,
+            bytes[index + length - 1] == 0xF7
+        else { return nil }
+        var message: [UInt8] = [0xF0]
+        message.append(contentsOf: bytes[index..<(index + length)])
+        return (message, index + length)
     }
 
     /// True when any prepared segment already carries an MT-32 DT1 write

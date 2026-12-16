@@ -58,6 +58,36 @@ import Testing
         #expect(MT32SyxBank.parse(data: Data(m1)) == [m1])
     }
 
+    @Test func preferredSameStemBeatsShorterSharedName() {
+        let song = URL(fileURLWithPath: "/x/01 - Opening.mid")
+        let sameStem = URL(fileURLWithPath: "/x/01 - Opening.SYX")
+        let shorter = URL(fileURLWithPath: "/x/A.SYX")
+        #expect(MT32SyxBank.preferred([shorter, sameStem], songURL: song) == sameStem)
+        // Without the song context the shorter shared name still wins.
+        #expect(MT32SyxBank.preferred([shorter, sameStem]) == shorter)
+    }
+
+    @Test func parseSMFFramedMessagesStripsVarlen() {
+        // HOF_SYX.syx ships SMF framing (F0 <varlen> … F7); RuntimeSMF.sysEx
+        // produces exactly that shape. Parsing must normalise it away.
+        let m1 = RuntimeSMF.dt1(device: 0x10, address: 0x030000, data: [1, 2, 3])
+        let m2 = RuntimeSMF.dt1(device: 0x10, address: 0x200000, data: [4, 5])
+        let framed = RuntimeSMF.sysEx(m1) + RuntimeSMF.sysEx(m2)
+        #expect(MT32SyxBank.parse(data: Data(framed)) == [m1, m2])
+    }
+
+    @Test func parseMixedRawAndSMFFramedMessages() {
+        let raw = RuntimeSMF.dt1(device: 0x10, address: 0x030000, data: [9])
+        let framedMsg = RuntimeSMF.dt1(device: 0x10, address: 0x040000, data: [8, 8])
+        let mixed = raw + RuntimeSMF.sysEx(framedMsg) + raw
+        #expect(MT32SyxBank.parse(data: Data(mixed)) == [raw, framedMsg, raw])
+    }
+
+    @Test func parseRejectsTruncatedVarlen() {
+        // Varlen announces 10 payload bytes but the file ends early.
+        #expect(MT32SyxBank.parse(data: Data([0xF0, 0x8A, 0x41, 0x10])) == nil)
+    }
+
     @Test func parseRejectsMalformedInput() {
         #expect(MT32SyxBank.parse(data: Data()) == nil)
         #expect(MT32SyxBank.parse(data: Data([0x41, 0x10, 0xF7])) == nil)  // no F0 start
@@ -133,6 +163,27 @@ private final class SyxFakeBox: @unchecked Sendable {
             diagnostics.diagnostics.contains {
                 $0.code == .mt32SyxPatchBank && $0.message.contains("已套用 MT-32 音色設定")
             })
+        let metadata = await engine.currentSongMetadata()
+        #expect(metadata?.mt32CustomTimbres == true)
+        #expect(metadata?.mt32SyxBankName == "KQ5.SYX")
+    }
+
+    @Test func smfFramedBankIsNormalisedBeforeSending() async throws {
+        let dir = try makeRuntimeDir(name: "syx-vlq")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bankMsg = dt1(0x030000, 7)
+        // Write the bank SMF-framed (F0 <varlen> … F7), like HOF_SYX.syx.
+        try Data(RuntimeSMF.sysEx(bankMsg))
+            .write(to: dir.appendingPathComponent("HOF_SYX.syx"))
+        let url = try writeSong(in: dir)
+
+        let box = SyxFakeBox()
+        let engine = makeEngine(box: box)
+        let pump = RuntimePump(engine)
+        defer { Task { await pump.stop() } }
+        try await engine.load(url: url, options: LoadOptions(backend: .fixed(.mt32)))
+        // The emulator must see the normalised message, never the varlen.
+        #expect(box.allSysEx.contains(bankMsg))
     }
 
     @Test func embeddedBankWinsOverSiblingFile() async throws {
@@ -155,6 +206,9 @@ private final class SyxFakeBox: @unchecked Sendable {
             diagnostics.diagnostics.contains {
                 $0.code == .mt32SyxPatchBank && $0.message.contains("已內嵌")
             })
+        let metadata = await engine.currentSongMetadata()
+        #expect(metadata?.mt32CustomTimbres == true)
+        #expect(metadata?.mt32SyxBankName == nil)
     }
 
     @Test func duplicateBanksApplyOnlyThePreferredOne() async throws {

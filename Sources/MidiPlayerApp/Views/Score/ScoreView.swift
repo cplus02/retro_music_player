@@ -351,6 +351,28 @@ private struct MeasureRuler: View {
                     .frame(width: S.controls, height: 26)
                 }
             }.frame(height: 26)
+            .overlay(alignment: .leading) {
+                // Custom MT-32 timbres badge (loose .syx bank applied or
+                // DT1 embedded in the file). Sits in the ruler row's
+                // blank label gutter: zero layout impact, never shifts.
+                if vm.songMetadata?.mt32CustomTimbres == true,
+                    vm.activeBackendID == .mt32
+                {
+                    Text("自訂音色")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(DesignTokens.accentAmber)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(
+                            DesignTokens.accentAmber.opacity(0.12), in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(
+                                DesignTokens.accentAmber.opacity(0.55), lineWidth: 0.5))
+                        .padding(.leading, 8)
+                        .accessibilityLabel("MT-32 自訂音色")
+                        .allowsHitTesting(false)
+                }
+            }
         }
     }
 

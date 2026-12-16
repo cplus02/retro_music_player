@@ -177,14 +177,18 @@ struct RetroLCDDisplayView: View {
         lines: RetroLCDLines, telemetry: RetroLCDTelemetry
     ) -> String {
         let bpm = telemetry.bpm.trimmingCharacters(in: .whitespaces)
-        return [
+        var parts = [
             lines.title,
             lines.statusText,
             "標準 \(lines.standard)",
             "曲速 \(bpm) BPM",
             "小節 \(telemetry.bar)",
             "發聲 \(telemetry.voices.trimmingCharacters(in: .whitespaces))",
-        ].joined(separator: ", ")
+        ]
+        if lines.secondary.contains("自訂音色") {
+            parts.append("自訂音色")
+        }
+        return parts.joined(separator: ", ")
     }
 
     // MARK: Screen chrome
