@@ -60,10 +60,13 @@ private final class Harness {
             bookmark: Data(), fallbackPath: url.path)
     }
 
-    func waitForExportIdle(timeout: TimeInterval = 60) async {
+    func waitForExportIdle(timeout: TimeInterval = 180) async {
         let deadline = Date().addingTimeInterval(timeout)
         while player.exports.exportProgress != nil && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(20))
+        }
+        if let progress = player.exports.exportProgress {
+            Issue.record("export did not finish within \(Int(timeout))s (progress=\(progress))")
         }
     }
 
