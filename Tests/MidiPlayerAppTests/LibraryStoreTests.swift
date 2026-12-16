@@ -132,7 +132,7 @@ import Testing
         let one = music.appendingPathComponent("one.mid")
         let store = LibraryStore(directory: try makeLibraryDir())
         store.add(urls: [music])
-        #expect(await store.waitForInspection(timeout: 5))
+        #expect(await store.waitForInspection())
         store.remove(ids: Set(store.entries.map(\.id)))
         #expect(store.entries.isEmpty)
         #expect(FileManager.default.fileExists(atPath: one.path))
