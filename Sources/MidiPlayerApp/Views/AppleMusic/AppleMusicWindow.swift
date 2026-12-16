@@ -89,7 +89,10 @@ public struct AppleMusicWindow: View {
             HStack(spacing: 0) {
                 mainColumn
                 Divider()
-                queueColumn
+                QueueColumnView(
+                    selectedIDs: $queueSelectedIDs, onSaveQueue: { beginSaveQueue() },
+                    onExportItems: { prepareExport(items: $0) },
+                    onBeginCreate: { beginCreate(items: $0) })
             }
         }
         .environment(\.midiUIActive, shell.uiActive)
@@ -448,7 +451,10 @@ public struct AppleMusicWindow: View {
         standardOverrideMenu(for: picked.map(\.item))
         Button("加入待播清單") { shell.appendSynthEntriesToQueue(picked) }
             .disabled(picked.isEmpty)
-        addToPlaylistMenu(picked.map(\.item))
+        AddToPlaylistMenu(
+            items: picked.map(\.item), targets: shell.playlistStore.summaries,
+            onAdd: { shell.queueCoordinator.addItemsToPlaylist($0, listID: $1) },
+            onCreate: { beginCreate(items: $0) })
     }
 
     private var query: String {
@@ -688,7 +694,11 @@ public struct AppleMusicWindow: View {
             }
             standardOverrideMenu(for: picked)
             Button("加入待播清單") { shell.queueCoordinator.appendItemsToQueue(picked) }
-            addToPlaylistMenu(picked, excluding: doc.id, title: "加入到其他播放清單")
+            AddToPlaylistMenu(
+                items: picked, excluding: doc.id, title: "加入到其他播放清單",
+                targets: shell.playlistStore.summaries,
+                onAdd: { shell.queueCoordinator.addItemsToPlaylist($0, listID: $1) },
+                onCreate: { beginCreate(items: $0) })
             Divider()
             if picked.count == 1, let item = picked.first {
                 Button("匯出…") { prepareExport(items: [item]) }
@@ -733,143 +743,6 @@ public struct AppleMusicWindow: View {
             Button("匯出…") { prepareExport(items: [item]) }
         } else if picked.count > 1 {
             Button("匯出已選的 \(picked.count) 首…") { prepareExport(items: picked) }
-        }
-    }
-
-    // MARK: - Permanent queue column (only the queue, nothing else)
-
-    @ViewBuilder
-    private func autoSortOption(_ title: String, _ mode: QueueAutoSort) -> some View {
-        Button {
-            shell.queueCoordinator.setQueueAutoSort(mode)
-        } label: {
-            if shell.settings.queueAutoSort == mode {
-                Label(title, systemImage: "checkmark")
-            } else {
-                Text(title)
-            }
-        }
-    }
-
-    private var queueColumn: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: DesignTokens.space8) {
-                Text("待播清單")
-                    .font(DesignTokens.bodyFont.weight(.semibold))
-                Text("\(shell.queueCoordinator.queue.queue.count) 首")
-                    .font(DesignTokens.auxFont)
-                    .foregroundStyle(Color.secondary)
-                Spacer()
-                Button {
-                    beginSaveQueue()
-                } label: {
-                    Image(systemName: "text.badge.plus")
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(
-                    shell.queueCoordinator.queue.queue.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor
-                )
-                .disabled(shell.queueCoordinator.queue.queue.isEmpty)
-                .help("將待播清單存成播放清單…")
-                .accessibilityLabel("存成播放清單")
-                Menu {
-                    Button("依名稱 A → Z") { shell.queueCoordinator.sortQueue(ascending: true) }
-                        .disabled(shell.queueCoordinator.queue.queue.count < 2)
-                    Button("依名稱 Z → A") { shell.queueCoordinator.sortQueue(ascending: false) }
-                        .disabled(shell.queueCoordinator.queue.queue.count < 2)
-                    Divider()
-                    Section("新增檔案後自動排序") {
-                        autoSortOption("A → Z（預設）", .ascending)
-                        autoSortOption("Z → A", .descending)
-                        autoSortOption("不自動排序", .off)
-                    }
-                } label: {
-                    Label("排序", systemImage: "arrow.up.arrow.down")
-                        .labelStyle(.iconOnly)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("排序待播清單")
-                Button("清空") {
-                    Task { await shell.queueCoordinator.clearQueue() }
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(
-                    shell.queueCoordinator.queue.queue.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor
-                )
-                .disabled(shell.queueCoordinator.queue.queue.isEmpty)
-            }
-            .padding(.horizontal, DesignTokens.space12)
-            .padding(.vertical, DesignTokens.space8)
-            Divider()
-            if shell.queueCoordinator.queue.queue.isEmpty {
-                VStack(spacing: DesignTokens.space8) {
-                    Image(systemName: "music.note.list")
-                        .foregroundStyle(Color.secondary)
-                    Text("沒有待播歌曲")
-                        .font(DesignTokens.auxFont)
-                        .foregroundStyle(Color.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                let durationOf = shell.library.durationLookup()
-                List(selection: $queueSelectedIDs) {
-                    ForEach(Array(shell.queueCoordinator.queue.queue.enumerated()), id: \.element.id) {
-                        index, item in
-                        QueueRow(
-                            item: item, index: index,
-                            isCurrent: shell.queueCoordinator.queue.currentIndex == index,
-                            isMissing: shell.playlistStore.isMissing(item),
-                            scannedDuration: durationOf(item)
-                        )
-                        .tag(item.id)
-                        .contentShape(Rectangle())
-                        .simultaneousGesture(
-                            TapGesture(count: 2).onEnded {
-                                Task { await shell.queueCoordinator.playQueueItem(at: index) }
-                            }
-                        )
-                    }
-                    .onMove { source, destination in
-                        shell.queueCoordinator.moveQueue(from: source, to: destination)
-                    }
-                    .onDelete { offsets in
-                        shell.queueCoordinator.removeQueue(at: offsets)
-                    }
-                }
-                .listStyle(.plain)
-                .contextMenu(forSelectionType: UUID.self) { ids in
-                    let picked = shell.queueCoordinator.queue.queue.filter { ids.contains($0.id) }
-                    if picked.count == 1, let item = picked.first,
-                        let idx = shell.queueCoordinator.queue.queue.firstIndex(where: { $0.id == item.id })
-                    {
-                        Button("播放") { Task { await shell.queueCoordinator.playQueueItem(at: idx) } }
-                        Button("匯出…") { prepareExport(items: [item]) }
-                    } else if picked.count > 1 {
-                        Button("匯出已選的 \(picked.count) 首…") { prepareExport(items: picked) }
-                    }
-                    addToPlaylistMenu(picked)
-                    Divider()
-                    Button("從待播清單移除", role: .destructive) {
-                        let offsets = IndexSet(
-                            picked.compactMap { item in
-                                shell.queueCoordinator.queue.queue.firstIndex(where: { $0.id == item.id })
-                            })
-                        if !offsets.isEmpty { shell.queueCoordinator.removeQueue(at: offsets) }
-                    }
-                    .disabled(picked.isEmpty)
-                }
-            }
-        }
-        .frame(width: 270)
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-            Task {
-                let urls = await MIDIFileIntake.urls(from: providers)
-                let midis = MIDIFileIntake.midiFiles(in: urls)
-                if !midis.isEmpty { shell.queueCoordinator.appendToQueue(urls: midis) }
-            }
-            return true
         }
     }
 
@@ -1076,25 +949,6 @@ extension AppleMusicWindow {
             return true
         }
         return summary.count == 0 || summary.isUnreadable || summary.needsUpdate
-    }
-
-    /// 加入播放清單 ▸ existing lists, then 新建播放清單並加入….
-    @ViewBuilder
-    func addToPlaylistMenu(
-        _ items: [PlaylistItem], excluding: UUID? = nil, title: String = "加入播放清單"
-    ) -> some View {
-        if !items.isEmpty {
-            let targets = shell.playlistStore.summaries.filter {
-                $0.id != excluding && !$0.isUnreadable && !$0.needsUpdate
-            }
-            Menu(title) {
-                ForEach(targets, id: \.id) { summary in
-                    Button(summary.name) { shell.queueCoordinator.addItemsToPlaylist(items, listID: summary.id) }
-                }
-                if !targets.isEmpty { Divider() }
-                Button("新建播放清單並加入…") { beginCreate(items: items) }
-            }
-        }
     }
 
     // MARK: Drop
