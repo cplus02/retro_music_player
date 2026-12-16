@@ -11,7 +11,7 @@
 import Foundation
 
 /// SPI-only test hooks for `MIDIPlayerEngine` (see `testHooks`).
-public struct EngineTestHooks: Sendable {
+@_spi(Testing) public struct EngineTestHooks: Sendable {
     private let engine: MIDIPlayerEngine
 
     init(engine: MIDIPlayerEngine) {
