@@ -6,3 +6,6 @@
 
 # Copyrighted fan MIDI transcriptions (FFVII): local-only, never commit (see docs/TEST_DATA_LICENSES.md)
 /TestData/FFVII/
+
+# 內部圖譜產物（含本機絕對路徑，不進公開 repo）
+/graphify-out/

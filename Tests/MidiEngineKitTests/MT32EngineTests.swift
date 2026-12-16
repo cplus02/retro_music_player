@@ -1150,11 +1150,12 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
     }
 
     @Test func realFileDoesNotResendSetup() async throws {
-        // The actual K2TEST10_10.mid when present on this machine (read-only;
-        // never copied into the repo).
-        let path =
-            "/Users/example/vgmusic-collection/DOS & Windows/The Legend of Kyrandia - Book Two - Hand of Fate/MT-32/K2TEST10_10.mid"
-        guard FileManager.default.fileExists(atPath: path) else { return }
+        // Optional real-file check: point MT32_REAL_MIDI at a local MT-32
+        // MIDI file (read-only; never copied into the repo).
+        guard
+            let path = ProcessInfo.processInfo.environment["MT32_REAL_MIDI"],
+            FileManager.default.fileExists(atPath: path)
+        else { return }
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: []),
