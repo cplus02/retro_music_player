@@ -6,6 +6,14 @@ A retro MIDI music player for macOS, with real hardware-era synth backends, a li
 
 Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「一段音訊」，而是當成一份樂譜加上一組音源設定：同一首曲子交給不同的音源機，聽起來就是完全不同的世界。
 
+## 畫面
+
+![播放器主畫面](Assets/Screenshots/player.png)
+
+![設定](Assets/Screenshots/settings.png)
+
+![曲庫](Assets/Screenshots/library.png)
+
 ## 我們在意的事
 
 - **每一種音源都當真的做。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）不是取樣拼貼，而是各自驅動對應的合成器，保留每個年代的音色個性。
@@ -36,6 +44,15 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | 外部 MIDI 裝置 | 你接上的真實音源機 | MIDI 裝置 |
 
 支援的曲目格式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5）。
+
+## 聽聽看：MT-32 自訂音色的差別
+
+同一首 KQ5《Oasis》的前 60 秒，音符完全相同，只差在 MT-32 音色：
+
+- [有自訂音色](Assets/Audio/KQ5-03-Oasis-with-custom-timbre.wav)：使用曲目內嵌的遊戲原版 MT-32 音色與 patch。
+- [無自訂音色](Assets/Audio/KQ5-03-Oasis-without-custom-timbre.wav)：剝除音色設定，改用 MT-32 出廠音色。
+
+兩版沒有做音量正規化，平均約差 2 dB，方便直接 A/B 比較。
 
 ## 系統需求與安裝
 
