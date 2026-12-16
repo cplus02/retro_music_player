@@ -13,7 +13,7 @@
 
 | Component | Version | License | Role |
 | :--- | :--- | :--- | :--- |
-| FluidSynth | 2.6.3 | LGPL-2.1-or-later | Main SoundFont (SF2/SF3/DLS) synth, dynamic `.dylib` |
+| FluidSynth | 2.6.4 | LGPL-2.1-or-later | Main SoundFont (SF2/SF3/DLS) synth, dynamic `.dylib` |
 | libsndfile | 1.2.2 | LGPL-2.1-or-later | Sample I/O for FluidSynth (static, PIC) |
 | libogg | 1.3.6 | BSD-3-Clause | Ogg container for SF3 (static) |
 | libvorbis | 1.3.7 | BSD-3-Clause | Vorbis codec for SF3 (static) |

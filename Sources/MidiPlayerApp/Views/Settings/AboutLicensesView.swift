@@ -26,7 +26,7 @@ public enum LicenseTextLoader {
     /// The full tech stack, mirroring THIRD_PARTY_LICENSES.md.
     public static let components: [LicenseComponent] = [
         LicenseComponent(
-            name: "FluidSynth", version: "2.6.3", license: "LGPL-2.1-or-later",
+            name: "FluidSynth", version: "2.6.4", license: "LGPL-2.1-or-later",
             note: "SoundFont 音色庫合成引擎"),
         LicenseComponent(
             name: "libADLMIDI", version: "1.6.2.1", license: "GPL-3.0-or-later",
