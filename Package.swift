@@ -36,7 +36,7 @@ let package = Package(
         ),
         .binaryTarget(
             name: "OPL3",
-            path: "Vendor/Frameworks/OPL3.xcframework"
+            path: "Binaries/OPL3.xcframework"
         ),
         .binaryTarget(
             name: "YMFM",

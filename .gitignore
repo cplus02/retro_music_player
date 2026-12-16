@@ -1,4 +1,5 @@
 # S01: vendored build outputs — reproducible via `bash Scripts/fetch-deps.sh`.
+# Binaries/ (prebuilt in-house OPL3) IS tracked; see Scripts/build-opl3.sh.
 # Only Scripts/deps.lock (+ patches) is tracked; everything under Vendor/ is derived.
 /Vendor/
 .DS_Store
@@ -9,3 +10,6 @@
 
 # 內部圖譜產物（含本機絕對路徑，不進公開 repo）
 /graphify-out/
+
+# 打包產物（App、DMG）：由 Release 提供，不進 git。可由 Scripts/bundle-app.sh 重建
+/dist/

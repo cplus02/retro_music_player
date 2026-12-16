@@ -44,7 +44,7 @@ public enum LicenseTextLoader {
             name: "libsoxr", version: "0.1.3", license: "LGPL-2.1-or-later",
             note: "高品質取樣率轉換"),
         LicenseComponent(
-            name: "libsndfile", version: "1.2.2", license: "LGPL-2.1",
+            name: "libsndfile", version: "1.2.2", license: "LGPL-2.1-or-later",
             note: "音訊與壓縮音色庫解碼"),
         LicenseComponent(
             name: "libogg / libvorbis / FLAC / Opus", license: "BSD-3-Clause",
@@ -106,6 +106,9 @@ public enum LicenseTextLoader {
 public struct AboutLicensesView: View {
     public init() {}
 
+    /// GPL source offer shown in the About section.
+    static let sourceCodeURL = URL(string: "https://github.com/cplus02/retro_music_player")!
+
     @State private var showingThirdParty = true
 
     private var thirdPartyText: String? {
@@ -127,6 +130,10 @@ public struct AboutLicensesView: View {
                 LabeledContent(
                     "軟體授權",
                     value: "GNU General Public License v3.0 or later")
+                LabeledContent("著作權", value: "© 2026 Retro Music Player contributors")
+                LabeledContent("原始碼") {
+                    Link("github.com/cplus02/retro_music_player", destination: Self.sourceCodeURL)
+                }
             } header: {
                 Text("關於")
             }

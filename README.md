@@ -4,7 +4,7 @@
 
 > 把 1990 年代的音源機請回來，放進現代的 macOS 介面。
 
-A retro MIDI music player for macOS, with real hardware-era synth backends, a live score, and a dot-matrix LCD.
+A retro MIDI music player for macOS, with real hardware-era synth backends, a live score, and a retro LCD panel with a dot-matrix spectrum.
 
 Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「一段音訊」，而是當成一份樂譜加上一組音源設定：同一首曲子交給不同的音源機，聽起來就是完全不同的世界。
 
@@ -15,8 +15,8 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | 畫面 | 看點 |
 | :---: | --- |
 | ![播放清單與待播佇列](Assets/Screenshots/playlist-queue.png) | **播放清單與待播佇列。** 左側依合成器種類分類，右側是這次的待播順序；每首曲子都標出使用的音源與長度，可以直接雙擊切換。 |
-| ![PLAY5 播放中的復古 LCD 與總譜](Assets/Screenshots/play5-score.png) | **PLAY5（PC-98／OPNA）播放中。** 綠色點陣 LCD、即時五線譜、播放頭與時間全部同步，正在發聲的音符會跟著亮起。 |
-| ![MT-32 自訂音色播放中的琥珀色 LCD 與總譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 自訂音色播放中。** 套用曲目內嵌的 `.syx` 音色時，LCD 與總譜會標示「自訂音色」，琥珀色主題呈現另一種年代的質感。 |
+| ![PLAY5 播放中的復古 LCD 與總譜](Assets/Screenshots/play5-score.png) | **PLAY5（PC-98／OPNA）播放中。** 綠色復古 LCD、即時五線譜、播放頭與時間全部同步，正在發聲的音符會跟著亮起。 |
+| ![MT-32 自訂音色播放中的琥珀色 LCD 與總譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 自訂音色播放中。** 套用同資料夾的 `.syx` 或曲目內嵌的自訂音色時，LCD 與總譜會標示「自訂音色」，琥珀色主題呈現另一種年代的質感。 |
 | ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」；音源、MT-32 ROM、FM 音源與外觀則各有獨立分頁。 |
 
 ## 我們在意的事
@@ -31,7 +31,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 2. **支援自訂音色。** MT-32 曲目可以搭配自訂音色（`.syx` patch bank），套用時總譜與 LCD 會標示「自訂音色」。
 3. **PC-98 原生支援。** 直接播放 PLAY5（`.m`）曲目，走 OPNA 音源。
 4. **真正的即時總譜。** 五線譜、播放頭、正在發聲的音符會發亮，捲動對齊螢幕刷新（vsync），不是慢半拍的預覽圖。
-5. **復古 LCD。** 點陣式資訊面板、頻譜、綠與琥珀兩種主題，把 90 年代的質感留下來。
+5. **復古 LCD。** 資訊面板、點陣頻譜、綠與琥珀兩種主題，把 90 年代的質感留下來。
 6. **聽完可以帶走。** 匯出 WAV、FLAC、M4A、ALAC、AIFF，或把畫面錄成 MP4 影片；支援批次匯出。
 7. **像 Apple Music 一樣順手。** 完整鍵盤熱鍵、待播佇列、搜尋、拖放與播放清單管理。
 8. **原生、乾淨、單一檔案。** 以 Swift 6 與 SwiftUI 寫成，不依賴 Homebrew，一個 DMG 就能安裝。
@@ -78,10 +78,14 @@ swift run MidiPlayerApp
 sh Scripts/bundle-app.sh
 ```
 
-需要 Xcode 與 Swift 6。原生相依的 xcframework 由 `Scripts/fetch-deps.sh` 取得（版本鎖在 `Scripts/deps.lock`）。
+需要 Xcode 與 Swift 6。原生相依的 xcframework 由 `Scripts/fetch-deps.sh` 取得（版本鎖在 `Scripts/deps.lock`）；自製的 OPL3 FM 引擎則以預先編譯好的 binary 放在 `Binaries/OPL3.xcframework`（`Scripts/build-opl3.sh` 可在有引擎原始碼時重新產生），一般建置不需要 Rust。
 
 ## 授權
 
 GPL-3.0-or-later。第三方元件與授權見 `THIRD_PARTY_LICENSES.md`，App 內的「關於與授權」也能直接查看。上方比較影片是他人作品的節錄，不在 GPL 授權範圍內，詳見上方的版權聲明。
 
 本專案不隨附 Roland／Yamaha 的 ROM，尊重你手上的資源：MT-32 需要自備 ROM，在設定裡匯入即可；沒有 ROM 也能用其他音源聽。
+
+**非官方聲明**：本專案是獨立的開源專案，與 Roland、Yamaha、Apple、elf、Sierra On-Line、Activision 及文中提到的任何遊戲或硬體廠商都沒有隸屬、贊助或背書關係。文中的產品與公司名稱僅用於說明相容性，商標與著作權屬各自所有人。
+
+Copyright © 2026 Retro Music Player contributors. 原始碼：https://github.com/cplus02/retro_music_player

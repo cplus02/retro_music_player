@@ -4,6 +4,8 @@
 > `Scripts/deps.lock`; everything is built from source by `Scripts/fetch-deps.sh`
 > (no Homebrew binaries). **The app itself is GPL-3.0-or-later** (user decision
 > 2026-12-12, see `/LICENSE`) because it links libADLMIDI's GPL-3.0+ core.
+> Copyright (C) 2026 Retro Music Player contributors. Source code:
+> https://github.com/cplus02/retro_music_player
 > The U12 bundle step copies the applicable license texts into `MIDIPlayer.app`
 > and must include the GPL source-availability notice.
 
@@ -12,7 +14,7 @@
 | Component | Version | License | Role |
 | :--- | :--- | :--- | :--- |
 | FluidSynth | 2.6.3 | LGPL-2.1-or-later | Main SoundFont (SF2/SF3/DLS) synth, dynamic `.dylib` |
-| libsndfile | 1.2.2 | LGPL-2.1 | Sample I/O for FluidSynth (static, PIC) |
+| libsndfile | 1.2.2 | LGPL-2.1-or-later | Sample I/O for FluidSynth (static, PIC) |
 | libogg | 1.3.6 | BSD-3-Clause | Ogg container for SF3 (static) |
 | libvorbis | 1.3.7 | BSD-3-Clause | Vorbis codec for SF3 (static) |
 | FLAC (libraries only) | 1.5.0 | BSD-3-Clause | Required by libsndfile's build gate (static) |
@@ -33,7 +35,7 @@
   source by `Scripts/fetch-deps.sh`; the script + `Scripts/deps.lock` serve as
   the relink/source-availability mechanism. Upstream sources:
   - https://github.com/FluidSynth/fluidsynth (LICENSE = LGPL-2.1)
-  - https://github.com/libsndfile/libsndfile (COPYING = LGPL-2.1)
+  - https://github.com/libsndfile/libsndfile (COPYING = LGPL-2.1; source headers: 2.1 or later)
   - https://github.com/munt/munt (`mt32emu/COPYING.LESSER.txt` = LGPL-2.1)
   - https://sourceforge.net/projects/soxr/ (LICENCE = LGPL-2.1-or-later)
 
@@ -130,11 +132,13 @@ Thank you!
 
 ## In-house OPL3 (MIT) — optional second FM engine
 
-- Engine code: MIT, written for this project, no third-party code. Source:
-  `synth_engine_making/crates/opl3`. Linked as a static library
-  (`Vendor/Frameworks/OPL3.xcframework`, built by `Scripts/build-opl3.sh`).
-  rustc 1.97.1, `cargo build --offline --release`, opt-level 3,
-  panic = unwind, no LTO.
+- Engine code: MIT, written for this project, no third-party code. Linked as a
+  static library from the **prebuilt binary committed in this repository**
+  (`Binaries/OPL3.xcframework`, arm64). The engine's source tree is not part of
+  this repository yet; `Scripts/build-opl3.sh` can regenerate the binary from it
+  (`OPL3_ENGINE_DIR=<engine source>`; rustc 1.97.1, `cargo build --offline
+  --release`, opt-level 3, panic = unwind, no LTO). Normal builds do not need
+  Rust or the engine source. Publishing the engine source is planned.
 - The bundled timbre file `fatman.wopl` is the AIL Fat Man bank already
   embedded in libADLMIDI (GPL-3.0-or-later). It is not part of the MIT
   engine. Shipping it does not change the app's GPL-3.0-or-later license.
