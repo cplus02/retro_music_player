@@ -7,9 +7,20 @@
 // (E19 calls after stack loads, under §7.4 ownership).
 
 import CFluidSynth
+import CryptoKit
 import Foundation
 import MidiCompat
 import MidiEngineCore
+
+// Control side only. A renamed copy is fine, an unrelated font with the same name isn't.
+private func isGeneralUser(_ font: OpaquePointer) -> Bool {
+    guard let name = fluid_sfont_get_name(font) else { return false }
+    let url = URL(fileURLWithPath: String(cString: name))
+    guard (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == 32_319_396,
+        let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return false }
+    return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        == "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe"
+}
 
 /// Builds one catalog per loaded SoundFont.
 /// - Parameter fonts: `(sfont_id, source)` pairs in stack order (E16 assigns
@@ -22,6 +33,7 @@ public func fluidBuildPresetCatalogs(
     var out: [PresetSourceID: PresetCatalog] = [:]
     for (sfid, source) in fonts {
         guard let sfont = fluid_synth_get_sfont_by_id(synth, sfid) else { continue }
+        let bundled = isGeneralUser(sfont)
         var entries: [PresetEntry] = []
         fluid_sfont_iteration_start(sfont)
         while let preset = fluid_sfont_iteration_next(sfont) {
@@ -38,7 +50,7 @@ public func fluidBuildPresetCatalogs(
             }
             entries.append(
                 PresetEntry(
-                    source: source, bank: UInt8(bank), program: UInt8(program), name: name
+                    source: source, bank: UInt8(bank), program: UInt8(program), name: name, isGeneralUser: bundled
                 ))
         }
         out[source] = PresetCatalog(entries: entries)

@@ -235,6 +235,14 @@ public struct PresetResolver: Sendable {
                 catalog: catalog, missReason: .missingMelodicPreset
             )
         case .xg:
+            if catalog.generalUserOnly,
+                let target = GeneralUserMap.voice(query.cc0 ?? 0, query.cc32 ?? 0, program),
+                let hit = catalog.lookup(bank: target.bank, program: target.program)
+            {
+                return selected(
+                    hit, bank: target.bank, program: target.program, query: query,
+                    program: program, isDrum: false, kind: .staticTableRemap)
+            }
             if query.cc0 == 64 {
                 return selectSFX(query, program: program, catalog: catalog)
             }
@@ -258,11 +266,19 @@ public struct PresetResolver: Sendable {
             // which would otherwise hijack melodic CC0=0/CC32=64/PC=112).
             // Even on XG-arranged layers, never match a bank 64 that holds
             // XG SFX for a melodic CC0=0, CC32=64 request.
-            if lsb != 0,
+            // MU2000 SF2 reserves 64/126/127 for SFX and kits. Only our
+            // tagged melodic aliases can move a request to a different bank.
+            let alias: UInt8 = lsb == 64 ? 123 : lsb == 126 ? 124 : lsb == 127 ? 125 : 0
+            if alias != 0, let hit = catalog.lookup(bank: alias, program: program),
+                catalog.isSourceXGArranged(hit.source), hit.mu2000Alias
+            {
+                candidates.append(bank: alias, program: program, kind: nil)
+            } else if lsb != 0,
                 catalog.isXGArranged,
                 let hit = catalog.lookup(bank: lsb, program: program),
                 catalog.isSourceXGArranged(hit.source),
-                !(lsb == 64 && catalog.isSourceBank64XGSFX(hit.source))
+                !(lsb == 64 && catalog.isSourceBank64XGSFX(hit.source)),
+                !((123...125).contains(lsb) && hit.mu2000Alias)
             {
                 candidates.append(bank: lsb, program: program, kind: nil)
             }
@@ -330,7 +346,12 @@ public struct PresetResolver: Sendable {
         _ query: PresetQuery, program: UInt8, catalog: PresetCatalog
     ) -> PresetSelection {
         var candidates = Candidates()
-        if query.standard == .xg, query.cc0 == 126 {
+        if query.standard == .xg, catalog.generalUserOnly,
+            let kit = GeneralUserMap.kit(query.cc0, program)
+        {
+            if query.cc0 == 126 { candidates.append(bank: 126, program: program, kind: nil) }
+            candidates.append(bank: 128, program: GeneralUserMap.preset(kit), kind: .staticTableRemap)
+        } else if query.standard == .xg, query.cc0 == 126 {
             // SFX kits have different key maps from regular drums at 127/128.
             candidates.append(bank: 126, program: program, kind: nil)
         } else if query.standard == .xg {

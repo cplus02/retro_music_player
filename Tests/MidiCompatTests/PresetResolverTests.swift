@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // E07: PresetCatalog + PresetResolver acceptance (ENGINE_SPEC §5.4).
 
-import MidiCompat
+import Foundation
+@testable import MidiCompat
 import Testing
 
 private let topSource = PresetSourceID(rawValue: 1)
@@ -495,4 +496,89 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
     #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 32) == 122)
     #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 33) == 116)
     #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 2) == nil)
+}
+
+@Test func generalUserDecisions() {
+    let voices = GeneralUserMap.voices.compactMap { $0 }
+    #expect(voices.count == 506)
+    let catalog = PresetCatalog(entries: voices.map {
+        PresetEntry(source: topSource, bank: $0.bank, program: $0.program, name: "", isGeneralUser: true)
+    })
+    func check(_ lsb: UInt8, _ pc: UInt8, _ bank: UInt8, _ target: UInt8) -> Bool {
+        let hit = PresetResolver().select(
+            PresetQuery(standard: .xg, cc0: 0, cc32: lsb, program: pc), in: catalog)
+        return hit.bank == bank && hit.program == target && hit.unresolved == nil
+    }
+    #expect(check(6, 80, 1, 80))
+    #expect(check(6, 81, 1, 81))
+    #expect(check(40, 48, 8, 48))
+    #expect(check(40, 0, 11, 0))
+    #expect(check(64, 50, 11, 50))
+    #expect(check(64, 88, 12, 88))
+    #expect(check(69, 98, 11, 98))
+    #expect(check(40, 98, 11, 98))
+    #expect(check(8, 40, 0, 40))
+    #expect(check(18, 0, 0, 0))
+    #expect(check(8, 48, 0, 49))
+}
+
+// Check actual key ranges, not just the names of the bundled presets.
+@Test func generalUserCoverage() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Vendor/SoundFonts/GeneralUser-GS.sf2")
+    let data = try Data(contentsOf: url, options: .mappedIfSafe)
+    let start = try #require(data.range(of: Data("pdta".utf8))).upperBound
+    func word(_ i: Int) -> Int { Int(data[i]) + Int(data[i + 1]) * 256 }
+    func chunk(_ name: String) throws -> Int {
+        let range = try #require(data.range(of: Data(name.utf8), in: start..<data.count))
+        return range.upperBound + 4
+    }
+    func rows(_ start: Int, _ stride: Int) -> Range<Int> {
+        0..<((word(start - 4) + word(start - 2) * 65536) / stride - 1)
+    }
+    func zones(_ bag: Int, _ gen: Int, _ index: Int, _ stride: Int, _ op: Int,
+               _ visit: (Int, ClosedRange<Int>) -> Void) {
+        var global = 0...127
+        for zone in word(index)..<word(index + stride) {
+            var keys = global
+            var id: Int?
+            for g in word(bag + zone * 4)..<word(bag + zone * 4 + 4) {
+                let i = gen + g * 4
+                if word(i) == 43 { keys = Int(data[i + 2])...Int(data[i + 3]) }
+                if word(i) == op { id = word(i + 2) }
+            }
+            if let id { visit(id, keys) } else { global = keys }
+        }
+    }
+    let inst = try chunk("inst"), ibag = try chunk("ibag"), igen = try chunk("igen")
+    let samples = rows(try chunk("shdr"), 46)
+    var instruments = [Set<Int>](repeating: [], count: rows(inst, 22).count)
+    for i in instruments.indices {
+        zones(ibag, igen, inst + i * 22 + 20, 22, 53) { id, keys in
+            if samples.contains(id) { instruments[i].formUnion(keys) }
+        }
+    }
+    let ph = try chunk("phdr"), pb = try chunk("pbag"), pg = try chunk("pgen")
+    var presets: [Int: Set<Int>] = [:]
+    for i in rows(ph, 38) {
+        let row = ph + i * 38 + 20
+        let address = word(row + 2) * 128 + word(row)
+        zones(pb, pg, row + 4, 38, 41) { id, keys in
+            presets[address, default: []].formUnion(instruments[id].intersection(keys))
+        }
+    }
+    #expect(presets.count == 287)
+    for voice in GeneralUserMap.voices.compactMap({ $0 }) {
+        #expect(presets[Int(voice.bank) * 128 + Int(voice.program)]?.isEmpty == false)
+    }
+    for kit in [0, 1, 8, 16, 24, 25, 32, 40, 48, 128, 129] {
+        let keys = try #require(presets[128 * 128 + Int(GeneralUserMap.preset(kit))])
+        for note in 0..<128 {
+            let target = GeneralUserMap.notes[kit * 128 + note]
+            if target != GeneralUserMap.drop && (kit >= 128 || Int(target) != note) {
+                #expect(keys.contains(Int(target)))
+            }
+        }
+    }
 }

@@ -10,9 +10,11 @@ public struct PresetEntry: Sendable, Equatable {
     /// SoundFont program number (`0...127`).
     public var program: UInt8
     /// Preset name from the file; may be empty.
+    public var isGeneralUser = false
     public var name: String
 
-    public init(source: PresetSourceID, bank: UInt8, program: UInt8, name: String) {
+    public init(source: PresetSourceID, bank: UInt8, program: UInt8, name: String, isGeneralUser: Bool = false) {
+        self.isGeneralUser = isGeneralUser
         self.source = source
         self.bank = bank
         self.program = program
@@ -22,10 +24,12 @@ public struct PresetEntry: Sendable, Equatable {
 
 /// A catalog hit: the winning stack layer and the preset name it carries.
 public struct PresetHit: Sendable, Equatable {
+    let mu2000Alias: Bool
     public var source: PresetSourceID
     public var name: String
 
     public init(source: PresetSourceID, name: String) {
+        mu2000Alias = name.hasPrefix("MU2:")
         self.source = source
         self.name = name
     }
@@ -46,6 +50,7 @@ public struct PresetCatalog: Sendable {
     /// than XG melodic variation 64 (`CC32 == 64`).
     private var bank64XGSFXSources: Set<PresetSourceID>
     /// True when any layer in the stack contains XG-arranged drums (`bank == 127`).
+    public private(set) var generalUserOnly = false
     public var isXGArranged: Bool { !xgArrangedSources.isEmpty }
 
     public init() {
@@ -65,6 +70,7 @@ public struct PresetCatalog: Sendable {
 
     /// Appends one entry below all existing layers.
     public mutating func append(_ entry: PresetEntry) {
+        generalUserOnly = (entries.isEmpty || generalUserOnly) && entry.isGeneralUser
         entries.append(entry)
         if entry.bank == 127 {
             xgArrangedSources.insert(entry.source)

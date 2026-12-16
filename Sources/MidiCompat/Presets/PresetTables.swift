@@ -426,7 +426,7 @@ public enum PresetTables {
         _ =
             gmNames.count + mt32Names.count + xgSFXNames.count
             + xgKit127Names.count + xgKit126Names.count + gsKitNames.count
-        _ = xgVariations.count
+        _ = xgVariations.count + GeneralUserMap.voices.count + GeneralUserMap.notes.count
         _ = xgSFXToGMProgram(sfxProgram: 0)
     }
 }
