@@ -55,6 +55,10 @@ public final class QueueCoordinator {
 
     // MARK: - Queue / playlist coordination (U09–U10)
 
+    /// Items already handed to the library's background duration scan
+    /// (by item id): each queue item is indexed exactly once per session.
+    private var durationIndexedItemIDs: Set<UUID> = []
+
     func syncQueueState() {
         if queue.queue.isEmpty {
             queueIndex = nil
@@ -67,7 +71,23 @@ public final class QueueCoordinator {
                 queueIndex = nil
             }
         }
+        indexQueueFilesForDurationScan()
         playlistStore.saveSession(queue.snapshot())
+    }
+
+    /// Every queue item's file enters the library's background scan
+    /// exactly once. All queue-populating paths (playlist playback,
+    /// session restore, drag-and-drop, system open) funnel through
+    /// `syncQueueState`, so durations fill in no matter where the
+    /// items came from; items the library never scanned would
+    /// otherwise sit at "--:--" forever.
+    private func indexQueueFilesForDurationScan() {
+        let fresh = queue.queue.filter { !durationIndexedItemIDs.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        durationIndexedItemIDs.formUnion(fresh.map(\.id))
+        let urls = fresh.compactMap { BookmarkResolver.resolve($0).url }
+        guard !urls.isEmpty else { return }
+        library.add(urls: urls)
     }
 
     public func openList(_ doc: PlaylistDocument, force: Bool = false) {

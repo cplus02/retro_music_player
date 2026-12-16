@@ -433,6 +433,45 @@ private final class Harness {
         #expect(p.songMetadata?.url?.standardizedFileURL == b.standardizedFileURL)
         #expect(await waitForPlaying(p))
     }
+
+    /// Regression: populating the queue from a saved playlist (or a
+    /// restored session) never indexed its files into the library, so
+    /// queue durations sat at "--:--". syncQueueState — the funnel
+    /// every queue-populating path passes through — must index queue
+    /// files synchronously; the background scan then fills durations.
+    @Test @MainActor func queueSyncIndexesFilesForDurationScan() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("midi-dur-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = LibraryStore(directory: dir, persists: false)
+        let h = try Harness(library: library)
+        defer { h.tearDown() }
+        let p = h.player
+
+        let urls = try ["one.mid", "two.mid"].map { try h.song($0) }
+        let items = urls.map { p.playlistStore.makeItem(for: $0) }
+        let doc = p.playlistStore.createPlaylist(named: "Durations", items: items)
+
+        // The startPlaylist path: force-load the doc into the queue,
+        // then the shared sync point. No await in between runloop turns
+        // that could let the synth-sync side task index instead.
+        p.queueCoordinator.queue.forceLoad(doc)
+        p.queueCoordinator.syncQueueState()
+
+        let known = library.entriesByNormalizedPath()
+        for item in p.queueCoordinator.queue.queue {
+            let key = SynthTrackCatalog.normalizedPath(item.fallbackPath)
+            #expect(known[key] != nil)
+        }
+
+        let scanned = await library.waitForInspection(timeout: 10)
+        #expect(scanned)
+        let lookup = library.durationLookup()
+        for item in p.queueCoordinator.queue.queue {
+            #expect(lookup(item) != nil)
+        }
+    }
 }
 
 @MainActor
