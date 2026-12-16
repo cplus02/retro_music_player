@@ -707,6 +707,17 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
     #expect(state.drumEntries.count == 1)
 }
 
+@Test func drumFilterAndEnvelopeReachLastKey() {
+    var engine = makeEngine()
+    for (i, p) in [DrumKeyParameter.cutoff, .resonance, .attack, .decay].enumerated() {
+        let backend = runBackend(&engine, [
+            cc(9, 99, UInt8(0x14 + i)), cc(9, 98, 127), cc(9, 6, 30),
+        ])
+        #expect(backend.events.first?.event == .drumKeyParameter(key: 127, parameter: p, value: 30))
+    }
+    #expect(engine.channelState(port: 0, channel: 9)?.drumEntries.count == 4)
+}
+
 @Test func drumUnsupportedBackendDiagnosesOnce() {
     var caps = fullCaps
     caps.remove(.drumKeyParameters)

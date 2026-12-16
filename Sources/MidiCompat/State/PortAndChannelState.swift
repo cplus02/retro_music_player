@@ -46,7 +46,7 @@ public func shapingParameter(index: Int) -> VoiceShapingParameter {
     }
 }
 
-/// Drum-table slot (key x parameter), packed `key * 4 + parameter`.
+/// Drum-table slot (key x parameter), packed `key * 8 + parameter`.
 public func drumSlot(key: UInt8, parameter: DrumKeyParameter) -> Int {
     let p: Int =
         switch parameter {
@@ -54,19 +54,27 @@ public func drumSlot(key: UInt8, parameter: DrumKeyParameter) -> Int {
         case .pitchFine: 1
         case .level: 2
         case .pan: 3
+        case .cutoff: 4
+        case .resonance: 5
+        case .attack: 6
+        case .decay: 7
         }
-    return Int(key) * 4 + p
+    return Int(key) * 8 + p
 }
 
 public func drumSlotKey(_ slot: Int) -> (key: UInt8, parameter: DrumKeyParameter) {
     let parameter: DrumKeyParameter =
-        switch slot % 4 {
+        switch slot % 8 {
         case 0: .pitchCoarse
         case 1: .pitchFine
         case 2: .level
-        default: .pan
+        case 3: .pan
+        case 4: .cutoff
+        case 5: .resonance
+        case 6: .attack
+        default: .decay
         }
-    return (UInt8(slot / 4), parameter)
+    return (UInt8(slot / 8), parameter)
 }
 
 /// One destination channel's full compatibility state.
@@ -116,12 +124,12 @@ public struct ChannelState: Sendable, Equatable {
     public var modDepthSemitones: UInt8
     public var modDepthCents: UInt8
     /// Per-key override values by `drumSlot` (meaningful where `drumSet`).
-    public var drumValues: InlineArray<512, UInt8>
+    public var drumValues: InlineArray<1024, UInt8>
     /// Last catalog-PC fallback trace (nil = direct hit); E19 surfaces it
     /// on the UI float bar. Cleared by System Reset and native PCs.
     public var lastFallback: PresetFallbackInfo?
     /// Presence bits for `drumValues` (slot s = word s/64, bit s%64).
-    public var drumSet: InlineArray<8, UInt64>
+    public var drumSet: InlineArray<16, UInt64>
     /// GS/XG scale tuning (zeros = equal temperament).
     public var octaveTuning: OctaveTuning
     /// GS `40 1p 16` / XG `08 pp 08` Part Key Shift in semitones (−24...+24).
@@ -253,7 +261,7 @@ public struct ChannelState: Sendable, Equatable {
     /// Set entries for Chase restoration (control-side allocation OK).
     public var drumEntries: [(key: UInt8, parameter: DrumKeyParameter, value: UInt8)] {
         var out: [(UInt8, DrumKeyParameter, UInt8)] = []
-        for word in 0..<8 {
+        for word in 0..<16 {
             var bits = drumSet[word]
             while bits != 0 {
                 let slot = word * 64 + bits.trailingZeroBitCount
@@ -302,10 +310,10 @@ public struct ChannelState: Sendable, Equatable {
         for i in 0..<128 {
             if lhs.controllers[i] != rhs.controllers[i] { return false }
         }
-        for i in 0..<512 {
+        for i in 0..<1024 {
             if lhs.drumValues[i] != rhs.drumValues[i] { return false }
         }
-        for i in 0..<8 {
+        for i in 0..<16 {
             if lhs.drumSet[i] != rhs.drumSet[i] { return false }
         }
         return true

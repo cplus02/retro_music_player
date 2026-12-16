@@ -609,10 +609,8 @@ private func minimalDLS() -> Data {
         #expect(maxDiff(poly, port1Mono) > 0.01 * maxAbs(poly))
     }
 
-    /// 上游 FluidSynth 沒有鼓鍵 NRPN：`.drumKeyParameter` 事件被吃掉、不改聲音
-    /// （舊版以 gen_set 取代 SF2 原值：+12 半音曾使大鼓音高 ×2）。
-    @Test func drumKeyParameterEventsDoNotChangeSound() throws {
-        func kick(overrides: Bool) throws -> [Float] {
+    @Test func drumKeyOverridesAreLocalAndClearable() throws {
+        func kick(overrides: Bool, key: UInt8 = 36, clear: Bool = false) throws -> [Float] {
             let backend = try makeBackend()
             let gu = try backend.loadSoundFontStack([guPath]).keys.first!
             backend.reset(port: 0, standard: .gm1)
@@ -629,13 +627,13 @@ private func minimalDLS() -> Data {
                     backend,
                     [
                         timed(
-                            .drumKeyParameter(key: 36, parameter: .pitchCoarse, value: 76),
+                            .drumKeyParameter(key: key, parameter: .pitchCoarse, value: 76),
                             channel: 9),
                         timed(
-                            .drumKeyParameter(key: 36, parameter: .level, value: 20), channel: 9),
-                        timed(.drumKeyParameter(key: 36, parameter: .pan, value: 1), channel: 9),
+                            .drumKeyParameter(key: key, parameter: .level, value: 20), channel: 9),
+                        timed(.drumKeyParameter(key: key, parameter: .pan, value: 1), channel: 9),
                     ])
-                backend.clearDrumKeyParameters(port: 0)
+                if clear { backend.clearDrumKeyParameters(port: 0) }
             }
             send(backend, [timed(.noteOn(note: 36, velocity: 100), channel: 9)])
             let out = render(backend, seconds: 0.6)
@@ -645,7 +643,9 @@ private func minimalDLS() -> Data {
         let plain = try kick(overrides: false)
         let withParams = try kick(overrides: true)
         #expect(rms(plain) > 0.001)
-        #expect(maxDiff(plain, withParams) == 0)
+        #expect(rms(withParams) < rms(plain) * 0.5)
+        #expect(try maxDiff(plain, kick(overrides: true, key: 37)) == 0)
+        #expect(try maxDiff(plain, kick(overrides: true, clear: true)) == 0)
     }
 
     /// Right/left RMS ratio in dB of a centre-panned (CC10 = 64) piano note.

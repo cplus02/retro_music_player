@@ -375,6 +375,10 @@ public enum StateChaser {
             } else {
                 let msb: UInt8 =
                     switch entry.parameter {
+                    case .cutoff: 0x14
+                    case .resonance: 0x15
+                    case .attack: 0x16
+                    case .decay: 0x17
                     case .pitchCoarse: 0x18
                     case .pitchFine: 0x19
                     case .level: 0x1A

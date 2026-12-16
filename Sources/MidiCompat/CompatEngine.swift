@@ -139,9 +139,9 @@ public struct CompatEngine: Sendable {
     private static let diagInsertion: UInt8 = 0x80
     private static let diagDrum: UInt8 = 0x40
 
-    /// XG drum NRPN MSBs defined but out of Phase 1 scope (per-key filter/env
-    /// and send levels): diagnose once, never reinterpret as channel shaping.
-    private static let unsupportedDrumMSBs: Set<UInt8> = [0x14, 0x15, 0x16, 0x17, 0x1D, 0x1E, 0x1F]
+    /// XG drum NRPN MSBs defined but out of Phase 1 scope (per-key
+    /// send levels): diagnose once, never reinterpret as channel shaping.
+    private static let unsupportedDrumMSBs: Set<UInt8> = [0x1D, 0x1E, 0x1F]
 
     private var ports: [PortState]
     private var configs: [PortConfig]
@@ -741,7 +741,7 @@ public struct CompatEngine: Sendable {
         let rawController: UInt8 =
             if let delta { delta > 0 ? 96 : 97 } else { dataMSB ? 6 : 38 }
         guard let param = drumParameter(msb) else {
-            // Defined-but-unsupported (14/15/16/17/1D/1E/1F): diagnose once.
+            // Defined-but-unsupported (1D/1E/1F): diagnose once.
             if catalog, Self.unsupportedDrumMSBs.contains(msb) {
                 dedupEmit(
                     port: port, bit: Self.diagDrum, code: .unsupportedDrumKeyParameter,
@@ -812,6 +812,10 @@ public struct CompatEngine: Sendable {
 
     private func drumParameter(_ msb: UInt8) -> DrumKeyParameter? {
         switch msb {
+        case 0x14: .cutoff
+        case 0x15: .resonance
+        case 0x16: .attack
+        case 0x17: .decay
         case 0x18: .pitchCoarse
         case 0x19: .pitchFine
         case 0x1A: .level

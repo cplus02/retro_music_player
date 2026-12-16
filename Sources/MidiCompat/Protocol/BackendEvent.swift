@@ -94,6 +94,7 @@ public enum DrumKeyParameter: UInt8, Sendable, Equatable, CaseIterable {
     case level
     /// 1Ch: 1...127 (64 center); 0 keeps default + diagnostic.
     case pan
+    case cutoff, resonance, attack, decay
 }
 
 /// Normalized port effect state (E08 maps GS/XG macros into this; E15 renders it).
