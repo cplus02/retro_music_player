@@ -38,6 +38,7 @@ struct DK4ChipDriver {
         let index: UInt8  // 0-2 on the chip
         let isSSG: Bool
         var voice = -1
+        var pan: UInt8 = 0xC0
         var algorithm: UInt8 = 0
         /// Base TL per hardware slot (0=0x40, 1=0x44, 2=0x48, 3=0x4C).
         var baseTL = SlotBytes()
@@ -46,6 +47,7 @@ struct DK4ChipDriver {
         var vibratoMode: UInt8 = 0
         var vibratoPhase: Double = 0
         var ssgEnvelopeOff = false
+        var mixerConfigured = false
         var soundingKey: UInt8? = nil
     }
 
@@ -82,6 +84,8 @@ struct DK4ChipDriver {
             channels[index].vibratoPhase = 0
             channels[index].detune = 0
             channels[index].ssgEnvelopeOff = false
+            channels[index].pan = 0xC0
+            channels[index].mixerConfigured = false
             channels[index].level = channels[index].isSSG ? 15 : calibration.fmReferenceLevel
         }
         mixer = 0x3F
@@ -94,7 +98,7 @@ struct DK4ChipDriver {
         var c = channels[channel]
         c.voice = Int(voice)
         if c.isSSG {
-            // SSG f0 selects an uncalibrated envelope preset index; record only.
+            // The decoder expands SSG presets into per-tick level changes.
             channels[channel] = c
             return
         }
@@ -104,10 +108,11 @@ struct DK4ChipDriver {
             return
         }
         let layout = calibration.fmVoiceLayout
-        let opOrder = calibration.fmOpOrder.count == 4 ? calibration.fmOpOrder : [0, 2, 1, 3]
+        let opOrder = calibration.fmOpOrder.count == 4 ? calibration.fmOpOrder : [0, 1, 2, 3]
         let fbAlg = fmVoices[base + layout.fbAlgOffset]
         c.algorithm = fbAlg & 0x07
         write(0xB0 &+ c.index, fbAlg)
+        write(0xB4 &+ c.index, c.pan)
 
         let carriers = Play5.carrierMask[Int(c.algorithm)]
         for op in 0..<4 {
@@ -121,7 +126,7 @@ struct DK4ChipDriver {
             }
             write(0x50 &+ offset, fmVoices[base + layout.ksArOffset + op])
             write(0x60 &+ offset, fmVoices[base + layout.amDrOffset + op])
-            write(0x70 &+ offset, 0)  // clear stale SR from previous voice
+            write(0x70 &+ offset, fmVoices[base + layout.srOffset + op])
             write(0x80 &+ offset, fmVoices[base + layout.slRrOffset + op])
         }
         writeFMTotalLevel(c)
@@ -162,6 +167,25 @@ struct DK4ChipDriver {
         channels[channel] = c
     }
 
+    // F8 uses bit 1 for left and bit 0 for right. YM2203 mixes to mono.
+    mutating func setPan(_ channel: Int, bits: UInt8) {
+        guard channels.indices.contains(channel), !channels[channel].isSSG else { return }
+        channels[channel].pan = (bits & 3) << 6
+        write(0xB4 &+ channels[channel].index, channels[channel].pan)
+    }
+
+    mutating func setMixer(_ channel: Int, bits: UInt8) {
+        guard channels.indices.contains(channel), channels[channel].isSSG else { return }
+        let shift = channels[channel].index
+        channels[channel].mixerConfigured = true
+        mixer = (mixer & ~(9 << shift)) | ((bits & 9) << shift)
+        write(7, mixer)
+    }
+
+    func setNoisePeriod(_ period: UInt8) {
+        write(6, period & 31)
+    }
+
     mutating func setSSGEnvelopeOff(_ channel: Int, _ off: Bool) {
         guard channels.indices.contains(channel), channels[channel].isSSG else { return }
         channels[channel].ssgEnvelopeOff = off
@@ -177,7 +201,7 @@ struct DK4ChipDriver {
             let toneBit: UInt8 = 1 << c.index
             let noiseBit: UInt8 = 1 << (c.index + 3)
             let nextMixer = (mixer & ~toneBit) | noiseBit
-            if nextMixer != mixer {
+            if !c.mixerConfigured && nextMixer != mixer {
                 mixer = nextMixer
                 write(0x07, mixer)
             }
@@ -287,25 +311,32 @@ struct DK4ChipDriver {
         return UInt16(max(1, min(0x0FFF, Int(raw))))
     }
 
+    // MUSIC.BIN 1A6C, 1A80, 1AB0. Pitch offsets are register units.
+    private static let levels: [UInt8] = [54,51,48,45,42,40,37,34,32,29,26,24,21,18,16,13,10,8,5,2]
+    private static let fmPitch = [618,655,694,735,779,825,874,926,981,1040,1102,1167]
+    private static let periods = [3816,3602,3400,3209,3029,2859,2698,2547,2404,2269,2142,2022]
+
     private func writeFMFrequency(_ c: Channel, key: UInt8) {
-        let freq = frequencyHz(for: c, key: key)
-        let (block, fnum) = fmBlockAndFnum(frequencyHz: freq)
+        let n = Int(key)
+        let pitch = ((n / 12) << 11) + Self.fmPitch[n % 12] + Int(c.detune)
+        let block = UInt8((pitch >> 11) & 7)
+        let fnum = pitch & 2047
         write(0xA4 &+ c.index, (block << 3) | UInt8((fnum >> 8) & 0x07))
         write(0xA0 &+ c.index, UInt8(fnum & 0xFF))
     }
 
     private func writeFMTotalLevel(_ c: Channel) {
         let carriers = Play5.carrierMask[Int(c.algorithm)]
-        let attenuation = max(0, calibration.fmReferenceLevel - c.level) * calibration.fmVolumeStepTL
+        let tl = Self.levels[min(19, max(0, c.level))]
         for slot in 0..<4 where (carriers >> slot) & 1 == 1 {
-            let tl = UInt8(min(0x7F, Int(c.baseTL[slot]) + attenuation))
             write(0x40 &+ UInt8(slot * 4) &+ c.index, tl)
         }
     }
 
     private func writeSSGPeriod(_ c: Channel, key: UInt8) {
-        let freq = frequencyHz(for: c, key: key)
-        let period = ssgPeriod(frequencyHz: freq)
+        let n = Int(key)
+        let raw = UInt16(truncatingIfNeeded: Self.periods[n % 12] + Int(c.detune)) >> (n / 12)
+        let period = raw & 0x8000 != 0 ? 0 : min(raw, 4095)
         write(c.index &* 2, UInt8(period & 0xFF))
         write(c.index &* 2 &+ 1, UInt8((period >> 8) & 0x0F))
     }

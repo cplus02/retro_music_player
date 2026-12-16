@@ -9,14 +9,14 @@ import Testing
 @testable import MidiBackends
 
 private let dk4FMVoice: [UInt8] = [
-    0x00, 0x00, 0x00,  // 0..2 reserved
-    0x18, 0x14, 0x0A, 0x06,  // 3..6 TL (op1..op4)
-    0x9F, 0x9F, 0x9F, 0x9F,  // 7..10 KS/AR
-    0x03, 0x04, 0x05, 0x06,  // 11..14 AM/DR
-    0x12, 0x13, 0x14, 0x15,  // 15..18 SL/RR
-    0x34,  // 19 FB=3, ALG=4 (carriers: hardware slots 2 & 3 = op2 & op4)
-    0x01, 0x02, 0x01, 0x01,  // 20..23 DT/MUL
-    0x10,  // 24 trailing
+    1, 1, 2, 1,
+    0x18, 0x0A, 0x14, 6,
+    0x9F, 0x9F, 0x9F, 0x9F,
+    3, 4, 5, 6,
+    1, 2, 3, 4,
+    0x12, 0x13, 0x14, 0x15,
+    0x34,
+
 ]
 
 private struct DK4Reg: Equatable {
@@ -46,17 +46,26 @@ private func dk4VoiceArena(voices: [UInt8] = dk4FMVoice, tempo: UInt8 = 212) -> 
 }
 
 @Suite struct DK4ChipDriverTests {
+    @Test func fmPanPersistsAcrossInstruments() {
+        let log = DK4RegisterLog()
+        var driver = makeDK4Driver(log)
+        driver.setPan(1, bits: 2)
+        driver.programChange(1, 0)
+        driver.setPan(1, bits: 3)
+        driver.setPan(4, bits: 0)
+        #expect(log.data(0xB5) == [0x80, 0x80, 0xC0])
+    }
+
     @Test func voiceLoadMapsOpOrderAndCarrierVolume() {
         let log = DK4RegisterLog()
         var driver = makeDK4Driver(log)
-        driver.setLevel(0, 19)  // reference level -> 0 extra carrier attenuation
+        driver.setLevel(0, 19)
         log.writes.removeAll()
         driver.programChange(0, 0)
 
         // FB/ALG
         #expect(log.data(0xB0) == [0x34])
-        // DT/MUL in opOrder [0, 2, 1, 3] -> slots 0(0x30)=op1(0x01), 2(0x38)=op2(0x02),
-        // 1(0x34)=op3(0x01), 3(0x3C)=op4(0x01).
+        #expect(log.data(0x78) == [3])
         #expect(log.data(0x30) == [0x01])
         #expect(log.data(0x38) == [0x02])
         #expect(log.data(0x34) == [0x01])
@@ -64,16 +73,16 @@ private func dk4VoiceArena(voices: [UInt8] = dk4FMVoice, tempo: UInt8 = 212) -> 
         // Modulators (slots 0 & 1) take raw TL; carriers (slots 2 & 3) take scaled TL.
         #expect(log.data(0x40) == [0x18])
         #expect(log.data(0x44) == [0x0A])
-        #expect(log.data(0x48) == [0x14])
-        #expect(log.data(0x4C) == [0x06])
+        #expect(log.data(0x48) == [2])
+        #expect(log.data(0x4C) == [2])
 
-        // Lower volume by 4 steps (4 * 3 = +12 TL on carriers only).
+        // Lower volume by 4 steps (table entry 15).
         log.writes.removeAll()
         driver.setLevel(0, 15)
         #expect(log.data(0x40).isEmpty)
         #expect(log.data(0x44).isEmpty)
-        #expect(log.data(0x48) == [0x14 + 12])
-        #expect(log.data(0x4C) == [0x06 + 12])
+        #expect(log.data(0x48) == [13])
+        #expect(log.data(0x4C) == [13])
     }
 
     @Test func fmAndSSGFrequenciesMatchYM2203HardwareFormulas() {
@@ -114,12 +123,23 @@ private func dk4VoiceArena(voices: [UInt8] = dk4FMVoice, tempo: UInt8 = 212) -> 
         // Channel A tone enabled (bit 0 clear), noise off (bit 3 set) -> 0x3E.
         #expect(log.data(0x07) == [0x3E])
         #expect(log.data(0x08) == [12])
-        #expect(log.data(0x00) == [UInt8(284 & 0xFF)])
-        #expect(log.data(0x01) == [UInt8(284 >> 8)])
+        #expect(log.data(0x00) == [UInt8(70 & 0xFF)])
+        #expect(log.data(0x01) == [UInt8(70 >> 8)])
 
         log.writes.removeAll()
         driver.noteOff(3, key: 69)
         #expect(log.data(0x08) == [0])
+    }
+
+    @Test func m01NoiseSurvivesNoteOn() {
+        let log = DK4RegisterLog()
+        var driver = makeDK4Driver(log)
+        for ch in 3...5 { driver.setMixer(ch, bits: 8) }
+        driver.setMixer(5, bits: 0)
+        driver.setNoisePeriod(0x13)
+        driver.noteOn(5, key: 40, velocity: 100, legato: false)
+        #expect(log.data(7).last == 0x18)
+        #expect(log.data(6).last == 0x13)
     }
 
     @Test func detuneAndVibratoModulatePitch() {
@@ -233,6 +253,20 @@ private func dk4VoiceArena(voices: [UInt8] = dk4FMVoice, tempo: UInt8 = 212) -> 
             let data = try Data(contentsOf: corpusDir.appendingPathComponent(filename))
             var budget = MemoryBudget(limit: 4 << 20)
             let (file, _) = try DK4.convert(data, budget: &budget)
+            if filename == "M01.M" {
+                let log = DK4RegisterLog()
+                var driver = makeDK4Driver(log)
+                driver.loadVoices(fm: try #require(DK4.parse(Array(data))).fmVoices)
+                driver.programChange(0, 0)
+                driver.setLevel(0, 15)
+                driver.noteOn(0, key: 40, velocity: 100, legato: false)
+                #expect(log.data(0x30).last == 7)
+                #expect(log.data(0x40).last == 0x2D)
+                #expect(log.data(0x4C).last == 0x0D)
+                #expect(log.data(0xB0).last == 0x30)
+                #expect(log.data(0xA4).last == 0x1B)
+                #expect(log.data(0xA0).last == 0x0B)
+            }
             backend.reset(port: 0, standard: .gm1)
             backend.setActiveArena(file.arena)
             #expect(backend.hasVoices)

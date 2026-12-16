@@ -274,6 +274,12 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
                     dk4Driver.setDetune(channel, Int16(clamping: raw - 8192))
                 case DK4.CC.vibrato:
                     dk4Driver.setVibrato(channel, mode: value)
+                case DK4.CC.fmPan:
+                    dk4Driver.setPan(channel, bits: value)
+                case DK4.CC.ssgMixer:
+                    dk4Driver.setMixer(channel, bits: value)
+                case DK4.CC.ssgNoise:
+                    dk4Driver.setNoisePeriod(value)
                 case DK4.CC.ssgEnvelopeOff:
                     dk4Driver.setSSGEnvelopeOff(channel, value != 0)
                 default:

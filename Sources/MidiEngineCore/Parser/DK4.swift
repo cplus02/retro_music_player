@@ -26,29 +26,22 @@ public enum DK4 {
         public static let vibrato: UInt8 = 20
         /// SSG fa envelope status: 1 = all-zero (off), 0 = non-zero (active/uncalibrated).
         public static let ssgEnvelopeOff: UInt8 = 21
+        public static let ssgMixer: UInt8 = 22
+        public static let ssgNoise: UInt8 = 23
+        public static let fmPan: UInt8 = 24
     }
 
     // MARK: - Calibration (single place for all estimated constants)
 
-    /// Byte-offset layout of a 25-byte DK4 FM voice (estimated, pending listening calibration).
+    /// MUSIC.BIN 0xEB2: four consecutive register slots per group.
     public struct FMVoiceLayout: Sendable, Equatable {
-        /// Bytes 0..2: unknown (suspected SR or reserved).
-        public var reservedPrefix: Range<Int> = 0..<3
-        /// Bytes 3..6: TL (0x40+op), low 7 bits.
-        public var tlOffset: Int = 3
-        /// Bytes 7..10: KS/AR (0x50+op).
-        public var ksArOffset: Int = 7
-        /// Bytes 11..14: AM/DR (0x60+op).
-        public var amDrOffset: Int = 11
-        /// Bytes 15..18: SL/RR (0x80+op).
-        public var slRrOffset: Int = 15
-        /// Byte 19: FB/ALG (0xB0+ch).
-        public var fbAlgOffset: Int = 19
-        /// Bytes 20..23: DT/MUL (0x30+op).
-        public var dtMulOffset: Int = 20
-        /// Byte 24: unknown (suspected AMS/PMS 0xB4 or SSG-EG).
-        public var trailingByteOffset: Int = 24
-
+        public var dtMulOffset = 0
+        public var tlOffset = 4
+        public var ksArOffset = 8
+        public var amDrOffset = 12
+        public var srOffset = 16
+        public var slRrOffset = 20
+        public var fbAlgOffset = 24
         public init() {}
     }
 
@@ -70,8 +63,8 @@ public enum DK4 {
         /// Matches `YMFM.xcframework`'s YM2203 default prescaler (32).
         public var ssgClockDivisor: Double = 32.0
         /// YM2203 register slot order for voice bytes op1..op4:
-        /// slots 0,2,1,3 → register offsets 0x30, 0x38, 0x34, 0x3C.
-        public var fmOpOrder: [Int] = [0, 2, 1, 3]
+        /// slots 0,1,2,3 → register offsets 0x30, 0x34, 0x38, 0x3C.
+        public var fmOpOrder: [Int] = [0, 1, 2, 3]
         /// Byte layout for 25-byte FM voice records.
         public var fmVoiceLayout: FMVoiceLayout = FMVoiceLayout()
         /// Reference FM volume level (`f1`/`fb`) producing 0 dB extra carrier TL attenuation.
@@ -165,15 +158,27 @@ public enum DK4 {
         public var unknownOpcodeCounts: [UInt8: Int]
     }
 
+    // Six-byte SSG presets at MUSIC.BIN 1AE0.
+    private static let ssgPresets: [UInt8] = [
+        255, 255, 255, 255, 0, 255, 255, 255, 255, 200, 0, 10,
+        255, 255, 255, 200, 1, 10, 255, 255, 255, 190, 0, 10,
+        255, 255, 255, 190, 1, 10, 255, 255, 255, 170, 0, 10,
+        40, 70, 14, 190, 0, 15, 120, 30, 255, 255, 0, 10,
+        255, 255, 255, 225, 8, 15, 255, 255, 255, 1, 255, 255,
+        255, 255, 255, 200, 8, 255, 255, 255, 255, 220, 20, 8,
+        255, 255, 255, 255, 0, 10, 255, 255, 255, 255, 0, 10,
+        120, 80, 255, 255, 0, 255, 255, 255, 255, 220, 0, 255,
+    ]
+
     private struct TrackState {
         var voice: UInt8? = nil
         var volume: Int = 15
         var detune: Int16 = 0
         var gateMode: UInt8 = 0
         var vibratoMode: UInt8 = 0
-        /// Last `f4 00` 5-byte vibrato definition (preserved, uncalibrated).
+        /// Delay, interval, signed LE step and reversal span.
         var vibratoDef: [UInt8] = []
-        /// Last SSG `fa` 6-byte envelope definition (preserved, uncalibrated).
+        /// Initial, attack, decay, sustain level, sustain rate, release.
         var ssgEnvelope: [UInt8] = []
     }
 
@@ -237,7 +242,7 @@ public enum DK4 {
         allTempos.sort { $0.tick < $1.tick }
         var lastTempo: (tick: Int, timerB: UInt8)? = nil
         for change in allTempos {
-            if change.tick == 0 && change.timerB == song.tempo { continue }
+            if change.tick == 0 && lastTempo == nil && change.timerB == song.tempo { continue }
             if let prev = lastTempo, prev.tick == change.tick, prev.timerB == change.timerB {
                 continue
             }
@@ -343,8 +348,8 @@ public enum DK4 {
             bytes.count == bankOffset + 6 + 25 * voiceCount
         else { return nil }
 
-        let bankHeader = Array(bytes[(bankOffset + 1)..<(bankOffset + 6)])
-        let fmVoices = Array(bytes[(bankOffset + 6)..<bytes.count])
+        let bankHeader = Array(bytes.suffix(5))  // Preserve the trailer in the arena metadata slot.
+        let fmVoices = Array(bytes[(bankOffset + 1)..<(bytes.count - 5)])
 
         var intros: [Int] = []
         var loops: [Int] = []
@@ -380,7 +385,7 @@ public enum DK4 {
         }
 
         let activeTracks = firstPass.prefix(6)
-        let songEndTick = activeTracks.map(\.segment.expandedTicks).max() ?? 0
+        var songEndTick = activeTracks.map(\.segment.expandedTicks).max() ?? 0
         let loopingTracks = activeTracks.filter {
             !$0.segment.isEmpty && $0.segment.loopOffset != 0 && $0.segment.loopTick != nil
         }
@@ -389,9 +394,23 @@ public enum DK4 {
             ? nil
             : loopingTracks.compactMap(\.segment.loopTick).max()
 
-        // If looping tracks have differing intro lengths (e.g. M01: 192 vs 0),
-        // extend shorter looping tracks through their loop body to `songEndTick`
-        // so every track lands at the exact same loop phase at wrap time.
+        // MUSIC.BIN 11B6/1636 wraps each voice independently. A single MIDI
+        // marker must cover a whole number of cycles of every looping voice.
+        if alignLoops, let start = songLoopStart {
+            var period = 1
+            for track in loopingTracks {
+                guard let offset = track.segment.loopTick else { continue }
+                let length = track.segment.expandedTicks - offset
+                guard length > 0 else { continue }
+                var a = period, b = length
+                while b != 0 { (a, b) = (b, a % b) }
+                guard period / a <= maxStepsPerTrack / length else { return nil }
+                period = period / a * length
+            }
+            let cycles = max(1, (songEndTick - start + period - 1) / period)
+            songEndTick = start + cycles * period
+        }
+
         var finalTracks = Array(firstPass.prefix(6))
         if alignLoops, songLoopStart != nil {
             for track in 0..<6 {
@@ -401,12 +420,11 @@ public enum DK4 {
                     seg.expandedTicks > loopTick,
                     seg.expandedTicks < songEndTick
                 {
-                    if let extended = decodeSegment(
+                    guard let extended = decodeSegment(
                         bytes, trackIndex: track, intro: intros[track], loop: loops[track],
                         end: ends[track], extendToTick: songEndTick, calibration: calibration)
-                    {
-                        finalTracks[track] = extended
-                    }
+                    else { return nil }
+                    finalTracks[track] = extended
                 }
             }
         }
@@ -482,6 +500,131 @@ public enum DK4 {
             pending = nil
         }
 
+        // MUSIC.BIN 021C / 1676. Expand only changes on the song tick grid.
+        var pitchDelta: Int16 = 0
+        var delay = 0, interval = 0, remaining = 0
+        var step: Int16 = 0
+        var amplitude = 0, phase = 0
+        var newDefinition = false
+        var previousEnv: [UInt8] = []
+        var previousVolume = 0
+        var gateAtEnd = false
+        var inRest = false
+
+        func advancePitch(_ at: Int, force: Bool = false) {
+            let def = state.vibratoDef
+            var changed = false
+            if state.vibratoMode != 1 && def.count == 5 {
+                if delay > 0 {
+                    delay -= 1
+                } else {
+                    interval = (interval - 1) & 255
+                    if interval == 0 {
+                        interval = Int(def[1])
+                        if remaining == 0 {
+                            remaining = Int(def[4])
+                            step = 0 &- step
+                        }
+                        remaining = (remaining - 1) & 65535
+                        pitchDelta &+= step
+                        changed = true
+                    }
+                }
+            }
+            if changed || force { emitDetune(at, state.detune &+ pitchDelta) }
+        }
+
+        func advanceEnvelope(_ env: [UInt8]) {
+            switch phase {
+            case 0:
+                amplitude = min(255, amplitude + Int(env[1]))
+                if amplitude == 255 { phase = 1 }
+            case 1:
+                amplitude = max(Int(env[3]), amplitude - Int(env[2]))
+                if amplitude == Int(env[3]) { phase = 2 }
+            default: amplitude = max(0, amplitude - Int(env[4]))
+            }
+        }
+
+        func release(_ env: [UInt8]) {
+            amplitude = max(0, amplitude - Int(env[5]))
+        }
+
+        func shapeNote(_ duration: Int, _ gate: Int, _ connected: Bool) {
+            let def = state.vibratoDef
+            let env = state.ssgEnvelope
+            let modulate = state.vibratoMode != 1 && def.count == 5
+            let envelope = isSSG && env.count == 6
+            let restart = newDefinition || !connected
+            newDefinition = false
+            inRest = false
+            if pitchDelta != 0 && !connected {
+                pitchDelta = 0
+                emitDetune(tick, state.detune)
+            }
+            guard emitMIDI && (modulate || envelope) else { return }
+            if modulate && restart {
+                delay = Int(def[0])
+                interval = Int(def[1])
+                remaining = Int(def[4]) / 2
+                step = i16le(def, 2)
+            }
+            // FD preserves the envelope even when the next key changes.
+            if envelope && !tiedIntoNext {
+                amplitude = Int(env[0])
+                phase = 0
+            }
+            var previous = -1
+            for offset in 0..<duration {
+                if modulate && (offset > 0 || !restart) { advancePitch(tick + offset) }
+                guard envelope else { continue }
+                let boundary = offset == 0 && tiedIntoNext
+                // 141A..145F: envelope step precedes gate release and FB.
+                if offset <= gate && (offset > 0 || boundary) { advanceEnvelope(env) }
+                if offset >= gate { release(env) }
+                let volume = boundary ? previousVolume : state.volume
+                let level = (amplitude * (volume + 1)) >> 8
+                if level != previous {
+                    emitVolume(tick + offset, level)
+                    previous = level
+                }
+            }
+            gateAtEnd = gate == duration
+            previousEnv = env
+            previousVolume = state.volume
+        }
+
+        func shapeRest(_ duration: Int) {
+            guard isSSG, var note = pending, previousEnv.count == 6 else {
+                flushPending(useFullLength: tiedIntoNext)
+                return
+            }
+            // The previous segment still owns the first tick of release.
+            if inRest { release(previousEnv) }
+            if gateAtEnd { advanceEnvelope(previousEnv) }
+            var previous = -1
+            for offset in 0..<duration {
+                advancePitch(tick + offset, force: offset == 0)
+                release(offset == 0 ? previousEnv : state.ssgEnvelope)
+                let volume = offset == 0 ? previousVolume : state.volume
+                let level = (amplitude * (volume + 1)) >> 8
+                if level != previous { emitVolume(tick + offset, level) }
+                previous = level
+                if amplitude == 0 {
+                    emit(tick + offset, .noteOff, note.key, 0)
+                    pending = nil
+                    return
+                }
+            }
+            gateAtEnd = false
+            inRest = true
+            previousEnv = state.ssgEnvelope
+            previousVolume = state.volume
+            note.fullOffTick = tick + duration
+            note.gatedOffTick = note.fullOffTick
+            pending = note
+        }
+
         func resolveF6(near target: Int) -> Int? {
             if target < end && bytes[target] == 0xF6 { return target }
             if target > intro && target - 1 < end && bytes[target - 1] == 0xF6 {
@@ -492,7 +635,7 @@ public enum DK4 {
 
         while pc < end {
             steps += 1
-            if steps > maxStepsPerTrack { return nil }
+            if events.count > maxStepsPerTrack || steps > maxStepsPerTrack { return nil }
             if let limit = extendToTick, tick >= limit { break }
             if loop != 0, pc == loop, loopTick == nil { loopTick = tick }
 
@@ -514,7 +657,7 @@ public enum DK4 {
                 // Mid-segment 0x00 (86 occurrences in corpus): no-op, continue.
                 continue
 
-            case 0x01...0x7F:
+            case 0x01...0x7F, 0xFF:
                 guard pc < end else { return nil }
                 let pitchByte = bytes[pc]
                 pc += 1
@@ -522,9 +665,12 @@ public enum DK4 {
                 let dur = extendToTick.map { min(rawDur, max(0, $0 - tick)) } ?? rawDur
                 if dur == 0 { break }
                 let key = midiNote(pitchByte, calibration: calibration)
-                let gateCut = Int(state.gateMode) * calibration.gateSubtractPerMode
-                let gatedLen = state.gateMode == 0 ? dur : max(1, dur - gateCut)
-                let gatedOff = tick + gatedLen
+                let gateCut = Int(state.gateMode & 127) * calibration.gateSubtractPerMode
+                let gatedLen = state.gateMode == 0 ? dur : max(1, rawDur - gateCut)
+                let hasEnvelope = isSSG && state.ssgEnvelope.count == 6
+                let tiesOut = pc < end && bytes[pc] == 0xFD
+                shapeNote(dur, tiesOut ? dur : gatedLen, tiedIntoNext && pending?.key == key)
+                let gatedOff = tick + (hasEnvelope ? dur : gatedLen)
                 let fullOff = tick + dur
 
                 if tiedIntoNext, let prev = pending {
@@ -547,16 +693,19 @@ public enum DK4 {
                 tick += dur
 
             case 0x80...0xEF:
-                flushPending(useFullLength: tiedIntoNext)
-                tiedIntoNext = false
                 let rawDur = Int(op & 0x7F)
                 let dur = extendToTick.map { min(rawDur, max(0, $0 - tick)) } ?? rawDur
+                shapeRest(dur)
+                tiedIntoNext = false
                 tick += dur
 
             case 0xF0:
                 guard pc < end else { return nil }
                 let idx = bytes[pc]
                 pc += 1
+                if isSSG && idx < 16 {
+                    state.ssgEnvelope = Array(ssgPresets[(Int(idx)*6)..<(Int(idx)*6+6)])
+                }
                 state.voice = idx
                 emit(tick, .programChange, idx)
 
@@ -565,22 +714,22 @@ public enum DK4 {
                 let level = bytes[pc]
                 pc += 1
                 // 0xFF occasionally appears in corpus; clamp cleanly.
-                state.volume = level == 0xFF ? 0 : Int(level)
-                emitVolume(tick, state.volume)
+                state.volume = isSSG ? min(15, Int(level &+ 2)) : Int(level)
+                emitVolume(tick, isSSG ? state.volume : max(0, state.volume - 2))
 
             case 0xFB:
                 guard pc < end else { return nil }
                 let delta = Int(Int8(bitPattern: bytes[pc]))
                 pc += 1
-                state.volume = max(0, min(127, state.volume + delta))
+                state.volume = max(0, min(isSSG ? 15 : 127, Int(Int8(truncatingIfNeeded: state.volume + delta))))
                 emitVolume(tick, state.volume)
 
             case 0xF2:
                 guard pc + 3 <= end else { return nil }
                 let detune = i16le(bytes, pc)
                 pc += 3
-                state.detune = detune
-                emitDetune(tick, detune)
+                state.detune = bytes[pc - 1] == 0 ? detune : state.detune &+ detune
+                emitDetune(tick, state.detune)
 
             case 0xF3:
                 guard pc < end else { return nil }
@@ -593,11 +742,11 @@ public enum DK4 {
                 pc += 1
                 if mode == 0 {
                     guard pc + 5 <= end else { return nil }
+                    newDefinition = true
                     state.vibratoDef = Array(bytes[pc..<(pc + 5)])
                     pc += 5
                 }
                 state.vibratoMode = mode
-                emit(tick, .controlChange, CC.vibrato, mode)
 
             case 0xF5:
                 guard pc + 2 <= end, stack.count < maxRepeatDepth else { return nil }
@@ -648,8 +797,15 @@ public enum DK4 {
 
             case 0xF7, 0xF8:
                 guard pc < end else { return nil }
+                if isSSG {
+                    let controller = op == 0xF7 ? CC.ssgMixer : CC.ssgNoise
+                    emit(tick, .controlChange, controller, bytes[pc] & (op == 0xF7 ? 9 : 31))
+                } else if op == 0xF8 && trackIndex < 3 {
+                    emit(tick, .controlChange, CC.fmPan, bytes[pc] & 3)
+                } else {
+                    unknownCounts[op, default: 0] += 1
+                }
                 pc += 1
-                unknownCounts[op, default: 0] += 1
 
             case 0xF9, 0xFC:
                 unknownCounts[op, default: 0] += 1
@@ -674,38 +830,6 @@ public enum DK4 {
 
             case 0xFD:
                 if pending != nil { tiedIntoNext = true }
-
-            case 0xFF:
-                guard pc < end else { return nil }
-                let pitchByte = bytes[pc]
-                pc += 1
-                let rawDur = 255
-                let dur = extendToTick.map { min(rawDur, max(0, $0 - tick)) } ?? rawDur
-                if dur == 0 { break }
-                let key = midiNote(pitchByte, calibration: calibration)
-                let gateCut = Int(state.gateMode) * calibration.gateSubtractPerMode
-                let gatedLen = state.gateMode == 0 ? dur : max(1, dur - gateCut)
-                let gatedOff = tick + gatedLen
-                let fullOff = tick + dur
-
-                if tiedIntoNext, let prev = pending {
-                    tiedIntoNext = false
-                    if prev.key == key {
-                        pending = PendingNote(key: key, gatedOffTick: gatedOff, fullOffTick: fullOff)
-                    } else {
-                        emit(tick, .controlChange, CC.tie, 1)
-                        emit(tick, .noteOn, key, noteVelocity(state.volume))
-                        emit(tick, .controlChange, CC.tie, 0)
-                        emit(tick, .noteOff, prev.key, 0)
-                        pending = PendingNote(key: key, gatedOffTick: gatedOff, fullOffTick: fullOff)
-                    }
-                } else {
-                    flushPending(useFullLength: false)
-                    tiedIntoNext = false
-                    emit(tick, .noteOn, key, noteVelocity(state.volume))
-                    pending = PendingNote(key: key, gatedOffTick: gatedOff, fullOffTick: fullOff)
-                }
-                tick += dur
 
             default:
                 return nil

@@ -9,14 +9,13 @@ import Testing
 private enum DK4Fixture {
     /// Minimal 25-byte FM voice (ALG 4, carriers op2 & op4).
     static let fmVoice: [UInt8] = [
-        0x00, 0x00, 0x00,  // 0..2 reserved
-        0x10, 0x10, 0x08, 0x08,  // 3..6 TL
-        0x9F, 0x9F, 0x9F, 0x9F,  // 7..10 KS/AR
-        0x04, 0x04, 0x06, 0x06,  // 11..14 AM/DR
-        0x14, 0x14, 0x15, 0x15,  // 15..18 SL/RR
-        0x34,  // 19 FB=3, ALG=4
-        0x01, 0x01, 0x01, 0x01,  // 20..23 DT/MUL
-        0x10,  // 24 trailing
+        1, 1, 1, 1,
+        16, 16, 8, 8,
+        0x9F, 0x9F, 0x9F, 0x9F,
+        4, 4, 6, 6,
+        0, 0, 0, 0,
+        0x14, 0x14, 0x15, 0x15,
+        0x34,
     ]
 
     /// Build a valid DK4 `.M` buffer from up to 11 track byte arrays (each must end with 0x00).
@@ -45,14 +44,33 @@ private enum DK4Fixture {
         bytes[45] = UInt8(cursor & 0xFF)
         bytes[46] = UInt8(cursor >> 8)
         for trk in paddedTracks { bytes += trk }
-        // 6-byte bank header + n * 25 voices
-        bytes += [UInt8(voices.count), 0x07, 0x00, 0x00, 0x01, 0x2D]
+        bytes.append(UInt8(voices.count))
         for v in voices { bytes += v }
+        bytes += [0, 0, 0, 0, 0]
         return Data(bytes)
     }
 }
 
 @Suite struct DK4ConverterTests {
+    @Test func witchRegisterUnitsAndTickModulation() throws {
+        let data = DK4Fixture.file(tracks: [
+            [0xF1, 16, 0xFB, 255, 0xF4, 0, 1, 1, 5, 0, 4, 6, 0x34, 0],
+            [0], [0],
+            [0xFA, 0, 128, 32, 191, 0, 64, 0xF1, 13, 0xF3, 2, 6, 0x30, 0],
+        ])
+        let song = try #require(DK4.parse(Array(data)))
+        #expect(song.fmVoices == DK4Fixture.fmVoice)
+        var budget = MemoryBudget(limit: 1 << 20)
+        let (file, _) = try DK4.convert(data, budget: &budget)
+        let fm = file.tracks[1].events.filter { $0.kind == .controlChange }
+        #expect(fm.filter { $0.data1 == DK4.CC.level }.map(\.data2) == [14, 15])
+        let pitch = fm.filter { $0.data1 == DK4.CC.detuneLo }
+        #expect(pitch.map(\.tick) == [2, 3, 4, 5])
+        #expect(pitch.map(\.data2) == [5, 10, 5, 0])
+        let ssg = file.tracks[4].events.filter { $0.kind == .controlChange && $0.data1 == DK4.CC.level }
+        #expect(ssg.map(\.data2) == [15, 0, 8, 15, 13, 7, 3])
+    }
+
     @Test func detectsDK4AndDistinguishesFromPlay5AndSMF() {
         let dk4 = DK4Fixture.file(tracks: [[0x30, 0x50, 0x00]])
         #expect(DK4.isDK4(dk4))
@@ -84,7 +102,7 @@ private enum DK4Fixture {
     @Test func repeatBreakTieTempoF4AndUnknownEvents() throws {
         // Track 0 (FM):
         // - f4 00 + 5 definition bytes (must be skipped, not parsed as notes)
-        // - f7 01, f8 08, f9, fc (unknown opcodes: skipped & logged)
+        // - f7 01, f8 03 (FM pan), f9, fc (others logged)
         // - repeat (2 passes) with break on final pass:
         //     body: 0x18 0x50 (24t C4), fe (break), 0x18 0x52 (24t D4), f6
         //     pass 1: 24 + 24 = 48 ticks; pass 2: 24 ticks + break = 72 ticks total
@@ -94,7 +112,7 @@ private enum DK4Fixture {
         // Total ticks = 72 + 48 + 48 = 168.
         let t0: [UInt8] = [
             0xF4, 0x00, 0x1E, 0x01, 0x05, 0x00, 0x07,  // f4 00 + 5 bytes
-            0xF7, 0x01, 0xF8, 0x08, 0xF9, 0xFC,  // unknown opcodes
+            0xF7, 0x01, 0xF8, 0x03, 0xF9, 0xFC,
             0xF0, 0x00, 0xF1, 0x10,
             // f5 len=10 -> points to f6 at offset +10 from f5:
             // f5(3) + 18 50(2) + fe len(3) + 18 52(2) = 10
@@ -121,7 +139,7 @@ private enum DK4Fixture {
         let parsed = try #require(DK4.parse(Array(data)))
         #expect(parsed.segments[0].expandedTicks == 168)
         #expect(parsed.segments[3].expandedTicks == 48)
-        #expect(parsed.unknownOpcodeCounts == [0xF7: 1, 0xF8: 1, 0xF9: 1, 0xFC: 1])
+        #expect(parsed.unknownOpcodeCounts == [0xF7: 1, 0xF9: 1, 0xFC: 1])
 
         var budget = MemoryBudget(limit: 1 << 20)
         let (file, diagnostics) = try DK4.convert(data, budget: &budget)
@@ -143,6 +161,50 @@ private enum DK4Fixture {
             $0.kind == .controlChange && $0.data1 == DK4.CC.tie
         }
         #expect(tieCCs.map { ($0.tick, $0.data2) }.map { "\($0.0):\($0.1)" } == ["144:1", "144:0"])
+    }
+
+    @Test func simultaneousTimerWritesAndPan() throws {
+        let data = DK4Fixture.file(tempo: 226, tracks: [
+            [0xFA, 0x26, 216, 0xFA, 0x26, 226, 0xF8, 3, 12, 0x30, 0]
+        ])
+        var budget = MemoryBudget(limit: 1 << 20)
+        let (file, diagnostics) = try DK4.convert(data, budget: &budget)
+        #expect(diagnostics.isEmpty)
+        let tempos = file.tracks[0].events.filter { $0.data1 == 0x51 }
+        if case .inlineValue(let value, _) = try #require(tempos.last).payload {
+            #expect(value == 415385)
+        } else { Issue.record("Missing Timer B tempo") }
+        #expect(file.tracks[1].events.contains {
+            $0.kind == .controlChange && $0.data1 == DK4.CC.fmPan && $0.data2 == 3
+        })
+    }
+
+    @Test func independentTrackPeriods() throws {
+        let data = DK4Fixture.file(
+            tracks: [[4, 0x30, 0], [6, 0x40, 0]], loopRelativeOffsets: [0, 0])
+        var budget = MemoryBudget(limit: 1 << 20)
+        let file = try DK4.convert(data, budget: &budget).file
+        #expect(file.tracks[0].endTick == 12)
+        #expect(file.tracks[1].events.filter { $0.kind == .noteOn }.map(\.tick) == [0, 4, 8])
+        #expect(file.tracks[2].events.filter { $0.kind == .noteOn }.map(\.tick) == [0, 6])
+    }
+
+    @Test func tiedPitchAndRestReleaseAdvance() throws {
+        let data = DK4Fixture.file(tracks: [
+            [0xF4, 0, 0, 1, 1, 0, 8, 2, 0x30, 0xFD, 2, 0x30, 0], [0], [0],
+            [0xFA, 255, 0, 0, 255, 0, 64, 0xF1, 13, 2, 0x30, 0x86, 0],
+        ])
+        var budget = MemoryBudget(limit: 1 << 20)
+        let file = try DK4.convert(data, budget: &budget).file
+        let pitch = file.tracks[1].events.filter {
+            $0.kind == .controlChange && $0.data1 == DK4.CC.detuneLo
+        }
+        #expect(pitch.map(\.tick) == [1, 2, 3])
+        let tail = file.tracks[4].events.filter {
+            $0.tick >= 2 && $0.kind == .controlChange && $0.data1 == DK4.CC.level
+        }
+        #expect(tail.map(\.data2) == [11, 7, 3, 0])
+        #expect(file.tracks[4].events.first { $0.kind == .noteOff }?.tick == 5)
     }
 
     @Test func fullCorpusAcceptanceWhenPresent() throws {
@@ -177,6 +239,10 @@ private enum DK4Fixture {
             let intake = try SongIntake.parse(data, budget: &budget)
             #expect(intake.container == .dk4)
 
+            #expect(parsed.unknownOpcodeCounts.isEmpty)
+            if url.lastPathComponent == "M27.M" {
+                #expect(intake.file.tracks[0].endTick == 101248)
+            }
             if url.lastPathComponent == "FAN.M" {
                 let ticks = parsed.segments.prefix(6).map(\.expandedTicks)
                 #expect(ticks == [384, 384, 384, 384, 384, 384])

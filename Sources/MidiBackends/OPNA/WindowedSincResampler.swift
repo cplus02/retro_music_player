@@ -73,9 +73,12 @@ final class WindowedSincResampler {
             inputCount += count
             var produced = 0
             while produced < capacity {
-                let center = Int(position)
+                // Round to the nearest phase, carrying the last half-step into the next sample.
+                // This avoids block-dependent truncation just below integer positions.
+                let nearest = position + 0.5 / Double(phases)
+                let center = Int(nearest)
                 guard center + half < inputCount else { break }
-                let phase = min(Int((position - Double(center)) * Double(phases)), phases - 1)
+                let phase = min(Int((nearest - Double(center)) * Double(phases)), phases - 1)
                 let row = phase * taps
                 var sum: Float = 0
                 let first = center - half
