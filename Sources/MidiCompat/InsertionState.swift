@@ -63,7 +63,7 @@ public struct InsertionState: Sendable, Equatable {
         let assignment = variation ? 0x5B : 0x0C
         let extended = variation ? 0x70 : 0x20
         let wide = variation ? 0x42 : 0x30
-        let delay = !variation && XGEffectTable.mu2000WideInsertion(type)
+        let delay = (5...8).contains(type >> 8)
         if a == model || a == model + 1 {
             let next = a == model ? v << 8 : (type & 0xFF00) | v
             if next != type {
@@ -71,10 +71,6 @@ public struct InsertionState: Sendable, Equatable {
                 parameters = Self.defaults(next)
                 if variation, let model = XGEffectTable.model(next) {
                     for i in 0..<16 { parameters[i] = model.defaults[i] }
-                } else if Self.model(next) == nil,
-                    let values = XGEffectTable.mu2000Defaults(next, block: variation ? 4 : 8)
-                {
-                    for i in 0..<16 { parameters[i] = values[i] }
                 }
             }
         } else if a == assignment {

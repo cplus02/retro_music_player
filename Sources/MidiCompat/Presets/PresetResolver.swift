@@ -266,19 +266,11 @@ public struct PresetResolver: Sendable {
             // which would otherwise hijack melodic CC0=0/CC32=64/PC=112).
             // Even on XG-arranged layers, never match a bank 64 that holds
             // XG SFX for a melodic CC0=0, CC32=64 request.
-            // MU2000 SF2 reserves 64/126/127 for SFX and kits. Only our
-            // tagged melodic aliases can move a request to a different bank.
-            let alias: UInt8 = lsb == 64 ? 123 : lsb == 126 ? 124 : lsb == 127 ? 125 : 0
-            if alias != 0, let hit = catalog.lookup(bank: alias, program: program),
-                catalog.isSourceXGArranged(hit.source), hit.mu2000Alias
-            {
-                candidates.append(bank: alias, program: program, kind: nil)
-            } else if lsb != 0,
+            if lsb != 0,
                 catalog.isXGArranged,
                 let hit = catalog.lookup(bank: lsb, program: program),
                 catalog.isSourceXGArranged(hit.source),
-                !(lsb == 64 && catalog.isSourceBank64XGSFX(hit.source)),
-                !((123...125).contains(lsb) && hit.mu2000Alias)
+                !(lsb == 64 && catalog.isSourceBank64XGSFX(hit.source))
             {
                 candidates.append(bank: lsb, program: program, kind: nil)
             }

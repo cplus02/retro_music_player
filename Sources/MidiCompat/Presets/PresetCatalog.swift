@@ -24,12 +24,10 @@ public struct PresetEntry: Sendable, Equatable {
 
 /// A catalog hit: the winning stack layer and the preset name it carries.
 public struct PresetHit: Sendable, Equatable {
-    let mu2000Alias: Bool
     public var source: PresetSourceID
     public var name: String
 
     public init(source: PresetSourceID, name: String) {
-        mu2000Alias = name.hasPrefix("MU2:")
         self.source = source
         self.name = name
     }

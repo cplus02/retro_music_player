@@ -29,7 +29,7 @@ public struct XGEffectBlock: Sendable, Equatable {
             values = model.defaults
             if block == 1 && id == 0x0100 { values[9] = 0 }
         } else {
-            values = XGEffectTable.mu2000Defaults(id, block: block) ?? .zero
+            values = .zero
         }
     }
 
