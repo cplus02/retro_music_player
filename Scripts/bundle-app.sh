@@ -185,6 +185,37 @@ if find "$APP" -iname "*.rom" -o -iname "*.ROM" | grep -q .; then
 fi
 echo "ROM audit: clean"
 
+# 5b. Scrub the builder's home directory from build-path strings (Swift #file,
+# debug paths, vendored dylib __FILE__ strings). Same-length replacement, so no
+# offsets or load commands move; runs before signing. Fails the bundle if any
+# trace of $HOME remains.
+echo "==> scrub build paths"
+python3 - "$APP" "$HOME" <<'PY'
+import os, sys
+app, home = sys.argv[1], sys.argv[2].rstrip("/").encode()
+if len(home) < 8:
+    sys.exit(0)  # nothing meaningful to hide (e.g. HOME=/root)
+repl = b"/Users/" + b"b" * (len(home) - len(b"/Users/")) if home.startswith(b"/Users/") \
+    else b"/home/" + b"b" * (len(home) - len(b"/home/"))
+changed = 0
+for root, _, files in os.walk(app):
+    for name in files:
+        path = os.path.join(root, name)
+        if os.path.islink(path) or name.endswith((".sf2", ".png", ".icns")):
+            continue
+        with open(path, "rb") as fh:
+            data = fh.read()
+        if home in data:
+            with open(path, "wb") as fh:
+                fh.write(data.replace(home, repl))
+            changed += 1
+print(f"scrubbed {changed} file(s)")
+PY
+if grep -rIl -F -- "$HOME" "$APP" >/dev/null 2>&1 || grep -rl -a -F -- "$HOME" "$APP" --exclude='*.sf2' 2>/dev/null | grep -q .; then
+    echo "FAIL: home-directory path still present in $APP"; exit 1
+fi
+echo "path scrub: clean"
+
 # 6. Ad-hoc sign inside-out, then verify.
 find "$FW" -name "*.dylib" -exec codesign --force --sign - {} \;
 codesign --force --sign - "$APP"
