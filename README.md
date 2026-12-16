@@ -17,7 +17,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | ![播放清單與待播佇列](Assets/Screenshots/playlist-queue.png) | **播放清單與待播佇列。** 左側依合成器種類分類，右側是這次的待播順序；每首曲子都標出使用的音源與長度，可以直接雙擊切換。 |
 | ![PLAY5 播放中的復古 LCD 與總譜](Assets/Screenshots/play5-score.png) | **PLAY5（PC-98／OPNA）播放中。** 綠色點陣 LCD、即時五線譜、播放頭與時間全部同步，正在發聲的音符會跟著亮起。 |
 | ![MT-32 自訂音色播放中的琥珀色 LCD 與總譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 自訂音色播放中。** 套用曲目內嵌的 `.syx` 音色時，LCD 與總譜會標示「自訂音色」，琥珀色主題呈現另一種年代的質感。 |
-| ![設定（一般）](Assets/Screenshots/settings.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」；音源、MT-32 ROM、FM 音源與外觀則各有獨立分頁。 |
+| ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」；音源、MT-32 ROM、FM 音源與外觀則各有獨立分頁。 |
 
 ## 我們在意的事
 
@@ -58,6 +58,8 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 - [無自訂音色](Assets/Audio/KQ5-03-Oasis-without-custom-timbre.wav)：剝除音色設定，改用 MT-32 出廠音色。
 
 兩版沒有做音量正規化，平均約差 2 dB，方便直接 A/B 比較。
+
+在瀏覽器直接聽：[MT-32 音色比較播放器](https://cplus02.github.io/retro_music_player/web/)（同一條時間軸切換兩版，不用下載）
 
 > **版權聲明**：這兩個音檔是《King's Quest V》的音樂節錄，音樂、音色與 patch 的權利屬原作者與權利人所有（© Sierra On-Line，權利現屬 Activision）。它們僅為比較播放器的音色處理而附上，**不受本專案的 GPL 授權涵蓋**，請勿再散布或用於商業用途。權利人若要求，會立即移除。
 
