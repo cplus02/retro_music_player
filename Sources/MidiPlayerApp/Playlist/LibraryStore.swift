@@ -168,11 +168,20 @@ public final class LibraryStore {
     }
 
     /// Index rows keyed by normalised file path (the key `SynthTrackCatalog`
-    /// uses for playlist / queue items).
+    /// uses for playlist / queue items). Entries are also keyed by their
+    /// bookmark-resolved path: bookmarks follow files across folder
+    /// moves, so a moved collection's entries must still match items
+    /// carrying the new path (fallback keys win on collision).
     public func entriesByNormalizedPath() -> [String: LibraryEntry] {
         var out: [String: LibraryEntry] = [:]
         for entry in entries {
             out[Self.normalizedKey(entry.item.fallbackPath)] = entry
+        }
+        for entry in entries {
+            if let url = BookmarkResolver.resolve(entry.item).url {
+                let key = Self.normalizedKey(url.path)
+                if out[key] == nil { out[key] = entry }
+            }
         }
         return out
     }
@@ -182,10 +191,19 @@ public final class LibraryStore {
     public func durationLookup() -> (PlaylistItem) -> Double? {
         if durationCache.table == nil || durationCache.revision != revision {
             var table: [String: Double] = [:]
-            table.reserveCapacity(entries.count)
+            table.reserveCapacity(entries.count * 2)
             for entry in entries {
                 if let sec = entry.durationSeconds, sec > 0 {
                     table[Self.normalizedKey(entry.item.fallbackPath)] = sec
+                }
+            }
+            // Same moved-collection dual-keying as entriesByNormalizedPath:
+            // durations must answer for the file's current path too.
+            for entry in entries {
+                guard let sec = entry.durationSeconds, sec > 0 else { continue }
+                if let url = BookmarkResolver.resolve(entry.item).url {
+                    let key = Self.normalizedKey(url.path)
+                    if table[key] == nil { table[key] = sec }
                 }
             }
             durationCache.table = table

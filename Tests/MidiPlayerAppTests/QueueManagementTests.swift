@@ -479,6 +479,54 @@ private final class Harness {
             #expect(p.synthCategory(for: item) != .unidentified)
         }
     }
+
+    /// Regression (1.0.23 field report): the collection folder was
+    /// moved, so library entries still carry the old fallbackPath
+    /// while their bookmarks resolve to the new location. The dedupe
+    /// in add() correctly refuses duplicates via the resolved path,
+    /// but the duration/category lookups keyed only by fallbackPath
+    /// missed — durations and identification vanished together.
+    @Test @MainActor func movedCollectionKeepsDurationsAndCategories() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("midi-moved-\(UUID().uuidString)", isDirectory: true)
+        let oldDir = dir.appendingPathComponent("old-place", isDirectory: true)
+        let newDir = dir.appendingPathComponent("new-place", isDirectory: true)
+        try FileManager.default.createDirectory(at: oldDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: newDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = LibraryStore(directory: dir, persists: false)
+        let h = try Harness(library: library)
+        defer { h.tearDown() }
+        let p = h.player
+
+        // Index + scan the files at their original location.
+        let oldURLs = try ["one.mid", "two.mid"].map { try h.song($0, in: oldDir) }
+        library.add(urls: oldURLs)
+        #expect(await library.waitForInspection(timeout: 10))
+
+        // Move the files; bookmarks follow, fallbackPaths do not.
+        var newURLs: [URL] = []
+        for url in oldURLs {
+            let dest = newDir.appendingPathComponent(url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: dest)
+            newURLs.append(dest)
+        }
+        let newItems = newURLs.map { p.playlistStore.makeItem(for: $0) }
+        let doc = p.playlistStore.createPlaylist(named: "Moved", items: newItems)
+        p.queueCoordinator.queue.forceLoad(doc)
+        p.queueCoordinator.syncQueueState()
+
+        // No rescan is needed (entries already inspected): lookups by
+        // the new paths must hit through the resolved bookmark paths.
+        let lookup = library.durationLookup()
+        for item in newItems {
+            #expect(lookup(item) != nil)
+        }
+        p.refreshSynthCatalog()
+        for item in newItems {
+            #expect(p.synthCategory(for: item) != .unidentified)
+        }
+    }
 }
 
 @MainActor
