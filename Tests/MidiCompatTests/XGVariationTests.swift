@@ -110,5 +110,96 @@ private func variationBlock(_ id: UInt16) -> XGEffectBlock {
       }
     }
   }
-  #expect(count == 46)
+  #expect(count == 62)
+}
+
+private let reflectionIDs: [UInt16] = [
+  0x0100, 0x0101, 0x0200, 0x0201, 0x0202, 0x0300, 0x0301, 0x0400,
+  0x1000, 0x1100, 0x1200, 0x1300, 0x0900, 0x0901, 0x0A00, 0x0B00
+]
+
+@Test func xgVariationDecay() {
+  for rate in [44100.0, 48000.0] {
+    var b = variationBlock(0x0100)
+    b.values[0] = 0
+    b.values[12] = 127
+    b.values[13] = 10
+    let dsp = XGVariation(rate)
+    dsp.configure(b)
+    let end = Int(rate * XGEffectTable.value(4, 0))
+    var early = 0.0, late = 0.0
+    for i in 0..<(end + Int(rate / 10)) {
+      let y = dsp.tick(.init(repeating: i == 0 ? 0.2 : 0))
+      let power = Double(y.x * y.x + y.y * y.y)
+      if i < Int(rate / 10) { early += power }
+      if i >= end { late += power }
+    }
+    #expect(early > 0 && late > early * 1e-8 && late < early * 1e-4)
+  }
+}
+
+@Test func xgVariationReflections() {
+  for rate in [44100.0, 48000.0] {
+    let dsp = XGVariation(rate)
+    for id in reflectionIDs.suffix(4) {
+      var b = variationBlock(id)
+      b.values[5] = 0
+      b.values[6] = 60
+      dsp.configure(b)
+      var taps: [Float] = []
+      for i in 0..<Int(rate / 2) {
+        let y = dsp.tick(.init(repeating: i == 0 ? 0.1 : 0))
+        if y != .zero { taps.append(y.x + y.y) }
+      }
+      #expect(taps.count == 8 * (1 + Int(b.values[11])))
+      #expect(((taps.first ?? 0) < (taps.last ?? 0)) == (id == 0x0B00))
+    }
+  }
+}
+
+@Test func xgVariationRoomMatrix() {
+  let dsp = XGVariation(44100)
+  for id in reflectionIDs {
+    dsp.configure(variationBlock(id))
+    var peak: Float = 0
+    var ok = true
+    for i in 0..<12000 {
+      let y = dsp.tick(.init(repeating: i == 0 ? 0.1 : 0))
+      ok = ok && y.x.isFinite && y.y.isFinite
+      peak = max(peak, abs(y.x), abs(y.y))
+    }
+    #expect(ok && peak > 0 && peak <= 1)
+  }
+}
+
+@Test func variationInsertPartAndConnection() {
+  for rate in [44100.0, 48000.0] {
+    let slot = VariationInsert(rate)
+    var state = InsertionState(variation: true)
+    state.part = 8
+    state.parameters[9] = 127
+    slot.update(state)
+    func signal(_ channel: UInt8, _ input: Float = 0.25) -> [Float] {
+      var l = [Float](repeating: input, count: 256)
+      var r = l
+      slot.render(channel: channel, left: &l, right: &r, count: 256)
+      return l
+    }
+    #expect(signal(7).allSatisfy { $0 == 0.25 })
+    let wet = signal(8)
+    #expect(wet.first == 0.25 && wet.last == 0)
+    state.enabled = false
+    slot.update(state)
+    let dry = signal(8)
+    #expect(dry.first == 0 && dry.last == 0.25)
+    state.enabled = true
+    state.part = 7
+    slot.update(state)
+    for _ in 0..<100 {
+      #expect(signal(7, 0).allSatisfy { $0 == 0 })
+    }
+    state.parameters[9] = 1
+    slot.update(state)
+    #expect(signal(7).allSatisfy { $0 == 0.25 })
+  }
 }

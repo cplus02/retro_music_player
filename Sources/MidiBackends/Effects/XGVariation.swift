@@ -96,9 +96,86 @@ private struct XGWah {
   }
 }
 
+/// Finite reflection train. Only the feedback path extends beyond the last tap.
+private final class EarlyField {
+  let rate: Double
+  let history: History
+  var times = SIMD32<Int32>.zero, levels = SIMD32<Float>.zero
+  var count = 0, period = 1
+  var feedback: Float = 0, damping: Float = 0, memory: Float = 0
+  var hp = BiquadCoefficients.identity, lp = BiquadCoefficients.identity
+  var h = FilterMemory(), l = FilterMemory()
+
+  init(_ rate: Double) {
+    self.rate = rate
+    history = History(rate * 0.7)
+  }
+
+  func reset() {
+    history.reset()
+    memory = 0
+    h = FilterMemory()
+    l = FilterMemory()
+  }
+
+  func update(_ b: XGEffectBlock) {
+    func p(_ i: Int) -> Int { b.bounded(i, block: 4) }
+    let gate = b.type != 0x0900 && b.type != 0x0901
+    let shape = p(0)
+    let rise = gate ? b.type == 0x0b00 : shape == 3
+    let size = XGEffectTable.value(6, p(1))
+    let start = XGEffectTable.value(5, p(3)) * 0.001
+    let span = size * (gate ? 0.08 : (shape == 1 ? 0.055 : 0.032))
+    count = 8 + 8 * p(11)
+    feedback = Float(p(4) - 64) / 68
+    damping = Float(10 - p(12)) * 0.09
+    hp = p(5) == 0 ? .identity : Biquad.highpass(frequency: XGEffectTable.value(3,p(5)), q: 0.707, sampleRate: rate)
+    lp = p(6) == 60 ? .identity : Biquad.lowpass(frequency: XGEffectTable.value(3,p(6)), q: 0.707, sampleRate: rate)
+    // Stratified jitter preserves order and endpoints. Alternating arrivals
+    // give the two channels distinct times without polarity inversion.
+    let slope = 0.6 + Double(10 - p(10)) * 0.26
+    var energy = 0.0
+    for i in 0..<count {
+      let jitter = sin(Double(i * 31 + shape * 19) * 1.73)
+      let offset = i == 0 || i == count - 1 ? 0 : jitter * Double(p(2)) * 0.044
+      let t = (Double(i) + offset) / Double(count - 1)
+      var u = t
+      if gate {
+        if shape == 1 { u = t * t }
+      } else {
+        switch shape {
+        case 0: u = t * (0.5 + 0.5 * t)
+        case 2: u = t + 0.08 * sin(t * 10) * (1 - t)
+        case 4: u = sqrt(t)
+        case 5: u = t * t
+        default: break
+        }
+      }
+      times[i] = max(1, Int32(((start + span * u) * rate).rounded()))
+      let gain = exp(-slope * (rise ? 1 - u : u))
+      levels[i] = Float(gain)
+      energy += gain * gain
+    }
+    levels *= Float(sqrt(2 / energy))
+    period = Int(times[count - 1])
+  }
+
+  func tick(_ input: Float) -> XGFrame {
+    var y = XGFrame.zero
+    for i in 0..<count {
+      y[i & 1] += history.tap(Int(times[i])) * levels[i]
+    }
+    let x = Float(l.tick(h.tick(Double(input), hp), lp)) + feedback * history.tap(period)
+    memory = x + damping * (memory - x)
+    history.push(memory)
+    return y
+  }
+}
+
 /// Wet processor. The caller supplies the input and owns routing, gain and dry mix.
 final class XGVariation {
   private let rate: Double
+  private let room: XGRoom, field: EarlyField
   private let modulation: XGModulator, delay: XGDelay
   private let drive = DriveInsert(highRejection: true)
   private var eq = Equalizer(), high = StereoBand(), low = StereoBand()
@@ -113,12 +190,19 @@ final class XGVariation {
   init(_ rate: Double) {
     self.rate = rate
     decrement = Float(1 / max(1, rate * 0.002))
+    field = EarlyField(rate)
+    room = XGRoom(rate)
     modulation = XGModulator(rate)
     delay = XGDelay(rate)
     drive.configure(InsertionState(), sampleRate: rate)
   }
 
   func reset() {
+    switch id >> 8 {
+    case 1...4, 16...19: room.reset()
+    case 9...11: field.reset()
+    default: break
+    }
     modulation.reset()
     delay.reset()
     drive.reset()
@@ -171,6 +255,8 @@ final class XGVariation {
     d.parameters[3] = 60
     d.parameters[4] = 96
     switch family {
+    case 1...4, 16...19: room.update(b)
+    case 9...11: field.update(b)
     case 5...8: delay.update(b, system: true)
     case 0x14:
       let time = Int((XGEffectTable.value(7, p(0)) * rate / 1000).rounded())
@@ -256,6 +342,8 @@ final class XGVariation {
     switch family {
     case 0: return .zero
     case 0x40: y = input
+    case 1...4, 16...19: y = room.tick((input.x + input.y) * 0.5)
+    case 9...11: y = field.tick((input.x + input.y) * 0.5)
     case 5...8: y = delay.tick(input)
     case 0x14:
       y = delay.tick(low.tick(high.tick(.init(repeating: (input.x + input.y) * 0.5))))
@@ -288,5 +376,77 @@ final class XGVariation {
     }
     last = y
     return y
+  }
+}
+
+/// One preallocated processor per port. Ramp the change relative to dry
+/// over 2 ms without feeding the previous part into the new delay lines.
+final class VariationInsert {
+  private let dsp: XGVariation
+  private let step: Float
+  private var part: UInt8 = 127
+  private var model: UInt16 = 0
+  private var wet: Float = 1
+  private var amount: Float = 0
+  private var lastDelta = XGFrame.zero
+  private var releasePart: UInt8 = 127
+  private var release = XGFrame.zero
+  private var remaining: Float = 0
+
+  init(_ rate: Double) {
+    dsp = XGVariation(rate)
+    step = Float(500 / rate)
+  }
+
+  func reset() {
+    dsp.configure(nil)
+    part = 127
+    releasePart = 127
+    lastDelta = .zero
+    amount = 0
+  }
+
+  func update(_ state: InsertionState) {
+    let active = state.enabled && state.part < 16 && state.type != 0 && state.type != 0x4000
+      && XGEffectTable.hasVariationDSP(state.type)
+    let target: UInt8 = active ? state.part : 127
+    if target != part || model != state.type {
+      if part < 16 && lastDelta != .zero {
+        releasePart = part
+        release = lastDelta
+        remaining = 1
+      }
+      lastDelta = .zero
+      amount = 0
+      dsp.configure(nil)
+      part = target
+      model = state.type
+    }
+    guard active else { return }
+    let block = XGEffectBlock(variation: state)
+    wet = XGEffectTable.parameter(model, index: 9, block: 4)?.dryWet == true
+      ? Float(block.bounded(9, block: 4) - 1) / 126 : 1
+    dsp.configure(block)
+  }
+
+  func render(channel: UInt8, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count: Int) {
+    guard channel == part || channel == releasePart else { return }
+    for i in 0..<count {
+      let dry = XGFrame(left[i], right[i])
+      var delta = XGFrame.zero
+      if channel == part {
+        delta = (dsp.tick(dry) - dry) * (wet * amount)
+        amount = min(1, amount + step)
+        lastDelta = delta
+      }
+      if channel == releasePart {
+        delta += release * remaining
+        remaining -= step
+        if remaining <= 0 { releasePart = 127 }
+      }
+      let y = dry + delta
+      left[i] = y.x
+      right[i] = y.y
+    }
   }
 }

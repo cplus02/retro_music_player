@@ -75,6 +75,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private var dryBufs: [UnsafeMutablePointer<Float>] = []
     private var outTable: [UnsafeMutablePointer<Float>?] = []
     private var portBufs: [UnsafeMutablePointer<Float>] = []  // 4 × (L, R)
+    private var variationSlots: [VariationInsert] = []
     private let inserts = (0..<(FluidSynthBackend.portCount * 2)).map { _ in InsertionSlot() }
     private var units: [PortEffectsUnit] = []
     private var masterVols: [LinearSmoothedGain] = []
@@ -195,6 +196,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         teardownSynth()
         clearTuningCache()
         for slot in inserts { slot.reset() }
+        variationSlots = (0..<Self.portCount).map { _ in VariationInsert(sampleRate) }
         currentSampleRate = sampleRate
         dynamicLoading = dynamicSampleLoading
         pinnedKeys = []
@@ -475,6 +477,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         masterFine[Int(port)] = 0
         masterCoarse[Int(port)] = 0
         masterVols[Int(port)].snapTo(1.0)
+        variationSlots[Int(port)].reset()
         inserts[Int(port) * 2].reset()
         inserts[Int(port) * 2 + 1].reset()
         units[Int(port)].reset()
@@ -655,7 +658,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     }
 
     public func setInsertion(port: UInt8, slot: UInt8, state: InsertionState) {
-        guard port < Self.portCount, slot < 2 else { return }
+        guard Int(port) < variationSlots.count, slot <= 2 else { return }
+        if slot == 2 {
+            variationSlots[Int(port)].update(state)
+            return
+        }
         inserts[Int(port) * 2 + Int(slot)].update(state, sampleRate: currentSampleRate)
     }
 
@@ -797,6 +804,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             let channel = UInt8(fchan % 16)
             inserts[base].render(channel: channel, left: l, right: r, count: frameCount)
             inserts[base + 1].render(channel: channel, left: l, right: r, count: frameCount)
+            variationSlots[fchan / 16].render(channel: channel, left: l, right: r, count: frameCount)
             var peakL: Float = 0
             var peakR: Float = 0
             for i in 0..<frameCount {

@@ -275,6 +275,42 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
 }
 
 @Suite(.serialized) struct RealtimeZeroAllocTests {
+    @Test func generalUserZeroAlloc() {
+        let catalog = PresetCatalog(entries: [UInt8(0), 56].map {
+            PresetEntry(source: PresetSourceID(rawValue: 1), bank: 128, program: $0,
+                        name: "Kit", isGeneralUser: true)
+        })
+        var engine = CompatEngine(profiles: [
+            (standard: .xg, caps: [.presetSelection], catalogs: [.xg: catalog])
+        ])
+        var output = CompatOutput()
+        func send(_ kind: RawMIDIEvent.Kind, _ a: UInt8, _ b: UInt8 = 0) {
+            engine.process(.voice(RawMIDIEvent(tick: 0, kind: kind, channel: 9, port: 0,
+                data1: a, data2: b, payload: .inlineValue(value: 0, length: 0))), into: &output)
+        }
+        send(.controlChange, 0, 127)
+        send(.programChange, 48)
+        func mapped(_ note: UInt8) -> UInt8? {
+            engine.generalUserDrumKey(port: 0, channel: 9, note: note)
+        }
+        #expect(mapped(19) == 39)
+        send(.programChange, 56)
+        #expect(mapped(19) == 39)
+        send(.controlChange, 0, 126)
+        send(.programChange, 0)
+        #expect(mapped(36) == 48)
+        #expect(mapped(90) == 255)
+        var total = 0
+        RTAllocHookGate.begin()
+        for _ in 0..<1000 {
+            send(.programChange, 0)
+            total += Int(mapped(36) ?? 0)
+        }
+        let counted = RTAllocHookGate.end()
+        #expect(total == 48000)
+        #expect(counted == 0)
+    }
+
     // Hook self-test: a known heap allocation counts, an empty window is 0.
     // (If the thread filter ever broke toward silence, this fails loudly —
     // the == 0 assertions below can never pass vacuously.)
@@ -833,7 +869,12 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         #expect(first == 0 && second == 0)
     }
 
-    @Test func xgVariationZeroAlloc() {
+    @Test func xgVariationZeroAlloc() throws {
+        let backend = FluidSynthBackend()
+        try backend.configure(sampleRate: 48000)
+        _ = try backend.loadSoundFontStack([e21GUPath])
+        var slot = InsertionState(variation: true)
+        slot.part = 0
         let unit = PortEffectsUnit()
         unit.configure(sampleRate: 48000)
         unit.snapChannelSend(channel: 0, reverb: 0, chorus: 0, delay: 1)
@@ -842,6 +883,8 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         fx.xg.system = true
         let mapper = EffectMacroMapper()
         let ids: [UInt16] = [0x4000, 0x4100, 0x4101, 0x4102, 0x4108, 0x4200, 0x4201, 0x4202, 0x4208, 0x4300, 0x4301, 0x4308, 0x4400, 0x4800, 0x4808, 0x5700, 0x4600, 0x4700,
+             0x0100, 0x0101, 0x0200, 0x0201, 0x0202, 0x0300, 0x0301, 0x0400,
+             0x1000, 0x1100, 0x1200, 0x1300, 0x0900, 0x0901, 0x0A00, 0x0B00,
              0x0500, 0x0600, 0x0700, 0x0800, 0x1400, 0x1401, 0x1402,
              0x4900, 0x4901, 0x4A00, 0x4B00,
              0x4C00, 0x4D00, 0x4E00, 0x5200, 0x5208, 0x5300, 0x5400, 0x5100,
@@ -853,6 +896,10 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                 r.withUnsafeMutableBufferPointer { right in
                     RTAllocHookGate.begin()
                     for id in ids {
+                        slot.apply(address: 0x40, value: UInt8(id >> 8), variation: true)
+                        slot.apply(address: 0x41, value: UInt8(id & 255), variation: true)
+                        backend.setInsertion(port: 0, slot: 2, state: slot)
+                        backend.render(left: left.baseAddress!, right: right.baseAddress!, frameCount: 128)
                         fx = mapper.apply(.xgVariationType(msb: UInt8(id >> 8), lsb: UInt8(id & 255)), onto: fx).0
                         unit.updateParameters(fx)
                         unit.addChannelDry(channel: 0, left: src.baseAddress!, right: src.baseAddress!, count: 128)

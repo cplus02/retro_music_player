@@ -432,3 +432,21 @@ private func packed(_ channel: UInt8 = 0, _ key: UInt8 = 60) -> UInt32 {
     let tracker = try ActiveNoteTracker.scan(events: merged, routing: routing, budget: &budget)
     #expect(tracker.capacity(packed: packed()) == 0)
 }
+
+@Test func trackerMappedDrumCollisionAndDrop() throws {
+    let events = [UInt8(19), 39, 90].map {
+        voice(.noteOn, tick: 0, channel: 0, data1: $0, data2: 100)
+    }
+    var budget = MemoryBudget()
+    var tracker = try ActiveNoteTracker.scan(
+        events: mergeFixture([track(events)], arena: PayloadArena()),
+        routing: routing1to1(), budget: &budget)
+    for _ in 0..<1000 {
+        tracker.noteOn(packed: packed(0, 19), sentPitch: 39, mappedDrum: true)
+        tracker.noteOn(packed: packed(0, 39), sentPitch: 39, mappedDrum: true)
+        tracker.noteOn(packed: packed(0, 90), sentPitch: -1)
+        #expect(tracker.noteOff(packed: packed(0, 19)) == .consume)
+        #expect(tracker.noteOff(packed: packed(0, 39)) == .send(pitch: 39))
+        #expect(tracker.noteOff(packed: packed(0, 90)) == .consume)
+    }
+}

@@ -281,6 +281,8 @@ private func effectParams() -> EffectParameters {
     (next, diag) = mapper.apply(.xgVariationType(msb: 5, lsb: 0), onto: base)
     #expect(next.delayTimeMs == 300 && diag == nil)
     (next, diag) = mapper.apply(.xgVariationType(msb: 17, lsb: 0), onto: base)
+    #expect(next.delayLevel == 0 && diag == nil)
+    (next, diag) = mapper.apply(.xgVariationType(msb: 69, lsb: 0), onto: base)
     #expect(next.delayLevel == 0 && diag == .xgVariationNotImplemented)
     // Variation off / thru: silent bypass.
     (next, diag) = mapper.apply(.xgVariationType(msb: 0, lsb: 0), onto: base)

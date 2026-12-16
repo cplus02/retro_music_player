@@ -46,11 +46,20 @@ public struct ActiveNoteTracker: Sendable {
     private var index: [UInt32: Int]
     private var fifos: [FIFO]
     private var slots: [Slot]
+    // Per routed channel, the last FIFO slot to trigger each mapped drum.
+    // Retire displaced hits without removing their matching Off records.
+    private var drumBase: [UInt32: Int] = [:]
+    private var drumSlots: [Int] = []
 
     private init(index: [UInt32: Int], fifos: [FIFO], slots: [Slot]) {
         self.index = index
         self.fifos = fifos
         self.slots = slots
+        for fifo in fifos {
+            let channel = Self.prefix(fifo.packed)
+            if drumBase[channel] == nil { drumBase[channel] = drumBase.count * 128 }
+        }
+        drumSlots = Array(repeating: -1, count: drumBase.count * 128)
     }
 
     /// Scans the merged stream for worst-case depths and pre-sizes the
@@ -116,6 +125,8 @@ public struct ActiveNoteTracker: Sendable {
         }
         // Slots (2 bytes each) + FIFO headers + dictionary internals (generous).
         try budget.reserve(total * 2 + fifos.count * 96, context: "ActiveNoteTracker.scan")
+        let channels = Set(depths.keys.map { prefix($0) }).count
+        try budget.reserve(channels * (128 * MemoryLayout<Int>.stride + 96), context: "drum keys")
         return ActiveNoteTracker(
             index: index, fifos: fifos,
             slots: [Slot](repeating: Slot(sentPitch: -1, released: false), count: total)
@@ -130,14 +141,21 @@ public struct ActiveNoteTracker: Sendable {
 
     /// Pushes a sent (`0...127`) or skipped (`-1`) record. Keys unseen at
     /// load and over-capacity pushes are E19 recompute bugs: fail fast.
-    public mutating func noteOn(packed: UInt32, sentPitch: Int8) {
+    public mutating func noteOn(packed: UInt32, sentPitch: Int8, mappedDrum: Bool = false) {
         guard let at = index[packed] else {
             preconditionFailure("note key unseen at load (route changed without recompute?)")
         }
         var fifo = fifos[at]
         precondition(
             fifo.count < fifo.capacity, "note FIFO overflow (route changed without recompute?)")
-        slots[fifo.start + (fifo.head + fifo.count) % fifo.capacity] = Slot(
+        let position = fifo.start + (fifo.head + fifo.count) % fifo.capacity
+        if mappedDrum, sentPitch >= 0, let base = drumBase[Self.prefix(packed)] {
+            let key = base + Int(sentPitch)
+            let prior = drumSlots[key]
+            if prior >= 0 { slots[prior].released = true }
+            drumSlots[key] = position
+        }
+        slots[position] = Slot(
             sentPitch: sentPitch, released: false
         )
         fifo.count += 1
@@ -148,7 +166,12 @@ public struct ActiveNoteTracker: Sendable {
     /// skipped/released notes just consume, empty means orphan.
     public mutating func noteOff(packed: UInt32) -> NoteOffAction {
         guard let at = index[packed], fifos[at].count > 0 else { return .orphan }
-        let slot = slots[fifos[at].start + fifos[at].head]
+        let position = fifos[at].start + fifos[at].head
+        let slot = slots[position]
+        if slot.sentPitch >= 0, let base = drumBase[Self.prefix(packed)] {
+            let key = base + Int(slot.sentPitch)
+            if drumSlots[key] == position { drumSlots[key] = -1 }
+        }
         fifos[at].head = (fifos[at].head + 1) % fifos[at].capacity
         fifos[at].count -= 1
         if slot.sentPitch >= 0, !slot.released {
@@ -192,6 +215,7 @@ public struct ActiveNoteTracker: Sendable {
 
     /// Drops all records, keeping allocations (loop foldback / seek tail).
     public mutating func clear() {
+        for i in drumSlots.indices { drumSlots[i] = -1 }
         for f in fifos.indices {
             fifos[f].count = 0
             fifos[f].head = 0

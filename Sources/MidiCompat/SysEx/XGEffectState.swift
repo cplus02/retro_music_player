@@ -8,6 +8,12 @@ public struct XGEffectBlock: Sendable, Equatable {
     public var pan: UInt8 = 64
     public var level: UInt8 = 64
 
+    public init(variation state: InsertionState) {
+        type = state.type
+        values = .zero
+        for i in 0..<16 { values[i] = state.parameters[i] }
+    }
+
     init(_ id: UInt16) {
         type = id
         values = XGEffectTable.model(id)?.defaults ?? .zero
@@ -23,7 +29,7 @@ public struct XGEffectBlock: Sendable, Equatable {
             values = model.defaults
             if block == 1 && id == 0x0100 { values[9] = 0 }
         } else {
-            values = .zero
+            values = XGEffectTable.mu2000Defaults(id, block: block) ?? .zero
         }
     }
 

@@ -95,6 +95,8 @@ struct Equalizer {
 final class XGRoom {
     let rate: Double
     private let pre: History
+    private let lateRight: History
+    private var skew = 0
     private let lines: [History]
     private var offsets = SIMD8<Int32>.zero
     private var gains = SIMD8<Float>.zero
@@ -112,10 +114,12 @@ final class XGRoom {
 
     init(_ rate: Double) {
         self.rate = rate
+        lateRight = History(rate * 0.001)
         pre = History(rate * 0.21)
         lines = (0..<8).map { _ in History(rate * 0.2) }
     }
     func reset() {
+        lateRight.reset()
         pre.reset()
         for line in lines { line.reset() }
         memory = .zero
@@ -127,6 +131,13 @@ final class XGRoom {
         guard enabled else { return }
         func p(_ i: Int) -> Int { b.bounded(i, block: 1) }
         func v(_ t: Int, _ i: Int) -> Double { XGEffectTable.value(t, p(i)) }
+        // A sub-millisecond path difference for rooms with coherent late modes.
+        // Leave early arrivals, feedback timing and the other voicings intact.
+        switch b.type {
+        case 0x0100, 0x0201, 0x0202, 0x1000, 0x1100, 0x1300:
+            skew = max(1, Int((rate * 0.00058).rounded()))
+        default: skew = 0
+        }
         let seconds = v(4, 0)
         let diffusion = Float(p(1)) / 10
         spread = max(1, Int(rate * (0.00063 + Double(diffusion) * 0.00031)))
@@ -197,6 +208,13 @@ final class XGRoom {
         let reflected = reflection * sum
         for i in 0..<count {
             lines[i].push(source + gains[i] * (memory[i] - direction[i] * reflected))
+        }
+        if skew > 0 {
+            let right = lateRight.tap(skew)
+            lateRight.push(mid - side)
+            let left = mid + side
+            mid = (left + right) * 0.5
+            side = (left - right) * 0.5
         }
         let earlyGain = 1 - balance
         mid += (er.x + er.y) * earlyGain * 0.5
@@ -433,6 +451,9 @@ final class XGDelay {
 final class XGSystem {
     private let room: XGRoom, chorus: XGModulator, processor: XGVariation
     private let rate: Double
+    private var lastReturn = XGFrame.zero
+    private var release = XGFrame.zero
+    private var remaining: Float = 0
     private var state = XGEffectState()
     private var master = Equalizer()
     private var rev = XGFrame.zero, cho = XGFrame.zero, variation = XGFrame.zero
@@ -449,9 +470,15 @@ final class XGSystem {
         room.reset()
         chorus.reset()
         processor.reset()
+        lastReturn = .zero
+        remaining = 0
         master.reset()
     }
     func update(_ next: XGEffectState) {
+        if state.system && !next.system {
+            release = lastReturn
+            remaining = 1
+        }
         if state.eq != next.eq { master.update(next.eq, rate: rate) }
         if state.active != next.active || state.reverb.type != next.reverb.type { room.reset() }
         if state.active != next.active || state.chorus.type != next.chorus.type { chorus.reset() }
@@ -487,6 +514,11 @@ final class XGSystem {
         let m = chorus.tick(c + d * vc)
         let feed = d * vr + m * cr
         let tail = room.tick(r + 0.5 * (feed.x + feed.y))
-        return master.tick(dry + d * variation + m * cho + tail * rev * scale)
+        lastReturn = d * variation
+        if remaining > 0 {
+            lastReturn += release * remaining
+            remaining -= Float(500 / rate)
+        }
+        return master.tick(dry + lastReturn + m * cho + tail * rev * scale)
     }
 }

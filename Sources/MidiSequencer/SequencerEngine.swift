@@ -1412,13 +1412,15 @@ public final class SequencerEngine: @unchecked Sendable {
         }
         let drum =
             engines[b].channelState(port: destPort, channel: destChannel)?.isPercussion ?? false
-        let pitched: Int = drum ? Int(outputPitch) : Int(outputPitch) + Int(transpose)
+        let mapped = drum ? engines[b].generalUserDrumKey(
+            port: destPort, channel: destChannel, note: outputPitch) : nil
+        let pitched = drum ? Int(mapped ?? outputPitch) : Int(outputPitch) + Int(transpose)
         guard pitched >= 0, pitched <= 127 else {
             // Transposed out of range: consume the slot, send nothing (§6.5).
             tracker?.noteOn(packed: packed, sentPitch: -1)
             return
         }
-        tracker?.noteOn(packed: packed, sentPitch: Int8(pitched))
+        tracker?.noteOn(packed: packed, sentPitch: Int8(pitched), mappedDrum: mapped != nil)
         sendBuffers[b].append(
             TimedBackendEvent(
                 sampleOffset: 0, port: destPort, channel: destChannel,

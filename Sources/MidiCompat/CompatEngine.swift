@@ -295,6 +295,7 @@ public struct CompatEngine: Sendable {
     private mutating func processCC(
         port: Int, channel: Int, controller: UInt8, value: UInt8, into output: inout CompatOutput
     ) {
+        if controller == 94 && ports[port].activeStandard == .xg && !ports[port].variationSystem { return }
         ports[port].channels[channel].controllers[Int(controller)] = value
         // AC assignments may overlap each other, MW or an ordinary voice CC.
         var sources: UInt8 = controller == 1 ? 1 : 0
@@ -1114,7 +1115,8 @@ public struct CompatEngine: Sendable {
         if supported {
             output.appendCall(.setInsertion(port: UInt8(port), slot: slot, state: state))
         }
-        if !supported || (state.enabled && state.part < 16 && (slot == 2 || !state.supportsDSP)) {
+        let implemented = slot == 2 ? XGEffectTable.hasVariationDSP(state.type) : state.supportsDSP
+        if !supported || (state.enabled && state.part < 16 && !implemented) {
             dedupEmit(port: port, bit: Self.diagInsertion, code: .unsupportedEffect, into: &output)
         }
     }
@@ -1164,7 +1166,9 @@ public struct CompatEngine: Sendable {
                 reportPendingVariation(port, into: &output)
                 return
             }
-            dedupEmit(port: port, bit: Self.diagVariation, code: .unsupportedEffect, into: &output)
+            if !configs[port].caps.contains(.insertionEffects) {
+                dedupEmit(port: port, bit: Self.diagVariation, code: .unsupportedEffect, into: &output)
+            }
             return
         }
         guard configs[port].caps.contains(required) else {
@@ -1260,6 +1264,19 @@ public struct CompatEngine: Sendable {
     public func channelState(port: UInt8, channel: UInt8) -> ChannelState? {
         guard Int(port) < ports.count, channel < 16 else { return nil }
         return ports[Int(port)].channels[Int(channel)]
+    }
+
+    /// nil leaves the note alone. 255 reserves a skipped slot in the sequencer.
+    package func generalUserDrumKey(port: UInt8, channel: UInt8, note: UInt8) -> UInt8? {
+        let i = Int(port), j = Int(channel)
+        guard i < ports.count, j < 16, note < 128, ports[i].activeStandard == .xg,
+            ports[i].channels[j].isPercussion, configs[i].caps.contains(.presetSelection),
+            case .catalog(_, 128, _) = ports[i].channels[j].selection,
+            configs[i].catalogs[.xg]?.generalUserOnly == true,
+            let kit = GeneralUserMap.kit(
+                ports[i].channels[j].xgKitBank, ports[i].channels[j].program ?? 0)
+        else { return nil }
+        return GeneralUserMap.notes[kit * 128 + Int(note)]
     }
 
     public func portState(port: UInt8) -> PortState? {

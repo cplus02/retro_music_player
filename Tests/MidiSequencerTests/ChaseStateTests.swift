@@ -1165,6 +1165,7 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
         sysEx(prefix + [3, 0, 0, 0x4D, 0, 16, 76, 0xF7], tick: 1, arena: &arena),
         sysEx(prefix + [3, 0, 12, 3, 0xF7], tick: 2, arena: &arena),
         sysEx(prefix + [3, 1, 12, 4, 0xF7], tick: 3, arena: &arena),
+        sysEx(prefix + [2, 1, 0x40, 0x49, 0, 0xF7], tick: 4, arena: &arena),
         sysEx(prefix + [2, 1, 0x5A, 0, 5, 70, 0xF7], tick: 4, arena: &arena),
         sysEx(xgReset, tick: 30, arena: &arena),
     ], endTick: 60)
@@ -1182,6 +1183,8 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
         if tick == 20 {
             #expect(slots[0].parameters[1] == 76)
             #expect(slots[2].depths[0] == 70)
+            #expect(slots[2].type == 0x4900 && slots[2].parameters[4] == 48)
+            #expect(slots[1].parameters[4] == 64)
         }
         let calls = StateChaser.applyEvents(target: target, caps: [.insertionEffects]).calls
         for i in 0..<3 {
