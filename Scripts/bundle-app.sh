@@ -15,7 +15,7 @@ RES="$CONTENTS/Resources"
 FW="$CONTENTS/Frameworks"
 DMG="$DIST/MIDIPlayer.dmg"
 BUNDLE_ID="${MIDI_PLAYER_BUNDLE_ID:-org.midiplayer.app}"
-VERSION="${MIDI_PLAYER_VERSION:-1.0}"
+VERSION="${MIDI_PLAYER_VERSION:-$(cat "$REPO/VERSION" 2>/dev/null || echo 1.0)}"
 
 echo "==> U12 bundle: $APP (id=$BUNDLE_ID v=$VERSION)"
 mkdir -p "$DIST" "$MACOS" "$RES" "$FW"
