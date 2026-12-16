@@ -63,8 +63,9 @@ struct RetroLCDDisplayView: View {
                         .fill(tint.opacity(0.16))
                         .frame(width: 1)
                         .frame(maxHeight: .infinity)
-                    // 3 x 2 meter grid fills the remaining width; label slots
-                    // are fixed, so changing digits never move labels.
+                    // 3 x 2 meter grid fills the remaining width; each cell is
+                    // label-left / value-right, so changing digits never move
+                    // labels and value right edges stay aligned.
                     telemetryGrid(telemetry, tint: tint, narrow: narrow)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -107,21 +108,25 @@ struct RetroLCDDisplayView: View {
         }
     }
 
-    /// One meter slot: dim label, bold phosphor value. The 3-column grid has
-    /// no room for the optional AUTO/LOCK and unit badges; those values stay
-    /// in the formatted telemetry and are shown by the source menu instead.
+    /// One meter slot, unified across all six cells: dim label pinned left,
+    /// bold phosphor value pinned right (right edges aligned, so the last
+    /// digit never jitters as values change). The 3-column grid has no room
+    /// for the optional AUTO/LOCK and unit badges; those values stay in the
+    /// formatted telemetry and are shown by the source menu instead.
     private func cell(
         _ label: String, _ value: String, tint: Color, narrow: Bool
     ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
+        // Numeric fields arrive space-padded to a fixed width (e.g. "  6",
+        // "  6.0"); trim so alignment comes from the layout, not the padding.
+        let displayedValue = value.trimmingCharacters(in: .whitespaces)
+        return HStack(alignment: .firstTextBaseline, spacing: narrow ? 6 : 8) {
             Text(label)
                 .font(.system(size: 9.5, design: .monospaced))
                 .tracking(0.6)
                 .foregroundStyle(tint.opacity(0.55))
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(width: narrow ? 36 : 44, alignment: .leading)
-            Text(value)
+                .fixedSize(horizontal: true, vertical: false)
+            Text(displayedValue)
                 .font(.system(size: narrow ? 14 : 16, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(tint.opacity(0.96))
@@ -129,9 +134,9 @@ struct RetroLCDDisplayView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, narrow ? 8 : 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(tint.opacity(0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .overlay(
