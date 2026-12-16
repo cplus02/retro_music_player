@@ -9,8 +9,13 @@ public struct InsertionState: Sendable, Equatable {
     public var depths = InlineArray<5, UInt8>(repeating: 64)
     public var supportsDSP: Bool { Self.model(type)?.supportsDSP == true }
 
-    /// Zero-based AC1 target from the Effect Parameter List. Modulation is applied separately.
-    public var ac1ParameterIndex: Int? { Self.model(type)?.ac1ParameterIndex }
+    // Derived on delivery only. Never feed a modulated value back into the preset.
+    public var modulatedDrive: Double?
+    public var snapDrive = false
+
+    /// MU100 pp.16–17: the Control marker applies to all five sources.
+    public var ac1ParameterIndex: Int? { controlledParameterIndex }
+    public var controlledParameterIndex: Int? { Self.model(type)?.controlledParameterIndex }
 
     public init(variation: Bool = false) {
         type = variation ? 0x0500 : 0x4900
@@ -20,19 +25,19 @@ public struct InsertionState: Sendable, Equatable {
     private struct Model: Sendable {
         let id: UInt16
         let supportsDSP: Bool
-        var ac1ParameterIndex: Int? = nil
+        var controlledParameterIndex: Int? = nil
         let defaults: InlineArray<16, UInt16>
     }
 
     private static let models: InlineArray<5, Model> = [
         // MU100 Data List, Insertion Effect 1/2 reset: P5 is 0x40, not generic XG's 48.
-        Model(id: 0x4900, supportsDSP: true, ac1ParameterIndex: 0,
+        Model(id: 0x4900, supportsDSP: true, controlledParameterIndex: 0,
               defaults: [40, 20, 72, 53, 64, 0, 43, 74, 10, 127, 120, 0, 0, 0, 0, 0]),
         Model(id: 0x0500, supportsDSP: false,
               defaults: [3333, 1667, 5000, 5000, 74, 100, 10, 0, 0, 32, 0, 60, 28, 64, 46, 64]),
         // XG Effect Default Data, Distortion/Variation blocks. Preserve reserved
         // bytes for chase, but only process parameters defined by the MU100.
-        Model(id: 0x4A00, supportsDSP: true, ac1ParameterIndex: 0,
+        Model(id: 0x4A00, supportsDSP: true, controlledParameterIndex: 0,
               defaults: [29, 24, 68, 45, 55, 0, 41, 72, 10, 127, 104, 0, 0, 0, 0, 0]),
         Model(id: 0x4C00, supportsDSP: true,
               defaults: [70, 34, 60, 10, 70, 28, 46, 0, 0, 127, 0, 0, 0, 0, 0, 0]),
@@ -81,9 +86,45 @@ public struct InsertionState: Sendable, Equatable {
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        guard lhs.part == rhs.part, lhs.type == rhs.type, lhs.enabled == rhs.enabled else { return false }
+        guard lhs.modulatedDrive == rhs.modulatedDrive, lhs.snapDrive == rhs.snapDrive,
+            lhs.part == rhs.part, lhs.type == rhs.type, lhs.enabled == rhs.enabled else { return false }
         for i in 0..<16 where lhs.parameters[i] != rhs.parameters[i] { return false }
         for i in 0..<5 where lhs.depths[i] != rhs.depths[i] { return false }
         return true
+    }
+}
+
+extension PortState {
+    /// Approximation: Yamaha documents depth and polarity, not the transfer law.
+    /// Normalize each signed half independently, sum in P1 units and clamp once.
+    public func insertionForDelivery(_ slot: Int, chase: Bool = false) -> InsertionState {
+        var result = insertions[slot]
+        guard slot < 2, result.part < 16, let index = result.controlledParameterIndex else {
+            return result
+        }
+        let c = Int(result.part)
+        result.snapDrive = chase
+        var delta = 0.0
+        var active = false
+        for source in 0..<5 {
+            let depth = Double(result.depths[source]) - 64
+            if depth == 0 { continue }
+            active = true
+            let value: Double
+            switch source {
+            case 0: value = Double(channels[c].controllers[1])
+            case 1:
+                let bend = Double(channels[c].pitchBend) - 8192
+                value = 127 * bend / (bend < 0 ? 8192 : 8191)
+            case 2: value = Double(channels[c].channelPressure)
+            case 3: value = Double(channels[c].ac1Value)
+            default: value = Double(channels[c].ac2Value)
+            }
+            delta += value * depth / (depth < 0 ? 64 : 63)
+        }
+        if active {
+            result.modulatedDrive = min(127, max(0, Double(result.parameters[index]) + delta))
+        }
+        return result
     }
 }

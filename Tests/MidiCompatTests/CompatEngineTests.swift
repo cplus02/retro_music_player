@@ -1106,3 +1106,54 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
         #expect(engine.portState(port: 0)?.insertions[0].part == part)
     }
 }
+
+@Test func insertionControllerRoutingDepthAndReset() {
+    var engine = makeEngine(standard: .xg, caps: .insertionEffects)
+    var arena = PayloadArena()
+    var output = CompatOutput()
+    func send(_ input: CompatInput) { engine.process(input, into: &output) }
+    func write(_ address: UInt8, _ value: UInt8) {
+        send(sysEx(.insertion(slot: 0, address: address, value: value), arena: &arena))
+    }
+    func drive() -> Double? {
+        guard output.callCount == 1, case .setInsertion(0, 0, let state) = output.calls[0]
+        else { return nil }
+        return state.modulatedDrive
+    }
+    write(12, 3)
+    send(cc(3, 16, 20))
+    #expect(output.callCount == 0)
+    write(16, 127)
+    #expect(drive() == 60)
+    write(16, 0)
+    #expect(drive() == 20)
+    send(sysEx(.xgAssignableController(channel: 3, second: false, controller: 7), arena: &arena))
+    #expect(drive() == 40)
+    send(cc(3, 16, 70))
+    #expect(output.callCount == 0)
+    send(cc(2, 7, 20))
+    #expect(output.callCount == 0)
+    send(cc(3, 7, 30))
+    #expect(drive() == 10)
+    write(13, 127)
+    write(14, 127)
+    write(15, 127)
+    write(17, 127)
+    send(cc(3, 1, 12))
+    #expect(drive() == 22)
+    send(voice(.channelPressure, channel: 3, data1: 10))
+    #expect(drive() == 32)
+    send(cc(3, 17, 14))
+    #expect(drive() == 46)
+    send(voice(.pitchBend, channel: 3, data1: 0, data2: 0))
+    #expect(drive() == 0)
+    send(voice(.pitchBend, channel: 3, data1: 127, data2: 127))
+    #expect(drive() == 127)
+    send(cc(3, 121, 0))
+    #expect(drive() == 40)
+    #expect(engine.channelState(port: 0, channel: 3)?.controllers[7] == 30)
+    send(cc(3, 7, 20))
+    #expect(drive() == 20)
+    send(sysEx(.reset(.xg), arena: &arena))
+    #expect(engine.channelState(port: 0, channel: 3)?.ac1Controller == 16)
+}

@@ -217,6 +217,7 @@ enum InspectCommand {
         case .masterCoarseTuning: return "masterCoarseTuning"
         case .insertion: return "xg.insertion"
         case .xgPartPan: return "xgPartPan"
+        case .xgAssignableController(_, let second, _): return second ? "xg.ac2" : "xg.ac1"
         case .partCoarseTuning: return "partCoarseTuning"
         case .effect: return "effect"
         case .mtsPassthrough: return "mts.passthrough"

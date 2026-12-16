@@ -2,6 +2,7 @@
 import Foundation
 import MidiAudio
 import MidiCompat
+import MidiEngineCore
 
 /// MU100 Effect Parameter List p.16: stereo dry, mono wet, no gate for insertion.
 /// Yamaha specifies the controls but not the transfer curves or gain staging.
@@ -18,6 +19,10 @@ final class DriveInsert: StereoInsert {
     private var second = FilterMemory()
     private var previous = 0.0
     private var drive = 1.0
+    private var driveRamp = LinearSmoothedGain(sampleRate: 48_000)
+    private var driveTarget: Double?
+    private var wasModulated = false
+    private var wetLevel = 0.0
     private var edge = 0.0
     private var wetGain = 0.0
     private var dryGain = 1.0
@@ -29,13 +34,27 @@ final class DriveInsert: StereoInsert {
         first = FilterMemory()
         second = FilterMemory()
         previous = 0
+        driveTarget = nil
+        wasModulated = false
     }
 
     func configure(_ state: InsertionState, sampleRate: Double) {
         let p = state.parameters
-        // P1 (AC1 target): approximate 0...48 dB of pre-gain, with partial
-        // compensation so increasing distortion doesn't simply increase volume.
-        drive = pow(10, 2.4 * Double(min(p[0], 127)) / 127)
+        // Ramp P1 in its native units (linear in dB), including the return
+        // to the base value. Direct, unmodulated SysEx retains its old timing.
+        let target = state.modulatedDrive ?? Double(min(p[0], 127))
+        if driveTarget == nil || state.snapDrive {
+            driveRamp = LinearSmoothedGain(value: Float(target), sampleRate: sampleRate)
+        } else if target != driveTarget {
+            if wasModulated || state.modulatedDrive != nil {
+                driveRamp.setTarget(Float(target))
+            } else {
+                driveRamp.snapTo(Float(target))
+            }
+        }
+        driveTarget = target
+        wasModulated = state.modulatedDrive != nil
+        if driveRamp.isSettled { drive = pow(10, 2.4 * target / 127) }
         low = Biquad.lowShelf(
             frequency: XGFrequency.hz(min(40, max(4, p[1]))),
             gainDB: Double(min(76, max(52, p[2]))) - 64, slope: 1, sampleRate: sampleRate)
@@ -47,7 +66,8 @@ final class DriveInsert: StereoInsert {
             q: Double(min(120, max(10, p[8]))) / 10, sampleRate: sampleRate)
         let mix = (Double(min(127, max(1, p[9]))) - 1) / 126
         dryGain = 1 - mix
-        wetGain = mix * Double(min(127, p[4])) / (127 * sqrt(drive))
+        wetLevel = mix * Double(min(127, p[4]))
+        wetGain = wetLevel / (127 * sqrt(drive))
         let sharpness = Double(min(127, p[10])) / 127
         // Over Drive retains a softer knee than Distortion even at maximum Edge.
         edge = state.type == 0x4A00 ? 0.4 * sharpness : 0.4 + 0.6 * sharpness
@@ -58,6 +78,14 @@ final class DriveInsert: StereoInsert {
 
     func process(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>, count: Int) {
         for i in 0..<count {
+            if !driveRamp.isSettled {
+                let value = Double(driveRamp.next())
+                // Preserve the exact Double endpoint and update the compensation
+                // together with the pre-gain, once per output sample (not 4x).
+                let control = driveRamp.isSettled ? (driveTarget ?? value) : value
+                drive = pow(10, 2.4 * control / 127)
+                wetGain = wetLevel / (127 * sqrt(drive))
+            }
             let l = Double(left[i]), r = Double(right[i])
             let mono = (l + r) * 0.5
             let step = (mono - previous) * 0.25

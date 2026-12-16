@@ -1186,7 +1186,38 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
         let calls = StateChaser.applyEvents(target: target, caps: [.insertionEffects]).calls
         for i in 0..<3 {
             #expect(slots[i].part == (tick == 20 ? UInt8(i + 3) : 127))
-            #expect(calls.contains(.setInsertion(port: 0, slot: UInt8(i), state: slots[i])))
+            var expected = slots[i]
+            expected.snapDrive = tick == 20 && i == 1
+            #expect(calls.contains(.setInsertion(port: 0, slot: UInt8(i), state: expected)))
         }
     }
+}
+
+@Test func insertionChaseRecomputesDriveFromControllerSnapshot() throws {
+    var arena = PayloadArena()
+    let prefix: [UInt8] = [0xF0, 0x43, 0x10, 0x4C]
+    let track = ParsedMIDIFile.Track(events: [
+        sysEx(prefix + [8, 4, 0x60, 23, 0xF7], tick: 0, arena: &arena),
+        sysEx(prefix + [3, 1, 12, 4, 127, 64, 127, 64, 0, 0xF7], tick: 1, arena: &arena),
+        voice(.controlChange, tick: 2, channel: 4, data1: 1, data2: 10),
+        voice(.channelPressure, tick: 3, channel: 4, data1: 27, data2: 0),
+        voice(.controlChange, tick: 4, channel: 4, data1: 23, data2: 15),
+    ], endTick: 60)
+    let events = mergeFixture([track], arena: arena)
+    let base = makeBase(standard: .xg, caps: .insertionEffects)
+    var budget = MemoryBudget()
+    let index = try KeyframeIndex.build(
+        events: events, tempoMap: TempoMap(events: events, division: .ppq(480), endTick: 60),
+        routing: routing1to1(), arena: arena, baseEngine: base, loop: .disabled, budget: &budget)
+    let target = StateChaser.computeTargetState(
+        atTick: 20, events: events, keyframes: index, routing: routing1to1(),
+        arena: arena, baseEngine: base)
+    let live = livePorts(events: events, toTick: 20, base: base, routing: routing1to1(), arena: arena)
+    #expect(target.ports == live)
+    var expected = live[0].insertions[1]
+    #expect(expected.parameters[0] == 40 && expected.modulatedDrive == nil)
+    expected.modulatedDrive = 62
+    expected.snapDrive = true
+    let calls = StateChaser.applyEvents(target: target, caps: [.insertionEffects]).calls
+    #expect(calls.contains(.setInsertion(port: 0, slot: 1, state: expected)))
 }

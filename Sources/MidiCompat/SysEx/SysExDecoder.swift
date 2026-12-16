@@ -53,6 +53,7 @@ public enum DecodedSysEx: Sendable, Equatable {
     case partCoarseTuning(channel: UInt8, semitones: Int8)
     case insertion(slot: UInt8, address: UInt8, value: UInt8)
     case xgPartPan(channel: UInt8, value: UInt8)
+    case xgAssignableController(channel: UInt8, second: Bool, controller: UInt8)
     case effect(EffectMacroEvent)
     /// Full message bytes with Device ID rewritten to 0x7F (caller arenas it).
     case mtsPassthrough(data: [UInt8])
@@ -379,13 +380,11 @@ public struct SysExDecoder: Sendable {
             if first != 0 {
                 events.append(.xgPartPan(channel: UInt8((addr >> 8) & 0xFF), value: first))
             }
-            return SysExDecodeResult(events: events)
         }
         // Part Note Shift (08 pp 08). Detune (08 pp 09–0A) is Hz-based: not modelled.
         if addr & 0xFF00FF == 0x08_0008, (addr >> 8) & 0xFF < 0x10, let first = data.first {
             events.append(
                 .partCoarseTuning(channel: UInt8((addr >> 8) & 0xFF), semitones: keyShift(first)))
-            return SysExDecodeResult(events: events)
         }
         // Display letter (start-exact).
         if addr == 0x06_0000, !data.isEmpty {
@@ -442,7 +441,6 @@ public struct SysExDecoder: Sendable {
             if let mode {
                 events.append(.xgPartMode(channel: channel, mode: mode))
             }
-            return SysExDecodeResult(events: events)
         }
         if addr & 0xFF00FF == 0x08_0041, (addr >> 8) & 0xFF < 0x10 {
             if data.count >= 12 {
@@ -453,7 +451,21 @@ public struct SysExDecoder: Sendable {
                         tuning: octaveTuning(data[data.startIndex..<(data.startIndex + 12)])
                     ))
             }
-            return SysExDecodeResult(events: events)
+        }
+        // A multi-part write can start earlier and span both AC assignments.
+        if addr & 0xFFF000 == 0x08_0000 {
+            let channel = UInt8((addr >> 8) & 0x0F)
+            let first = addr & 0xFF
+            for index in 0..<2 {
+                let sub = index == 0 ? 0x59 : 0x60
+                let offset = sub - first
+                guard offset >= 0, offset < data.count else { continue }
+                let controller = data[data.startIndex + offset]
+                if controller <= 95 {
+                    events.append(.xgAssignableController(
+                        channel: channel, second: sub == 0x60, controller: controller))
+                }
+            }
         }
         return SysExDecodeResult(events: events)
     }

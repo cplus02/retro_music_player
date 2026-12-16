@@ -88,6 +88,12 @@ public struct ChannelState: Sendable, Equatable {
     /// GS Drum Map (0 = melodic/unknown, 1-2 = map).
     public var gsDrumMap: UInt8
     public var xgPartMode: XGPartMode
+    public var channelPressure: UInt8 = 0
+    public var ac1Controller: UInt8 = 16
+    public var ac2Controller: UInt8 = 17
+    // CC121 clears the AC sources even when a mapped CC (e.g. volume) is preserved.
+    public var ac1Value: UInt8 = 0
+    public var ac2Value: UInt8 = 0
     /// Last received value of every CC (concrete; reset fills §5.5 defaults).
     public var controllers: InlineArray<128, UInt8>
     /// 0...16383, center 8192.
@@ -209,6 +215,9 @@ public struct ChannelState: Sendable, Equatable {
 
     /// RP-015 Reset All Controllers: narrow reset, broad preserve (§5.5).
     public mutating func resetControllersRP015() {
+        ac1Value = 0
+        ac2Value = 0
+        channelPressure = 0
         controllers[1] = 0
         controllers[11] = 127
         controllers[43] = 127
@@ -262,6 +271,9 @@ public struct ChannelState: Sendable, Equatable {
             lhs.unresolved == rhs.unresolved, lhs.isDrum == rhs.isDrum,
             lhs.xgKitBank == rhs.xgKitBank,
             lhs.gsDrumMap == rhs.gsDrumMap, lhs.xgPartMode == rhs.xgPartMode,
+            lhs.ac1Controller == rhs.ac1Controller, lhs.ac2Controller == rhs.ac2Controller,
+            lhs.ac1Value == rhs.ac1Value, lhs.ac2Value == rhs.ac2Value,
+            lhs.channelPressure == rhs.channelPressure,
             lhs.pitchBend == rhs.pitchBend, lhs.selectorMode == rhs.selectorMode,
             lhs.rpnMSB == rhs.rpnMSB, lhs.rpnLSB == rhs.rpnLSB,
             lhs.nrpnMSB == rhs.nrpnMSB, lhs.nrpnLSB == rhs.nrpnLSB,

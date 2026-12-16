@@ -52,7 +52,7 @@ public enum StateChaser {
     ) {
         let event = merged.event
         switch event.kind {
-        case .controlChange, .programChange, .pitchBend:
+        case .controlChange, .programChange, .pitchBend, .channelPressure:
             guard let dest = routing[event.port, event.channel] else { return }
             let rerouted = RawMIDIEvent(
                 tick: event.tick, kind: event.kind, channel: dest.channel, port: dest.port,
@@ -89,7 +89,7 @@ public enum StateChaser {
             if event.data2 > 0, let dest = routing[event.port, event.channel] {
                 engine.closeSetupWindow(port: dest.port)
             }
-        case .noteOff, .polyPressure, .channelPressure, .escape, .meta:
+        case .noteOff, .polyPressure, .escape, .meta:
             break
         }
     }
@@ -221,7 +221,7 @@ public enum StateChaser {
             if caps[port].contains(.insertionEffects) {
                 for slot in 0..<3 {
                     calls.append(.setInsertion(
-                        port: UInt8(port), slot: UInt8(slot), state: state.insertions[slot]))
+                        port: UInt8(port), slot: UInt8(slot), state: state.insertionForDelivery(slot, chase: true)))
                 }
             }
             let fxOK =

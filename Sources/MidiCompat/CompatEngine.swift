@@ -224,12 +224,15 @@ public struct CompatEngine: Sendable {
         case .programChange:
             processPC(port: port, channel: channel, program: event.data1, into: &output)
         case .channelPressure:
+            ports[port].channels[channel].channelPressure = event.data1
+            refreshInserts(port: port, channel: channel, sources: 4, into: &output)
             output.appendEvent(
                 port: event.port, channel: event.channel, event: .channelPressure(event.data1)
             )
         case .pitchBend:
             let value = UInt16(event.data1) | UInt16(event.data2) << 7
             ports[port].channels[channel].pitchBend = value
+            refreshInserts(port: port, channel: channel, sources: 2, into: &output)
             output.appendEvent(
                 port: event.port, channel: event.channel, event: .pitchBend(value: value)
             )
@@ -293,6 +296,19 @@ public struct CompatEngine: Sendable {
         port: Int, channel: Int, controller: UInt8, value: UInt8, into output: inout CompatOutput
     ) {
         ports[port].channels[channel].controllers[Int(controller)] = value
+        // AC assignments may overlap each other, MW or an ordinary voice CC.
+        var sources: UInt8 = controller == 1 ? 1 : 0
+        if controller == ports[port].channels[channel].ac1Controller {
+            ports[port].channels[channel].ac1Value = value
+            sources |= 8
+        }
+        if controller == ports[port].channels[channel].ac2Controller {
+            ports[port].channels[channel].ac2Value = value
+            sources |= 16
+        }
+        if sources != 0 {
+            refreshInserts(port: port, channel: channel, sources: sources, into: &output)
+        }
         let catalog = configs[port].caps.contains(.presetSelection)
         switch controller {
         case 0:
@@ -346,6 +362,7 @@ public struct CompatEngine: Sendable {
         // non-zero value (bitmask; no 128-event burst).
         emitPolyPressureZeroing(port: port, channel: channel, into: &output)
         ports[port].channels[channel].resetControllersRP015()
+        refreshInserts(port: port, channel: channel, sources: 31, into: &output)
         if configs[port].caps.contains(.adlParameterSemantics) {
             // Upstream CC121 resets bend range, vibrato and portamento but
             // not the shared parameter address or its mode.
@@ -921,6 +938,21 @@ public struct CompatEngine: Sendable {
             setDrum(
                 port: port, channel: Int(channel), isDrum: mode.isDrum, reselect: true,
                 into: &output)
+        case .xgAssignableController(let channel, let second, let controller):
+            let c = Int(channel)
+            guard c < 16, controller <= 95 else { return }
+            // A new assignment starts neutral until the new CC arrives. Keep
+            // the ordinary CC state (e.g. volume) independent from AC reset.
+            if second {
+                guard ports[port].channels[c].ac2Controller != controller else { return }
+                ports[port].channels[c].ac2Controller = controller
+                ports[port].channels[c].ac2Value = 0
+            } else {
+                guard ports[port].channels[c].ac1Controller != controller else { return }
+                ports[port].channels[c].ac1Controller = controller
+                ports[port].channels[c].ac1Value = 0
+            }
+            refreshInserts(port: port, channel: c, sources: second ? 16 : 8, into: &output)
         case .xgPartPan(let channel, let value):
             processCC(port: port, channel: Int(channel), controller: 10, value: value, into: &output)
         case .partCoarseTuning(let channel, let semitones):
@@ -1046,10 +1078,25 @@ public struct CompatEngine: Sendable {
         }
     }
 
+    /// One call per affected slot at most, even when a CC drives multiple sources.
+    private mutating func refreshInserts(
+        port: Int, channel: Int, sources: UInt8, into output: inout CompatOutput
+    ) {
+        guard configs[port].caps.contains(.insertionEffects) else { return }
+        for slot in 0..<2 {
+            let state = ports[port].insertions[slot]
+            guard state.part == channel, state.controlledParameterIndex != nil else { continue }
+            for i in 0..<5 where sources & (1 << i) != 0 && state.depths[i] != 64 {
+                publishInsertion(port: port, slot: UInt8(slot), into: &output)
+                break
+            }
+        }
+    }
+
     private mutating func publishInsertion(
         port: Int, slot: UInt8, into output: inout CompatOutput
     ) {
-        let state = ports[port].insertions[Int(slot)]
+        let state = ports[port].insertionForDelivery(Int(slot))
         let supported = configs[port].caps.contains(.insertionEffects)
         // Always deliver OFF and unsupported changes to remove the previous DSP.
         if supported {

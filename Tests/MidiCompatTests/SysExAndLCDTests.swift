@@ -99,6 +99,32 @@ private func effectParams() -> EffectParameters {
     #expect(r.events.isEmpty)
 }
 
+@Test func xgAssignableControllerAddressesAndBounds() {
+    let ac1 = DecodedSysEx.xgAssignableController(channel: 15, second: false, controller: 0)
+    let ac2 = DecodedSysEx.xgAssignableController(channel: 15, second: true, controller: 95)
+    #expect(decoder.decode(xg([8, 15, 0x59], [0])).events == [ac1])
+    #expect(decoder.decode(xg([8, 15, 0x60], [95])).events == [ac2])
+    #expect(decoder.decode(xg([8, 15, 0x58], [7, 0, 1, 2, 3, 4, 5, 6, 95])).events == [ac1, ac2])
+    #expect(decoder.decode(xg([8, 15, 0x59], [96])).events.isEmpty)
+    #expect(decoder.decode(xg([8, 16, 0x60], [17])).events.isEmpty)
+}
+
+@Test func xgAssignableControllerResetsPreserveMappingOnlyOnCC121() {
+    var state = ChannelState()
+    state.ac1Controller = 7
+    state.ac2Controller = 20
+    state.ac1Value = 96
+    state.controllers[7] = 96
+    state.ac2Value = 127
+    state.channelPressure = 70
+    state.resetControllersRP015()
+    #expect(state.ac1Value == 0 && state.ac2Value == 0 && state.channelPressure == 0)
+    #expect(state.ac1Controller == 7 && state.ac2Controller == 20)
+    #expect(state.controllers[7] == 96)
+    state.systemReset(pbRangeSemitones: 2, isDrum: false)
+    #expect(state.ac1Controller == 16 && state.ac2Controller == 17)
+}
+
 @Test func xgPartMode() {
     var r = decoder.decode(xg([0x08, 0x05, 0x07], [0x01]))
     #expect(r.events == [.xgPartMode(channel: 5, mode: .drum)])

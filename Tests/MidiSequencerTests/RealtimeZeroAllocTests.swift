@@ -833,6 +833,50 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         #expect(first == 0 && second == 0)
     }
 
+    @Test func insertionModulationZeroAlloc() throws {
+        let backend = FluidSynthBackend()
+        try backend.configure(sampleRate: 48_000)
+        _ = try backend.loadSoundFontStack([e21GUPath])
+        let note = TimedBackendEvent(
+            sampleOffset: 0, port: 0, channel: 0, event: .noteOn(note: 60, velocity: 100))
+        [note].withUnsafeBufferPointer { backend.send($0) }
+        var engine = CompatEngine(profiles: [(standard: .xg, caps: backend.capabilities, catalogs: [:])])
+        var output = CompatOutput()
+        var arena = PayloadArena()
+        let handle = SysExHandle(slice: arena.append([0xF0, 0xF7] as [UInt8]))
+        for slot: UInt8 in [0, 1] {
+            for (address, value): (UInt8, UInt8) in [(0, 0x49 + slot), (12, 0), (16, 127)] {
+                let event = DecodedSysEx.insertion(slot: slot, address: address, value: value)
+                engine.process(.sysEx(port: 0, decoded: event, handle: handle), into: &output)
+            }
+        }
+        var l = [Float](repeating: 0, count: 128)
+        var r = l
+        var updates = 0
+        l.withUnsafeMutableBufferPointer { left in
+            r.withUnsafeMutableBufferPointer { right in
+                let a = left.baseAddress!, b = right.baseAddress!
+                backend.render(left: a, right: b, frameCount: 128)
+                RTAllocHookGate.begin()
+                for value: UInt8 in 0...127 {
+                    let cc = RawMIDIEvent(tick: 0, kind: .controlChange, channel: 0, port: 0,
+                        data1: 16, data2: value, payload: .inlineValue(value: 0, length: 0))
+                    engine.process(.voice(cc), into: &output)
+                    for i in 0..<output.callCount {
+                        if case .setInsertion(let port, let slot, let state) = output.calls[i] {
+                            backend.setInsertion(port: port, slot: slot, state: state)
+                            updates += 1
+                        }
+                    }
+                    backend.render(left: a, right: b, frameCount: 128)
+                }
+                let count = RTAllocHookGate.end()
+                #expect(count == 0)
+            }
+        }
+        #expect(updates == 256)
+    }
+
     @Test func insertionEQRenderZeroAlloc() throws {
         let backend = FluidSynthBackend()
         try backend.configure(sampleRate: 48_000)
