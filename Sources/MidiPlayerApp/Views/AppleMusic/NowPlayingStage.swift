@@ -119,11 +119,18 @@ struct NowPlayingStage: View {
                         Task { await shell.transport.setSongStandard(standard) }
                     }
                 ) {
+                    // The Menu style overrides the label's font/color
+                    // environment, so size the pin with a fixed frame and
+                    // repeat the strip styling on the Menu itself below.
                     HStack(spacing: 3) {
                         if shell.transport.songStandardOverride != nil {
-                            Image(systemName: "pin.fill").font(.system(size: 8))
+                            Image(systemName: "pin.fill")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 8, height: 8)
                         }
                         Text(shell.transport.effectiveStandardOverride.map(displayName) ?? "自動")
+                            .font(DesignTokens.auxFont)
                             .lineLimit(1)
                     }
                     .font(DesignTokens.auxFont)
@@ -132,6 +139,10 @@ struct NowPlayingStage: View {
                         shell.transport.effectiveStandardOverride == nil
                             ? Color.secondary : DesignTokens.accentAmber)
                 }
+                .font(DesignTokens.auxFont)
+                .foregroundStyle(
+                    shell.transport.effectiveStandardOverride == nil
+                        ? Color.secondary : DesignTokens.accentAmber)
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
