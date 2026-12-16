@@ -219,7 +219,7 @@ public enum StateChaser {
                 calls.append(.clearDrumKeyParameters(port: UInt8(port)))
             }
             if caps[port].contains(.insertionEffects) {
-                for slot in 0..<3 {
+                for slot in state.insertions.indices {
                     calls.append(.setInsertion(
                         port: UInt8(port), slot: UInt8(slot), state: state.insertionForDelivery(slot, chase: true)))
                 }

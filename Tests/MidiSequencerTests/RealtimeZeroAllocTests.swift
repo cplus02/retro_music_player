@@ -882,13 +882,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         fx.xg.active = true
         fx.xg.system = true
         let mapper = EffectMacroMapper()
-        let ids: [UInt16] = [0x4000, 0x4100, 0x4101, 0x4102, 0x4108, 0x4200, 0x4201, 0x4202, 0x4208, 0x4300, 0x4301, 0x4308, 0x4400, 0x4800, 0x4808, 0x5700, 0x4600, 0x4700,
-             0x0100, 0x0101, 0x0200, 0x0201, 0x0202, 0x0300, 0x0301, 0x0400,
-             0x1000, 0x1100, 0x1200, 0x1300, 0x0900, 0x0901, 0x0A00, 0x0B00,
-             0x0500, 0x0600, 0x0700, 0x0800, 0x1400, 0x1401, 0x1402,
-             0x4900, 0x4901, 0x4A00, 0x4B00,
-             0x4C00, 0x4D00, 0x4E00, 0x5200, 0x5208, 0x5300, 0x5400, 0x5100,
-             0x4E01, 0x4E02, 0x5201, 0x5202, 0x5F00, 0x5F01, 0x6000, 0x6001, 0x6100, 0x6101]
+        let ids = (UInt16(0)...0x7f7f).filter { XGEffectTable.hasVariationDSP($0) }
         let input = [Float](repeating: 0.02, count: 128)
         var l = input, r = input
         input.withUnsafeBufferPointer { src in
@@ -899,6 +893,8 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                         slot.apply(address: 0x40, value: UInt8(id >> 8), variation: true)
                         slot.apply(address: 0x41, value: UInt8(id & 255), variation: true)
                         backend.setInsertion(port: 0, slot: 2, state: slot)
+                        backend.setInsertion(port: 0, slot: 3, state: slot)
+                        backend.setInsertion(port: 0, slot: 4, state: slot)
                         backend.render(left: left.baseAddress!, right: right.baseAddress!, frameCount: 128)
                         fx = mapper.apply(.xgVariationType(msb: UInt8(id >> 8), lsb: UInt8(id & 255)), onto: fx).0
                         unit.updateParameters(fx)

@@ -1127,8 +1127,8 @@ private final class PumpDriver: Sendable {
     }
     @Test func standardOverrideReachesLoopFolds() async throws {
         // E12c: XG song (SFX bank 64 + program 32 setup outside a tight
-        // 0.5 s loop). Without override the folds keep chasing SFX (real
-        // SFX or static-approx Seashore); after a GM1 override the folds
+        // 0.5 s loop). Without override the folds keep chasing SFX (GeneralUser
+        // bank 1, program 122); after a GM1 override the folds
         // must chase Acoustic Bass (bank ignored). Steady-state timbre well
         // after several folds distinguishes them (timing-insensitive).
         func songURL() throws -> URL {
@@ -1140,7 +1140,7 @@ private final class PumpDriver: Sendable {
             body += SMF.vlq(0) + [0xF0] + SMF.vlq(UInt32(xgr.count)) + xgr
             body += SMF.vlq(0) + [0xF0] + SMF.vlq(UInt32(xg.count)) + xg
             body += SMF.vlq(0) + [0xB0, 0, 64]
-            body += SMF.vlq(0) + [0xC0, 0]
+            body += SMF.vlq(0) + [0xC0, 32]
             body += SMF.vlq(480) + [0xFF, 0x06] + SMF.vlq(9) + Array("LoopStart".utf8)
             body += SMF.vlq(0) + [0x90, 60, 90]
             body += SMF.vlq(240) + [0x80, 60, 0]
@@ -1183,15 +1183,15 @@ private final class PumpDriver: Sendable {
             return centroid(best)
         }
         let sfx = try await steadyCentroid(overrideTo: false)
-        let piano = try await steadyCentroid(overrideTo: true)
-        print("override-fold: sfx=\(sfx)Hz piano=\(piano)Hz")
-        #expect(sfx > 0 && piano > 0)  // both runs audible
-        let ratio = max(sfx, piano) / min(sfx, piano)
-        #expect(ratio > 1.3)  // SFX vs piano timbres differ decisively
+        let bass = try await steadyCentroid(overrideTo: true)
+        print("override-fold: sfx=\(sfx)Hz bass=\(bass)Hz")
+        #expect(sfx > 0 && bass > 0)  // both runs audible
+        let ratio = max(sfx, bass) / min(sfx, bass)
+        #expect(ratio > 1.3)  // SFX vs bass timbres differ decisively
     }
     @Test func loopChaseFollowsOverrideContent() async throws {
-        // E12c content pin: the same loop-start chase selects Seashore
-        // (bank 64 → static SFX) under XG and Acoustic Piano (bank ignored)
+        // E12c content pin: the same loop-start chase selects GeneralUser SFX
+        // (XG bank 64 → bank 1, program 120) under XG and Acoustic Piano (bank ignored)
         // under a GM1 lock. Locks take effect through resets (the XG reset
         // heads the prefix); bank mapping follows the active profile.
         let xgr: [UInt8] = [0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7]
@@ -1225,7 +1225,7 @@ private final class PumpDriver: Sendable {
             }
             return out.joined(separator: ",")
         }
-        #expect(try await chaseSelections(locked: nil) == "0:120")
+        #expect(try await chaseSelections(locked: nil) == "1:120")
         #expect(try await chaseSelections(locked: .gm1) == "0:0")
     }
     @Test func loopChaseRestoresDefaultPresetOnNeverSelectedChannels() async throws {

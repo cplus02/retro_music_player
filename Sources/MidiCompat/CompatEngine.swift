@@ -977,7 +977,7 @@ public struct CompatEngine: Sendable {
             ports[port].masterCoarseSemitones = semitones
             emitMasterTuning(port: port, into: &output)
         case .insertion(let slot, let address, let value):
-            guard slot < 3 else { return }
+            guard slot < 5 else { return }
             ports[port].insertions[Int(slot)].apply(
                 address: address, value: value, variation: slot == 2)
             if slot == 2 && (address < 0x56 || address >= 0x70) {
@@ -1096,7 +1096,7 @@ public struct CompatEngine: Sendable {
         port: Int, channel: Int, sources: UInt8, into output: inout CompatOutput
     ) {
         guard configs[port].caps.contains(.insertionEffects) else { return }
-        for slot in 0..<2 {
+        for slot in 0..<5 where slot != 2 {
             let state = ports[port].insertions[slot]
             guard state.part == channel, state.controlledParameterIndex != nil else { continue }
             for i in 0..<5 where sources & (1 << i) != 0 && state.depths[i] != 64 {

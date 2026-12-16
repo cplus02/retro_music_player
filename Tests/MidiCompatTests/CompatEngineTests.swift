@@ -1174,7 +1174,14 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
         let b = base == 0 ? state().reverb : state().chorus
         #expect(b.type == (base == 0 ? 0x0201 : 0x4101))
         #expect(b.level == 12 && b.pan == 13)
-        for i in 0..<16 { #expect(b.values[i] == UInt16(i < 10 ? i+2 : i+6)) }
+        let defaults = XGEffectTable.model(b.type)?.defaults
+        for i in 0..<16 {
+            if i == 9 || i == 15 || (base == 32 && i >= 10) {
+                #expect(b.values[i] == defaults?[i])
+            } else {
+                #expect(b.values[i] == UInt16(i < 10 ? i+2 : i+6))
+            }
+        }
         write(base+1, [2])
         let changed = base == 0 ? state().reverb : state().chorus
         #expect(changed.values == XGEffectTable.model(changed.type)?.defaults)
@@ -1203,7 +1210,7 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
     }
     for i in 10..<16 { #expect(x.variation.values[i] == UInt16(40+i)) }
     write(64, [69, 0])
-    #expect(output.diagnostic == .xgVariationNotImplemented)
+    #expect(output.diagnostic == nil)
     write(64, [9, 1])
     #expect(output.diagnostic == nil)
     for type: UInt8 in 0...4 {

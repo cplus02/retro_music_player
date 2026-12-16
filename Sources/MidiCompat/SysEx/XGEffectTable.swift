@@ -11,10 +11,18 @@ public enum XGEffectTable {
         fileprivate let layout: Int
     }
 
+    public static func wideInsertion(_ id: UInt16) -> Bool {
+        switch id {
+        case 0x0500, 0x0600, 0x0700, 0x0800, 0x5F00, 0x5F01, 0x6000, 0x6001,
+             0x6100, 0x6101, 0x6200...0x6203, 0x6800, 0x7600: true
+        default: false
+        }
+    }
+
     public static func model(_ id: UInt16) -> Model? {
         switch id {
         case 0x0000:  // NO EFFECT
-            Model(page: 6, control: nil, defaults: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], blocks: 7, layout: 0)
+            Model(page: 6, control: nil, defaults: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], blocks: 15, layout: 0)
         case 0x0100:  // HALL 1
             Model(page: 11, control: 10, defaults: [18, 10, 8, 13, 49, 0, 0, 0, 0, 40, 0, 4, 50, 8, 64, 0], blocks: 13, layout: 1)
         case 0x0101:  // HALL 2
@@ -32,13 +40,13 @@ public enum XGEffectTable {
         case 0x0400:  // PLATE
             Model(page: 11, control: 10, defaults: [25, 10, 6, 8, 49, 0, 0, 0, 0, 40, 2, 3, 64, 5, 64, 0], blocks: 13, layout: 1)
         case 0x1000:  // WHITE ROOM
-            Model(page: 11, control: 10, defaults: [9, 5, 11, 0, 46, 30, 50, 70, 7, 40, 34, 4, 64, 7, 64, 0], blocks: 5, layout: 2)
+            Model(page: 11, control: 10, defaults: [9, 5, 11, 0, 46, 30, 50, 70, 7, 40, 34, 4, 64, 7, 64, 0], blocks: 13, layout: 2)
         case 0x1100:  // TUNNEL
-            Model(page: 11, control: 10, defaults: [48, 6, 19, 0, 44, 33, 52, 70, 16, 40, 20, 4, 64, 7, 64, 0], blocks: 5, layout: 2)
+            Model(page: 11, control: 10, defaults: [48, 6, 19, 0, 44, 33, 52, 70, 16, 40, 20, 4, 64, 7, 64, 0], blocks: 13, layout: 2)
         case 0x1200:  // CANYON
-            Model(page: 11, control: 10, defaults: [59, 6, 63, 0, 45, 34, 62, 91, 13, 40, 25, 4, 64, 4, 64, 0], blocks: 5, layout: 2)
+            Model(page: 11, control: 10, defaults: [59, 6, 63, 0, 45, 34, 62, 91, 13, 40, 25, 4, 64, 4, 64, 0], blocks: 13, layout: 2)
         case 0x1300:  // BASEMENT
-            Model(page: 11, control: 10, defaults: [3, 6, 3, 0, 34, 26, 29, 59, 15, 40, 32, 4, 64, 8, 64, 0], blocks: 5, layout: 2)
+            Model(page: 11, control: 10, defaults: [3, 6, 3, 0, 34, 26, 29, 59, 15, 40, 32, 4, 64, 8, 64, 0], blocks: 13, layout: 2)
         case 0x0500:  // DELAY L,C,R
             Model(page: 12, control: 10, defaults: [3333, 1667, 5000, 5000, 74, 100, 10, 0, 0, 32, 0, 60, 28, 64, 46, 64], blocks: 12, layout: 3)
         case 0x0600:  // DELAY L,R
@@ -48,13 +56,13 @@ public enum XGEffectTable {
         case 0x0800:  // CROSS DELAY
             Model(page: 12, control: 10, defaults: [1700, 1750, 111, 1, 10, 0, 0, 0, 0, 32, 0, 60, 28, 64, 46, 64], blocks: 12, layout: 6)
         case 0x0900:  // ER 1
-            Model(page: 13, control: 10, defaults: [0, 19, 5, 16, 64, 0, 46, 0, 0, 32, 5, 0, 10, 0, 0, 0], blocks: 4, layout: 7)
+            Model(page: 13, control: 10, defaults: [0, 19, 5, 16, 64, 0, 46, 0, 0, 32, 5, 0, 10, 0, 0, 0], blocks: 12, layout: 7)
         case 0x0901:  // ER 2
-            Model(page: 13, control: 10, defaults: [2, 7, 10, 16, 64, 3, 46, 0, 0, 32, 5, 2, 10, 0, 0, 0], blocks: 4, layout: 7)
+            Model(page: 13, control: 10, defaults: [2, 7, 10, 16, 64, 3, 46, 0, 0, 32, 5, 2, 10, 0, 0, 0], blocks: 12, layout: 7)
         case 0x0A00:  // GATE REVERB
-            Model(page: 13, control: 10, defaults: [0, 15, 6, 2, 64, 0, 44, 0, 0, 32, 4, 3, 10, 0, 0, 0], blocks: 4, layout: 8)
+            Model(page: 13, control: 10, defaults: [0, 15, 6, 2, 64, 0, 44, 0, 0, 32, 4, 3, 10, 0, 0, 0], blocks: 12, layout: 8)
         case 0x0B00:  // REVERSE GATE
-            Model(page: 13, control: 10, defaults: [1, 19, 8, 3, 64, 0, 47, 0, 0, 32, 6, 3, 10, 0, 0, 0], blocks: 4, layout: 8)
+            Model(page: 13, control: 10, defaults: [1, 19, 8, 3, 64, 0, 47, 0, 0, 32, 6, 3, 10, 0, 0, 0], blocks: 12, layout: 8)
         case 0x1400:  // KARAOKE 1
             Model(page: 13, control: 10, defaults: [63, 97, 0, 48, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 9)
         case 0x1401:  // KARAOKE 2
@@ -88,11 +96,11 @@ public enum XGEffectTable {
         case 0x5700:  // ENSEMBLE DETUNE
             Model(page: 14, control: 10, defaults: [54, 0, 0, 0, 0, 0, 0, 0, 0, 64, 28, 64, 46, 64, 0, 0], blocks: 14, layout: 13)
         case 0x5800:  // AMBIENCE
-            Model(page: 14, control: 10, defaults: [114, 0, 0, 0, 0, 28, 64, 46, 64, 64, 0, 0, 0, 0, 0, 0], blocks: 4, layout: 14)
+            Model(page: 14, control: 10, defaults: [114, 0, 0, 0, 0, 28, 64, 46, 64, 64, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 14)
         case 0x4500:  // ROTARY SPEAKER
             Model(page: 15, control: 1, defaults: [81, 35, 0, 0, 0, 24, 60, 45, 54, 127, 33, 52, 30, 0, 0, 0], blocks: 12, layout: 15)
         case 0x5600:  // 2WAY ROTARY SPEAKER
-            Model(page: 15, control: 1, defaults: [16, 26, 35, 70, 0, 24, 60, 45, 54, 127, 31, 45, 0, 0, 0, 0], blocks: 4, layout: 16)
+            Model(page: 15, control: 1, defaults: [16, 26, 35, 70, 0, 24, 60, 45, 54, 127, 31, 45, 0, 0, 0, 0], blocks: 12, layout: 16)
         case 0x4600:  // TREMOLO
             Model(page: 15, control: 1, defaults: [83, 56, 0, 0, 0, 28, 64, 46, 64, 127, 40, 64, 10, 64, 0, 0], blocks: 12, layout: 17)
         case 0x4700:  // AUTO PAN
@@ -100,11 +108,11 @@ public enum XGEffectTable {
         case 0x4800:  // PHASER 1
             Model(page: 16, control: 10, defaults: [8, 111, 74, 104, 0, 28, 64, 46, 64, 64, 6, 1, 0, 0, 0, 0], blocks: 14, layout: 19)
         case 0x4808:  // PHASER 2
-            Model(page: 16, control: 10, defaults: [8, 111, 74, 108, 0, 28, 64, 46, 64, 64, 5, 0, 4, 0, 0, 0], blocks: 4, layout: 20)
+            Model(page: 16, control: 10, defaults: [8, 111, 74, 108, 0, 28, 64, 46, 64, 64, 5, 0, 4, 0, 0, 0], blocks: 12, layout: 20)
         case 0x4900:  // DISTORTION
             Model(page: 16, control: 1, defaults: [40, 20, 72, 53, 48, 0, 43, 74, 10, 127, 120, 0, 0, 0, 0, 0], blocks: 12, layout: 21)
         case 0x4901:  // COMP+DISTORTION
-            Model(page: 17, control: 1, defaults: [40, 20, 72, 53, 48, 0, 43, 74, 10, 127, 120, 6, 2, 100, 4, 0], blocks: 4, layout: 22)
+            Model(page: 17, control: 1, defaults: [40, 20, 72, 53, 48, 0, 43, 74, 10, 127, 120, 6, 2, 100, 4, 0], blocks: 12, layout: 22)
         case 0x4A00:  // OVER DRIVE
             Model(page: 16, control: 1, defaults: [29, 24, 68, 45, 55, 0, 41, 72, 10, 127, 104, 0, 0, 0, 0, 0], blocks: 12, layout: 21)
         case 0x4B00:  // AMP SIMULATOR
@@ -116,21 +124,21 @@ public enum XGEffectTable {
         case 0x4E00:  // AUTO WAH(LFO)
             Model(page: 17, control: 3, defaults: [70, 56, 39, 25, 0, 28, 66, 46, 64, 127, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 26)
         case 0x4E01:  // AUTO WAH+DIST
-            Model(page: 18, control: 3, defaults: [40, 73, 26, 29, 0, 28, 66, 46, 64, 127, 30, 72, 74, 53, 48, 0], blocks: 4, layout: 27)
+            Model(page: 18, control: 3, defaults: [40, 73, 26, 29, 0, 28, 66, 46, 64, 127, 30, 72, 74, 53, 48, 0], blocks: 12, layout: 27)
         case 0x4E02:  // AUTO WAH+ODRV
-            Model(page: 18, control: 3, defaults: [48, 64, 32, 23, 0, 28, 66, 46, 64, 127, 29, 68, 72, 45, 55, 0], blocks: 4, layout: 27)
+            Model(page: 18, control: 3, defaults: [48, 64, 32, 23, 0, 28, 66, 46, 64, 127, 29, 68, 72, 45, 55, 0], blocks: 12, layout: 27)
         case 0x5200:  // TOUCH WAH 1
             Model(page: 18, control: 2, defaults: [36, 0, 30, 0, 0, 28, 66, 46, 64, 127, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 28)
         case 0x5201:  // TOUCH WAH+DIST
-            Model(page: 18, control: 2, defaults: [36, 0, 30, 0, 0, 28, 66, 46, 64, 127, 30, 0, 0, 0, 0, 0], blocks: 4, layout: 28)
+            Model(page: 18, control: 2, defaults: [36, 0, 30, 0, 0, 28, 66, 46, 64, 127, 30, 0, 0, 0, 0, 0], blocks: 12, layout: 28)
         case 0x5202:  // TOUCH WAH+ODRV
-            Model(page: 19, control: 2, defaults: [45, 18, 28, 0, 0, 28, 66, 46, 64, 127, 29, 68, 72, 45, 55, 64], blocks: 4, layout: 29)
+            Model(page: 19, control: 2, defaults: [45, 18, 28, 0, 0, 28, 66, 46, 64, 127, 29, 68, 72, 45, 55, 64], blocks: 12, layout: 29)
         case 0x5208:  // TOUCH WAH 2
             Model(page: 19, control: 2, defaults: [68, 18, 60, 0, 0, 28, 66, 46, 64, 127, 0, 72, 74, 53, 57, 64], blocks: 12, layout: 29)
         case 0x5000:  // PITCH CHANGE 1
-            Model(page: 19, control: 10, defaults: [64, 0, 74, 54, 64, 0, 0, 0, 0, 64, 1, 127, 127, 127, 0, 0], blocks: 4, layout: 30)
+            Model(page: 19, control: 10, defaults: [64, 0, 74, 54, 64, 0, 0, 0, 0, 64, 1, 127, 127, 127, 0, 0], blocks: 12, layout: 30)
         case 0x5001:  // PITCH CHANGE 2
-            Model(page: 19, control: 10, defaults: [65, 50, 67, 61, 87, 0, 0, 0, 0, 32, 1, 127, 127, 127, 0, 0], blocks: 4, layout: 31)
+            Model(page: 19, control: 10, defaults: [65, 50, 67, 61, 87, 0, 0, 0, 0, 32, 1, 127, 127, 127, 0, 0], blocks: 12, layout: 31)
         case 0x5100:  // AURAL EXCITER
             Model(page: 20, control: 1, defaults: [44, 30, 48, 0, 0, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 32)
         case 0x5300:  // COMPRESSOR
@@ -138,25 +146,117 @@ public enum XGEffectTable {
         case 0x5400:  // NOISE GATE
             Model(page: 21, control: nil, defaults: [0, 11, 82, 50, 0, 0, 0, 0, 0, 127, 3, 0, 0, 0, 0, 0], blocks: 12, layout: 34)
         case 0x5500:  // VOICE CANCEL
-            Model(page: 21, control: nil, defaults: [0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 8, 25, 0, 0, 0, 0], blocks: 4, layout: 35)
+            Model(page: 21, control: nil, defaults: [0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 8, 25, 0, 0, 0, 0], blocks: 12, layout: 35)
         case 0x5D00:  // TALKING MODULATOR
-            Model(page: 21, control: nil, defaults: [0, 15, 31, 63, 0, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0], blocks: 4, layout: 36)
+            Model(page: 21, control: nil, defaults: [0, 15, 31, 63, 0, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 36)
         case 0x5E00:  // LO-FI
-            Model(page: 22, control: 10, defaults: [2, 60, 6, 54, 5, 10, 1, 1, 0, 127, 0, 0, 0, 0, 1, 0], blocks: 4, layout: 37)
+            Model(page: 22, control: 10, defaults: [2, 60, 6, 54, 5, 10, 1, 1, 0, 127, 0, 0, 0, 0, 1, 0], blocks: 12, layout: 37)
         case 0x5F00:  // DIST+DELAY
-            Model(page: 22, control: 10, defaults: [2500, 3000, 3750, 74, 70, 40, 48, 72, 74, 127, 0, 0, 0, 0, 0, 0], blocks: 4, layout: 38)
+            Model(page: 22, control: 10, defaults: [2500, 3000, 3750, 74, 70, 40, 48, 72, 74, 127, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 38)
         case 0x5F01:  // OVERDRIVE+DELAY
-            Model(page: 22, control: 10, defaults: [1900, 1400, 2500, 78, 60, 29, 55, 68, 72, 127, 0, 0, 0, 0, 0, 0], blocks: 4, layout: 38)
+            Model(page: 22, control: 10, defaults: [1900, 1400, 2500, 78, 60, 29, 55, 68, 72, 127, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 38)
         case 0x6000:  // COMP+DIST+DELAY
-            Model(page: 22, control: 10, defaults: [3000, 72, 66, 40, 48, 72, 74, 0, 0, 127, 6, 2, 100, 4, 0, 0], blocks: 4, layout: 39)
+            Model(page: 22, control: 10, defaults: [3000, 72, 66, 40, 48, 72, 74, 0, 0, 127, 6, 2, 100, 4, 0, 0], blocks: 12, layout: 39)
         case 0x6001:  // COMP+OVERDRIVE+DELAY
-            Model(page: 22, control: 10, defaults: [3000, 72, 66, 29, 55, 68, 72, 0, 0, 127, 6, 2, 100, 4, 0, 0], blocks: 4, layout: 39)
+            Model(page: 22, control: 10, defaults: [3000, 72, 66, 29, 55, 68, 72, 0, 0, 127, 6, 2, 100, 4, 0, 0], blocks: 12, layout: 39)
         case 0x6100:  // WAH+DIST+DELAY
-            Model(page: 22, control: 10, defaults: [1600, 84, 64, 30, 48, 69, 72, 0, 0, 127, 40, 0, 30, 64, 0, 0], blocks: 4, layout: 40)
+            Model(page: 22, control: 10, defaults: [1600, 84, 64, 30, 48, 69, 72, 0, 0, 127, 40, 0, 30, 64, 0, 0], blocks: 12, layout: 40)
         case 0x6101:  // WAH+OVERDRIVE+DELAY
-            Model(page: 22, control: 10, defaults: [1600, 84, 64, 24, 55, 65, 70, 0, 0, 127, 40, 0, 30, 64, 0, 0], blocks: 4, layout: 40)
+            Model(page: 22, control: 10, defaults: [1600, 84, 64, 24, 55, 65, 70, 0, 0, 127, 40, 0, 30, 64, 0, 0], blocks: 12, layout: 40)
         case 0x4000:  // THRU
             Model(page: 6, control: nil, defaults: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 0)
+        case 0x0106:  // HALL M
+            Model(page: 11, control: 10, defaults: [18, 10, 8, 13, 49, 0, 0, 0, 0, 40, 0, 4, 50, 8, 64, 0], blocks: 13, layout: 1)
+        case 0x0107:  // HALL L
+            Model(page: 11, control: 10, defaults: [18, 10, 28, 6, 46, 0, 0, 0, 0, 40, 13, 3, 74, 7, 64, 0], blocks: 13, layout: 1)
+        case 0x0205:  // ROOM S
+            Model(page: 11, control: 10, defaults: [11, 10, 5, 4, 38, 0, 0, 0, 0, 40, 0, 4, 50, 8, 64, 0], blocks: 13, layout: 1)
+        case 0x0206:  // ROOM M
+            Model(page: 11, control: 10, defaults: [13, 10, 16, 4, 49, 0, 0, 0, 0, 40, 5, 3, 64, 8, 64, 0], blocks: 13, layout: 1)
+        case 0x0207:  // ROOM L
+            Model(page: 11, control: 10, defaults: [15, 10, 47, 5, 36, 0, 0, 0, 0, 40, 0, 4, 60, 8, 64, 0], blocks: 13, layout: 1)
+        case 0x0407:  // GM PLATE
+            Model(page: 11, control: 10, defaults: [13, 10, 6, 8, 49, 0, 0, 0, 0, 40, 2, 3, 64, 5, 64, 0], blocks: 13, layout: 1)
+        case 0x4103:  // GM CHORUS1
+            Model(page: 13, control: 10, defaults: [9, 10, 64, 109, 0, 28, 64, 46, 64, 64, 46, 64, 10, 0, 0, 0], blocks: 14, layout: 10)
+        case 0x4104:  // GM CHORUS2
+            Model(page: 13, control: 10, defaults: [26, 34, 67, 105, 0, 28, 64, 46, 64, 64, 46, 64, 10, 0, 0, 0], blocks: 14, layout: 10)
+        case 0x4105:  // GM CHORUS3
+            Model(page: 13, control: 10, defaults: [9, 34, 69, 105, 0, 28, 64, 46, 66, 64, 46, 64, 10, 0, 0, 0], blocks: 14, layout: 10)
+        case 0x4106:  // GM CHORUS4
+            Model(page: 13, control: 10, defaults: [26, 29, 75, 102, 0, 28, 64, 46, 64, 64, 46, 64, 10, 0, 0, 0], blocks: 14, layout: 10)
+        case 0x4107:  // FB CHORUS
+            Model(page: 13, control: 10, defaults: [6, 43, 107, 111, 0, 28, 64, 46, 64, 64, 46, 64, 10, 0, 0, 0], blocks: 14, layout: 10)
+        case 0x4307:  // GM FLANGER
+            Model(page: 14, control: 10, defaults: [3, 21, 120, 1, 0, 28, 64, 46, 64, 96, 40, 64, 10, 4, 0, 0], blocks: 14, layout: 11)
+        case 0x1500:  // T.DELAY
+            Model(page: 0, control: nil, defaults: [10, 80, 10, 78, 64, 0, 0, 0, 0, 39, 0, 0, 28, 64, 46, 64], blocks: 12, layout: 130)
+        case 0x1508:  // T.ECHO
+            Model(page: 0, control: nil, defaults: [11, 92, 10, 78, 64, 0, 0, 0, 0, 40, 0, 0, 28, 64, 46, 64], blocks: 12, layout: 131)
+        case 0x1600:  // T.CRS DLY
+            Model(page: 0, control: nil, defaults: [8, 8, 102, 1, 10, 64, 0, 0, 0, 34, 0, 0, 28, 64, 46, 64], blocks: 12, layout: 132)
+        case 0x4501:  // DT +RTRY
+            Model(page: 0, control: nil, defaults: [6, 92, 0, 0, 0, 26, 68, 56, 52, 127, 0, 0, 0, 5, 49, 55], blocks: 12, layout: 152)
+        case 0x4502:  // OD +RTRY
+            Model(page: 0, control: nil, defaults: [7, 90, 0, 0, 0, 24, 66, 56, 52, 127, 0, 0, 0, 4, 47, 45], blocks: 12, layout: 153)
+        case 0x4503:  // AMP+RTRY
+            Model(page: 0, control: nil, defaults: [5, 90, 3, 0, 0, 25, 68, 56, 52, 127, 0, 0, 0, 4, 48, 45], blocks: 12, layout: 154)
+        case 0x4701:  // AUTO PAN 2
+            Model(page: 0, control: nil, defaults: [67, 127, 32, 5, 15, 28, 64, 46, 64, 0, 40, 64, 10, 0, 0, 0], blocks: 12, layout: 157)
+        case 0x4908:  // STREO DT
+            Model(page: 0, control: nil, defaults: [18, 27, 71, 48, 84, 0, 32, 66, 10, 127, 105, 0, 0, 0, 0, 0], blocks: 12, layout: 162)
+        case 0x4A08:  // STREO OD
+            Model(page: 0, control: nil, defaults: [10, 24, 69, 46, 105, 0, 41, 66, 10, 127, 104, 0, 0, 0, 0, 0], blocks: 12, layout: 164)
+        case 0x4B01:  // AMP SIM 2
+            Model(page: 0, control: nil, defaults: [50, 3, 48, 70, 0, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 166)
+        case 0x4B08:  // STREO AMP
+            Model(page: 0, control: nil, defaults: [16, 2, 46, 119, 0, 0, 0, 0, 0, 127, 106, 0, 0, 0, 0, 0], blocks: 12, layout: 167)
+        case 0x5601:  // DT +2RTRY
+            Model(page: 0, control: nil, defaults: [6, 28, 30, 64, 0, 24, 66, 56, 59, 0, 36, 60, 0, 3, 48, 60], blocks: 12, layout: 184)
+        case 0x5602:  // OD +2RTRY
+            Model(page: 0, control: nil, defaults: [5, 28, 30, 62, 0, 20, 67, 56, 60, 0, 33, 60, 0, 4, 46, 50], blocks: 12, layout: 185)
+        case 0x5603:  // AMP+2RTRY
+            Model(page: 0, control: nil, defaults: [8, 27, 29, 64, 0, 17, 66, 58, 52, 0, 33, 60, 3, 3, 48, 52], blocks: 12, layout: 186)
+        case 0x6200:  // V DT HARD
+            Model(page: 0, control: nil, defaults: [22, 3, 2, 6, 88, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 197)
+        case 0x6201:  // V DT H+DLY
+            Model(page: 0, control: nil, defaults: [22, 3, 2, 5, 82, 2500, 5000, 5000, 85, 127, 46, 0, 0, 0, 0, 0], blocks: 12, layout: 198)
+        case 0x6202:  // V DT SOFT
+            Model(page: 0, control: nil, defaults: [13, 3, 2, 6, 98, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 199)
+        case 0x6203:  // V DT S+DLY
+            Model(page: 0, control: nil, defaults: [14, 3, 2, 6, 92, 2500, 5000, 5000, 76, 127, 44, 0, 0, 0, 0, 0], blocks: 12, layout: 200)
+        case 0x6300:  // DUAL ROTR1
+            Model(page: 0, control: nil, defaults: [15, 18, 89, 91, 54, 22, 20, 22, 52, 0, 14, 72, 34, 61, 60, 0], blocks: 12, layout: 201)
+        case 0x6301:  // DUAL ROTR2
+            Model(page: 0, control: nil, defaults: [14, 18, 91, 95, 54, 22, 22, 29, 64, 0, 34, 64, 34, 64, 60, 0], blocks: 12, layout: 202)
+        case 0x6800:  // V-FLANGER
+            Model(page: 0, control: nil, defaults: [5, 45, 0, 17, 184, 28, 64, 46, 64, 127, 46, 64, 10, 16, 9, 5], blocks: 12, layout: 203)
+        case 0x6900:  // MULTI COMP
+            Model(page: 0, control: nil, defaults: [9, 64, 64, 64, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 204)
+        case 0x6B00:  // T.FLANGER
+            Model(page: 0, control: nil, defaults: [17, 10, 12, 2, 0, 28, 64, 46, 64, 96, 40, 64, 10, 64, 0, 0], blocks: 12, layout: 205)
+        case 0x6C00:  // T.PHASER
+            Model(page: 0, control: nil, defaults: [17, 48, 67, 108, 0, 28, 64, 46, 64, 64, 6, 0, 64, 0, 0, 0], blocks: 12, layout: 206)
+        case 0x6D00:  // DYNA FLT
+            Model(page: 0, control: nil, defaults: [1, 110, 0, 66, 19, 40, 110, 0, 0, 96, 0, 0, 28, 64, 46, 64], blocks: 12, layout: 207)
+        case 0x6E00:  // DYNA FLANG
+            Model(page: 0, control: nil, defaults: [122, 1, 6, 63, 65, 100, 0, 0, 0, 96, 0, 0, 28, 64, 46, 64], blocks: 12, layout: 208)
+        case 0x6F00:  // DYNA PHASE
+            Model(page: 0, control: nil, defaults: [98, 0, 120, 30, 52, 25, 0, 0, 0, 32, 6, 0, 28, 64, 46, 64], blocks: 12, layout: 209)
+        case 0x7000:  // DYNA RING
+            Model(page: 0, control: nil, defaults: [80, 0, 60, 12, 58, 70, 0, 0, 10, 64, 0, 0, 28, 64, 46, 64], blocks: 12, layout: 210)
+        case 0x7100:  // RING MOD
+            Model(page: 0, control: nil, defaults: [98, 0, 0, 0, 64, 0, 60, 0, 0, 127, 0, 0, 28, 64, 46, 64], blocks: 12, layout: 211)
+        case 0x7200:  // SLICE
+            Model(page: 0, control: nil, defaults: [5, 30, 2, 127, 64, 1, 0, 0, 0, 127, 0, 0, 28, 64, 46, 64], blocks: 12, layout: 212)
+        case 0x7300:  // ISOLATOR
+            Model(page: 0, control: nil, defaults: [1, 64, 64, 64, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 213)
+        case 0x7400:  // LOW RESO
+            Model(page: 0, control: nil, defaults: [3, 1, 66, 0, 64, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0], blocks: 12, layout: 214)
+        case 0x7500:  // D.TURNTBL
+            Model(page: 0, control: nil, defaults: [1, 20, 2, 15, 72, 4, 52, 15, 20, 0, 127, 49, 0, 0, 0, 0], blocks: 12, layout: 215)
+        case 0x7600:  // D.SCRATCH
+            Model(page: 0, control: nil, defaults: [80, 1800, 9, 90, 16, 127, 46, 64, 20, 64, 12, 0, 0, 0, 0, 0], blocks: 12, layout: 216)
         default: nil
         }
     }
@@ -171,7 +271,382 @@ public enum XGEffectTable {
 
     public static func parameter(_ id: UInt16, index: Int, block: Int) -> Parameter? {
         guard let m = model(id), m.blocks & block != 0, (0..<16).contains(index) else { return nil }
+        // System buses have separate return levels. Only reverb exposes extended controls.
+        if (block == 1 && index == 9) || (block == 2 && index >= 9) { return nil }
         switch m.layout * 16 + index {
+        case 2080: return Parameter(name: "Delay", display: "64th/3 … 4thx6", range: 0...19, table: 0, dryWet: false)
+        case 2081: return Parameter(name: "FB Level", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 2082: return Parameter(name: "High Damp", display: "0.0 … 1.0", range: 0...10, table: 0, dryWet: false)
+        case 2083: return Parameter(name: "L/R Diff", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 2084: return Parameter(name: "Lag", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 2089: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 2092: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 2093: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2094: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 2095: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2096: return Parameter(name: "Delay", display: "64th/3 … 4thx6", range: 0...19, table: 0, dryWet: false)
+        case 2097: return Parameter(name: "FB Level", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 2098: return Parameter(name: "High Damp", display: "0.0 … 1.0", range: 0...10, table: 0, dryWet: false)
+        case 2099: return Parameter(name: "L/R Diff", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 2100: return Parameter(name: "Lag", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 2105: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 2108: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 2109: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2110: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 2111: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2112: return Parameter(name: "Dly L>R", display: "64th/3 … 4thx6", range: 0...19, table: 0, dryWet: false)
+        case 2113: return Parameter(name: "Dly R>L", display: "64th/3 … 4thx6", range: 0...19, table: 0, dryWet: false)
+        case 2114: return Parameter(name: "FB Level", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 2115: return Parameter(name: "InputSelect", display: "L … L&R", range: 0...2, table: 0, dryWet: false)
+        case 2116: return Parameter(name: "High Damp", display: "0.0 … 1.0", range: 0...10, table: 0, dryWet: false)
+        case 2117: return Parameter(name: "Lag", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 2121: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 2124: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 2125: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2126: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 2127: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2432: return Parameter(name: "LFO Freq", display: "0.00Hz … 39.7Hz", range: 0...127, table: 0, dryWet: false)
+        case 2433: return Parameter(name: "LFO Depth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2437: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 2438: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2439: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 2440: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2441: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 2445: return Parameter(name: "Drive", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2446: return Parameter(name: "LPF Cutoff", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 2447: return Parameter(name: "OutputLvl", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2448: return Parameter(name: "LFO Freq", display: "0.00Hz … 39.7Hz", range: 0...127, table: 0, dryWet: false)
+        case 2449: return Parameter(name: "LFO Depth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2453: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 2454: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2455: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 2456: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2457: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 2461: return Parameter(name: "Drive", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2462: return Parameter(name: "LPF Cutoff", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 2463: return Parameter(name: "OutputLvl", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2464: return Parameter(name: "LFO Freq", display: "0.00Hz … 39.7Hz", range: 0...127, table: 0, dryWet: false)
+        case 2465: return Parameter(name: "LFO Depth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2466: return Parameter(name: "AmpType", display: "off … Tube", range: 0...3, table: 0, dryWet: false)
+        case 2469: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 2470: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2471: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 2472: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2473: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 2477: return Parameter(name: "Drive", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2478: return Parameter(name: "LPF Cutoff", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 2479: return Parameter(name: "OutputLvl", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2512: return Parameter(name: "LFO Freq", display: "0.00Hz … 39.7Hz", range: 0...127, table: 0, dryWet: false)
+        case 2513: return Parameter(name: "L/R Depth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2514: return Parameter(name: "F/R Depth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2515: return Parameter(name: "PAN Dir", display: "L.~R … L/R", range: 0...5, table: 0, dryWet: false)
+        case 2516: return Parameter(name: "LFO Wave", display: "raw", range: 0...28, table: 0, dryWet: false)
+        case 2517: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 2518: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2519: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 2520: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2522: return Parameter(name: "EQ MidFreq", display: "100 … 10k", range: 14...54, table: 0, dryWet: false)
+        case 2523: return Parameter(name: "EQ MidGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2524: return Parameter(name: "EQ MidWidt", display: "1.0 … 12.0", range: 10...120, table: 0, dryWet: false)
+        case 2526: return Parameter(name: "InputMode", display: "mono … stero", range: 0...1, table: 0, dryWet: false)
+        case 2592: return Parameter(name: "Drive", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2593: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 2594: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2595: return Parameter(name: "LPF Cutoff", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 2596: return Parameter(name: "OutputLvl", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2598: return Parameter(name: "EQ MidFreq", display: "100 … 10k", range: 14...54, table: 0, dryWet: false)
+        case 2599: return Parameter(name: "EQ MidGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2600: return Parameter(name: "EQ MidWidt", display: "1.0 … 12.0", range: 10...120, table: 0, dryWet: false)
+        case 2601: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 2602: return Parameter(name: "Edge", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2624: return Parameter(name: "Drive", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2625: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 2626: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2627: return Parameter(name: "LPF Cutoff", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 2628: return Parameter(name: "OutputLvl", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2630: return Parameter(name: "EQ MidFreq", display: "100 … 10k", range: 14...54, table: 0, dryWet: false)
+        case 2631: return Parameter(name: "EQ MidGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2632: return Parameter(name: "EQ MidWidt", display: "1.0 … 12.0", range: 10...120, table: 0, dryWet: false)
+        case 2633: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 2634: return Parameter(name: "Edge", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2656: return Parameter(name: "Drive", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2657: return Parameter(name: "AmpType", display: "off … British", range: 0...6, table: 0, dryWet: false)
+        case 2658: return Parameter(name: "LPF Cutoff", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 2659: return Parameter(name: "OutputLvl", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2665: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 2672: return Parameter(name: "Drive", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2673: return Parameter(name: "AmpType", display: "off … Tube", range: 0...3, table: 0, dryWet: false)
+        case 2674: return Parameter(name: "LPF Cutoff", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 2675: return Parameter(name: "OutputLvl", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2681: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 2682: return Parameter(name: "Edge", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2944: return Parameter(name: "RotorSpd", display: "0.00Hz … 39.7Hz", range: 0...127, table: 0, dryWet: false)
+        case 2945: return Parameter(name: "Drive Low", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2946: return Parameter(name: "Drive High", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2947: return Parameter(name: "Low/High", display: "L63>H … L<H63", range: 1...127, table: 0, dryWet: false)
+        case 2949: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 2950: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2951: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 2952: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2954: return Parameter(name: "CrsoverFrq", display: "100 … 10k", range: 14...54, table: 0, dryWet: false)
+        case 2955: return Parameter(name: "Mic Angle", display: "000 … 180", range: 0...60, table: 0, dryWet: false)
+        case 2957: return Parameter(name: "Drive", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2958: return Parameter(name: "LPF Cutoff", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 2959: return Parameter(name: "OutputLvl", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2960: return Parameter(name: "RotorSpd", display: "0.00Hz … 39.7Hz", range: 0...127, table: 0, dryWet: false)
+        case 2961: return Parameter(name: "Drive Low", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2962: return Parameter(name: "Drive High", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2963: return Parameter(name: "Low/High", display: "L63>H … L<H63", range: 1...127, table: 0, dryWet: false)
+        case 2965: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 2966: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2967: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 2968: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2970: return Parameter(name: "CrsoverFrq", display: "100 … 10k", range: 14...54, table: 0, dryWet: false)
+        case 2971: return Parameter(name: "Mic Angle", display: "000 … 180", range: 0...60, table: 0, dryWet: false)
+        case 2973: return Parameter(name: "Drive", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2974: return Parameter(name: "LPF Cutoff", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 2975: return Parameter(name: "OutputLvl", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2976: return Parameter(name: "RotorSpd", display: "0.00Hz … 39.7Hz", range: 0...127, table: 0, dryWet: false)
+        case 2977: return Parameter(name: "Drive Low", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2978: return Parameter(name: "Drive High", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2979: return Parameter(name: "Low/High", display: "L63>H … L<H63", range: 1...127, table: 0, dryWet: false)
+        case 2981: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 2982: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2983: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 2984: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 2986: return Parameter(name: "CrsoverFrq", display: "100 … 10k", range: 14...54, table: 0, dryWet: false)
+        case 2987: return Parameter(name: "Mic Angle", display: "000 … 180", range: 0...60, table: 0, dryWet: false)
+        case 2988: return Parameter(name: "AmpType", display: "off … Tube", range: 0...3, table: 0, dryWet: false)
+        case 2989: return Parameter(name: "Drive", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 2990: return Parameter(name: "LPF Cutoff", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 2991: return Parameter(name: "OutputLvl", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3152: return Parameter(name: "Overdrive", display: "0% … 100%", range: 0...100, table: 0, dryWet: false)
+        case 3153: return Parameter(name: "Device", display: "Trnstr … Fuzz", range: 0...4, table: 0, dryWet: false)
+        case 3154: return Parameter(name: "Speaker", display: "Flat … Mgphn", range: 0...5, table: 0, dryWet: false)
+        case 3155: return Parameter(name: "Presence", display: "raw", range: 0...20, table: 0, dryWet: false)
+        case 3156: return Parameter(name: "OutputLvl", display: "0% … 100%", range: 0...100, table: 0, dryWet: false)
+        case 3161: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3168: return Parameter(name: "Overdrive", display: "0% … 100%", range: 0...100, table: 0, dryWet: false)
+        case 3169: return Parameter(name: "Device", display: "Trnstr … Fuzz", range: 0...4, table: 0, dryWet: false)
+        case 3170: return Parameter(name: "Speaker", display: "Flat … Mgphn", range: 0...5, table: 0, dryWet: false)
+        case 3171: return Parameter(name: "Presence", display: "raw", range: 0...20, table: 0, dryWet: false)
+        case 3172: return Parameter(name: "OutputLvl", display: "0% … 100%", range: 0...100, table: 0, dryWet: false)
+        case 3173: return Parameter(name: "LchDelay", display: "tenths", range: 1...14860, table: 0, dryWet: false)
+        case 3174: return Parameter(name: "RchDelay", display: "tenths", range: 1...14860, table: 0, dryWet: false)
+        case 3175: return Parameter(name: "FB Delay", display: "tenths", range: 1...14860, table: 0, dryWet: false)
+        case 3176: return Parameter(name: "FB Level", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 3177: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3178: return Parameter(name: "Delay Mix", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3184: return Parameter(name: "Overdrive", display: "0% … 100%", range: 0...100, table: 0, dryWet: false)
+        case 3185: return Parameter(name: "Device", display: "Trnstr … Fuzz", range: 0...4, table: 0, dryWet: false)
+        case 3186: return Parameter(name: "Speaker", display: "Flat … Mgphn", range: 0...5, table: 0, dryWet: false)
+        case 3187: return Parameter(name: "Presence", display: "raw", range: 0...20, table: 0, dryWet: false)
+        case 3188: return Parameter(name: "OutputLvl", display: "0% … 100%", range: 0...100, table: 0, dryWet: false)
+        case 3193: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3200: return Parameter(name: "Overdrive", display: "0% … 100%", range: 0...100, table: 0, dryWet: false)
+        case 3201: return Parameter(name: "Device", display: "Trnstr … Fuzz", range: 0...4, table: 0, dryWet: false)
+        case 3202: return Parameter(name: "Speaker", display: "Flat … Mgphn", range: 0...5, table: 0, dryWet: false)
+        case 3203: return Parameter(name: "Presence", display: "raw", range: 0...20, table: 0, dryWet: false)
+        case 3204: return Parameter(name: "OutputLvl", display: "0% … 100%", range: 0...100, table: 0, dryWet: false)
+        case 3205: return Parameter(name: "LchDelay", display: "tenths", range: 1...14860, table: 0, dryWet: false)
+        case 3206: return Parameter(name: "RchDelay", display: "tenths", range: 1...14860, table: 0, dryWet: false)
+        case 3207: return Parameter(name: "FB Delay", display: "tenths", range: 1...14860, table: 0, dryWet: false)
+        case 3208: return Parameter(name: "FB Level", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 3209: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3210: return Parameter(name: "Delay Mix", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3216: return Parameter(name: "RtrSpSlw", display: "0.00Hz … 2.65Hz", range: 0...63, table: 0, dryWet: false)
+        case 3217: return Parameter(name: "HrnSpSlw", display: "0.00Hz … 2.65Hz", range: 0...63, table: 0, dryWet: false)
+        case 3218: return Parameter(name: "RtrSpFst", display: "2.69Hz … 39.7Hz", range: 64...127, table: 0, dryWet: false)
+        case 3219: return Parameter(name: "HrnSpFst", display: "2.69Hz … 39.7Hz", range: 64...127, table: 0, dryWet: false)
+        case 3220: return Parameter(name: "S/F Time R", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3221: return Parameter(name: "S/F Time H", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3222: return Parameter(name: "Drive Low", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3223: return Parameter(name: "Drive High", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3224: return Parameter(name: "Low/High", display: "L63>H … L<H63", range: 1...127, table: 0, dryWet: false)
+        case 3226: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 3227: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3228: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 3229: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3230: return Parameter(name: "Mic Angle", display: "000 … 180", range: 0...60, table: 0, dryWet: false)
+        case 3232: return Parameter(name: "RtrSpSlw", display: "0.00Hz … 2.65Hz", range: 0...63, table: 0, dryWet: false)
+        case 3233: return Parameter(name: "HrnSpSlw", display: "0.00Hz … 2.65Hz", range: 0...63, table: 0, dryWet: false)
+        case 3234: return Parameter(name: "RtrSpFst", display: "2.69Hz … 39.7Hz", range: 64...127, table: 0, dryWet: false)
+        case 3235: return Parameter(name: "HrnSpFst", display: "2.69Hz … 39.7Hz", range: 64...127, table: 0, dryWet: false)
+        case 3236: return Parameter(name: "S/F Time R", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3237: return Parameter(name: "S/F Time H", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3238: return Parameter(name: "Drive Low", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3239: return Parameter(name: "Drive High", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3240: return Parameter(name: "Low/High", display: "L63>H … L<H63", range: 1...127, table: 0, dryWet: false)
+        case 3242: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 3243: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3244: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 3245: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3246: return Parameter(name: "Mic Angle", display: "000 … 180", range: 0...60, table: 0, dryWet: false)
+        case 3248: return Parameter(name: "LFO Freq", display: "0.00Hz … 39.7Hz", range: 0...127, table: 0, dryWet: false)
+        case 3249: return Parameter(name: "LFO Depth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3250: return Parameter(name: "LFO Wave", display: "Triang … Random", range: 0...2, table: 0, dryWet: false)
+        case 3251: return Parameter(name: "DelayOfst", display: "raw", range: 0...139, table: 0, dryWet: false)
+        case 3252: return Parameter(name: "FB Level", display: "raw", range: 0...200, table: 0, dryWet: false)
+        case 3253: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 3254: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3255: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 3256: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3257: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3258: return Parameter(name: "EQ MidFreq", display: "100 … 10k", range: 14...54, table: 0, dryWet: false)
+        case 3259: return Parameter(name: "EQ MidGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3260: return Parameter(name: "EQ MidWidt", display: "0.1 … 12.0", range: 1...120, table: 0, dryWet: false)
+        case 3261: return Parameter(name: "ModPhase", display: "-180 … +180", range: 0...16, table: 0, dryWet: false)
+        case 3262: return Parameter(name: "High Damp", display: "0.1 … 1.0", range: 1...10, table: 0, dryWet: false)
+        case 3263: return Parameter(name: "AnalogFeel", display: "raw", range: 0...10, table: 0, dryWet: false)
+        case 3264: return Parameter(name: "Type", display: "Normal … Hard", range: 0...11, table: 0, dryWet: false)
+        case 3265: return Parameter(name: "ThreshOfst", display: "-32 … +32", range: 32...96, table: 0, dryWet: false)
+        case 3266: return Parameter(name: "LowGainOfst", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 3267: return Parameter(name: "MidGainOfst", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 3268: return Parameter(name: "HiGainOfst", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 3280: return Parameter(name: "LFO Freq", display: "16th … 4thx8", range: 5...21, table: 0, dryWet: false)
+        case 3281: return Parameter(name: "LFO Depth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3282: return Parameter(name: "FB Level", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 3283: return Parameter(name: "DelayOfst", display: "0.0 … 50.0", range: 0...127, table: 0, dryWet: false)
+        case 3284: return Parameter(name: "Reset", display: "off … SeqStart", range: 0...2, table: 0, dryWet: false)
+        case 3285: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 3286: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3287: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 3288: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3289: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3290: return Parameter(name: "EQ MidFreq", display: "100 … 10k", range: 14...54, table: 0, dryWet: false)
+        case 3291: return Parameter(name: "EQ MidGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3292: return Parameter(name: "EQ MidWidt", display: "1.0 … 12.0", range: 10...120, table: 0, dryWet: false)
+        case 3293: return Parameter(name: "LFO Phase", display: "-180 … +180", range: 4...124, table: 0, dryWet: false)
+        case 3296: return Parameter(name: "LFO Freq", display: "16th … 4thx8", range: 5...21, table: 0, dryWet: false)
+        case 3297: return Parameter(name: "LFO Depth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3298: return Parameter(name: "PhaseShift", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3299: return Parameter(name: "FB Level", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 3300: return Parameter(name: "Reset", display: "off … SeqStart", range: 0...2, table: 0, dryWet: false)
+        case 3301: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 3302: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3303: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 3304: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3305: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3306: return Parameter(name: "Stage", display: "raw", range: 3...6, table: 0, dryWet: false)
+        case 3308: return Parameter(name: "LFO Phase", display: "-180 … +180", range: 4...124, table: 0, dryWet: false)
+        case 3312: return Parameter(name: "Type", display: "LPF(12) … BEF", range: 0...5, table: 0, dryWet: false)
+        case 3313: return Parameter(name: "Sensitivty", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3314: return Parameter(name: "LevelOfst", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3315: return Parameter(name: "Resonance", display: "- 16 … +111", range: 0...127, table: 0, dryWet: false)
+        case 3316: return Parameter(name: "AttackTime", display: "0.3 … 227", range: 0...127, table: 0, dryWet: false)
+        case 3317: return Parameter(name: "RelesTime", display: "2.6 … 2171", range: 0...127, table: 0, dryWet: false)
+        case 3318: return Parameter(name: "RelesCurve", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3319: return Parameter(name: "Direction", display: "up … down", range: 0...1, table: 0, dryWet: false)
+        case 3320: return Parameter(name: "ThreshLevel", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3321: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3324: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 3325: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3326: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 3327: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3328: return Parameter(name: "Sensitivty", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3329: return Parameter(name: "DlyTimeOfst", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3330: return Parameter(name: "FB Level", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 3331: return Parameter(name: "AttackTime", display: "0.3 … 227", range: 0...127, table: 0, dryWet: false)
+        case 3332: return Parameter(name: "RelesTime", display: "2.6 … 2171", range: 0...127, table: 0, dryWet: false)
+        case 3333: return Parameter(name: "RelesCurve", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3334: return Parameter(name: "Direction", display: "up … down", range: 0...1, table: 0, dryWet: false)
+        case 3335: return Parameter(name: "ThreshLevel", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3336: return Parameter(name: "LevelOfst", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3337: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3340: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 3341: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3342: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 3343: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3344: return Parameter(name: "Sensitivty", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3345: return Parameter(name: "LevelOfst", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3346: return Parameter(name: "FB Level", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 3347: return Parameter(name: "AttackTime", display: "0.3 … 227", range: 0...127, table: 0, dryWet: false)
+        case 3348: return Parameter(name: "RelesTime", display: "2.6 … 2171", range: 0...127, table: 0, dryWet: false)
+        case 3349: return Parameter(name: "RelesCurve", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3350: return Parameter(name: "Direction", display: "up … down", range: 0...1, table: 0, dryWet: false)
+        case 3351: return Parameter(name: "ThreshLevel", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3353: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3354: return Parameter(name: "Stage", display: "raw", range: 4...6, table: 0, dryWet: false)
+        case 3356: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 3357: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3358: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 3359: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3360: return Parameter(name: "Sensitivty", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3361: return Parameter(name: "HPF Cutoff", display: "Thru … 8.0k", range: 0...52, table: 0, dryWet: false)
+        case 3362: return Parameter(name: "LPF Cutoff", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 3363: return Parameter(name: "AttackTime", display: "0.3 … 227", range: 0...127, table: 0, dryWet: false)
+        case 3364: return Parameter(name: "RelesTime", display: "2.6 … 2171", range: 0...127, table: 0, dryWet: false)
+        case 3365: return Parameter(name: "RelesCurve", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3366: return Parameter(name: "Direction", display: "up … down", range: 0...1, table: 0, dryWet: false)
+        case 3367: return Parameter(name: "ThreshLevel", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3368: return Parameter(name: "LevelOfst", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3369: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3372: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 3373: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3374: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 3375: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3376: return Parameter(name: "FreqCourse", display: "0. … 5.00", range: 0...127, table: 0, dryWet: false)
+        case 3377: return Parameter(name: "Freq Fine", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3378: return Parameter(name: "LFO Wave", display: "Triang … Sine", range: 0...1, table: 0, dryWet: false)
+        case 3379: return Parameter(name: "LFO Depth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3380: return Parameter(name: "LFO Speed", display: "0.00H … 39.7H", range: 0...127, table: 0, dryWet: false)
+        case 3381: return Parameter(name: "HPF Cutoff", display: "Thru … 8.0k", range: 0...52, table: 0, dryWet: false)
+        case 3382: return Parameter(name: "LPF Cutoff", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 3385: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3388: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 3389: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3390: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 3391: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3392: return Parameter(name: "DivideType", display: "16th … 4th", range: 5...11, table: 0, dryWet: false)
+        case 3393: return Parameter(name: "Gate Time", display: "0% … 100%", range: 0...100, table: 0, dryWet: false)
+        case 3394: return Parameter(name: "PanAegType", display: "A … E", range: 0...4, table: 0, dryWet: false)
+        case 3395: return Parameter(name: "PanAegLvl", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3396: return Parameter(name: "Pan Depth", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 3397: return Parameter(name: "DivideLvl", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3398: return Parameter(name: "Pan Type", display: "A … J", range: 0...9, table: 0, dryWet: false)
+        case 3399: return Parameter(name: "Drive", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3400: return Parameter(name: "Aeg Phase", display: "raw", range: 0...15, table: 0, dryWet: false)
+        case 3401: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3404: return Parameter(name: "EQ LowFreq", display: "32 … 2.0k", range: 4...40, table: 0, dryWet: false)
+        case 3405: return Parameter(name: "EQ LowGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3406: return Parameter(name: "EQHighFreq", display: "500 … 16k", range: 28...58, table: 0, dryWet: false)
+        case 3407: return Parameter(name: "EQHighGain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3408: return Parameter(name: "On/Off", display: "off … on", range: 0...1, table: 0, dryWet: false)
+        case 3409: return Parameter(name: "Low Level", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3410: return Parameter(name: "Mid Level", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3411: return Parameter(name: "HighLevel", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3412: return Parameter(name: "Low Mute", display: "off … on", range: 0...1, table: 0, dryWet: false)
+        case 3413: return Parameter(name: "Mid Mute", display: "off … on", range: 0...1, table: 0, dryWet: false)
+        case 3414: return Parameter(name: "High Mute", display: "off … on", range: 0...1, table: 0, dryWet: false)
+        case 3424: return Parameter(name: "Mod Depth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3425: return Parameter(name: "ModDlyOfst", display: "raw", range: 1...127, table: 0, dryWet: false)
+        case 3426: return Parameter(name: "Mod FB", display: "-63 … +63", range: 1...127, table: 0, dryWet: false)
+        case 3427: return Parameter(name: "Resoltn", display: "1 … 1/128", range: 0...7, table: 0, dryWet: false)
+        case 3428: return Parameter(name: "Mod Mix", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3429: return Parameter(name: "PhasInv", display: "off … Wet+Dry", range: 0...2, table: 0, dryWet: false)
+        case 3433: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3440: return Parameter(name: "ClikDensity", display: "raw", range: 0...5, table: 0, dryWet: false)
+        case 3441: return Parameter(name: "ClickLevel", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3442: return Parameter(name: "Noise Tone", display: "raw", range: 0...6, table: 0, dryWet: false)
+        case 3443: return Parameter(name: "N.ModSpeed", display: "0.00 … 39.7", range: 0...127, table: 0, dryWet: false)
+        case 3444: return Parameter(name: "N.ModDepth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3445: return Parameter(name: "DryToNoise", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3446: return Parameter(name: "N.LPF Freq", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 3447: return Parameter(name: "N.LPF Q", display: "1.0 … 12.0", range: 10...120, table: 0, dryWet: false)
+        case 3448: return Parameter(name: "NoiseLevel", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3450: return Parameter(name: "Dry Level", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3451: return Parameter(name: "DryLPFFreq", display: "1.0k … Thru", range: 34...60, table: 0, dryWet: false)
+        case 3456: return Parameter(name: "InputLevel", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3457: return Parameter(name: "InitDelay", display: "tenths", range: 1...4600, table: 0, dryWet: false)
+        case 3458: return Parameter(name: "ScratchSpd", display: "raw", range: 1...127, table: 0, dryWet: false)
+        case 3459: return Parameter(name: "ScratchDpth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3460: return Parameter(name: "AutoPanSpd", display: "0.00 … 39.7", range: 0...127, table: 0, dryWet: false)
+        case 3461: return Parameter(name: "AutoPanDpth", display: "raw", range: 0...127, table: 0, dryWet: false)
+        case 3462: return Parameter(name: "EQ Freq", display: "100 … 10k", range: 14...54, table: 0, dryWet: false)
+        case 3463: return Parameter(name: "EQ Gain", display: "-12 … +12", range: 52...76, table: 0, dryWet: false)
+        case 3464: return Parameter(name: "EQ Width", display: "1.0 … 12.0", range: 10...120, table: 0, dryWet: false)
+        case 3465: return Parameter(name: "Dry/Wet", display: "D63>W … D<W63", range: 1...127, table: 0, dryWet: true)
+        case 3466: return Parameter(name: "HPF Cutoff", display: "Thru … 8.0k", range: 0...52, table: 0, dryWet: false)
         case 16: return Parameter(name: "Reverb Time", display: "0.3 – 30.0s", range: 0...69, table: 4, dryWet: false)
         case 17: return Parameter(name: "Diffusion", display: "0 – 10", range: 0...10, table: 0, dryWet: false)
         case 18: return Parameter(name: "Initial Delay", display: "0 – 63", range: 0...63, table: 5, dryWet: false)
@@ -179,7 +654,7 @@ public enum XGEffectTable {
         case 20: return Parameter(name: "LPF Cutoff", display: "1.0k – Thru", range: 34...60, table: 3, dryWet: false)
         case 25: return Parameter(name: "Dry/Wet", display: "D63>W – D=W – D<W63", range: 1...127, table: 0, dryWet: true)
         case 26: return Parameter(name: "Rev Delay", display: "0 – 63", range: 0...63, table: 5, dryWet: false)
-        case 27: return Parameter(name: "Density", display: "0 – 4 (reverb, variation block) 0 – 2 (insertion1,2 block)", range: block == 8 ? 0...2 : 0...4, table: 0, dryWet: false)
+        case 27: return Parameter(name: "Density", display: "0 – 4", range: 0...4, table: 0, dryWet: false)
         case 28: return Parameter(name: "Er/Rev Balance", display: "E63>R – E=R – E<R63", range: 1...127, table: 0, dryWet: false)
         case 29: return Parameter(name: "High Damp", display: "0.1 – 1.0", range: 1...10, table: 0, dryWet: false)
         case 30: return Parameter(name: "Feedback Level", display: "-63 – +63", range: 1...127, table: 0, dryWet: false)
@@ -198,10 +673,10 @@ public enum XGEffectTable {
         case 44: return Parameter(name: "Er/Rev Balance", display: "E63>R – E=R – E<R63", range: 1...127, table: 0, dryWet: false)
         case 45: return Parameter(name: "High Damp", display: "0.1 – 1.0", range: 1...10, table: 0, dryWet: false)
         case 46: return Parameter(name: "Feedback Level", display: "-63 – +63", range: 1...127, table: 0, dryWet: false)
-        case 48: return Parameter(name: "Lch Delay", display: "0.1 – 1486.0ms (variation block) 0.1 – 742.9ms (insertion1,2 block)", range: block == 8 ? 1...7429 : 1...14860, table: 0, dryWet: false)
-        case 49: return Parameter(name: "Rch Delay", display: "0.1 – 1486.0ms (variation block) 0.1 – 742.9ms (insertion1,2 block)", range: block == 8 ? 1...7429 : 1...14860, table: 0, dryWet: false)
-        case 50: return Parameter(name: "Cch Delay", display: "0.1 – 1486.0ms (variation block) 0.1 – 742.9ms (insertion1,2 block)", range: block == 8 ? 1...7429 : 1...14860, table: 0, dryWet: false)
-        case 51: return Parameter(name: "Feedback Delay", display: "0.1 – 1486.0ms (variation block) 0.1 – 742.9ms (insertion1,2 block)", range: block == 8 ? 1...7429 : 1...14860, table: 0, dryWet: false)
+        case 48: return Parameter(name: "Lch Delay", display: "0.1 – 1486.0ms", range: 1...14860, table: 0, dryWet: false)
+        case 49: return Parameter(name: "Rch Delay", display: "0.1 – 1486.0ms", range: 1...14860, table: 0, dryWet: false)
+        case 50: return Parameter(name: "Cch Delay", display: "0.1 – 1486.0ms", range: 1...14860, table: 0, dryWet: false)
+        case 51: return Parameter(name: "Feedback Delay", display: "0.1 – 1486.0ms", range: 1...14860, table: 0, dryWet: false)
         case 52: return Parameter(name: "Feedback Level", display: "-63 – +63", range: 1...127, table: 0, dryWet: false)
         case 53: return Parameter(name: "Cch Level", display: "0 – 127", range: 0...127, table: 0, dryWet: false)
         case 54: return Parameter(name: "High Damp", display: "0.1 – 1.0", range: 1...10, table: 0, dryWet: false)
@@ -210,10 +685,10 @@ public enum XGEffectTable {
         case 61: return Parameter(name: "EQ Low Gain", display: "-12 – +12dB", range: 52...76, table: 0, dryWet: false)
         case 62: return Parameter(name: "EQ High Frequency", display: "500Hz – 16.0kHz", range: 28...58, table: 3, dryWet: false)
         case 63: return Parameter(name: "EQ High Gain", display: "-12 – +12dB", range: 52...76, table: 0, dryWet: false)
-        case 64: return Parameter(name: "Lch Delay", display: "0.1 – 1486.0ms (variation block) 0.1 – 742.9ms (insertion1,2 block)", range: block == 8 ? 1...7429 : 1...14860, table: 0, dryWet: false)
-        case 65: return Parameter(name: "Rch Delay", display: "0.1 – 1486.0ms (variation block) 0.1 – 742.9ms (insertion1,2 block)", range: block == 8 ? 1...7429 : 1...14860, table: 0, dryWet: false)
-        case 66: return Parameter(name: "Feedback Delay 1", display: "0.1 – 1486.0ms (variation block) 0.1 – 742.9ms (insertion1,2 block)", range: block == 8 ? 1...7429 : 1...14860, table: 0, dryWet: false)
-        case 67: return Parameter(name: "Feedback Delay 2", display: "0.1 – 1486.0ms (variation block) 0.1 – 742.9ms (insertion1,2 block)", range: block == 8 ? 1...7429 : 1...14860, table: 0, dryWet: false)
+        case 64: return Parameter(name: "Lch Delay", display: "0.1 – 1486.0ms", range: 1...14860, table: 0, dryWet: false)
+        case 65: return Parameter(name: "Rch Delay", display: "0.1 – 1486.0ms", range: 1...14860, table: 0, dryWet: false)
+        case 66: return Parameter(name: "Feedback Delay 1", display: "0.1 – 1486.0ms", range: 1...14860, table: 0, dryWet: false)
+        case 67: return Parameter(name: "Feedback Delay 2", display: "0.1 – 1486.0ms", range: 1...14860, table: 0, dryWet: false)
         case 68: return Parameter(name: "Feedback Level", display: "-63 – +63", range: 1...127, table: 0, dryWet: false)
         case 69: return Parameter(name: "High Damp", display: "0.1 – 1.0", range: 1...10, table: 0, dryWet: false)
         case 73: return Parameter(name: "Dry/Wet", display: "D63>W – D=W – D<W63", range: 1...127, table: 0, dryWet: true)
@@ -221,21 +696,21 @@ public enum XGEffectTable {
         case 77: return Parameter(name: "EQ Low Gain", display: "-12 – +12dB", range: 52...76, table: 0, dryWet: false)
         case 78: return Parameter(name: "EQ High Frequency", display: "500Hz – 16.0kHz", range: 28...58, table: 3, dryWet: false)
         case 79: return Parameter(name: "EQ High Gain", display: "-12 – +12dB", range: 52...76, table: 0, dryWet: false)
-        case 80: return Parameter(name: "Lch Delay1", display: "0.1 – 743.0ms (variation block) 0.1 – 371.4ms (insertion1,2 block)", range: block == 8 ? 1...3714 : 1...7430, table: 0, dryWet: false)
+        case 80: return Parameter(name: "Lch Delay1", display: "0.1 – 743.0ms", range: 1...7430, table: 0, dryWet: false)
         case 81: return Parameter(name: "Lch Feedback Level", display: "-63 – +63", range: 1...127, table: 0, dryWet: false)
-        case 82: return Parameter(name: "Rch Delay1", display: "0.1 – 743.0ms (variation block) 0.1 – 371.4ms (insertion1,2 block)", range: block == 8 ? 1...3714 : 1...7430, table: 0, dryWet: false)
+        case 82: return Parameter(name: "Rch Delay1", display: "0.1 – 743.0ms", range: 1...7430, table: 0, dryWet: false)
         case 83: return Parameter(name: "Rch Feedback Level", display: "-63 – +63", range: 1...127, table: 0, dryWet: false)
         case 84: return Parameter(name: "High Damp", display: "0.1 – 1.0", range: 1...10, table: 0, dryWet: false)
-        case 85: return Parameter(name: "Lch Delay2", display: "0.1 – 743.0ms (variation block) 0.1 – 371.4ms (insertion1,2 block)", range: block == 8 ? 1...3714 : 1...7430, table: 0, dryWet: false)
-        case 86: return Parameter(name: "Rch Delay2", display: "0.1 – 743.0ms (variation block) 0.1 – 371.4ms (insertion1,2 block)", range: block == 8 ? 1...3714 : 1...7430, table: 0, dryWet: false)
+        case 85: return Parameter(name: "Lch Delay2", display: "0.1 – 743.0ms", range: 1...7430, table: 0, dryWet: false)
+        case 86: return Parameter(name: "Rch Delay2", display: "0.1 – 743.0ms", range: 1...7430, table: 0, dryWet: false)
         case 87: return Parameter(name: "Delay2 Level", display: "0 – 127", range: 0...127, table: 0, dryWet: false)
         case 89: return Parameter(name: "Dry/Wet", display: "D63>W – D=W – D<W63", range: 1...127, table: 0, dryWet: true)
         case 92: return Parameter(name: "EQ Low Frequency", display: "32Hz – 2.0kHz", range: 4...40, table: 3, dryWet: false)
         case 93: return Parameter(name: "EQ Low Gain", display: "-12 – +12dB", range: 52...76, table: 0, dryWet: false)
         case 94: return Parameter(name: "EQ High Frequency", display: "500Hz – 16.0kHz", range: 28...58, table: 3, dryWet: false)
         case 95: return Parameter(name: "EQ High Gain", display: "-12 – +12dB", range: 52...76, table: 0, dryWet: false)
-        case 96: return Parameter(name: "L->R Delay", display: "0.1 – 743.0ms (variation block) 0.1 – 371.4ms (insertion1,2 block)", range: block == 8 ? 1...3714 : 1...7430, table: 0, dryWet: false)
-        case 97: return Parameter(name: "R->L Delay", display: "0.1 – 743.0ms (variation block) 0.1 – 371.4ms (insertion1,2 block)", range: block == 8 ? 1...3714 : 1...7430, table: 0, dryWet: false)
+        case 96: return Parameter(name: "L->R Delay", display: "0.1 – 743.0ms", range: 1...7430, table: 0, dryWet: false)
+        case 97: return Parameter(name: "R->L Delay", display: "0.1 – 743.0ms", range: 1...7430, table: 0, dryWet: false)
         case 98: return Parameter(name: "Feedback Level", display: "-63 – +63", range: 1...127, table: 0, dryWet: false)
         case 99: return Parameter(name: "Input Select", display: "L,R,L&R", range: 0...2, table: 0, dryWet: false)
         case 100: return Parameter(name: "High Damp", display: "0.1 – 1.0", range: 1...10, table: 0, dryWet: false)
@@ -247,7 +722,7 @@ public enum XGEffectTable {
         case 112: return Parameter(name: "Type", display: "S-H, L-H, Rdm, Rvs, Plt, Spr", range: 0...5, table: 0, dryWet: false)
         case 113: return Parameter(name: "Room Size", display: "0.1 – 7.0", range: 0...44, table: 6, dryWet: false)
         case 114: return Parameter(name: "Diffusion", display: "0 – 10", range: 0...10, table: 0, dryWet: false)
-        case 115: return Parameter(name: "Initial Delay", display: "0 – 63", range: 0...63, table: 5, dryWet: false)
+        case 115: return Parameter(name: "Initial Delay", display: "0 – 127", range: 0...127, table: 5, dryWet: false)
         case 116: return Parameter(name: "Feedback Level", display: "-63 – +63", range: 1...127, table: 0, dryWet: false)
         case 117: return Parameter(name: "HPF Cutoff", display: "Thru – 8.0kHz", range: 0...52, table: 3, dryWet: false)
         case 118: return Parameter(name: "LPF Cutoff", display: "1.0k – Thru", range: 34...60, table: 3, dryWet: false)
@@ -287,7 +762,7 @@ public enum XGEffectTable {
         case 176: return Parameter(name: "LFO Frequency", display: "0.00Hz – 39.7Hz", range: 0...127, table: 1, dryWet: false)
         case 177: return Parameter(name: "LFO Depth", display: "0 – 127", range: 0...127, table: 0, dryWet: false)
         case 178: return Parameter(name: "Feedback Level", display: "-63 – +63", range: 1...127, table: 0, dryWet: false)
-        case 179: return Parameter(name: "Delay Offset", display: "0 – 63", range: 0...63, table: 2, dryWet: false)
+        case 179: return Parameter(name: "Delay Offset", display: "0 – 127", range: 0...127, table: 2, dryWet: false)
         case 181: return Parameter(name: "EQ Low Frequency", display: "32Hz – 2.0kHz", range: 4...40, table: 3, dryWet: false)
         case 182: return Parameter(name: "EQ Low Gain", display: "-12 – +12dB", range: 52...76, table: 0, dryWet: false)
         case 183: return Parameter(name: "EQ High Frequency", display: "500Hz – 16.0kHz", range: 28...58, table: 3, dryWet: false)
@@ -375,7 +850,7 @@ public enum XGEffectTable {
         case 311: return Parameter(name: "EQ High Frequency", display: "500Hz – 16.0kHz", range: 28...58, table: 3, dryWet: false)
         case 312: return Parameter(name: "EQ High Gain", display: "-12 – +12dB", range: 52...76, table: 0, dryWet: false)
         case 313: return Parameter(name: "Dry/Wet", display: "D63>W – D=W – D<W63", range: 1...127, table: 0, dryWet: true)
-        case 314: return Parameter(name: "Stage", display: "4,5,6 (chorus, insertion1,2 block) 4 – 12 (variation block)", range: block == 4 ? 4...12 : 4...6, table: 0, dryWet: false)
+        case 314: return Parameter(name: "Stage", display: "4 – 12", range: 4...12, table: 0, dryWet: false)
         case 315: return Parameter(name: "Diffusion", display: "mono/stereo", range: 0...1, table: 0, dryWet: false)
         case 320: return Parameter(name: "LFO Frequency", display: "0.00Hz – 39.7Hz", range: 0...127, table: 1, dryWet: false)
         case 321: return Parameter(name: "LFO Depth", display: "0 – 127", range: 0...127, table: 0, dryWet: false)
@@ -578,7 +1053,24 @@ public enum XGEffectTable {
     private static let t2: InlineArray<128, Double> = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 3.9, 4.0, 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 5.0, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, 5.9, 6.0, 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9, 7.0, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 8.0, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 8.9, 9.0, 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 9.9, 10.0, 11.1, 12.2, 13.3, 14.4, 15.5, 17.1, 18.6, 20.2, 21.8, 23.3, 24.9, 26.5, 28.0, 29.6, 31.2, 32.8, 34.3, 35.9, 37.5, 39.0, 40.6, 42.2, 43.7, 45.3, 46.9, 48.4, 50.0]
     private static let t3: InlineArray<61, Double> = [20.0, 22.0, 25.0, 28.0, 32.0, 36.0, 40.0, 45.0, 50.0, 56.0, 63.0, 70.0, 80.0, 90.0, 100.0, 110.0, 125.0, 140.0, 160.0, 180.0, 200.0, 225.0, 250.0, 280.0, 315.0, 355.0, 400.0, 450.0, 500.0, 560.0, 630.0, 700.0, 800.0, 900.0, 1000.0, 1100.0, 1200.0, 1400.0, 1600.0, 1800.0, 2000.0, 2200.0, 2500.0, 2800.0, 3200.0, 3600.0, 4000.0, 4500.0, 5000.0, 5600.0, 6300.0, 7000.0, 8000.0, 9000.0, 10000.0, 11000.0, 12000.0, 14000.0, 16000.0, 18000.0, 20000.0]
     private static let t4: InlineArray<70, Double> = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 3.9, 4.0, 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 25.0, 30.0]
-    private static let t5: InlineArray<64, Double> = [0.1, 1.7, 3.2, 4.8, 6.4, 8.0, 9.5, 11.1, 12.7, 14.3, 15.8, 17.4, 19.0, 20.6, 22.1, 23.7, 25.3, 26.9, 28.4, 30.0, 31.6, 33.2, 34.7, 36.3, 37.9, 39.5, 41.0, 42.6, 44.2, 45.7, 47.3, 48.9, 50.5, 52.0, 53.6, 55.2, 56.8, 58.3, 59.9, 61.5, 63.1, 64.6, 66.2, 67.8, 69.4, 70.9, 72.5, 74.1, 75.7, 77.2, 78.8, 80.4, 81.9, 83.5, 85.1, 86.7, 88.2, 89.8, 91.4, 93.0, 94.5, 96.1, 97.7, 99.3]
+    private static let t5: InlineArray<128, Double> = [
+        0.1, 1.7, 3.2, 4.8, 6.4, 8.0, 9.5, 11.1,
+        12.7, 14.3, 15.8, 17.4, 19.0, 20.6, 22.1, 23.7,
+        25.3, 26.9, 28.4, 30.0, 31.6, 33.2, 34.7, 36.3,
+        37.9, 39.5, 41.0, 42.6, 44.2, 45.7, 47.3, 48.9,
+        50.5, 52.0, 53.6, 55.2, 56.8, 58.3, 59.9, 61.5,
+        63.1, 64.6, 66.2, 67.8, 69.4, 70.9, 72.5, 74.1,
+        75.7, 77.2, 78.8, 80.4, 81.9, 83.5, 85.1, 86.7,
+        88.2, 89.8, 91.4, 93.0, 94.5, 96.1, 97.7, 99.3,
+        100.8, 102.4, 104.0, 105.6, 107.1, 108.7, 110.3, 111.9,
+        113.4, 115.0, 116.6, 118.2, 119.7, 121.3, 122.9, 124.4,
+        126.0, 127.6, 129.2, 130.7, 132.3, 133.9, 135.5, 137.0,
+        138.6, 140.2, 141.8, 143.3, 144.9, 146.5, 148.1, 149.6,
+        151.2, 152.8, 154.4, 155.9, 157.5, 159.1, 160.6, 162.2,
+        163.8, 165.4, 166.9, 168.5, 170.1, 171.7, 173.2, 174.8,
+        176.4, 178.0, 179.5, 181.1, 182.7, 184.3, 185.8, 187.4,
+        189.0, 190.6, 192.1, 193.7, 195.3, 196.9, 198.4, 200.0,
+    ]
     private static let t6: InlineArray<45, Double> = [0.1, 0.3, 0.4, 0.6, 0.7, 0.9, 1.0, 1.2, 1.4, 1.5, 1.7, 1.8, 2.0, 2.1, 2.3, 2.5, 2.6, 2.8, 2.9, 3.1, 3.2, 3.4, 3.5, 3.7, 3.9, 4.0, 4.2, 4.3, 4.5, 4.6, 4.8, 5.0, 5.1, 5.3, 5.4, 5.6, 5.7, 5.9, 6.1, 6.2, 6.4, 6.5, 6.7, 6.8, 7.0]
     private static let t7: InlineArray<128, Double> = [0.1, 3.2, 6.4, 9.5, 12.7, 15.8, 19.0, 22.1, 25.3, 28.4, 31.6, 34.7, 37.9, 41.0, 44.2, 47.3, 50.5, 53.6, 56.8, 59.9, 63.1, 66.2, 69.4, 72.5, 75.7, 78.8, 82.0, 85.1, 88.3, 91.4, 94.6, 97.7, 100.9, 104.0, 107.2, 110.3, 113.5, 116.6, 119.8, 122.9, 126.1, 129.2, 132.4, 135.5, 138.6, 141.8, 144.9, 148.1, 151.2, 154.4, 157.5, 160.7, 163.8, 167.0, 170.1, 173.3, 176.4, 179.6, 182.7, 185.9, 189.0, 192.2, 195.3, 198.5, 201.6, 204.8, 207.9, 211.1, 214.2, 217.4, 220.5, 223.7, 226.8, 230.0, 233.1, 236.3, 239.4, 242.6, 245.7, 248.9, 252.0, 255.2, 258.3, 261.5, 264.6, 267.7, 270.9, 274.0, 277.2, 280.3, 283.5, 286.6, 289.8, 292.9, 296.1, 299.2, 302.4, 305.5, 308.7, 311.8, 315.0, 318.1, 321.3, 324.4, 327.6, 330.7, 333.9, 337.0, 340.2, 343.3, 346.5, 349.6, 352.8, 355.9, 359.1, 362.2, 365.4, 368.5, 371.7, 374.8, 378.0, 381.1, 384.3, 387.4, 390.6, 393.7, 396.9, 400.0]
     private static let t8: InlineArray<20, Double> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 23.0, 26.0, 30.0, 35.0, 40.0]
@@ -592,7 +1084,7 @@ public enum XGEffectTable {
         case 2: t2[min(127, max(0, index))]
         case 3: t3[min(60, max(0, index))]
         case 4: t4[min(69, max(0, index))]
-        case 5: t5[min(63, max(0, index))]
+        case 5: t5[min(127, max(0, index))]
         case 6: t6[min(44, max(0, index))]
         case 7: t7[min(127, max(0, index))]
         case 8: t8[min(19, max(0, index))]

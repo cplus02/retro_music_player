@@ -7,7 +7,7 @@ public struct InsertionState: Sendable, Equatable {
     public var type: UInt16
     public var parameters: InlineArray<16, UInt16>
     public var depths = InlineArray<5, UInt8>(repeating: 64)
-    public var supportsDSP: Bool { Self.model(type)?.supportsDSP == true }
+    public var supportsDSP: Bool { XGEffectTable.hasVariationDSP(type) }
 
     // Derived on delivery only. Never feed a modulated value back into the preset.
     public var modulatedDrive: Double?
@@ -51,7 +51,12 @@ public struct InsertionState: Sendable, Equatable {
     }
 
     private static func defaults(_ type: UInt16) -> InlineArray<16, UInt16> {
-        model(type)?.defaults ?? .init(repeating: 0)
+        if let preset = model(type) { return preset.defaults }
+        var result = InlineArray<16, UInt16>(repeating: 0)
+        if let preset = XGEffectTable.model(type) {
+            for i in 0..<16 { result[i] = preset.defaults[i] }
+        }
+        return result
     }
 
     /// Resolve parameter banks at playback time, including type changes inside a single batch.
@@ -63,7 +68,7 @@ public struct InsertionState: Sendable, Equatable {
         let assignment = variation ? 0x5B : 0x0C
         let extended = variation ? 0x70 : 0x20
         let wide = variation ? 0x42 : 0x30
-        let delay = (5...8).contains(type >> 8)
+        let delay = XGEffectTable.wideInsertion(type)
         if a == model || a == model + 1 {
             let next = a == model ? v << 8 : (type & 0xFF00) | v
             if next != type {
@@ -102,7 +107,7 @@ extension PortState {
     /// Normalize each signed half independently, sum in P1 units and clamp once.
     public func insertionForDelivery(_ slot: Int, chase: Bool = false) -> InsertionState {
         var result = insertions[slot]
-        guard slot < 2, result.part < 16, let index = result.controlledParameterIndex else {
+        guard slot != 2, result.part < 16, let index = result.controlledParameterIndex else {
             return result
         }
         let c = Int(result.part)

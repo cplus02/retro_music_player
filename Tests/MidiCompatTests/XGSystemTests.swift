@@ -29,7 +29,7 @@ import MidiCompat
             #expect(system.mix(.zero, 0, .zero, .zero, 1) == .zero)
         }
     }
-    #expect(counts == SIMD2(12, 14))
+    #expect(counts == SIMD2(18, 20))
 }
 
 @Test func xgSystemDecayFollowsTimeTable() {

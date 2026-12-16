@@ -110,7 +110,7 @@ private func variationBlock(_ id: UInt16) -> XGEffectBlock {
       }
     }
   }
-  #expect(count == 62)
+  #expect(count == 116)
 }
 
 private let reflectionIDs: [UInt16] = [

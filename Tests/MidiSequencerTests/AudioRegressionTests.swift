@@ -449,9 +449,9 @@ private func e21Centroid(_ s: [Float], start: Double) -> Double {
             // Resolved: the attack transient proves it sounded (fret-noise
             // class presets are short — windowed RMS understates them).
             #expect(sfxPeak > 0.005)
-            // And it must match the predicted GM preset rendered directly.
+            // Render the exact resolved bank via GS. GM1 would discard the SFX bank.
             let predicted = try noteSong(
-                cc0: nil, cc32: nil, program: sfxSel.program, standard: .gm1
+                cc0: sfxSel.bank, cc32: 0, program: sfxSel.program, standard: .gs
             )
             let predRMS = e21WindowRMS(predicted, from: 0.15, to: 0.8)
             let matchDiff = abs(sfxRMS - predRMS) / max(sfxRMS, predRMS, 1e-9)

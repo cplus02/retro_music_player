@@ -283,7 +283,7 @@ private func effectParams() -> EffectParameters {
     (next, diag) = mapper.apply(.xgVariationType(msb: 17, lsb: 0), onto: base)
     #expect(next.delayLevel == 0 && diag == nil)
     (next, diag) = mapper.apply(.xgVariationType(msb: 69, lsb: 0), onto: base)
-    #expect(next.delayLevel == 0 && diag == .xgVariationNotImplemented)
+    #expect(next.delayLevel == 0 && diag == nil)
     // Variation off / thru: silent bypass.
     (next, diag) = mapper.apply(.xgVariationType(msb: 0, lsb: 0), onto: base)
     #expect(next.delayLevel == 0 && diag == nil)
@@ -590,7 +590,7 @@ private func effectParams() -> EffectParameters {
     #expect(state.part == 0)
     write(12, [127])
     #expect(state.part == 127)
-    #expect(decoder.decode(xg([3, 2, 0], [77, 0])).events.isEmpty)
+    #expect(decoder.decode(xg([3, 4, 0], [77, 0])).events.isEmpty)
 }
 
 @Test func xgVariationInsertionBytes() {

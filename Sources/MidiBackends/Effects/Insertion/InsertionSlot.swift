@@ -11,17 +11,20 @@ protocol StereoInsert: AnyObject {
 /// Allocated once per physical slot. Run before metering even on silent input:
 /// an IIR or a delay may still emit samples from an earlier block.
 final class InsertionSlot {
+    private let shared: VariationInsert
     private var part: UInt8 = 127
     private var model: UInt16 = 0
     private let drive = DriveInsert()
     private let eq: any StereoInsert
 
-    init(eq: any StereoInsert = StereoEQ()) {
+    init(eq: any StereoInsert = StereoEQ(), rate: Double = 48000) {
+        shared = VariationInsert(rate)
         self.eq = eq
     }
 
     func reset() {
         part = 127
+        shared.reset()
         eq.reset()
         drive.reset()
     }
@@ -34,7 +37,12 @@ final class InsertionSlot {
         if part != state.part || model != state.type { reset() }
         model = state.type
         part = state.part
-        processor.configure(state, sampleRate: sampleRate)
+        switch model {
+        case 0x4900, 0x4A00, 0x4C00, 0x4D00:
+            processor.configure(state, sampleRate: sampleRate)
+        default:
+            shared.update(state)
+        }
     }
 
     private var processor: any StereoInsert {
@@ -46,7 +54,12 @@ final class InsertionSlot {
 
     func render(channel: UInt8, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count: Int) {
         guard channel == part else { return }
-        processor.process(left, right, count: count)
+        switch model {
+        case 0x4900, 0x4A00, 0x4C00, 0x4D00:
+            processor.process(left, right, count: count)
+        default:
+            shared.render(channel: channel, left: left, right: right, count: count)
+        }
     }
 }
 

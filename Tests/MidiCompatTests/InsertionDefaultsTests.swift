@@ -25,6 +25,6 @@ import Testing
     }
     state.apply(address: 0, value: 0x49, variation: false)
     state.apply(address: 1, value: 1, variation: false)
-    #expect(!state.supportsDSP)
+    #expect(state.supportsDSP)
     #expect(state.ac1ParameterIndex == nil)
 }

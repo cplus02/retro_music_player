@@ -76,7 +76,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private var outTable: [UnsafeMutablePointer<Float>?] = []
     private var portBufs: [UnsafeMutablePointer<Float>] = []  // 4 × (L, R)
     private var variationSlots: [VariationInsert] = []
-    private let inserts = (0..<(FluidSynthBackend.portCount * 2)).map { _ in InsertionSlot() }
+    private var inserts: [InsertionSlot] = []
     private var units: [PortEffectsUnit] = []
     private var masterVols: [LinearSmoothedGain] = []
     private var peaks: [(l: Float, r: Float)] = []
@@ -195,7 +195,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public func configure(sampleRate: Double, dynamicSampleLoading: Bool) throws {
         teardownSynth()
         clearTuningCache()
-        for slot in inserts { slot.reset() }
+        inserts = (0..<(Self.portCount * 4)).map { _ in InsertionSlot(rate: sampleRate) }
         variationSlots = (0..<Self.portCount).map { _ in VariationInsert(sampleRate) }
         currentSampleRate = sampleRate
         dynamicLoading = dynamicSampleLoading
@@ -478,8 +478,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         masterCoarse[Int(port)] = 0
         masterVols[Int(port)].snapTo(1.0)
         variationSlots[Int(port)].reset()
-        inserts[Int(port) * 2].reset()
-        inserts[Int(port) * 2 + 1].reset()
+        for i in 0..<4 { inserts[Int(port) * 4 + i].reset() }
         units[Int(port)].reset()
         units[Int(port)].snapParameters(.powerOnDefault)
         clearTuningCache()
@@ -658,12 +657,12 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     }
 
     public func setInsertion(port: UInt8, slot: UInt8, state: InsertionState) {
-        guard Int(port) < variationSlots.count, slot <= 2 else { return }
+        guard Int(port) < variationSlots.count, slot <= 4 else { return }
         if slot == 2 {
             variationSlots[Int(port)].update(state)
             return
         }
-        inserts[Int(port) * 2 + Int(slot)].update(state, sampleRate: currentSampleRate)
+        inserts[Int(port) * 4 + Int(slot > 2 ? slot - 1 : slot)].update(state, sampleRate: currentSampleRate)
     }
 
     public func setEffectParameters(port: UInt8, _ params: EffectParameters) {
@@ -800,10 +799,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         for fchan in 0..<Self.fluidChannels {
             let l = dryBufs[fchan * 2]
             let r = dryBufs[fchan * 2 + 1]
-            let base = (fchan / 16) * 2
+            let base = (fchan / 16) * 4
             let channel = UInt8(fchan % 16)
-            inserts[base].render(channel: channel, left: l, right: r, count: frameCount)
-            inserts[base + 1].render(channel: channel, left: l, right: r, count: frameCount)
+            for offset in 0..<4 {
+                inserts[base + offset].render(channel: channel, left: l, right: r, count: frameCount)
+            }
             variationSlots[fchan / 16].render(channel: channel, left: l, right: r, count: frameCount)
             var peakL: Float = 0
             var peakR: Float = 0

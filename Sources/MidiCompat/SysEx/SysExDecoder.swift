@@ -407,8 +407,10 @@ public struct SysExDecoder: Sendable {
             return SysExDecodeResult(events: events)
         }
         // Preserve byte order. The active model is per port and may change mid-message.
-        if addr & 0xFFFE00 == 0x03_0000 {
-            let slot = UInt8((addr >> 8) & 1)
+        if addr & 0xFFFC00 == 0x03_0000 {
+            // Internal slot 2 belongs to Variation, including old chase snapshots.
+            let physical = UInt8((addr >> 8) & 3)
+            let slot = physical < 2 ? physical : physical + 1
             for (offset, value) in data.enumerated() {
                 let sub = (addr & 0xFF) + offset
                 if sub > 0x43 { break }
@@ -493,7 +495,7 @@ public struct SysExDecoder: Sendable {
                     ? bytes[i + 1] : nil
                 events.append(.effect(.xgReverbType(msb: bytes[i], lsb: lsb)))
                 i += lsb == nil ? 1 : 2
-            case 0x01...0x0B, 0x0D, 0x10...0x15, 0x21...0x2B, 0x2D...0x2E, 0x30...0x35, 0x41, 0x57...0x59:
+            case 0x01...0x0A, 0x0D, 0x10...0x14, 0x21...0x2A, 0x2D...0x2E, 0x41, 0x57...0x59:
                 events.append(.effect(.xgWrite(address: UInt8(sub), value: bytes[i])))
                 i += 1
             case 0x0C:

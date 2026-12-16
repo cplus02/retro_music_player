@@ -327,7 +327,7 @@ public struct PortState: Sendable, Equatable {
     public var masterFineCents: Float
     public var masterCoarseSemitones: Int8
     /// Slots 0/1 are dedicated inserts, 2 holds Variation for chase.
-    public var insertions: InlineArray<3, InsertionState>
+    public var insertions: InlineArray<5, InsertionState>
     public var effectParams: EffectParameters
     /// XG variation connection (false = insertion = Phase 1 degrade).
     public var variationSystem: Bool
@@ -351,7 +351,7 @@ public struct PortState: Sendable, Equatable {
         masterFineCents = 0
         masterCoarseSemitones = 0
         effectParams = EffectParameters.powerOnDefault
-        insertions = [.init(), .init(), .init(variation: true)]
+        insertions = [.init(), .init(), .init(variation: true), .init(), .init()]
         variationSystem = false
         mt32Assignment = MT32FallbackMapper.factoryAssignment
         mt32PartForChannel = InlineArray(repeating: -1)
@@ -367,7 +367,7 @@ public struct PortState: Sendable, Equatable {
         masterFineCents = 0
         masterCoarseSemitones = 0
         effectParams = EffectParameters.powerOnDefault
-        insertions = [.init(), .init(), .init(variation: true)]
+        insertions = [.init(), .init(), .init(variation: true), .init(), .init()]
         variationSystem = false
         if standard == .mt32 {
             mt32Assignment = MT32FallbackMapper.factoryAssignment
@@ -395,6 +395,8 @@ public struct PortState: Sendable, Equatable {
             lhs.insertions[0] == rhs.insertions[0],
             lhs.insertions[1] == rhs.insertions[1],
             lhs.insertions[2] == rhs.insertions[2],
+            lhs.insertions[3] == rhs.insertions[3],
+            lhs.insertions[4] == rhs.insertions[4],
             lhs.effectParams == rhs.effectParams,
             lhs.variationSystem == rhs.variationSystem,
             lhs.mt32Assignment == rhs.mt32Assignment,

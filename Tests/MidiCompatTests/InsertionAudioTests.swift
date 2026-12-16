@@ -161,3 +161,88 @@ private final class DelayProbe: StereoInsert {
         }
     }
 }
+
+@Test func xgFourIndependentInserts() {
+    let slots = (0..<4).map { _ in InsertionSlot() }
+    for i in 0..<4 {
+        var state = InsertionState()
+        state.apply(address: 0, value: [1, 0x41, 5, 0x43][i], variation: false)
+        state.part = UInt8(i)
+        slots[i].update(state, sampleRate: 48000)
+    }
+    let input = (0..<2048).map { Float($0 % 97) / 500 }
+    for i in 0..<4 {
+        var l = input, r = input
+        for j in 0..<4 where i != j {
+            slots[j].render(channel: UInt8(i), left: &l, right: &r, count: input.count)
+        }
+        #expect(l == input && r == input)
+        slots[i].render(channel: UInt8(i), left: &l, right: &r, count: input.count)
+        #expect(l != input)
+        slots[i].reset()
+        l = input
+        r = input
+        slots[i].render(channel: UInt8(i), left: &l, right: &r, count: input.count)
+        #expect(l == input && r == input)
+    }
+}
+
+// Exercise the same physical slot repeatedly, including fractional delays and quiet tails.
+@Test func xgInsertionModelSweep() {
+    let slot = InsertionSlot()
+    var count = 0
+    for id: UInt16 in 0...0x7f7f {
+        guard let m = XGEffectTable.model(id), m.blocks & 8 != 0 else { continue }
+        var state = InsertionState()
+        state.apply(address: 0, value: UInt8(id >> 8), variation: false)
+        state.apply(address: 1, value: UInt8(id & 127), variation: false)
+        state.part = 0
+        #expect(state.type == id)
+        for i in 0..<16 {
+            guard let parameter = XGEffectTable.parameter(id, index: i, block: 8) else { continue }
+            var probe = state
+            let value = parameter.range.upperBound
+            if i >= 10 {
+                probe.apply(address: UInt8(0x20+i-10), value: UInt8(value), variation: false)
+            } else if XGEffectTable.wideInsertion(id) {
+                probe.apply(address: UInt8(0x30+2*i), value: UInt8(value >> 7), variation: false)
+                probe.apply(address: UInt8(0x31+2*i), value: UInt8(value & 127), variation: false)
+            } else {
+                probe.apply(address: UInt8(i+2), value: UInt8(value), variation: false)
+            }
+            #expect(probe.parameters[i] == UInt16(value))
+        }
+        count += 1
+        if id == 0 || id == 0x4000 { continue }
+        let frames = [0x15,0x16].contains(id >> 8) ? 32000 : 4096
+        let dry = (0..<frames).map { Float(($0 * 37) % 211 - 105)/300 }
+        let other = dry.map { -0.3 * $0 }
+        func run(_ state: InsertionState) -> [Float] {
+            slot.reset()
+            slot.update(state, sampleRate: 48000)
+            var l = dry, r = other
+            slot.render(channel: 0, left: &l, right: &r, count: frames)
+            return l + r
+        }
+        let wet = run(state)
+        let name = String(id,radix:16)
+        #expect(wet.allSatisfy { $0.isFinite }, "finite \(name)")
+        #expect(wet != dry + other, "active \(name)")
+        var changed = state
+        for i in 0..<16 {
+            if let parameter = XGEffectTable.parameter(id,index:i,block:8) {
+                let bounds = parameter.range
+                changed.parameters[i] = UInt16(Int(state.parameters[i]) == bounds.lowerBound ? bounds.upperBound : bounds.lowerBound)
+            }
+        }
+        let alternate = run(changed)
+        #expect(alternate.allSatisfy { $0.isFinite }, "bounds \(name)")
+        #expect(wet != alternate, "response \(name)")
+        state.enabled = false
+        slot.update(state, sampleRate: 48000)
+        var l = dry, r = other
+        slot.render(channel: 0, left: &l, right: &r, count: frames)
+        #expect(l == dry && r == other)
+    }
+    #expect(count == 118)
+}

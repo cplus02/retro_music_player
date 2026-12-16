@@ -232,7 +232,7 @@ final class XGModulator {
     private var feedback: Float = 0
     private var stages = 0, kind = 0, direction = 0
     private var secondary: Float = 0
-    private var mono = false, widen = true
+    private var mono = false, widen = true, panSlope: Float = 8
     private var z = InlineArray<12, XGFrame>(repeating: .zero)
 
     init(_ rate: Double) {
@@ -247,9 +247,14 @@ final class XGModulator {
         eq.reset()
     }
     func update(_ b: XGEffectBlock, block: Int = 2) {
-        kind = (XGEffectTable.model(b.type)?.blocks ?? 0) & block == 0 ? 0 : Int(b.type >> 8)
+        let model = XGEffectTable.model(b.type)
+        kind = (model?.blocks ?? 0) & block == 0 ? 0 : Int(b.type >> 8)
         if kind == 0 { return }
-        func p(_ i: Int) -> Int { b.bounded(i, block: block) }
+        // Keep preset voicing independent of Variation-only writes on the chorus bus.
+        func p(_ i: Int) -> Int {
+            if block == 2 && i >= 9 { return Int(model?.defaults[i] ?? 0) }
+            return b.bounded(i, block: block)
+        }
         func ms(_ i: Int) -> Float { Float(XGEffectTable.value(2, p(i)) * rate / 1000) }
         widen = block == 2
         mono = (kind == 65 || kind == 66) && p(14) == 0
@@ -261,7 +266,8 @@ final class XGModulator {
         if kind == 70 || kind == 71 {
             direction = p(3)
             secondary = Float(p(2)) / 127
-            mono = kind == 70 && p(14) == 0
+            mono = (kind == 70 || b.type == 0x4701) && p(14) == 0
+            panSlope = b.type == 0x4701 ? 1 + Float(p(4)) * 0.5 : 8
             shift = Float(p(13) - 64) / 120
         } else if kind == 72 {
             stages = p(10)
@@ -313,7 +319,7 @@ final class XGModulator {
                 pan = direction == 1 ? sweep : -sweep
             case 3: pan = -cos(angle)
             case 4: pan = cos(angle)
-            case 5: pan = min(1, max(-1, -8 * sin(angle)))
+            case 5: pan = min(1, max(-1, -panSlope * sin(angle)))
             default: pan = sin(angle)
             }
             let distance = direction == 3 || direction == 4 ? sin(angle) : -1
@@ -384,8 +390,8 @@ final class XGDelay {
     var eq = Equalizer()
     init(_ rate: Double) {
         self.rate = rate
-        left = History(rate * 1.5)
-        right = History(rate * 1.5)
+        left = History(rate * 3.04)
+        right = History(rate * 3.04)
     }
     func reset() {
         left.reset()

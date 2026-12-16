@@ -108,7 +108,7 @@ private final class EarlyField {
 
   init(_ rate: Double) {
     self.rate = rate
-    history = History(rate * 0.7)
+    history = History(rate * 0.76)  // 200 ms initial delay + 7 × 80 ms gate span
   }
 
   func reset() {
@@ -129,8 +129,14 @@ private final class EarlyField {
     count = 8 + 8 * p(11)
     feedback = Float(p(4) - 64) / 68
     damping = Float(10 - p(12)) * 0.09
-    hp = p(5) == 0 ? .identity : Biquad.highpass(frequency: XGEffectTable.value(3,p(5)), q: 0.707, sampleRate: rate)
-    lp = p(6) == 60 ? .identity : Biquad.lowpass(frequency: XGEffectTable.value(3,p(6)), q: 0.707, sampleRate: rate)
+    hp =
+      p(5) == 0
+      ? .identity
+      : Biquad.highpass(frequency: XGEffectTable.value(3, p(5)), q: 0.707, sampleRate: rate)
+    lp =
+      p(6) == 60
+      ? .identity
+      : Biquad.lowpass(frequency: XGEffectTable.value(3, p(6)), q: 0.707, sampleRate: rate)
     // Stratified jitter preserves order and endpoints. Alternating arrivals
     // give the two channels distinct times without polarity inversion.
     let slope = 0.6 + Double(10 - p(10)) * 0.26
@@ -177,6 +183,7 @@ final class XGVariation {
   private let rate: Double
   private let room: XGRoom, field: EarlyField
   private let modulation: XGModulator, delay: XGDelay
+  private var extra = XGExtended()
   private let drive = DriveInsert(highRejection: true)
   private var eq = Equalizer(), high = StereoBand(), low = StereoBand()
   private var dynamics = XGDynamics(), wah = XGWah()
@@ -198,6 +205,7 @@ final class XGVariation {
   }
 
   func reset() {
+    extra = XGExtended()
     switch id >> 8 {
     case 1...4, 16...19: room.reset()
     case 9...11: field.reset()
@@ -235,6 +243,10 @@ final class XGVariation {
       return
     }
     let family = id >> 8
+    if extra.update(b, rate: rate) {
+      eq.update(extra.tone(), rate: rate)
+      return
+    }
     func p(_ i: Int) -> Int { b.bounded(i, block: 4) }
     func hz(_ i: Int) -> Double { XGEffectTable.value(3, p(i)) }
     func samples(_ i: Int) -> Int { Int((Double(p(i)) * rate / 10000).rounded()) }
@@ -339,29 +351,33 @@ final class XGVariation {
   func tick(_ input: XGFrame) -> XGFrame {
     let family = id >> 8
     var y: XGFrame
-    switch family {
-    case 0: return .zero
-    case 0x40: y = input
-    case 1...4, 16...19: y = room.tick((input.x + input.y) * 0.5)
-    case 9...11: y = field.tick((input.x + input.y) * 0.5)
-    case 5...8: y = delay.tick(input)
-    case 0x14:
-      y = delay.tick(low.tick(high.tick(.init(repeating: (input.x + input.y) * 0.5))))
-    case 0x41...0x48, 0x57: y = modulation.tick(input)
-    default:
-      y = mono ? .init(repeating: (input.x + input.y) * 0.5) : input
-      if compress { y = dynamics.tick(y) }
-      if sweep { y = wah.tick(y) }
-      y = eq.tick(y)
-      if family == 0x51 { y = high.tick(y) }
-      if distort {
-        var l = y.x
-        var r = y.y
-        drive.process(&l, &r, count: 1)
-        y = XGFrame(l, r)
+    if extra.active {
+      y = eq.tick(extra.tick(input, delay))
+    } else {
+      switch family {
+      case 0: return .zero
+      case 0x40: y = input
+      case 1...4, 16...19: y = room.tick((input.x + input.y) * 0.5)
+      case 9...11: y = field.tick((input.x + input.y) * 0.5)
+      case 5...8: y = delay.tick(input)
+      case 0x14:
+        y = delay.tick(low.tick(high.tick(.init(repeating: (input.x + input.y) * 0.5))))
+      case 0x41...0x48, 0x57: y = modulation.tick(input)
+      default:
+        y = mono ? .init(repeating: (input.x + input.y) * 0.5) : input
+        if compress { y = dynamics.tick(y) }
+        if sweep { y = wah.tick(y) }
+        y = eq.tick(y)
+        if family == 0x51 { y = high.tick(y) }
+        if distort {
+          var l = y.x
+          var r = y.y
+          drive.process(&l, &r, count: 1)
+          y = XGFrame(l, r)
+        }
+        if family == 0x51 { y = input + y * mix }
+        if family >= 0x5f { y += (delay.tick(y) - y) * mix }
       }
-      if family == 0x51 { y = input + y * mix }
-      if family >= 0x5f { y += (delay.tick(y) - y) * mix }
     }
     if fade > 0 {
       y += (transition - y) * fade
@@ -407,7 +423,8 @@ final class VariationInsert {
   }
 
   func update(_ state: InsertionState) {
-    let active = state.enabled && state.part < 16 && state.type != 0 && state.type != 0x4000
+    let active =
+      state.enabled && state.part < 16 && state.type != 0 && state.type != 0x4000
       && XGEffectTable.hasVariationDSP(state.type)
     let target: UInt8 = active ? state.part : 127
     if target != part || model != state.type {
@@ -424,12 +441,16 @@ final class VariationInsert {
     }
     guard active else { return }
     let block = XGEffectBlock(variation: state)
-    wet = XGEffectTable.parameter(model, index: 9, block: 4)?.dryWet == true
+    wet =
+      XGEffectTable.parameter(model, index: 9, block: 4)?.dryWet == true
       ? Float(block.bounded(9, block: 4) - 1) / 126 : 1
     dsp.configure(block)
   }
 
-  func render(channel: UInt8, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count: Int) {
+  func render(
+    channel: UInt8, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+    count: Int
+  ) {
     guard channel == part || channel == releasePart else { return }
     for i in 0..<count {
       let dry = XGFrame(left[i], right[i])
