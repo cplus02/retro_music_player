@@ -641,7 +641,7 @@ struct SoundStageBankTests {
                     oR.withUnsafeMutableBufferPointer { d in
                         l.withUnsafeMutableBufferPointer { lp in
                             r.withUnsafeMutableBufferPointer { rp in
-                                RTAllocHook_begin()
+                                RTAllocHookGate.begin()
                                 for i in 0..<400 {
                                     if i % 40 == 0 {
                                         bank.apply(cfgs[(i / 40) % cfgs.count])
@@ -660,7 +660,7 @@ struct SoundStageBankTests {
                                     eq.process(
                                         left: lp.baseAddress!, right: rp.baseAddress!, count: block)
                                 }
-                                let allocs = RTAllocHook_end()
+                                let allocs = RTAllocHookGate.end()
                                 #expect(allocs == 0, "allocations: \(allocs)")
                             }
                         }

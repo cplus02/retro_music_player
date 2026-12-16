@@ -21,6 +21,26 @@ import MidiEngineCore
 import MidiSequencer
 import Testing
 
+/// Mutual exclusion for the process-wide singleton hook state: suites in
+/// this target run in parallel, and only one armed window may exist at a
+/// time. Sections never suspend between begin and end, so lock and unlock
+/// stay on the measured thread.
+enum RTAllocHookGate {
+    private static let lock = NSLock()
+
+    static func begin() {
+        lock.lock()
+        RTAllocHook_begin()
+    }
+
+    @discardableResult
+    static func end() -> UInt64 {
+        let count = RTAllocHook_end()
+        lock.unlock()
+        return count
+    }
+}
+
 // MARK: - Null sink (our-path harness: exercises E13/E09/mix/limiter/tap)
 
 /// Discards all events, renders silence. Scalar state only — by construction
@@ -261,11 +281,11 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
     @Test func hookCountsHeapAllocations() throws {
         // C malloc alone (pointer escapes via its address hash: the pair
         // cannot be dead-stripped in any configuration).
-        RTAllocHook_begin()
+        RTAllocHookGate.begin()
         let raw = malloc(32)!
         e21AnchorSum = (Int(bitPattern: raw) >> 4) & 0xFF
         free(raw)
-        let cCount = RTAllocHook_end()
+        let cCount = RTAllocHookGate.end()
         print("E21(RT) hook self-test: cOnly=\(cCount)")
         #expect(cCount == 1)
         // Swift UnsafePointer.allocate (anchored): THE engine-loop primitive
@@ -273,37 +293,43 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         // count here. (Array/Dictionary growth initializes inside
         // libswiftCore behind PAC-signed binds and is intentionally NOT
         // covered — see the hook header; the audited loop uses none.)
-        RTAllocHook_begin()
+        RTAllocHookGate.begin()
         let tmp = UnsafeMutablePointer<Int>.allocate(capacity: 64)
         tmp.initialize(repeating: 7, count: 64)
         e21AnchorSum = tmp[63]
         tmp.deinitialize(count: 64)
         tmp.deallocate()
-        let swiftCount = RTAllocHook_end()
+        let swiftCount = RTAllocHookGate.end()
         print("E21(RT) hook self-test: swiftAllocate=\(swiftCount)")
         // Release-only: -Onone keeps stdlib out-of-line inside libswiftCore
         // (PAC-signed, unhookable); -O inlines it to test-image calls.
         #expect(_isDebugAssertConfiguration() || swiftCount >= 1)
         #expect(e21AnchorSum == 7)
         // Swift class instance alone (anchored).
-        RTAllocHook_begin()
+        RTAllocHookGate.begin()
         let box = E21Box(value: 42)
         e21AnchorBox = box
-        let classCount = RTAllocHook_end()
+        let classCount = RTAllocHookGate.end()
         print("E21(RT) hook self-test: swiftClass=\(classCount)")
         #expect(classCount >= 1)
         #expect(e21AnchorBox?.value == 42)
         // FluidSynth C channel: configure() allocates settings+synth.
-        RTAllocHook_begin()
+        RTAllocHookGate.begin()
         let fluidProbe = FluidSynthBackend()
-        try fluidProbe.configure(sampleRate: 48_000)
-        let fluidCount = RTAllocHook_end()
+        let fluidCount: UInt64
+        do {
+            try fluidProbe.configure(sampleRate: 48_000)
+            fluidCount = RTAllocHookGate.end()
+        } catch {
+            _ = RTAllocHookGate.end()
+            throw error
+        }
         print("E21(RT) hook self-test: fluidConfigure=\(fluidCount)")
         #expect(fluidCount >= 1)
         _ = fluidProbe
 
-        RTAllocHook_begin()
-        let silent = RTAllocHook_end()
+        RTAllocHookGate.begin()
+        let silent = RTAllocHookGate.end()
         #expect(silent == 0)
         print(
             "E21(RT) images=\(RTAllocHook_imageCount()) patched=\(RTAllocHook_patchedSlots()) protFail=\(RTAllocHook_protectFailures())"
@@ -322,9 +348,9 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         let eventsWarmed = backend.eventCount
         #expect(eventsWarmed > 100)  // warmup really scheduled events
 
-        RTAllocHook_begin()
+        RTAllocHookGate.begin()
         e21Drive(core, blocks: 1000, frames: 512, l: &l, r: &r)
-        let counted = RTAllocHook_end()
+        let counted = RTAllocHookGate.end()
 
         print(
             "E21(RT) our-path 1000 blocks: allocs=\(counted) "
@@ -366,7 +392,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                 unit: unit, dry: dry, outL: &outL, outR: &outR, channels: 16
             )
         }
-        RTAllocHook_begin()
+        RTAllocHookGate.begin()
         for block in 0..<1000 {
             // Live automation inside the window (every block: sends move;
             // every 100: full parameter swap — both must stay alloc-free).
@@ -384,7 +410,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                 unit: unit, dry: dry, outL: &outL, outR: &outR, channels: 16
             )
         }
-        let counted = RTAllocHook_end()
+        let counted = RTAllocHookGate.end()
         print("E21(RT) PortEffectsUnit 1000 blocks: allocs=\(counted)")
         #expect(counted == 0)
     }
@@ -399,7 +425,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         for _ in 0..<2 {
             msg.withUnsafeBufferPointer { _ = pacer.enqueue($0) }
         }
-        RTAllocHook_begin()
+        RTAllocHookGate.begin()
         var cycles = 0
         while cycles < 4096 {
             pacer.advance(frames: 512)
@@ -409,7 +435,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                 msg.withUnsafeBufferPointer { _ = pacer.enqueue($0) }
             }
         }
-        let churnCount = RTAllocHook_end()
+        let churnCount = RTAllocHookGate.end()
         print("R4(RT) pacer churn 4096: allocs=\(churnCount)")
         #expect(cycles == 4096 && pacer.droppedCount == 0)
         #expect(churnCount == 0)
@@ -422,7 +448,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         for _ in 0..<2000 {
             big.withUnsafeBufferPointer { _ = ring.enqueue($0) }
         }
-        RTAllocHook_begin()
+        RTAllocHookGate.begin()
         ring.advance(frames: 40_000_000)
         _ = ring.popDue(max: 1000) { _ in }
         for _ in 0..<1000 {
@@ -432,7 +458,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         while ring.isPacing {
             _ = ring.popDue { _ in }
         }
-        let wrapCount = RTAllocHook_end()
+        let wrapCount = RTAllocHookGate.end()
         print("R4(RT) pacer wrap roll: allocs=\(wrapCount)")
         #expect(!ring.isPacing && ring.droppedCount == 0)
         #expect(wrapCount == 0)
@@ -457,7 +483,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                 MT32ChaseShort(status: 0xC0, data1: 5, data2: 0),
                 MT32ChaseShort(status: 0xB0, data1: 7, data2: 80),
             ]
-            RTAllocHook_begin()
+            RTAllocHookGate.begin()
             backend.beginDiff(writes: writes1, chaseShorts: [])
             var guardA = 0
             while backend.isDiffActive || backend.pacingPendingCount > 0,
@@ -488,7 +514,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                     }
                 }
             }
-            let diffCount = RTAllocHook_end()
+            let diffCount = RTAllocHookGate.end()
             print(
                 "R4(RT) backend diff frames=\(frames): allocs=\(diffCount) "
                     + "sysex=\(null.sysexCount) msgs=\(null.messageCount)"
@@ -541,7 +567,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                     }
                 }
             }
-            RTAllocHook_begin()
+            RTAllocHookGate.begin()
             for _ in 0..<1000 {
                 l.withUnsafeMutableBufferPointer { lp in
                     r.withUnsafeMutableBufferPointer { rp in
@@ -552,7 +578,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                     }
                 }
             }
-            return RTAllocHook_end()
+            return RTAllocHookGate.end()
         }
         let first = try measure()
         let second = try measure()
@@ -584,7 +610,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                     }
                 }
             }
-            RTAllocHook_begin()
+            RTAllocHookGate.begin()
             for _ in 0..<1000 {
                 e21FluidTraffic(backend: backend, step: &i, scratch: &scratch)
                 l.withUnsafeMutableBufferPointer { lp in
@@ -596,7 +622,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                     }
                 }
             }
-            return RTAllocHook_end()
+            return RTAllocHookGate.end()
         }
         let first = try measure()
         let second = try measure()
@@ -632,9 +658,9 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                 if step % 50 == 0 { backend.reset(port: 1, standard: .gm1) }
             }
             for i in 0..<100 { traffic(i) }  // warmup off-hook
-            RTAllocHook_begin()
+            RTAllocHookGate.begin()
             for i in 0..<400 { traffic(i) }
-            return RTAllocHook_end()
+            return RTAllocHookGate.end()
         }
         let first = try measure()
         let second = try measure()
@@ -651,9 +677,9 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
             var r = [Float](repeating: 0, count: 512)
             e21Drive(core, blocks: 200, frames: 512, l: &l, r: &r)
             _ = core.commands.receiveCompletion(timeout: 5)
-            RTAllocHook_begin()
+            RTAllocHookGate.begin()
             e21Drive(core, blocks: 1000, frames: 512, l: &l, r: &r)
-            return RTAllocHook_end()
+            return RTAllocHookGate.end()
         }
         let first = try measure()
         let second = try measure()
@@ -676,16 +702,16 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         cents[60] += 50
         // First write creates the table (upstream allocation, off-hook).
         backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)
-        RTAllocHook_begin()
+        RTAllocHookGate.begin()
         backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)
         backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)
-        let repeats = RTAllocHook_end()
+        let repeats = RTAllocHookGate.end()
         // A changed table goes through once, then repeats are free again.
         cents[60] += 25
         backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)
-        RTAllocHook_begin()
+        RTAllocHookGate.begin()
         backend.setTuningTable(port: 0, bank: 0, program: 5, cents: cents)
-        let afterChange = RTAllocHook_end()
+        let afterChange = RTAllocHookGate.end()
         print("E21(RT) tuning repeat writes: repeats=\(repeats) afterChange=\(afterChange)")
         #expect(repeats == 0)
         #expect(afterChange == 0)
@@ -725,18 +751,18 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
             #expect(
                 core.commands.post(.releaseBackend(0), generation: 0, timeout: 5)
                     != nil)
-            RTAllocHook_begin()
+            RTAllocHookGate.begin()
             e21Drive(core, blocks: 12, frames: 512, l: &l, r: &r)
-            let release = RTAllocHook_end()
+            let release = RTAllocHookGate.end()
             _ = core.commands.receiveCompletion(timeout: 5)
 
             #expect(
                 core.commands.post(
                     .acquireBackend(0, backend: second), generation: 0, timeout: 5
                 ) != nil)
-            RTAllocHook_begin()
+            RTAllocHookGate.begin()
             e21Drive(core, blocks: 12, frames: 512, l: &l, r: &r)
-            let acquire = RTAllocHook_end()
+            let acquire = RTAllocHookGate.end()
             _ = core.commands.receiveCompletion(timeout: 5)
 
             #expect(
@@ -746,9 +772,9 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                         setupSysExPreloaded: false
                     ), generation: 0, timeout: 5
                 ) != nil)
-            RTAllocHook_begin()
+            RTAllocHookGate.begin()
             e21Drive(core, blocks: 12, frames: 512, l: &l, r: &r)
-            let adopt = RTAllocHook_end()
+            let adopt = RTAllocHookGate.end()
             _ = core.commands.receiveCompletion(timeout: 5)
             return (release, acquire, adopt)
         }
@@ -794,9 +820,9 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                     )
                 )
             ]
-            RTAllocHook_begin()
+            RTAllocHookGate.begin()
             scratch.withUnsafeBufferPointer { backend.send($0) }
-            let count = RTAllocHook_end()
+            let count = RTAllocHookGate.end()
             #expect(backend.pendingApproxCount == 1)
             _ = backend.drainPendingPresetRequests()
             return count
@@ -841,10 +867,10 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         scratch[0] = TimedBackendEvent(
             sampleOffset: 0, port: 0, channel: 0,
             event: .selectPreset(source: source, bank: 0, program: 0))
-        RTAllocHook_begin()
+        RTAllocHookGate.begin()
         scratch.withUnsafeBufferPointer { backend.send($0) }
         renderBlock()
-        let count = RTAllocHook_end()
+        let count = RTAllocHookGate.end()
         print("E21(RT) dynamic pinned select+render: allocs=\(count)")
         #expect(count == 0)
         #expect(backend.pendingApproxCount == 0)
@@ -874,7 +900,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                 }
             }
             backend.setSmartClarity(0)
-            RTAllocHook_begin()
+            RTAllocHookGate.begin()
             for _ in 0..<1000 {
                 l.withUnsafeMutableBufferPointer { lp in
                     r.withUnsafeMutableBufferPointer { rp in
@@ -885,7 +911,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                     }
                 }
             }
-            return RTAllocHook_end()
+            return RTAllocHookGate.end()
         }
         let first = try measure()
         let second = try measure()
@@ -916,7 +942,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
             backend.setSmartClarity(0.25)
             backend.setHonkyTrim(true)
             backend.setModTremoloTrim(true)
-            RTAllocHook_begin()
+            RTAllocHookGate.begin()
             for _ in 0..<1000 {
                 e21OplTraffic(backend: backend, step: &step, scratch: &scratch)
                 if step % 16 == 0 {
@@ -933,7 +959,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                     }
                 }
             }
-            return RTAllocHook_end()
+            return RTAllocHookGate.end()
         }
         let first = try measure()
         let second = try measure()
