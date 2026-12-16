@@ -307,6 +307,10 @@ public final class PlayerViewModel {
     /// Engine stream values waiting for the next display-clock tick (only
     /// while the clock runs; otherwise they apply on arrival).
     @ObservationIgnored private var pendingPosition: SongPosition?
+    /// Arrival wall time of `pendingPosition` (poll sample time is unknown;
+    /// arrival is the consistent reference the blend extrapolates from).
+    @ObservationIgnored private var pendingPositionArrival = Date()
+    @ObservationIgnored private var lastPollArrival = Date.distantPast
     @ObservationIgnored private var pendingTelemetry: [[ChannelTelemetrySnapshot]] = []
     @ObservationIgnored private var displayClockRunning = false
     @ObservationIgnored nonisolated(unsafe) private var displayClockObserver: UUID?
@@ -959,29 +963,48 @@ public final class PlayerViewModel {
     }
 
     private func notePosition(_ position: SongPosition) {
+        let arrival = Date()
+        let pollGap = arrival.timeIntervalSince(lastPollArrival)
+        lastPollArrival = arrival
+        if displayClockRunning {
+            pendingPosition = position
+            pendingPositionArrival = arrival
+            // While playing in the same segment, keep the interpolation
+            // base untouched here: displayTick slews it toward the poll
+            // (see there). Hard-resetting the base on every poll injects
+            // the engine's stepped position + arrival jitter straight
+            // into the playhead as frame-to-frame judder.
+            if transport.playbackState == .playing,
+                position.segment == positionSegment, pollGap < 1.0
+            {
+                return
+            }
+        }
         // The interpolation base follows every poll; the observable mirrors
         // wait for the display tick so one frame is one layout pass.
         pollBaseSeconds = position.songSeconds
-        pollBaseDate = Date()
-        if displayClockRunning {
-            pendingPosition = position
-        } else {
+        pollBaseDate = arrival
+        if !displayClockRunning {
             applyPosition(position)
         }
     }
 
-    private func applyPosition(_ position: SongPosition) {
+    private func syncPositionMirrors(_ position: SongPosition) {
         self.position = position
         if position.segment != positionSegment { positionSegment = position.segment }
-        pollBaseSeconds = position.songSeconds
-        pollBaseDate = Date()
-        displaySeconds = position.songSeconds
         let (bar, meter) = barAndMeter(
             tick: position.tick, snapshot: scoreSnapshot, segment: position.segment
         )
         self.bar = bar
         self.meter = meter
         refreshBPM()
+    }
+
+    private func applyPosition(_ position: SongPosition) {
+        syncPositionMirrors(position)
+        pollBaseSeconds = position.songSeconds
+        pollBaseDate = Date()
+        displaySeconds = position.songSeconds
     }
 
     private func refreshBPM() {
@@ -1192,7 +1215,31 @@ public final class PlayerViewModel {
     private func displayTick() {
         if let position = pendingPosition {
             pendingPosition = nil
-            applyPosition(position)
+            var blended = false
+            if transport.playbackState == .playing, position.segment == positionSegment {
+                let now = Date()
+                let predicted = interpolatedSeconds(
+                    base: pollBaseSeconds, baseDate: pollBaseDate, now: now,
+                    tempoScale: transport.tempoScale, duration: durationSeconds)
+                let target =
+                    position.songSeconds
+                    + now.timeIntervalSince(pendingPositionArrival) * transport.tempoScale
+                let error = target - predicted
+                if abs(error) <= 0.25 {
+                    // Slew part of the remaining error this frame and
+                    // re-anchor the base at the corrected value: over a
+                    // few frames the playhead converges on the poll
+                    // instead of jumping by its step/lag jitter at once.
+                    // Large errors (seek, loop) fall through to the snap.
+                    let value = predicted + error * 0.35
+                    pollBaseSeconds = value
+                    pollBaseDate = now
+                    displaySeconds = value
+                    syncPositionMirrors(position)
+                    blended = true
+                }
+            }
+            if !blended { applyPosition(position) }
         }
         if !pendingTelemetry.isEmpty {
             let batches = pendingTelemetry
