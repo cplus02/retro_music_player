@@ -181,6 +181,33 @@ private func mtsFundamental(_ s: [Float], lo: Double = 150, hi: Double = 400) ->
     return Double(best) * 48_000.0 / n
 }
 
+/// Normalized-autocorrelation pitch estimate (lag search 100...600 Hz;
+/// second opinion next to the DFT peak pick; test-only).
+private func mtsAutocorrPitch(_ s: [Float]) -> Double {
+    let take = min(16384, s.count)
+    var xs = [Double](repeating: 0, count: take)
+    var energy = 0.0
+    for i in 0..<take {
+        xs[i] = Double(s[i])
+        energy += xs[i] * xs[i]
+    }
+    if energy == 0 { return 0 }
+    var bestLag = 0
+    var bestVal = -1.0
+    for lag in 80...480 {
+        var sum = 0.0
+        for i in 0..<(take - lag) {
+            sum += xs[i] * xs[i + lag]
+        }
+        let v = sum / energy
+        if v > bestVal {
+            bestVal = v
+            bestLag = lag
+        }
+    }
+    return bestLag > 0 ? 48_000.0 / Double(bestLag) : 0
+}
+
 /// First 16384 mono frames of a pcm16 stereo WAV (44-byte header, E18 shape).
 private func wavMono16(_ url: URL) throws -> [Float] {
     try wavMonoWindow(url, fromSample: 0, count: 16384)
@@ -1413,26 +1440,38 @@ private final class PumpDriver: Sendable {
         let engine = makeEngine()
         let pump = PumpDriver(engine)
         defer { await pump.stop() }
-        let url = try writeTemp(SMF.file(tracks: [SMF.track(noteLength: 5760)]), name: "svc")
-        func pianoHz() async throws -> Double {
+        // Long note (60 s at the default tempo) so the headless pump can
+        // never reach the song end while this test measures; sampling waits
+        // for the steady-state region (past the attack, where the second
+        // harmonic can outweigh the fundamental and fool a peak pick).
+        let url = try writeTemp(SMF.file(tracks: [SMF.track(noteLength: 57600)]), name: "svc")
+        func pianoWindow() async throws -> [Float] {
             let tap = await engine.realtimePCMTap()
             let base = tap.totalWritten
             var spins = 0
-            while tap.totalWritten - base < 40000 && spins < 150 {
+            while tap.totalWritten - base < 140000 && spins < 600 {
                 try? await Task.sleep(nanoseconds: 100_000_000)
                 spins += 1
             }
             var window: [Float] = []
             tap.readLatest(&window, count: 16384)
-            return mtsFundamental(window, lo: 200, hi: 600)
+            return window
         }
-        func assertPiano(_ hz: Double, _ label: String) {
-            print("preset-service: \(label)=\(hz)Hz")
-            #expect(hz / 261.63 > 0.97 && hz / 261.63 < 1.03)
+        func assertPiano(_ window: [Float], _ label: String) {
+            let peak = mtsFundamental(window, lo: 200, hi: 600)
+            let pitch = mtsAutocorrPitch(window)
+            let eFund = bandEnergy(window, freq: 261.63)
+            let eOct = bandEnergy(window, freq: 523.25)
+            print(
+                "preset-service: \(label)=peak\(peak)Hz autocorr\(pitch)Hz "
+                + "E261=\(eFund) E523=\(eOct)")
+            #expect(peak / 261.63 > 0.97 && peak / 261.63 < 1.03)
+            #expect(pitch / 261.63 > 0.97 && pitch / 261.63 < 1.03)
+            #expect(eFund > eOct)
         }
         try await engine.load(url: url)
         try await engine.play()
-        assertPiano(try await pianoHz(), "before")
+        assertPiano(try await pianoWindow(), "before")
 
         // Device up: the restore lands at once.
         await engine.testHooks.setPresetServiceFailure(true)
@@ -1446,7 +1485,11 @@ private final class PumpDriver: Sendable {
                 $0.code == .presetServiceFailed && $0.message.contains("synth re-acquired")
             })
         try await engine.play()
-        assertPiano(try await pianoHz(), "after-restore")
+        // Resume-from-pause continues the stream without retriggering the
+        // sustained note; seek to the start so the restored synth is
+        // measured on a fresh note-on instead of the decaying tail.
+        try await engine.seek(to: 0)
+        assertPiano(try await pianoWindow(), "after-restore")
 
         // Device down: the release itself is refused, so the restore is
         // deferred until the device reports back.
@@ -1461,7 +1504,8 @@ private final class PumpDriver: Sendable {
             })
         await engine.testHooks.simulateConfigurationChange()
         try await engine.play()
-        assertPiano(try await pianoHz(), "after-device-back")
+        try await engine.seek(to: 0)
+        assertPiano(try await pianoWindow(), "after-device-back")
     }
 }
 
