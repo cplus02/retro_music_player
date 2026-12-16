@@ -11,6 +11,7 @@ protocol StereoInsert: AnyObject {
 /// Allocated once per physical slot. Run before metering even on silent input:
 /// an IIR or a delay may still emit samples from an earlier block.
 final class InsertionSlot {
+    func setEffectBeat(_ seconds: Float) { shared.setEffectBeat(seconds) }
     private let shared: VariationInsert
     private var part: UInt8 = 127
     private var model: UInt16 = 0

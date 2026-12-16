@@ -208,6 +208,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
     /// Largest |dry sample| seen since the last reset; the decay bound is
     /// relative to this peak (conservative: every effect input is bounded by
     /// the dry peak).
+    func setEffectBeat(_ seconds: Float) { xg?.setEffectBeat(seconds) }
     private var xg: XGSystem?
     private var tailPeak: Float = 0
     /// Frames of silence after which every effect state is provably below

@@ -890,6 +890,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                 r.withUnsafeMutableBufferPointer { right in
                     RTAllocHookGate.begin()
                     for id in ids {
+                        backend.setEffectBeat(id & 1 == 0 ? 1 : 0.5)
                         slot.apply(address: 0x40, value: UInt8(id >> 8), variation: true)
                         slot.apply(address: 0x41, value: UInt8(id & 255), variation: true)
                         backend.setInsertion(port: 0, slot: 2, state: slot)

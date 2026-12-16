@@ -267,6 +267,7 @@ final class XGModulator {
             direction = p(3)
             secondary = Float(p(2)) / 127
             mono = (kind == 70 || b.type == 0x4701) && p(14) == 0
+            if b.type == 0x4701 { depth *= 0.3 }
             panSlope = b.type == 0x4701 ? 1 + Float(p(4)) * 0.5 : 8
             shift = Float(p(13) - 64) / 120
         } else if kind == 72 {
@@ -455,6 +456,7 @@ final class XGDelay {
 }
 
 final class XGSystem {
+    func setEffectBeat(_ seconds: Float) { processor.setEffectBeat(seconds) }
     private let room: XGRoom, chorus: XGModulator, processor: XGVariation
     private let rate: Double
     private var lastReturn = XGFrame.zero

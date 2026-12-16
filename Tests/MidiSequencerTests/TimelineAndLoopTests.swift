@@ -3,7 +3,7 @@
 
 import MidiCompat
 import MidiEngineCore
-import MidiSequencer
+@testable import MidiSequencer
 import Testing
 
 private func preparedSong(
@@ -486,4 +486,13 @@ private func scoreTestSong() throws -> PreparedSong {
     // A program the song did not remap keeps its ROM-default name.
     let plain = parts.first { $0.destChannel == 5 }!
     #expect(plain.presetName == PresetTables.mt32Name(program: 47))
+}
+
+@Test func xgTempoClockSeekAndScale() {
+    let events = mergeFixture([track([tempoMeta(tick: 480, mpq: 1_000_000)])], arena: PayloadArena())
+    let map = TempoMap(events: events, division: .ppq(480), endTick: 960)
+    #expect(map.effectTiming(at: 0.5, scale: 1).beat == 1)
+    #expect(map.effectTiming(at: 0, scale: 1).beat == 0.5)
+    #expect(map.effectTiming(at: 0.5, scale: 2).beat == 0.5)
+    #expect(map.effectTiming(at: 0, scale: 1).next == 0.5)
 }

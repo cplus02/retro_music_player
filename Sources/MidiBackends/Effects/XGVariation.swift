@@ -184,6 +184,11 @@ final class XGVariation {
   private let room: XGRoom, field: EarlyField
   private let modulation: XGModulator, delay: XGDelay
   private var extra = XGExtended()
+  private var beat: Float = 0.5
+  func setEffectBeat(_ seconds: Float) {
+    beat = seconds
+    extra.setBeat(seconds)
+  }
   private let drive = DriveInsert(highRejection: true)
   private var eq = Equalizer(), high = StereoBand(), low = StereoBand()
   private var dynamics = XGDynamics(), wah = XGWah()
@@ -206,6 +211,7 @@ final class XGVariation {
 
   func reset() {
     extra = XGExtended()
+    extra.setBeat(beat)
     switch id >> 8 {
     case 1...4, 16...19: room.reset()
     case 9...11: field.reset()
@@ -398,6 +404,7 @@ final class XGVariation {
 /// One preallocated processor per port. Ramp the change relative to dry
 /// over 2 ms without feeding the previous part into the new delay lines.
 final class VariationInsert {
+  func setEffectBeat(_ seconds: Float) { dsp.setEffectBeat(seconds) }
   private let dsp: XGVariation
   private let step: Float
   private var part: UInt8 = 127

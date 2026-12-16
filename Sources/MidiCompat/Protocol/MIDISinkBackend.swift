@@ -13,6 +13,8 @@ extension InsertionEffectSink {
 }
 
 public protocol MIDISinkBackend: InsertionEffectSink, Sendable {
+    /// Render-owned quarter-note duration in seconds.
+    func setEffectBeat(_ seconds: Float)
     var id: String { get }
     var displayName: String { get }
     /// 例如 FluidSynth = 4 (64ch), MT-32 = 1 (16ch)
@@ -39,6 +41,7 @@ public protocol MIDISinkBackend: InsertionEffectSink, Sendable {
 }
 
 extension MIDISinkBackend {
+    public func setEffectBeat(_ seconds: Float) {}
     public func clearDrumKeyParameters(port: UInt8) {}
     public func setTuningTable(port: UInt8, bank: UInt8, program: UInt8, cents: [Double]) {}
 }

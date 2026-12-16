@@ -51,6 +51,7 @@ private func scheduled(_ raws: [RawMIDIEvent]) -> [ScheduledEvent] {
 /// Shared interleaved log (sends/renders/lyrics, in order).
 private final class SharedLog: @unchecked Sendable {
     var entries: [String] = []
+    var beats: [Float] = []
     var renderedFrames = 0
 }
 
@@ -64,6 +65,7 @@ private final class LogBackend: MIDISinkBackend, @unchecked Sendable {
         self.log = log
     }
 
+    func setEffectBeat(_ seconds: Float) { log.beats.append(seconds) }
     var id: String { inner.id }
     var displayName: String { inner.displayName }
     var supportedPortCount: Int { inner.supportedPortCount }
@@ -1036,4 +1038,25 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
         #expect(seekSent.contains { $0.event == .controlChange(controller: 64, value: 0) })
         #expect(backend.polys.allSatisfy { $0.state == .releasing })
     }
+}
+
+@Test func xgTempoSubBlockSeekAndReload() throws {
+    let rig = Rig()
+    var segment = makeSegment(index: 0, endTick: 4800)
+    segment.tempoMap.tempoSegments.append(
+        .init(startTick: 64, microsPerQuarter: 1_000_000, startSeconds: 64.0 / 48000))
+    try rig.load(song: makeSong([segment]), streams: [[]])
+    rig.advance(128)
+    #expect(rig.log.beats == [0.5, 1])
+    #expect(rig.renders.map { $0.frames } == [64, 64])
+    rig.engine.applySeek(SeekPackage(
+        engines: [makeEngine()], applies: [(events: [], calls: [])],
+        segment: 0, eventIndex: 0, songSeconds: 0, tick: 0))
+    rig.advance(32)
+    #expect(rig.log.beats.last == 0.5)
+    rig.advance(96)
+    #expect(rig.log.beats.last == 1)
+    try rig.load(song: makeSong([makeSegment(index: 0, endTick: 4800)]), streams: [[]])
+    rig.advance(32)
+    #expect(rig.log.beats.last == 0.5)
 }

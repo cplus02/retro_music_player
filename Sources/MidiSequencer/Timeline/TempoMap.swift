@@ -2,6 +2,17 @@
 // E11: double-precision tick<->seconds + measure map (ENGINE_SPEC §6.1).
 
 import MidiEngineCore
+import Synchronization
+
+// Published at song preparation. A seek selects another snapshot, never
+// mutates a clock shared with a concurrent offline render.
+private final class EffectClock: Sendable, Equatable {
+    let micros: Atomic<UInt32>
+    init(_ value: UInt32) { micros = Atomic(value) }
+    static func == (lhs: EffectClock, rhs: EffectClock) -> Bool {
+        lhs.micros.load(ordering: .relaxed) == rhs.micros.load(ordering: .relaxed)
+    }
+}
 
 /// Tempo + meter map for one segment (Type 2 segments each get their own).
 /// PPQ default 120 BPM; SMPTE ignores FF51 (`-29` = 30000/1001 fps exactly,
@@ -9,12 +20,16 @@ import MidiEngineCore
 public struct TempoMap: Sendable, Equatable {
     public struct TempoSegment: Sendable, Equatable {
         public var startTick: UInt32
-        public var microsPerQuarter: UInt32
+        private var clock: EffectClock
+        public var microsPerQuarter: UInt32 {
+            get { clock.micros.load(ordering: .relaxed) }
+            set { clock = EffectClock(newValue) }
+        }
         public var startSeconds: Double
 
         public init(startTick: UInt32, microsPerQuarter: UInt32, startSeconds: Double) {
             self.startTick = startTick
-            self.microsPerQuarter = microsPerQuarter
+            clock = EffectClock(microsPerQuarter)
             self.startSeconds = startSeconds
         }
     }
@@ -214,6 +229,14 @@ public struct TempoMap: Sendable, Equatable {
             }
         }
         return lo
+    }
+
+    func effectTiming(at seconds: Double, scale: Double) -> (beat: Float, next: Double?) {
+        guard case .ppq = division, !tempoSegments.isEmpty else { return (0.5, nil) }
+        let i = Self.lastIndexBySeconds(tempoSegments, seconds: seconds)
+        let micros = tempoSegments[i].microsPerQuarter
+        let next = i + 1 < tempoSegments.count ? tempoSegments[i + 1].startSeconds : nil
+        return (Float(Double(micros) / 1_000_000 / scale), next)
     }
 
     private static func lastIndexBySeconds(_ segments: [TempoSegment], seconds: Double) -> Int {

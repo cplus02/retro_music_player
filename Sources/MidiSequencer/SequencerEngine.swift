@@ -930,6 +930,10 @@ public final class SequencerEngine: @unchecked Sendable {
             }
             let frames = to - from
             guard frames > 0 else { return }
+            let segment = song.prepared.segments[segPos]
+            let timing = segment.tempoMap.effectTiming(
+                at: songNow - segment.startSeconds + spf * 0.999999, scale: scale)
+            for b in 0..<backends.count { backends[b].setEffectBeat(timing.beat) }
             let rms = renderBlock(frames, gain(at: w0 + Int64(from)), gain(at: w0 + Int64(to)))
             if !awaitingPacing {
                 songNow = min(songNow + Double(frames) * spf, totalSeconds)
@@ -1049,6 +1053,18 @@ public final class SequencerEngine: @unchecked Sendable {
                     target = fadeOff
                     kind = 0
                     isEot = false
+                }
+            }
+            // Tempo metadata can fall between two scheduled MIDI messages.
+            let segment = song.prepared.segments[segPos]
+            if !tailActive, let next = segment.tempoMap.effectTiming(
+                at: songNow - segment.startSeconds + spf * 0.999999, scale: scale
+            ).next {
+                let cut = offsetOf(segment.startSeconds + next, o: o)
+                if cut > o && cut < target {
+                    flush(from: o, to: cut)
+                    o = cut
+                    continue walk
                 }
             }
             if target > o {

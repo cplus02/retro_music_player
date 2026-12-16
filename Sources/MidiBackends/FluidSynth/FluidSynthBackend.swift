@@ -196,6 +196,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         teardownSynth()
         clearTuningCache()
         inserts = (0..<(Self.portCount * 4)).map { _ in InsertionSlot(rate: sampleRate) }
+        effectBeat = 0
         variationSlots = (0..<Self.portCount).map { _ in VariationInsert(sampleRate) }
         currentSampleRate = sampleRate
         dynamicLoading = dynamicSampleLoading
@@ -654,6 +655,15 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         for c in 0..<Self.channelsPerPort {
             resendFineCoarse(fluidChannel: Int(port) * 16 + c)
         }
+    }
+
+    private var effectBeat: Float = 0
+    public func setEffectBeat(_ seconds: Float) {
+        guard seconds != effectBeat else { return }
+        effectBeat = seconds
+        for unit in units { unit.setEffectBeat(seconds) }
+        for slot in inserts { slot.setEffectBeat(seconds) }
+        for slot in variationSlots { slot.setEffectBeat(seconds) }
     }
 
     public func setInsertion(port: UInt8, slot: UInt8, state: InsertionState) {
