@@ -54,6 +54,8 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 兩版沒有做音量正規化，平均約差 2 dB，方便直接 A/B 比較。
 
+> **版權聲明**：這兩個音檔是《King's Quest V》的音樂節錄，音樂、音色與 patch 的權利屬原作者與權利人所有（© Sierra On-Line，權利現屬 Activision）。它們僅為比較播放器的音色處理而附上，**不受本專案的 GPL 授權涵蓋**，請勿再散布或用於商業用途。權利人若要求，會立即移除。
+
 ## 系統需求與安裝
 
 - macOS 27 以上，Apple Silicon。
@@ -74,4 +76,4 @@ sh Scripts/bundle-app.sh
 
 ## 授權
 
-GPL-3.0-or-later。第三方元件與授權見 `THIRD_PARTY_LICENSES.md`，App 內的「關於與授權」也能直接查看。
+GPL-3.0-or-later。第三方元件與授權見 `THIRD_PARTY_LICENSES.md`，App 內的「關於與授權」也能直接查看。`Assets/Audio/` 的比較音檔是他人作品的節錄，不在 GPL 授權範圍內，詳見上方的版權聲明。
