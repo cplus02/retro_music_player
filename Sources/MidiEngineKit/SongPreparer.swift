@@ -62,10 +62,10 @@ enum SongPreparer {
         let file = intake.file
         let riffInfo = intake.riffInfo
         let embeddedDLS = intake.embeddedDLS
-        // A PLAY5 (.M) sequence is not General MIDI: the OPNA engine is what
-        // reproduces the original driver, so the automatic choice follows the
-        // format. An explicit backend still wins and plays the converted notes.
-        let isPlay5 = intake.container == .play5
+        // PC-98 `.M` sequences (PLAY5 / DK4) are not General MIDI: the shared
+        // OPNA engine reproduces the YM2203 output, so automatic follows the
+        // container. An explicit backend still wins and plays the converted notes.
+        let isPlay5 = intake.container.isOPNA
         try Task.checkCancellation()
         let prescan = try PreScanner().scan(
             file, fileName: url.lastPathComponent, budget: &budget
@@ -1066,7 +1066,14 @@ enum SongPreparer {
     /// Display label for a container + SMF type ("PLAY5/Type 1", ...).
     /// Logic must use `SongMetadata.container`, never this string.
     static func formatLabel(container: SongContainer, file: ParsedMIDIFile) -> String {
-        (container == .rmi ? "RMI/" : container == .play5 ? "PLAY5/" : "")
+        let prefix: String
+        switch container {
+        case .rmi: prefix = "RMI/"
+        case .play5: prefix = "PLAY5/"
+        case .dk4: prefix = "DK4.M (Witch)/"
+        case .smf: prefix = ""
+        }
+        return prefix
             + (file.format == .type0 ? "Type 0" : file.format == .type1 ? "Type 1" : "Type 2")
     }
 }

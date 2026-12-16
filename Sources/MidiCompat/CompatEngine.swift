@@ -919,6 +919,8 @@ public struct CompatEngine: Sendable {
             setDrum(
                 port: port, channel: Int(channel), isDrum: mode.isDrum, reselect: true,
                 into: &output)
+        case .xgPartPan(let channel, let value):
+            processCC(port: port, channel: Int(channel), controller: 10, value: value, into: &output)
         case .partCoarseTuning(let channel, let semitones):
             ports[port].channels[Int(channel)].partKeyShift = semitones
             if configs[port].caps.contains(.presetSelection) {

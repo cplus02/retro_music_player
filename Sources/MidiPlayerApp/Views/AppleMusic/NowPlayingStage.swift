@@ -164,7 +164,9 @@ struct NowPlayingStage: View {
                 SongStandardMenu(
                     currentStandard: shell.transport.songStandardOverride,
                     detectedStandard: shell.transport.detectedStandard,
-                    detectedFormat: shell.songMetadata?.container == .play5 ? "PLAY5" : nil,
+                    detectedFormat: shell.songMetadata?.container == .dk4
+                        ? "DK4.M (Witch)"
+                        : shell.songMetadata?.container == .play5 ? "PLAY5" : nil,
                     action: { standard in
                         Task { await shell.transport.setSongStandard(standard) }
                     }

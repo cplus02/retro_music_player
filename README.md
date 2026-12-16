@@ -32,7 +32,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 1. **四種音源，一個 App。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）可手動指定，也能在 MT-32 與 GM/GS 之間自動選擇。
 2. **支援自訂音色。** MT-32 曲目可以搭配自訂音色（`.syx` patch bank），套用時總譜與 LCD 會標示「自訂音色」。
-3. **PC-98 原生支援。** 直接播放 PLAY5（`.m`）曲目，走 OPNA 音源。
+3. **PC-98 原生支援。** 直接播放 PLAY5 與 DK4（`.m`）曲目，走 OPNA 音源。
 4. **真正的即時總譜。** 五線譜、播放頭、正在發聲的音符會發亮，捲動對齊螢幕刷新（vsync），不是慢半拍的預覽圖。
 5. **復古 LCD。** 資訊面板、點陣頻譜、綠與琥珀兩種主題，把 90 年代的質感留下來。
 6. **聽完可以帶走。** 匯出 WAV、FLAC、M4A、ALAC、AIFF，或把畫面錄成 MP4 影片；支援批次匯出。
@@ -50,7 +50,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | 系統內建音源 | macOS 的備援音色 | 無 |
 | XG 音源 | Yamaha XG 風格的編曲 | 內建或自訂 SoundFont |
 
-支援的曲目格式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5）。
+支援的曲目格式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5、DK4）。
 
 ### XG 支援度
 
@@ -141,7 +141,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 1. **4つの音源を1つの App で。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）を手動で指定でき、MT-32 と GM/GS の自動選択も行えます。
 2. **カスタム音色に対応。** MT-32 の曲にはカスタム音色（`.syx` パッチバンク）を組み合わせられます。適用すると楽譜と LCD に「カスタム音色」と表示されます。
-3. **PC-98 をネイティブにサポート。** PLAY5（`.m`）の曲を OPNA 音源でそのまま再生します。
+3. **PC-98 をネイティブにサポート。** PLAY5 と DK4（`.m`）の曲を OPNA 音源でそのまま再生します。
 4. **本物のリアルタイム楽譜。** 五線譜、再生ヘッド、発音中の音符が光り、画面のリフレッシュ（vsync）に合わせてスクロールします。遅れて表示されるプレビュー画像ではありません。
 5. **レトロな LCD。** 情報パネル、ドットマトリックスのスペクトラム、緑と琥珀色の2テーマで、90年代の質感を残します。
 6. **聴いた後は持ち帰れる。** WAV、FLAC、M4A、ALAC、AIFF に書き出し、画面を MP4 動画として録画できます。バッチ書き出しにも対応。
@@ -159,7 +159,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 | システム内蔵音源 | macOS のフォールバック音色 | なし |
 | XG 音源 | Yamaha XG 風のアレンジ | 内蔵またはカスタム SoundFont |
 
-対応する曲の形式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5）。
+対応する曲の形式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5、DK4）。
 
 ### XG 対応状況
 
@@ -250,7 +250,7 @@ From the playlist and live scores for two sound sources to settings, everything 
 
 1. **Four sound sources, one app.** Choose GM/GS, FM (OPL3), MT-32 or PC-98 (OPNA) by hand, or let it pick automatically between MT-32 and GM/GS.
 2. **Custom timbres.** MT-32 songs can use custom timbres (`.syx` patch banks); when applied, the score and LCD show "Custom Timbre".
-3. **Native PC-98 support.** Plays PLAY5 (`.m`) songs directly through OPNA.
+3. **Native PC-98 support.** Plays PLAY5 and DK4 (`.m`) songs directly through OPNA.
 4. **A real live score.** The staff, playhead and sounding notes light up, and scrolling is synced to the display refresh (vsync) instead of being a preview image half a beat behind.
 5. **Retro LCD.** An info panel, a dot-matrix spectrum, and green and amber themes keep the 1990s feel.
 6. **Take it with you.** Export WAV, FLAC, M4A, ALAC or AIFF, or record the screen as an MP4 video; batch export included.
@@ -268,7 +268,7 @@ From the playlist and live scores for two sound sources to settings, everything 
 | System Built-in Sound Source | macOS fallback timbres | Nothing |
 | XG Sound Source | Yamaha XG-style arrangements | Built-in or custom SoundFont |
 
-Supported song formats: `.mid`, `.midi`, `.smf`, `.rmi`, `.kar`, `.m` (PLAY5).
+Supported song formats: `.mid`, `.midi`, `.smf`, `.rmi`, `.kar`, `.m` (PLAY5, DK4).
 
 ### XG Support
 

@@ -9,6 +9,10 @@ public enum SongContainer: Sendable, Equatable, Codable {
     case smf
     case rmi
     case play5
+    case dk4
+
+    /// True for PC-98 `.M` sequence formats rendered by the shared YM2203 (OPNA) backend.
+    public var isOPNA: Bool { self == .play5 || self == .dk4 }
 }
 
 public struct SongIntakeResult: Sendable {
@@ -44,6 +48,12 @@ public enum SongIntake {
                 file: rmi.midi, container: .rmi, diagnostics: diagnostics,
                 riffInfo: rmi.info,
                 embeddedDLS: useEmbeddedDLS ? rmi.embeddedDLS : nil)
+        }
+        if DK4.isDK4(data) {
+            let (file, diagnostics) = try DK4.convert(data, budget: &budget)
+            return SongIntakeResult(
+                file: file, container: .dk4, diagnostics: diagnostics, riffInfo: [:],
+                embeddedDLS: nil)
         }
         if Play5.isPlay5(data) {
             let file = try Play5.convert(data, budget: &budget)

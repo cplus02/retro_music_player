@@ -37,16 +37,27 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
     public let supportedPortCount = 1
     public let capabilities: BackendCapabilities = [.masterVolume]
 
+    private enum Mode {
+        case none
+        case play5
+        case dk4
+    }
+
     private var chip: OpaquePointer?
     private var currentSampleRate: Double = 48_000
     private var nativeRate: Double = 0
+    private var mode: Mode = .none
     private var driver = Play5ChipDriver()
+    private var dk4Driver = DK4ChipDriver()
+    private var dk4Calibration: DK4.Calibration = .default
     private var resampler: WindowedSincResampler?
     private var nativeBuffer: [Int32] = []
     private var monoBuffer: [Float] = []
     /// Master clocks per output frame; Timer B interrupts are counted in these.
     private var clocksPerFrame: Double = 0
     private var clockAccumulator = 0.0
+    /// Exact frame counter for DK4 vibrato LFO steps (zero FP drift across block sizes).
+    private var dk4LfoFrameAccumulator = 0
     private var masterVol = LinearSmoothedGain(value: 1.0, sampleRate: 48_000)
     /// One-pole DC blocker, the board's coupling capacitor.
     private var dcInput: Float = 0
@@ -56,13 +67,18 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
     /// Per-channel flags that qualify the next note on (CC 16 / CC 17).
     private var quarterTone = [Bool](repeating: false, count: channelCount)
     private var slur = [Bool](repeating: false, count: channelCount)
+    /// Per-channel DK4 tie flag and low 7 bits of 14-bit detune.
+    private var dk4Tie = [Bool](repeating: false, count: channelCount)
+    private var dk4DetuneLo = [UInt8](repeating: 0, count: channelCount)
     /// Keyed on earlier in the send batch being processed.
     private var keyedInBatch = [Bool](repeating: false, count: channelCount)
     /// A marker arrived since the last render: the stream is driving the
     /// envelopes, so the free-running fallback stays off this block.
     private var markersSinceRender = false
 
-    public init() {}
+    public init(dk4Calibration: DK4.Calibration = .default) {
+        self.dk4Calibration = dk4Calibration
+    }
 
     deinit {
         if let chip { cym2203_free(chip) }
@@ -70,8 +86,14 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
 
     public var sampleRate: Double { currentSampleRate }
 
-    /// True once a PLAY5 song's voice tables are loaded.
-    public var hasVoices: Bool { !driver.fmVoices.isEmpty }
+    /// True once a PLAY5 or DK4 song's voice tables are loaded.
+    public var hasVoices: Bool {
+        switch mode {
+        case .play5: !driver.fmVoices.isEmpty
+        case .dk4: dk4Driver.hasVoices
+        case .none: false
+        }
+    }
 
     public func configure(sampleRate: Double) throws {
         guard sampleRate > 0, sampleRate.isFinite else {
@@ -94,34 +116,74 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
         dcCoefficient = Float(1 - 2 * Double.pi * 10 / sampleRate)
         cym2203_reset(chip)
         driver.attach(chip: chip)
+        dk4Driver.attach(chip: chip)
         resetState()
     }
 
     // MARK: - Arena (control side)
 
-    /// Finds the Play5 voice blob ("PLAY5\x01", tempo, counts, voices).
+    /// Finds the DK4 ("DK4M\x01") or Play5 ("PLAY5\x01") voice blob in the song arena.
     public func setActiveArena(_ arena: PayloadArena?) {
-        guard let arena, let magic = arena.firstRange(of: Play5.blobMagic) else {
+        guard let arena else {
+            mode = .none
             driver.loadVoices(fm: [], ssg: [], tempo: 100)
+            dk4Driver.loadVoices(fm: [], calibration: dk4Calibration)
             return
         }
-        let blob = arena.suffix(from: magic)
-        guard blob.count >= 9 else {
+        if let magic = arena.firstRange(of: DK4.blobMagic) {
+            let blob = arena.suffix(from: magic)
+            // magic (5) + tempo (1) + voiceCount (1) + bankHeader (5) + n * 25
+            let headerLen = DK4.blobMagic.count + 7
+            guard blob.count >= headerLen else {
+                mode = .none
+                driver.loadVoices(fm: [], ssg: [], tempo: 100)
+                dk4Driver.loadVoices(fm: [], calibration: dk4Calibration)
+                return
+            }
+            let voiceCount = Int(blob[blob.startIndex + DK4.blobMagic.count + 1])
+            let voiceStart = blob.startIndex + headerLen
+            let voiceEnd = voiceStart + voiceCount * 25
+            guard voiceCount > 0, voiceEnd <= blob.endIndex else {
+                mode = .none
+                driver.loadVoices(fm: [], ssg: [], tempo: 100)
+                dk4Driver.loadVoices(fm: [], calibration: dk4Calibration)
+                return
+            }
             driver.loadVoices(fm: [], ssg: [], tempo: 100)
+            dk4Driver.loadVoices(
+                fm: Array(blob[voiceStart..<voiceEnd]), calibration: dk4Calibration)
+            mode = .dk4
             return
         }
-        let fmCount = Int(blob[blob.startIndex + 7])
-        let ssgCount = Int(blob[blob.startIndex + 8])
-        let voiceStart = blob.startIndex + 9
-        let fmEnd = voiceStart + fmCount * 32
-        let ssgEnd = fmEnd + ssgCount * 8
-        guard ssgEnd <= blob.endIndex else {
-            driver.loadVoices(fm: [], ssg: [], tempo: 100)
+        if let magic = arena.firstRange(of: Play5.blobMagic) {
+            let blob = arena.suffix(from: magic)
+            guard blob.count >= 9 else {
+                mode = .none
+                driver.loadVoices(fm: [], ssg: [], tempo: 100)
+                dk4Driver.loadVoices(fm: [], calibration: dk4Calibration)
+                return
+            }
+            let fmCount = Int(blob[blob.startIndex + 7])
+            let ssgCount = Int(blob[blob.startIndex + 8])
+            let voiceStart = blob.startIndex + 9
+            let fmEnd = voiceStart + fmCount * 32
+            let ssgEnd = fmEnd + ssgCount * 8
+            guard ssgEnd <= blob.endIndex else {
+                mode = .none
+                driver.loadVoices(fm: [], ssg: [], tempo: 100)
+                dk4Driver.loadVoices(fm: [], calibration: dk4Calibration)
+                return
+            }
+            dk4Driver.loadVoices(fm: [], calibration: dk4Calibration)
+            driver.loadVoices(
+                fm: Array(blob[voiceStart..<fmEnd]), ssg: Array(blob[fmEnd..<ssgEnd]),
+                tempo: blob[blob.startIndex + 6])
+            mode = .play5
             return
         }
-        driver.loadVoices(
-            fm: Array(blob[voiceStart..<fmEnd]), ssg: Array(blob[fmEnd..<ssgEnd]),
-            tempo: blob[blob.startIndex + 6])
+        mode = .none
+        driver.loadVoices(fm: [], ssg: [], tempo: 100)
+        dk4Driver.loadVoices(fm: [], calibration: dk4Calibration)
     }
 
     // MARK: - Events (render thread)
@@ -129,6 +191,10 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
     public func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) {
         guard chip != nil else { return }
         for index in 0..<Self.channelCount { keyedInBatch[index] = false }
+        if mode == .dk4 {
+            sendDK4(events)
+            return
+        }
         for timed in events {
             guard timed.port == 0, timed.channel < Self.channelCount else { continue }
             let channel = Int(timed.channel)
@@ -177,6 +243,48 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
         }
     }
 
+    private func sendDK4(_ events: UnsafeBufferPointer<TimedBackendEvent>) {
+        for timed in events {
+            guard timed.port == 0, timed.channel < Self.channelCount else { continue }
+            let channel = Int(timed.channel)
+            switch timed.event {
+            case .programChange(let voice):
+                dk4Driver.programChange(channel, voice)
+            case .noteOn(let note, let velocity) where velocity > 0:
+                dk4Driver.noteOn(
+                    channel, key: note, velocity: velocity, legato: dk4Tie[channel])
+                dk4Tie[channel] = false
+                keyedInBatch[channel] = !dk4Driver.channels[channel].isSSG
+            case .noteOff(let note, _), .noteOn(let note, 0):
+                if keyedInBatch[channel], dk4Driver.channels[channel].soundingKey == note {
+                    runChip(Self.sameInterruptGap)
+                }
+                keyedInBatch[channel] = false
+                dk4Driver.noteOff(channel, key: note)
+            case .controlChange(let controller, let value):
+                switch controller {
+                case DK4.CC.level:
+                    dk4Driver.setLevel(channel, Int(value))
+                case DK4.CC.tie:
+                    dk4Tie[channel] = value != 0
+                case DK4.CC.detuneLo:
+                    dk4DetuneLo[channel] = value & 0x7F
+                case DK4.CC.detuneHi:
+                    let raw = (Int(value & 0x7F) << 7) | Int(dk4DetuneLo[channel])
+                    dk4Driver.setDetune(channel, Int16(clamping: raw - 8192))
+                case DK4.CC.vibrato:
+                    dk4Driver.setVibrato(channel, mode: value)
+                case DK4.CC.ssgEnvelopeOff:
+                    dk4Driver.setSSGEnvelopeOff(channel, value != 0)
+                default:
+                    break
+                }
+            default:
+                break
+            }
+        }
+    }
+
     /// Clocks the chip for `samples` without keeping the output.
     private func runChip(_ samples: Int) {
         guard let chip else { return }
@@ -193,11 +301,15 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
         cym2203_reset(chip)
         cym2203_write(chip, 0x07, 0x3F)
         driver.silence()
+        dk4Driver.silence()
         clockAccumulator = 0
+        dk4LfoFrameAccumulator = 0
         resampler?.reset()
         for index in 0..<Self.channelCount {
             quarterTone[index] = false
             slur[index] = false
+            dk4Tie[index] = false
+            dk4DetuneLo[index] = 0
         }
         masterVol.snapTo(1.0)
         mixPeak = (0, 0)
@@ -216,6 +328,10 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
 
     public func allNotesOff(port: UInt8?) {
         guard chip != nil, port == nil || port == 0 else { return }
+        if mode == .dk4 {
+            dk4Driver.allNotesOff()
+            return
+        }
         for index in driver.channels.indices {
             if driver.channels[index].isSSG {
                 driver.killSSG(index)
@@ -227,7 +343,11 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
 
     public func allSoundOff(port: UInt8?) {
         guard chip != nil, port == nil || port == 0 else { return }
-        driver.allSoundOff()
+        if mode == .dk4 {
+            dk4Driver.allSoundOff()
+        } else {
+            driver.allSoundOff()
+        }
         mixPeak = (0, 0)
     }
 
@@ -242,6 +362,11 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
         guard let chip, let resampler else {
             left.initialize(repeating: 0, count: frameCount)
             right.initialize(repeating: 0, count: frameCount)
+            return
+        }
+        if mode == .dk4 {
+            renderDK4(
+                left: left, right: right, frameCount: frameCount, chip: chip, resampler: resampler)
             return
         }
         // Free-run only when the stream stalls: mid-song every pass
@@ -331,14 +456,53 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
         mixPeak = (peak, peak)
     }
 
+    /// DK4 render path: steps approximate vibrato LFO on an exact integer-frame
+    /// 120 Hz grid when any channel has vibrato enabled, keeping output block-size independent.
+    private func renderDK4(
+        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+        frameCount: Int, chip: OpaquePointer, resampler: WindowedSincResampler
+    ) {
+        let stepFrames = max(1, Int((currentSampleRate / 120.0).rounded()))
+        if !dk4Driver.hasActiveVibrato {
+            dk4LfoFrameAccumulator = (dk4LfoFrameAccumulator + frameCount) % stepFrames
+            renderStraight(
+                left: left, right: right, frameCount: frameCount, chip: chip, resampler: resampler)
+            return
+        }
+        while dk4LfoFrameAccumulator >= stepFrames {
+            dk4LfoFrameAccumulator -= stepFrames
+            dk4Driver.advanceVibrato(deltaSeconds: Double(stepFrames) / currentSampleRate)
+        }
+        let untilStep = stepFrames - dk4LfoFrameAccumulator
+        if untilStep < frameCount {
+            renderDK4(
+                left: left, right: right, frameCount: untilStep, chip: chip, resampler: resampler)
+            let firstPeak = mixPeak
+            renderDK4(
+                left: left + untilStep, right: right + untilStep,
+                frameCount: frameCount - untilStep, chip: chip, resampler: resampler)
+            mixPeak = (max(firstPeak.l, mixPeak.l), max(firstPeak.r, mixPeak.r))
+            return
+        }
+        dk4LfoFrameAccumulator += frameCount
+        renderStraight(
+            left: left, right: right, frameCount: frameCount, chip: chip, resampler: resampler)
+    }
+
     public func peak(port: UInt8, channel: UInt8) -> (l: Float, r: Float) {
         guard port == 0, channel < Self.channelCount else { return (0, 0) }
-        return driver.channels[Int(channel)].soundingKey != nil ? mixPeak : (0, 0)
+        let sounding =
+            mode == .dk4
+            ? dk4Driver.channels[Int(channel)].soundingKey != nil
+            : driver.channels[Int(channel)].soundingKey != nil
+        return sounding ? mixPeak : (0, 0)
     }
 
     private func resetState() {
         clockAccumulator = 0
+        dk4LfoFrameAccumulator = 0
         driver.silence()
+        dk4Driver.silence()
         dcInput = 0
         dcOutput = 0
         mixPeak = (0, 0)

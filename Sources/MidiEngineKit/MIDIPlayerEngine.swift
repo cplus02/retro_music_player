@@ -1128,7 +1128,7 @@ public actor MIDIPlayerEngine {
         let target = resolveBackend(
             savedSelection, standards: song.perSegmentSource.flatMap { $0 },
             manualStandard: effectiveStandardOverride,
-            isPLAY5: song.metadata.container == .play5,
+            isPLAY5: song.metadata.container.isOPNA,
             mt32ROMDirectory: romDirectory, mt32MachineID: romMachine
         )
         // Relock-only keeps the loaded catalogs. A locked standard whose
@@ -1224,7 +1224,7 @@ public actor MIDIPlayerEngine {
         let target = resolveBackend(
             selection, standards: song.perSegmentSource.flatMap { $0 },
             manualStandard: effectiveStandardOverride,
-            isPLAY5: song.metadata.container == .play5,
+            isPLAY5: song.metadata.container.isOPNA,
             mt32ROMDirectory: romDirectory, mt32MachineID: romMachine
         )
         if !force, song.backendIDs.count == 1, song.backendIDs.first == target {

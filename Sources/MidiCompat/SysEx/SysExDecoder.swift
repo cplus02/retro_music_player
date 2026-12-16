@@ -49,8 +49,9 @@ public enum DecodedSysEx: Sendable, Equatable {
     case masterVolume(level: Float)
     case masterFineTuning(cents: Float)
     case masterCoarseTuning(semitones: Int8)
-    /// GS `40 1p 16` / XG `08 pp 0E` Part Key Shift (semitones, ±24).
+    /// GS `40 1p 16` / XG `08 pp 08` Part Key Shift (semitones, ±24).
     case partCoarseTuning(channel: UInt8, semitones: Int8)
+    case xgPartPan(channel: UInt8, value: UInt8)
     case effect(EffectMacroEvent)
     /// Full message bytes with Device ID rewritten to 0x7F (caller arenas it).
     case mtsPassthrough(data: [UInt8])
@@ -368,8 +369,15 @@ public struct SysExDecoder: Sendable {
             events.append(.masterCoarseTuning(semitones: keyShift(first)))
             return SysExDecodeResult(events: events)
         }
-        // Part Note Shift (08 pp 0E). Detune (08 pp 0F) is Hz-based: not modelled.
+        // Random Pan (0) has no CC10 equivalent. Preserve the existing position.
         if addr & 0xFF00FF == 0x08_000E, (addr >> 8) & 0xFF < 0x10, let first = data.first {
+            if first != 0 {
+                events.append(.xgPartPan(channel: UInt8((addr >> 8) & 0xFF), value: first))
+            }
+            return SysExDecodeResult(events: events)
+        }
+        // Part Note Shift (08 pp 08). Detune (08 pp 09–0A) is Hz-based: not modelled.
+        if addr & 0xFF00FF == 0x08_0008, (addr >> 8) & 0xFF < 0x10, let first = data.first {
             events.append(
                 .partCoarseTuning(channel: UInt8((addr >> 8) & 0xFF), semitones: keyShift(first)))
             return SysExDecodeResult(events: events)

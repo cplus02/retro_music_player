@@ -309,10 +309,20 @@ private func effectParams() -> EffectParameters {
         decoder.decode(xg([0x00, 0x00, 0x06], [0x46])).events
             == [.masterCoarseTuning(semitones: 6)])
     #expect(
-        decoder.decode(xg([0x08, 0x03, 0x0E], [0x3A])).events
+        decoder.decode(xg([0x08, 0x03, 0x08], [0x3A])).events
             == [.partCoarseTuning(channel: 3, semitones: -6)])
-    // Detune (08 pp 0F, Hz) ignored.
-    #expect(decoder.decode(xg([0x08, 0x03, 0x0F], [0x08, 0x00])).events.isEmpty)
+    // Detune (08 pp 09–0A, Hz) ignored.
+    #expect(decoder.decode(xg([0x08, 0x03, 0x09], [0x08, 0x00])).events.isEmpty)
+}
+
+@Test func xgPanNeverTransposesParts() {
+    for part: UInt8 in [10, 11, 5, 3, 7, 6] {
+        #expect(decoder.decode(xg([0x08, part, 0x0E], [0])).events.isEmpty)
+    }
+    for (part, value): (UInt8, UInt8) in [(4, 0x20), (14, 0x60)] {
+        #expect(decoder.decode(xg([0x08, part, 0x0E], [value])).events
+            == [.xgPartPan(channel: part, value: value)])
+    }
 }
 
 // MARK: - GM2 Global Parameter Control

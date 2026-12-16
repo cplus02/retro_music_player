@@ -118,7 +118,7 @@ public struct ChannelState: Sendable, Equatable {
     public var drumSet: InlineArray<8, UInt64>
     /// GS/XG scale tuning (zeros = equal temperament).
     public var octaveTuning: OctaveTuning
-    /// GS `40 1p 16` / XG `08 pp 0E` Part Key Shift in semitones (−24...+24).
+    /// GS `40 1p 16` / XG `08 pp 08` Part Key Shift in semitones (−24...+24).
     /// Kept apart from RPN 00 02 so neither overwrites the other; melodic
     /// parts only (rhythm parts ignore it) — see `effectiveCoarseTuning`.
     public var partKeyShift: Int8 = 0

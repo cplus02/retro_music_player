@@ -115,6 +115,7 @@ public enum RetroLCDFormatting {
     /// Effective standard for the readout: song override, then the user lock,
     /// otherwise the most specific detected standard (MT-32 > XG > GS > GM2 > GM).
     public static func standardName(_ input: RetroLCDInput) -> String? {
+        if input.container == .dk4 { return "DK4.M (Witch)" }
         if input.container == .play5 { return "PLAY5" }
         if let song = input.songStandard { return displayName(for: song) }
         if let lock = input.standardOverride { return displayName(for: lock) }
@@ -123,6 +124,7 @@ public enum RetroLCDFormatting {
 
     /// What the detector said, ignoring manual standards.
     public static func detectedStandardName(_ input: RetroLCDInput) -> String? {
+        if input.container == .dk4 { return "DK4.M (Witch)" }
         if input.container == .play5 { return "PLAY5" }
         let rank = MIDIStandard.priorityOrder
         for standard in rank where input.standards.contains(standard) {

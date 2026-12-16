@@ -148,8 +148,11 @@ public struct FileSheetView: View {
                     LabeledContent("Port", value: "\(metadata.standards.count)")
                     LabeledContent(
                         L10n.tr("ui.7556fd75cd"),
-                        value: metadata.container == .play5
-                            ? "PLAY5" : metadata.standards.map(displayName).joined(separator: " / ")
+                        value: metadata.container == .dk4
+                            ? "DK4.M (Witch)"
+                            : metadata.container == .play5
+                                ? "PLAY5"
+                                : metadata.standards.map(displayName).joined(separator: " / ")
                     )
                     LabeledContent(
                         L10n.tr("ui.f9cf84c304"), value: DesignTokens.Copy.formatClock(metadata.durationSeconds))

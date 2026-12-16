@@ -310,10 +310,12 @@ public final class ExportCoordinator {
         if isCurrent, let meta = context.songMetadata {
             info.durationSeconds = meta.durationSeconds ?? 0
             info.standardBadge =
-                meta.container == .play5
-                ? "PLAY5"
-                : (override.map { displayName(for: $0) }
-                    ?? VideoSongInfo.badge(for: meta.standards))
+                meta.container == .dk4
+                ? "DK4.M (Witch)"
+                : meta.container == .play5
+                    ? "PLAY5"
+                    : (override.map { displayName(for: $0) }
+                        ?? VideoSongInfo.badge(for: meta.standards))
             info.synthSource = currentSourceLabel()
             return info
         }

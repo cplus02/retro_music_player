@@ -40,6 +40,8 @@ enum InspectCommand {
                 }
             case .play5:
                 print("container: PLAY5 (elf PC-98 .M)")
+            case .dk4:
+                print("container: DK4.M (Witch)")
             case .smf:
                 print("container: SMF")
             }
@@ -213,6 +215,7 @@ enum InspectCommand {
         case .masterVolume: return "masterVolume"
         case .masterFineTuning: return "masterFineTuning"
         case .masterCoarseTuning: return "masterCoarseTuning"
+        case .xgPartPan: return "xgPartPan"
         case .partCoarseTuning: return "partCoarseTuning"
         case .effect: return "effect"
         case .mtsPassthrough: return "mts.passthrough"
