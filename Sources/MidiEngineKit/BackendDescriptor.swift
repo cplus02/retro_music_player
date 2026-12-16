@@ -19,11 +19,12 @@ public enum ChannelPeakKind: Sendable, Equatable {
 /// over `BackendID` itself. Built by one exhaustive switch in `init(_:)`.
 public struct BackendDescriptor: Sendable, Equatable {
     public let id: BackendID
-    /// Sound-source display name (e.g. "FluidSynth", "自製 OPL3").
+    /// Sound-source display name in plain language (e.g. "GM/GS 音源").
+    /// Engine/library names never appear here; they live only in the
+    /// app's \"About & Licenses\" screen.
     public let displayName: String
-    /// Retro LCD header segments, in order; the formatter joins them with
-    /// its separator. A SoundFont stack name may follow as an extra segment
-    /// when `usesSoundFontStack` is true.
+    /// Plain-language label segments for compact surfaces. No engine
+    /// names and no SoundFont file names: the LCD shows music facts only.
     public let lcdLabelSegments: [String]
     /// Title in the sound-source menu, or nil when this backend has no menu
     /// row of its own (.opl3 shares the OPL3 row; .opna and .coremidi are
@@ -47,44 +48,44 @@ public struct BackendDescriptor: Sendable, Equatable {
         switch id {
         case .fluidsynth:
             self.init(
-                id: id, displayName: "FluidSynth", lcdLabelSegments: ["FLUIDSYNTH"],
-                menuTitle: "FluidSynth", menuRowID: .fluidsynth,
+                id: id, displayName: "GM/GS 音源", lcdLabelSegments: ["GM/GS 音源"],
+                menuTitle: "GM/GS 音源", menuRowID: .fluidsynth,
                 channelPeakKind: .perChannelPeak, usesSoundFontStack: true,
                 usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: true)
         case .adlmidi:
             self.init(
-                id: id, displayName: "OPL3", lcdLabelSegments: ["ADLMIDI", "OPL3"],
-                menuTitle: "OPL3", menuRowID: .adlmidi,
+                id: id, displayName: "FM 音源（OPL3）", lcdLabelSegments: ["FM 音源（OPL3）"],
+                menuTitle: "FM 音源（OPL3）", menuRowID: .adlmidi,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
                 usesROMSetTitle: false, isFMEngine: true, canLowerOwnReverb: false)
         case .opl3:
             self.init(
-                id: id, displayName: "自製 OPL3", lcdLabelSegments: ["自製 OPL3"],
+                id: id, displayName: "FM 音源（OPL3）", lcdLabelSegments: ["FM 音源（OPL3）"],
                 menuTitle: nil, menuRowID: .adlmidi,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
                 usesROMSetTitle: false, isFMEngine: true, canLowerOwnReverb: false)
         case .mt32:
             self.init(
-                id: id, displayName: "MT-32", lcdLabelSegments: ["MT-32"],
-                menuTitle: "MT-32", menuRowID: .mt32,
+                id: id, displayName: "MT-32 音源", lcdLabelSegments: ["MT-32 音源"],
+                menuTitle: "MT-32 音源", menuRowID: .mt32,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
                 usesROMSetTitle: true, isFMEngine: false, canLowerOwnReverb: false)
         case .opna:
             self.init(
-                id: id, displayName: "OPNA (PLAY5)",
-                lcdLabelSegments: ["OPNA", "PLAY5"],
+                id: id, displayName: "PC-98 音源",
+                lcdLabelSegments: ["PC-98 音源"],
                 menuTitle: nil, menuRowID: .opna,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
                 usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
         case .audiounit:
             self.init(
-                id: id, displayName: "AU", lcdLabelSegments: ["APPLE AUDIO UNIT"],
-                menuTitle: "AU（DLS 備援）", menuRowID: .audiounit,
+                id: id, displayName: "系統內建音源", lcdLabelSegments: ["系統內建音源"],
+                menuTitle: "系統內建音源（備援）", menuRowID: .audiounit,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
                 usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
         case .coremidi:
             self.init(
-                id: id, displayName: "CoreMIDI", lcdLabelSegments: ["COREMIDI"],
+                id: id, displayName: "外部 MIDI 裝置", lcdLabelSegments: ["外部 MIDI 裝置"],
                 menuTitle: nil, menuRowID: .coremidi,
                 channelPeakKind: .volumeOnly, usesSoundFontStack: false,
                 usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)

@@ -152,16 +152,15 @@ enum SongPreparer {
                 Diagnostic(
                     severity: .info, code: .play5Sequence,
                     message:
-                        "PLAY5 .M plays as the original driver only on OPNA; "
-                        + "\(target.rawValue) is playing the converted MIDI notes"))
+                        "PLAY5 .M 曲僅在 PC-98 音源以原始驅動播放；"
+                        + "目前改用 \(target.descriptor.displayName) 播放轉換後的 MIDI 音符"))
         }
         if selection == .automatic, !automaticMT32, wantsMT32 {
             diagnostics.append(
                 Diagnostic(
                     severity: .warning, code: .mt32ROMFallback,
                     message:
-                        "MT-32 ROM unavailable for machine "
-                        + "\(mt32MachineID ?? "automatic"); using FluidSynth fallback mapping"
+                        "找不到可用的 MT-32 ROM，已改用 GM/GS 音源降級映射"
                 ))
         }
         // Effective stacks per standard (E26): resolve once, reuse for the
@@ -234,7 +233,7 @@ enum SongPreparer {
                 Diagnostic(
                     severity: .info, code: .embeddedDLSIgnored,
                     message:
-                        "Embedded DLS ignored (backend \(target.rawValue) has no SoundFont stack)"
+                        "目前音源（\(target.descriptor.displayName)）不支援曲目內嵌音色，已略過"
                 ))
         }
         try Task.checkCancellation()

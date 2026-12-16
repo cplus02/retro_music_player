@@ -72,11 +72,13 @@ private func makeSnap(
     }
 
     @Test func backendVocab() {
-        #expect(displayName(for: BackendID.fluidsynth) == "FluidSynth")
-        #expect(displayName(for: BackendID.adlmidi) == "OPL3")
-        #expect(displayName(for: BackendID.opl3) == "自製 OPL3")
-        #expect(displayName(for: BackendID.mt32) == "MT-32")
-        #expect(displayName(for: BackendID.audiounit) == "AU")
+        #expect(displayName(for: BackendID.fluidsynth) == "GM/GS 音源")
+        #expect(displayName(for: BackendID.adlmidi) == "FM 音源（OPL3）")
+        #expect(displayName(for: BackendID.opl3) == "FM 音源（OPL3）")
+        #expect(displayName(for: BackendID.mt32) == "MT-32 音源")
+        #expect(displayName(for: BackendID.opna) == "PC-98 音源")
+        #expect(displayName(for: BackendID.audiounit) == "系統內建音源")
+        #expect(displayName(for: BackendID.coremidi) == "外部 MIDI 裝置")
     }
 
     @Test @MainActor func loadedSongUsesCurrentROMPreference() async throws {

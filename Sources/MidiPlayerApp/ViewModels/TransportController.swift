@@ -154,6 +154,7 @@ public final class TransportController {
         do {
             try await engine.setTempoScale(clamped)
             tempoScale = clamped
+            refreshEngineLineAction?()
             // Only remember it if the song did not change while we awaited.
             if let songURL, currentSongURL() == songURL {
                 scheduleTempoSave(clamped, for: songURL)

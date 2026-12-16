@@ -29,7 +29,7 @@ struct SoundFontStackView: View {
                 }
                 HStack {
                     Button("加入音色庫…") { chooseFiles() }
-                    Button("恢復內建 GeneralUser GS") {
+                    Button("恢復內建音色庫") {
                         let path = SettingsStore.bundledGUPath()
                         guard !path.isEmpty else {
                             player.toasts.enqueue("找不到內建音色庫")
@@ -90,7 +90,7 @@ struct SoundFontStackView: View {
                         }
                 }
                 .disabled(!isCustom)
-                if entries.isEmpty { Text("載入 SoundFont…").foregroundStyle(.secondary) }
+                if entries.isEmpty { Text("載入音色庫…").foregroundStyle(.secondary) }
             } header: {
                 Text("音色庫優先順序")
             } footer: {

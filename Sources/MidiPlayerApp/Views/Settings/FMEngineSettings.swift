@@ -36,14 +36,14 @@ struct FMEngineSettings: View {
 
     @ViewBuilder private var pickerBody: some View {
         Picker(
-            "FM 引擎",
+            "FM 模式",
             selection: Binding(
                 get: { player.settings.fmEngine },
                 set: { choice in Task { await player.setFMEngine(choice) } }
             )
         ) {
-            Text("libADLMIDI（預設）").tag(FMEngineChoice.adlmidi)
-            Text("自製 OPL3").tag(FMEngineChoice.opl3)
+            Text("標準模式（預設）").tag(FMEngineChoice.adlmidi)
+            Text("進階調音模式").tag(FMEngineChoice.opl3)
         }
         .disabled(player.backendChanging)
         if player.settings.fmEngine == .opl3 {

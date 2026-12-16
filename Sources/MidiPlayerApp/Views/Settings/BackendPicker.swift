@@ -6,7 +6,7 @@ struct BackendPicker: View {
     @Environment(PlayerViewModel.self) private var player
     var body: some View {
         VStack(alignment: .leading) {
-            Picker("後端", selection: BackendChoices.binding(player)) {
+            Picker("音源", selection: BackendChoices.binding(player)) {
                 BackendChoices.options(player)
             }
             .disabled(player.backendChanging)
@@ -63,7 +63,7 @@ enum BackendChoices {
         if let first = player.romLibrary.inspection.complete.first {
             return "MT-32 · \(first.controlDescription)"
         }
-        return "MT-32 · 降級映射模式（無 ROM）"
+        return "MT-32 音源（降級映射）"
     }
 }
 
@@ -117,6 +117,6 @@ struct BackendMenu: View {
         }
         .menuIndicator(.hidden)
         .disabled(player.backendChanging)
-        .help("切換音源後端")
+        .help("切換音源")
     }
 }

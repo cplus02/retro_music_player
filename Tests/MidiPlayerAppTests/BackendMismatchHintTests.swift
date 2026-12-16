@@ -31,7 +31,7 @@ import Testing
         #expect(backendMismatchHint(selection: .automatic, standard: .gs) == nil)
         #expect(backendMismatchHint(selection: .fixed(.adlmidi), standard: nil) == nil)
         #expect(backendMismatchHint(selection: .fixed(.mt32), standard: .gm1) == nil)
-        // GS／XG 曲用 OPL3 或 FluidSynth 都是合理選擇，不提醒。
+        // GS／XG 曲用 FM 音源或 GM/GS 音源都是合理選擇，不提醒。
         #expect(backendMismatchHint(selection: .fixed(.adlmidi), standard: .gs) == nil)
     }
 }

@@ -231,7 +231,7 @@ public struct SoundStageSettingsView: View {
             statusLine(
                 player.songReverbAdjustable
                     ? "可降低樂曲本身的殘響，避免和音場疊成一團（只在啟用時生效）"
-                    : "此後端不支援曲內殘響調整")
+                    : "目前音源不支援曲內殘響調整")
         }
     }
 

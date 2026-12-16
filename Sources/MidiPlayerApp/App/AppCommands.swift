@@ -47,6 +47,9 @@ struct AppCommands: Commands {
             .disabled(viewModel?.queueCoordinator.queue.queue.isEmpty != false)
         }
         // App menu: system Settings scene owns ⌘, (Safari-style window).
+        CommandGroup(after: .appInfo) {
+            Button("開放原始碼授權…") { openWindow(id: "about-licenses") }
+        }
         CommandMenu(DesignTokens.Copy.menuPlayback) {
             Button(viewModel?.transport.isPlaying == true ? DesignTokens.Copy.pause : DesignTokens.Copy.play)
             {

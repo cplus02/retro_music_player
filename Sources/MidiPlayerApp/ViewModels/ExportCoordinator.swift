@@ -27,7 +27,7 @@ public final class ExportCoordinator {
         public var activeBackendID: BackendID?
         public var backendName: String?
         public var soundFontReport: ActiveSoundFontReport?
-        public var mt32Title: String = "MT-32 · 降級映射模式（無 ROM）"
+        public var mt32Title: String = "MT-32 音源（降級映射）"
         public var romAvailable = false
     }
 
@@ -327,21 +327,11 @@ public final class ExportCoordinator {
         return info
     }
 
-    private func soundFontName() -> String? {
-        context.soundFontReport?.perPort.first?.loadedPaths.first.map {
-            URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent
-        }
-    }
-
-    /// Label for one fixed backend: ROM-backed engines show their ROM-set
-    /// title, SoundFont engines append the stack name, the rest are plain.
+    /// Plain-language label for one fixed sound source. SoundFont file
+    /// names never appear in exported videos.
     private func sourceLabel(for id: BackendID) -> String {
         let descriptor = id.descriptor
         if descriptor.usesROMSetTitle { return context.mt32Title }
-        if descriptor.usesSoundFontStack {
-            return [descriptor.displayName, soundFontName()].compactMap { $0 }.joined(
-                separator: " · ")
-        }
         return descriptor.displayName
     }
 
@@ -352,8 +342,8 @@ public final class ExportCoordinator {
     }
 
     /// Other songs: a fixed backend is exact; in automatic mode this is an
-    /// estimate from the song's category (MT-32 songs use the MT-32 emulator
-    /// when ROMs exist, everything else FluidSynth).
+    /// estimate from the song's category (MT-32 songs use the MT-32 sound
+    /// source when ROMs exist, everything else the GM/GS sound source).
     private func estimatedSourceLabel(category: SynthCategory?) -> String? {
         switch context.backendSelection {
         case .fixed(let id):
@@ -363,8 +353,7 @@ public final class ExportCoordinator {
             if category == .mt32, context.romAvailable {
                 return context.mt32Title
             }
-            return [displayName(for: .fluidsynth), soundFontName()].compactMap { $0 }.joined(
-                separator: " · ")
+            return displayName(for: .fluidsynth)
         }
     }
 }

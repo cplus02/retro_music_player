@@ -337,7 +337,7 @@ struct ExportView: View {
         let settings = video
         let info =
             targets.first.map { player.exports.videoSongInfo(for: $0) }
-            ?? VideoSongInfo(title: "曲名", standardBadge: "GS", synthSource: "FluidSynth")
+            ?? VideoSongInfo(title: "曲名", standardBadge: "GS", synthSource: "GM/GS 音源")
         let image = await Task.detached(priority: .userInitiated) {
             VideoFrameRenderer.renderPreviewImage(
                 settings: settings, metadata: info, size: CGSize(width: 800, height: 450))

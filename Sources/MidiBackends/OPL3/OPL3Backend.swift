@@ -27,9 +27,9 @@ public final class OPL3Backend: PeakReportingBackend, BackendParameterConfigurab
     public static let maxNumChips = 6
     public static let maxBlockFrames = 4096
     /// Shown when the engine cannot be built and the player uses libADLMIDI.
-    public static let fallbackNotice = "自製 OPL3 載入失敗，已改用 libADLMIDI。"
+    public static let fallbackNotice = "進階 FM 模式載入失敗，已自動切回標準模式。"
     /// Shown when a panic stays inside the engine and render has gone silent.
-    public static let panicNotice = "自製 OPL3 發生錯誤，已改回 libADLMIDI。"
+    public static let panicNotice = "進階 FM 模式發生錯誤，已自動切回標準模式。"
     /// Fixed trim so a song's overall level sits next to libADLMIDI. Not a setting.
     ///
     /// Measured on A-Train IV FNK.MID, Fat Man bank, 4 chips, 48 kHz, the first
@@ -47,7 +47,7 @@ public final class OPL3Backend: PeakReportingBackend, BackendParameterConfigurab
     private static let keyCount = 128
 
     public let id = "opl3"
-    public let displayName = "自製 OPL3"
+    public let displayName = "FM 音源（OPL3）"
     public let supportedPortCount = 1
     public let capabilities: BackendCapabilities = [.masterVolume]
 

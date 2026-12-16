@@ -58,16 +58,11 @@ import Testing
         i.hasSong = true
         i.songTitle = "Neon Harbor"
         i.songFileName = "BGM04.MID"
-        i.formatDescription = "SMF Type 1"
         i.standards = standards
-        i.trackCount = 11
         i.bar = 12
         i.meter = "4/4"
         i.bpm = 112
         i.voices = 14
-        i.channelCount = 16
-        i.backend = .fluidsynth
-        i.soundFontName = "GeneralUser GS.sf2"
         i.state = .playing
         return i
     }
@@ -80,24 +75,30 @@ import Testing
 
     @Test func idle() {
         let l = RetroLCDFormatting.lines(RetroLCDInput())
-        #expect(l.headerLeft == "MIDI PLAYER · STANDBY")
-        #expect(l.headerRight == "48kHz · READY")
+        #expect(l.statusText == "待命")
+        #expect(l.standard == "--")
+        #expect(l.secondary == "")
         #expect(l.title == DesignTokens.Copy.lcdReady)
-        #expect(l.subtitle == "GS · MT-32 · GM · GM2 · XG · READY")
-        #expect(l.statusBPM == "STD -- · --- BPM")
-        #expect(l.statusVoices == "VOICES   0 ·  0CH")
-        #expect(l.statusVolume == "VOL   0.0dB · READY")
+        let t = RetroLCDFormatting.telemetry(RetroLCDInput())
+        #expect(t.standard == "--")
+        #expect(t.bpm == "---")
+        #expect(t.bar == "--")
+        #expect(t.voices == "  0")
+        #expect(t.status == "待命")
     }
 
     @Test func gsAutoWithoutSysEx() {
         let l = RetroLCDFormatting.lines(song())
-        #expect(l.headerLeft == "FLUIDSYNTH · GENERALUSER GS")
-        #expect(l.headerRight == "SMF TYPE 1 · 16CH · 48kHz")
+        #expect(l.statusText == "播放中")
+        #expect(l.standard == "GS")
+        #expect(l.secondary == "4/4")
         #expect(l.title == "Neon Harbor")
-        #expect(l.subtitle == "STD GS (AUTO) · 11 TRK · BAR 12 · 4/4")
-        #expect(l.statusBPM == "STD GS · 112 BPM")
-        #expect(l.statusVoices == "VOICES  14 · 16CH")
-        #expect(l.statusVolume == "VOL   0.0dB · PLAYING")
+        let t = RetroLCDFormatting.telemetry(song())
+        #expect(t.standard == "GS")
+        #expect(t.bpm == "112")
+        #expect(t.bar == "12")
+        #expect(t.voices == " 14")
+        #expect(t.status == "播放中")
     }
 
     @Test func gsWithSysExDisplay() {
@@ -105,51 +106,51 @@ import Testing
         i.lcdText = "NEON HARBOR"
         i.displaySource = .sc
         let l = RetroLCDFormatting.lines(i)
-        #expect(l.headerRight == "SYSEX SC · 32 CHARS")
         #expect(l.title == "NEON HARBOR")
-        #expect(l.subtitle == "STD GS · BGM04.MID")
+        #expect(l.secondary == "4/4 · SysEx")
     }
 
     @Test func mt32SysExSource() {
         var i = song([.mt32])
         i.lcdText = "K2TEST"
         i.displaySource = .mt32
-        #expect(RetroLCDFormatting.lines(i).headerRight == "SYSEX MT-32 · 20 CHARS")
-        i.displaySource = .mu
-        #expect(RetroLCDFormatting.lines(i).headerRight == "SYSEX MU · 32 CHARS")
+        #expect(RetroLCDFormatting.secondaryInfo(i) == "4/4 · SysEx")
+        i.displaySource = nil
+        #expect(RetroLCDFormatting.secondaryInfo(i) == "4/4")
     }
 
-    @Test func mt32ActiveROMAndFallback() {
+    @Test func mt32FallbackMappingMarker() {
         var i = song([.mt32])
         i.romReport = .active(mt32Info(.cm32l))
-        #expect(RetroLCDFormatting.headerLeft(i) == "MT-32 · CM-32L")
-        i.romReport = .active(mt32Info(.mt32New))
-        #expect(RetroLCDFormatting.headerLeft(i) == "MT-32 · MT-32 NEW")
-        i.romReport = .active(mt32Info(.unknown, id: "custom"))
-        #expect(RetroLCDFormatting.headerLeft(i) == "MT-32 · CUSTOM")
+        #expect(RetroLCDFormatting.secondaryInfo(i) == "4/4")
         i.romReport = .fallbackMapping(requestedMachineID: nil)
-        #expect(RetroLCDFormatting.headerLeft(i) == "MT-32 · FLUIDSYNTH MAP")
-        #expect(RetroLCDFormatting.lines(i).statusBPM == "STD MT-32 · 112 BPM")
+        #expect(RetroLCDFormatting.secondaryInfo(i) == "4/4 · 降級映射")
+        #expect(RetroLCDFormatting.lines(i).standard == "MT-32")
     }
 
-    @Test func otherBackends() {
-        var i = song()
-        i.backend = .adlmidi
-        #expect(RetroLCDFormatting.headerLeft(i) == "ADLMIDI · OPL3")
-        i.backend = .audiounit
-        #expect(RetroLCDFormatting.headerLeft(i) == "APPLE AUDIO UNIT")
-        i.backend = .coremidi
-        #expect(RetroLCDFormatting.headerLeft(i) == "COREMIDI")
-        i.backend = .fluidsynth
-        i.soundFontName = nil
-        #expect(RetroLCDFormatting.headerLeft(i) == "FLUIDSYNTH")
-        i.embeddedDLSOnTop = true
-        #expect(RetroLCDFormatting.headerLeft(i) == "FLUIDSYNTH · EMBEDDED DLS")
+    @Test func noEngineOrSoundFontNamesLeak() {
+        // Whatever the input carries, the panel text must stay free of
+        // engine names, SoundFont names and engineering readouts.
+        let banned = [
+            "FluidSynth", "FLUIDSYNTH", "ADLMIDI", "GeneralUser", "48kHz",
+            "TYPE 1", "TYPE 0", "CH", "VOL", "OPNA", "COREMIDI", "AUDIO UNIT",
+        ]
+        for standards in [[MIDIStandard.gs], [.mt32], [.gm1], []] as [[MIDIStandard]] {
+            var i = song(standards)
+            i.romReport = .active(mt32Info(.unknown, id: "custom"))
+            let l = RetroLCDFormatting.lines(i)
+            let t = RetroLCDFormatting.telemetry(i)
+            let all = [l.statusText, l.standard, l.secondary, l.title,
+                       t.standard, t.bpm, t.bar, t.voices, t.status]
+                .joined(separator: " ")
+            for word in banned {
+                #expect(!all.contains(word))
+            }
+        }
     }
 
     @Test func play5IsNotReportedAsGM() {
         var input = song([.gm1])
-        input.formatDescription = "PLAY5/Type 1"
         input.container = .play5
         #expect(RetroLCDFormatting.telemetry(input).standard == "PLAY5")
         #expect(RetroLCDFormatting.detectedStandardName(input) == "PLAY5")
@@ -162,58 +163,52 @@ import Testing
         #expect(RetroLCDFormatting.standardName(song([.gm2, .gs, .gm1])) == "GS")
         #expect(RetroLCDFormatting.standardName(song([.gs, .mt32])) == "MT-32")
         #expect(RetroLCDFormatting.standardName(song([])) == nil)
-        #expect(RetroLCDFormatting.lines(song([])).statusBPM == "STD -- · 112 BPM")
+        #expect(RetroLCDFormatting.lines(song([])).standard == "--")
     }
 
-    @Test func lockOverridesAndShowsLock() {
+    @Test func lockAndSongOverridesWin() {
         var i = song([.mt32])
         i.standardOverride = .gs
-        let l = RetroLCDFormatting.lines(i)
-        #expect(l.subtitle.hasPrefix("STD GS (LOCK)"))
-        #expect(l.headerRight == "SMF TYPE 1 · 16CH · 48kHz · LOCK")
-        #expect(l.statusBPM == "STD GS · 112 BPM")
-    }
-
-    @Test func songStandardShowsSongAndDetected() {
-        var i = song([.gm1])
-        i.standardOverride = .gs  // global lock
-        i.songStandard = .mt32  // this song's own choice wins
-        let l = RetroLCDFormatting.lines(i)
+        #expect(RetroLCDFormatting.lines(i).standard == "GS")
+        i.songStandard = .mt32
         let t = RetroLCDFormatting.telemetry(i)
-        #expect(l.subtitle.hasPrefix("STD MT-32 (SONG) · DET GM"))
-        #expect(l.headerRight == "SMF TYPE 1 · 16CH · 48kHz · SONG")
-        #expect(t.standardMode == "SONG")
         #expect(t.standard == "MT-32")
-        #expect(l.statusBPM.hasPrefix("STD MT-32"))
     }
 
     @Test func scaledBPM() {
         var i = song()
         i.bpm = 112
         i.tempoScale = 1.25
-        #expect(RetroLCDFormatting.statusBPM(i) == "STD GS · 140 BPM (1.25×)")
+        #expect(RetroLCDFormatting.telemetry(i).bpm == "140")
+        #expect(RetroLCDFormatting.telemetry(i).tempoScale == "1.25×")
         i.tempoScale = 0.5
-        #expect(RetroLCDFormatting.statusBPM(i) == "STD GS ·  56 BPM (0.50×)")
+        #expect(RetroLCDFormatting.telemetry(i).bpm == " 56")
         i.tempoScale = 1.001
-        #expect(RetroLCDFormatting.statusBPM(i) == "STD GS · 112 BPM")
+        #expect(RetroLCDFormatting.telemetry(i).bpm == "112")
+        #expect(RetroLCDFormatting.telemetry(i).tempoScale == nil)
         i.bpm = nil
-        #expect(RetroLCDFormatting.statusBPM(i) == "STD GS · --- BPM")
+        #expect(RetroLCDFormatting.telemetry(i).bpm == "---")
     }
 
-    @Test func volumeAndStates() {
+    @Test func chineseStates() {
         var i = song()
-        i.masterGainDB = -3.04
-        #expect(RetroLCDFormatting.statusVolume(i) == "VOL  -3.0dB · PLAYING")
-        i.masterGainDB = -0.01
-        #expect(RetroLCDFormatting.statusVolume(i) == "VOL   0.0dB · PLAYING")
+        i.state = .playing
+        #expect(RetroLCDFormatting.statusText(i) == "播放中")
         i.state = .paused
-        #expect(RetroLCDFormatting.stateName(i) == "PAUSED")
-        i.state = .ended
-        #expect(RetroLCDFormatting.stateName(i) == "ENDED")
-        i.state = .loading
-        #expect(RetroLCDFormatting.stateName(i) == "LOADING")
+        #expect(RetroLCDFormatting.statusText(i) == "已暫停")
+        i.state = .idle
+        #expect(RetroLCDFormatting.statusText(i) == "待命")
         i.state = .ready
-        #expect(RetroLCDFormatting.stateName(i) == "READY")
+        #expect(RetroLCDFormatting.statusText(i) == "待命")
+        i.state = .ended
+        #expect(RetroLCDFormatting.statusText(i) == "已結束")
+        i.state = .loading
+        #expect(RetroLCDFormatting.statusText(i) == "載入中")
+        i.state = .failed(.cancelled)
+        #expect(RetroLCDFormatting.statusText(i) == "無法播放")
+        i.hasSong = false
+        i.state = .playing
+        #expect(RetroLCDFormatting.statusText(i) == "待命")
     }
 
     @Test func titleFallbacks() {
@@ -224,53 +219,43 @@ import Testing
         #expect(RetroLCDFormatting.title(i) == DesignTokens.Copy.lcdReady)
     }
 
-    // MARK: Fixed-width status (no horizontal jitter)
+    // MARK: Fixed-width fields (no horizontal jitter)
 
     @Test func voicesFixedWidth() {
         var i = song()
-        let expected = [
-            0: "VOICES   0 · 16CH", 4: "VOICES   4 · 16CH", 9: "VOICES   9 · 16CH",
-            10: "VOICES  10 · 16CH", 99: "VOICES  99 · 16CH", 100: "VOICES 100 · 16CH",
-            128: "VOICES 128 · 16CH",
-        ]
-        for (voices, text) in expected {
-            i.voices = voices
-            #expect(RetroLCDFormatting.statusVoices(i) == text)
-            #expect(RetroLCDFormatting.statusVoices(i).count == 17)
+        for (n, text) in [(0, "  0"), (9, "  9"), (10, " 10"), (128, "128"), (5000, "999")] {
+            i.voices = n
+            let t = RetroLCDFormatting.telemetry(i)
+            #expect(t.voices == text)
+            #expect(t.voices.count == 3)
         }
-        i.voices = 128
-        i.channelCount = 3
-        #expect(RetroLCDFormatting.statusVoices(i) == "VOICES 128 ·  3CH")
-        #expect(RetroLCDFormatting.statusVoices(RetroLCDInput()) == "VOICES   0 ·  0CH")
-        #expect(RetroLCDFormatting.statusVoices(RetroLCDInput()).count == 17)
+        i.hasSong = false
+        #expect(RetroLCDFormatting.telemetry(i).voices == "  0")
     }
 
     @Test func bpmFixedWidth() {
         var i = song()
         for bpm in [96.0, 112.0, 60.0, 200.0] {
             i.bpm = bpm
-            #expect(RetroLCDFormatting.statusBPM(i).count == "STD GS · 112 BPM".count)
+            #expect(RetroLCDFormatting.telemetry(i).bpm.count == 3)
         }
         i.bpm = 96
-        #expect(RetroLCDFormatting.statusBPM(i) == "STD GS ·  96 BPM")
+        #expect(RetroLCDFormatting.telemetry(i).bpm == " 96")
         i.bpm = 112
-        #expect(RetroLCDFormatting.statusBPM(i) == "STD GS · 112 BPM")
+        #expect(RetroLCDFormatting.telemetry(i).bpm == "112")
         i.bpm = nil
-        #expect(RetroLCDFormatting.statusBPM(i) == "STD GS · --- BPM")
-        #expect(RetroLCDFormatting.statusBPM(i).count == "STD GS · 112 BPM".count)
+        #expect(RetroLCDFormatting.telemetry(i).bpm == "---")
     }
 
-    @Test func volumeFixedWidth() {
+    @Test func barReadout() {
         var i = song()
-        let expected: [(Double, String)] = [
-            (0, "VOL   0.0dB · PLAYING"), (-3, "VOL  -3.0dB · PLAYING"),
-            (-12.5, "VOL -12.5dB · PLAYING"),
-        ]
-        for (db, text) in expected {
-            i.masterGainDB = db
-            #expect(RetroLCDFormatting.statusVolume(i) == text)
-            #expect(RetroLCDFormatting.statusVolume(i).count == 21)
-        }
+        #expect(RetroLCDFormatting.telemetry(i).bar == "12")
+        i.bar = nil
+        #expect(RetroLCDFormatting.telemetry(i).bar == "--")
+        i.bar = 47
+        #expect(RetroLCDFormatting.telemetry(i).bar == "47")
+        i.hasSong = false
+        #expect(RetroLCDFormatting.telemetry(i).bar == "--")
     }
 }
 
@@ -284,95 +269,29 @@ import Testing
         i.standardOverride = override
         i.bpm = 112
         i.voices = 9
-        i.channelCount = 16
         i.state = .playing
         return i
     }
 
-    @Test func voicesAreAlwaysThreeCharacters() {
-        for (n, text) in [(0, "  0"), (9, "  9"), (10, " 10"), (128, "128"), (5000, "999")] {
-            var i = song()
-            i.voices = n
-            let t = RetroLCDFormatting.telemetry(i)
-            #expect(t.voices == text)
-            #expect(t.voices.count == 3)
-        }
-    }
-
-    @Test func bpmIsThreeCharactersWithScaleBadge() {
-        var i = song()
-        i.bpm = 96
-        #expect(RetroLCDFormatting.telemetry(i).bpm == " 96")
-        i.bpm = 112
-        #expect(RetroLCDFormatting.telemetry(i).bpm == "112")
-        #expect(RetroLCDFormatting.telemetry(i).tempoScale == nil)
-        i.tempoScale = 1.25
-        let t = RetroLCDFormatting.telemetry(i)
-        #expect(t.bpm == "140")  // real tempo × scale
-        #expect(t.tempoScale == "1.25×")
-        i.bpm = nil
-        #expect(RetroLCDFormatting.telemetry(i).bpm == "---")
-        #expect(RetroLCDFormatting.telemetry(i).bpm.count == 3)
-        i.bpm = 90
-        i.hasSong = false
-        #expect(RetroLCDFormatting.telemetry(i).bpm == "---")
-    }
-
-    @Test func channelsAreFourCharacters() {
-        var i = song()
-        i.channelCount = 16
-        #expect(RetroLCDFormatting.telemetry(i).channels == "16CH")
-        i.channelCount = 0
-        #expect(RetroLCDFormatting.telemetry(i).channels == " 0CH")
-        i.channelCount = 3
-        #expect(RetroLCDFormatting.telemetry(i).channels == " 3CH")
-        i.hasSong = false
-        i.channelCount = 16
-        #expect(RetroLCDFormatting.telemetry(i).channels == " 0CH")
-    }
-
-    @Test func volumeIsFiveCharactersWithDBUnit() {
-        for (db, text) in [
-            (0.0, "  0.0"), (-3.0, " -3.0"), (-12.5, "-12.5"), (6.0, "  6.0"),
-            (-0.04, "  0.0"),
-        ] {
-            var i = song()
-            i.masterGainDB = db
-            let t = RetroLCDFormatting.telemetry(i)
-            #expect(t.volume == text)
-            #expect(t.volume.count == 5)
-            #expect(t.volumeUnit == "dB")
-        }
-    }
-
-    @Test func standardAndAutoLock() {
+    @Test func standardVocabulary() {
         let cases: [(MIDIStandard, String)] = [
             (.gs, "GS"), (.mt32, "MT-32"), (.xg, "XG"), (.gm2, "GM2"), (.gm1, "GM"),
         ]
         for (standard, name) in cases {
-            let auto = RetroLCDFormatting.telemetry(song([standard]))
-            #expect(auto.standard == name)
-            #expect(auto.standardMode == "AUTO")
-            let lock = RetroLCDFormatting.telemetry(song([.gm1], override: standard))
-            #expect(lock.standard == name)
-            #expect(lock.standardMode == "LOCK")
+            #expect(RetroLCDFormatting.telemetry(song([standard])).standard == name)
+            #expect(RetroLCDFormatting.telemetry(song([.gm1], override: standard)).standard == name)
         }
-        let none = RetroLCDFormatting.telemetry(song([]))
-        #expect(none.standard == "--")
-        let idle = RetroLCDFormatting.telemetry(RetroLCDInput())
-        #expect(idle.standard == "--")
-        #expect(idle.standardMode == nil)
-        #expect(idle.voices == "  0")
-        #expect(idle.bpm == "---")
+        #expect(RetroLCDFormatting.telemetry(song([])).standard == "--")
+        #expect(RetroLCDFormatting.telemetry(RetroLCDInput()).standard == "--")
     }
 
-    @Test func statusNames() {
+    @Test func statusNamesAreChinese() {
         var i = song()
         i.state = .playing
-        #expect(RetroLCDFormatting.telemetry(i).status == "PLAYING")
+        #expect(RetroLCDFormatting.telemetry(i).status == "播放中")
         i.state = .paused
-        #expect(RetroLCDFormatting.telemetry(i).status == "PAUSED")
+        #expect(RetroLCDFormatting.telemetry(i).status == "已暫停")
         i.state = .ended
-        #expect(RetroLCDFormatting.telemetry(i).status == "ENDED")
+        #expect(RetroLCDFormatting.telemetry(i).status == "已結束")
     }
 }

@@ -22,10 +22,30 @@ public func displayName(for standard: MIDIStandard) -> String {
     }
 }
 
-/// Fixed vocab (p.13): FluidSynth / OPL3 / MT-32 / AU (/ CoreMIDI).
-/// The names themselves live in `BackendDescriptor` (MidiEngineKit).
+/// Plain-language sound-source names (GM/GS 音源、FM 音源（OPL3）…).
+/// The names themselves live in `BackendDescriptor` (MidiEngineKit);
+/// engine/library names never reach the UI from here.
 public func displayName(for backend: BackendID) -> String {
     backend.descriptor.displayName
+}
+
+/// Plain-language toast text for an engine error. Payloads are dropped
+/// on purpose: they can contain internal engine/library strings that
+/// must never reach the user.
+public func userFacingMessage(for error: EngineError) -> String {
+    switch error {
+    case .fileReadFailed: "無法讀取檔案"
+    case .invalidMIDIFormat: "檔案格式不正確或不受支援"
+    case .limitExceeded: "檔案過大或超出處理上限"
+    case .noSoundFont: "尚未載入可用音色庫，請在設定中檢查音色庫"
+    case .romUnavailable: "尚未匯入 MT-32 ROM，請在設定中匯入"
+    case .cancelled: "操作已取消"
+    case .invalidSequenceIndex: "曲目段落索引無效"
+    case .invalidStateTransition: "目前狀態無法執行此操作"
+    case .backendInitFailed: "音源初始化失敗，請稍後再試或改用其他音源"
+    case .audioDeviceUnavailable: "找不到可用的音訊輸出裝置"
+    case .exportFailed: "匯出失敗，請檢查輸出位置與磁碟空間"
+    }
 }
 
 /// Interpolated 1.0x song seconds between 30 Hz corrections.
@@ -819,7 +839,7 @@ public final class PlayerViewModel {
             }
             settings.backendSelection = backendSelection
             refreshEngineLine()
-            await noteFMFallback(fallbackToast: "後端已切換")
+            await noteFMFallback(fallbackToast: "音源已切換")
             lastBackendHintKey = nil
             if hasSong { noteBackendMismatch() }
         } catch {
@@ -891,7 +911,7 @@ public final class PlayerViewModel {
     func report(_ error: Error) {
         let message: String
         if let engineError = error as? EngineError {
-            message = String(describing: engineError)
+            message = userFacingMessage(for: engineError)
         } else {
             message = error.localizedDescription
         }
@@ -1023,7 +1043,10 @@ public final class PlayerViewModel {
     private func refreshBPM() {
         let bpm = bpmAt(
             tick: position.tick, snapshot: scoreSnapshot, segment: position.segment)
-        if bpm != currentBPM { currentBPM = bpm }
+        if bpm != currentBPM {
+            currentBPM = bpm
+            refreshEngineLine()
+        }
     }
 
     private func noteTelemetry(_ snapshots: [ChannelTelemetrySnapshot]) {
@@ -1083,19 +1106,15 @@ public final class PlayerViewModel {
         }
     }
 
+    /// Mini-player subline: clean music facts only (tempo, meter). No
+    /// sound-source kinds and no SoundFont names. `backendName` is still
+    /// tracked separately for menus that need the plain sound-source name.
     private func refreshEngineLine() {
-        guard let metadata = songMetadata else {
+        guard songMetadata != nil else {
             engineLine = nil
             backendName = nil
             return
         }
-        let standards = Array(Set(metadata.standards.map(displayName))).sorted()
-        let standardText =
-            metadata.container == .play5
-            ? "PLAY5"
-            : (transport.effectiveStandardOverride.map(displayName)
-                ?? standards.joined(separator: DesignTokens.Copy.listSeparator))
-        let prefix = backendSelection == .automatic ? "自動 · " : ""
         let backends = Array(Set(channels.values.map { displayName(for: $0.key.backend) })).sorted()
         // Preserve across transport.stop/transport.seek/ended/rests: empty channels mean "no live
         // voices", not "no backend" (only a new load re-resolves the backend).
@@ -1104,11 +1123,14 @@ public final class PlayerViewModel {
             activeBackendID = channels.values.map(\.key.backend)
                 .min { displayName(for: $0) < displayName(for: $1) }
         }
-        var parts = [prefix + standardText]
-        if let backendName {
-            parts.append(backendName)
+        var parts: [String] = []
+        if let bpm = currentBPM {
+            parts.append("\(Int((bpm * transport.tempoScale).rounded())) BPM")
         }
-        engineLine = parts.joined(separator: DesignTokens.Copy.listSeparator)
+        if let meter {
+            parts.append(meter)
+        }
+        engineLine = parts.isEmpty ? nil : parts.joined(separator: DesignTokens.Copy.listSeparator)
     }
 
     private func refreshLCDStatus() {
@@ -1126,8 +1148,8 @@ public final class PlayerViewModel {
         for snap in channels.values {
             voices += snap.activeMaskLo.nonzeroBitCount + snap.activeMaskHi.nonzeroBitCount
         }
-        // Sample rate is engine-locked 48 kHz (§7.3); voices counted live.
-        lcdStatus = "\(standardText) · 48kHz · \(voices)"
+        // Voices counted live; no sample-rate readout on the panel.
+        lcdStatus = "\(standardText) · \(voices)"
     }
 
     private func refreshWarningCount() {

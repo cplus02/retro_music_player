@@ -2,9 +2,11 @@
 // Mini player v2: a 360x96 floating "now playing" strip.
 //
 //   ┌────────────────────────────────────────────┐
-//   │ ● (hover)     OPL3 · 3 / 12   ⇄ ⟳ 📌 ⤢   │  top strip: status, hover tools
+//   │ ● (hover)     3 / 12   ⇄ ⟳ 📌 ⤢   │  top strip: status, hover tools
 //   │ 曲名 (跑馬燈) [STD]             ⏮  ⏯  ⏭   │  title uses the full width
 //   │ 01:12  ━━━━━━●────────────  -02:31  🔈    │  seek bar, volume popover
+//   The line under the title shows music facts only (tempo, meter) —
+//   never a sound-source kind or a SoundFont file name.
 //   └────────────────────────────────────────────┘
 //
 // Behaviour: opening it hides the main window (the UI loop then only renders
@@ -242,7 +244,7 @@ public struct MiniPlayerView: View {
                                 Capsule().strokeBorder(
                                     Color.secondary.opacity(0.28), lineWidth: 0.5)
                             )
-                            .accessibilityLabel("音源種類 \(tag)")
+                            .accessibilityLabel("曲目標準 \(tag)")
                     }
                 }
                 Text(shell.engineLine ?? " ")

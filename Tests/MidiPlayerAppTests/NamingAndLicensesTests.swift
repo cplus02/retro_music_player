@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Plain-language naming guard: no engine/library names and no SoundFont
+// file names may leak into general UI text; the full tech stack lives
+// only in the About & Licenses screen.
+
+import Foundation
+import MidiEngineCore
+import MidiEngineKit
+import Testing
+
+@testable import MidiPlayerAppKit
+
+@Suite struct BackendNamingGuardTests {
+    private let banned = [
+        "FluidSynth", "ADLMIDI", "mt32emu", "munt", "ymfm", "Audio Unit",
+        "CoreMIDI", "OPNA", "自製", "FLUIDSYNTH",
+    ]
+
+    @Test func descriptorNamesArePlainLanguage() {
+        for id in BackendID.allCases {
+            let d = id.descriptor
+            let joined =
+                ([d.displayName] + (d.menuTitle.map { [$0] } ?? []) + d.lcdLabelSegments)
+                .joined(separator: " ")
+            for word in banned {
+                #expect(
+                    joined.range(of: word, options: .caseInsensitive) == nil,
+                    "\(id) leaked banned word \(word): \(joined)")
+            }
+        }
+    }
+
+    @Test func expectedPlainNames() {
+        #expect(BackendID.fluidsynth.descriptor.displayName == "GM/GS 音源")
+        #expect(BackendID.adlmidi.descriptor.displayName == "FM 音源（OPL3）")
+        #expect(BackendID.opl3.descriptor.displayName == "FM 音源（OPL3）")
+        #expect(BackendID.mt32.descriptor.displayName == "MT-32 音源")
+        #expect(BackendID.opna.descriptor.displayName == "PC-98 音源")
+        #expect(BackendID.audiounit.descriptor.displayName == "系統內建音源")
+        #expect(BackendID.audiounit.descriptor.menuTitle == "系統內建音源（備援）")
+        #expect(BackendID.coremidi.descriptor.displayName == "外部 MIDI 裝置")
+    }
+
+    @Test func mismatchHintUsesPlainNames() {
+        let hint = backendMismatchHint(selection: .fixed(.adlmidi), standard: .mt32)
+        #expect(hint?.text.contains("FM 音源（OPL3）") == true)
+        let hint2 = backendMismatchHint(selection: .fixed(.fluidsynth), standard: .mt32)
+        #expect(hint2?.text.contains("GM/GS 音源") == true)
+    }
+}
+
+@Suite struct EngineErrorWhiteTextTests {
+    @Test func mappingIsPlainAndComplete() {
+        let cases: [(EngineError, String)] = [
+            (.fileReadFailed("mt32emu_open_synth: no such file"), "無法讀取檔案"),
+            (.invalidMIDIFormat("FluidSynth rejected"), "檔案格式不正確或不受支援"),
+            (.limitExceeded("budget"), "檔案過大或超出處理上限"),
+            (.noSoundFont, "尚未載入可用音色庫，請在設定中檢查音色庫"),
+            (.romUnavailable, "尚未匯入 MT-32 ROM，請在設定中匯入"),
+            (.cancelled, "操作已取消"),
+            (.invalidSequenceIndex(9), "曲目段落索引無效"),
+            (.invalidStateTransition(from: "mt32emu", action: "play"), "目前狀態無法執行此操作"),
+            (.backendInitFailed("mt32emu_open_synth failed"), "音源初始化失敗，請稍後再試或改用其他音源"),
+            (.audioDeviceUnavailable, "找不到可用的音訊輸出裝置"),
+            (.exportFailed("FluidSynth write failed"), "匯出失敗，請檢查輸出位置與磁碟空間"),
+        ]
+        for (error, expected) in cases {
+            #expect(userFacingMessage(for: error) == expected)
+        }
+    }
+
+    @Test func payloadsNeverLeak() {
+        let messages = [
+            userFacingMessage(for: .backendInitFailed("mt32emu_open_synth")),
+            userFacingMessage(for: .fileReadFailed("FluidSynth")),
+            userFacingMessage(for: .exportFailed("libADLMIDI")),
+        ]
+        for message in messages {
+            for word in ["mt32emu", "FluidSynth", "libADLMIDI", "ADLMIDI"] {
+                #expect(!message.contains(word))
+            }
+        }
+    }
+}
+
+@Suite struct ExportSourceLabelTests {
+    @MainActor private func coordinator(
+        selection: BackendSelection
+    ) throws -> ExportCoordinator {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let suite = "midi-export-label-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let settings = SettingsStore(defaults: defaults)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let coordinator = ExportCoordinator(
+            engine: engine,
+            settings: settings,
+            toasts: ToastCenter(),
+            songPreferences: try SongPreferencesStore(
+                url: root.appendingPathComponent("song_prefs.sqlite")))
+        var context = ExportCoordinator.Context()
+        context.backendSelection = selection
+        context.soundFontReport = ActiveSoundFontReport(
+            perPort: [
+                PortSoundFontInfo(
+                    destinationPort: 0, effectiveStandard: .gs,
+                    loadedPaths: ["/tmp/GeneralUser-GS.sf2"], missingPaths: [])
+            ],
+            embeddedDLSOnTop: false)
+        coordinator.contextProvider = { context }
+        return coordinator
+    }
+
+    @Test @MainActor func fixedFluidSynthLabelOmitsSoundFontName() throws {
+        let coordinator = try coordinator(selection: .fixed(.fluidsynth))
+        let target = ExportTarget(title: "Other", url: URL(fileURLWithPath: "/tmp/other.mid"))
+        let info = coordinator.videoSongInfo(for: target)
+        #expect(info.synthSource == "GM/GS 音源")
+        #expect(info.synthSource?.contains("GeneralUser") != true)
+        #expect(info.synthSource?.contains("FluidSynth") != true)
+    }
+
+    @Test @MainActor func fixedFMAndAutomaticLabelsArePlain() throws {
+        let fm = try coordinator(selection: .fixed(.adlmidi))
+        let target = ExportTarget(title: "Other", url: URL(fileURLWithPath: "/tmp/other.mid"))
+        #expect(fm.videoSongInfo(for: target).synthSource == "FM 音源（OPL3）")
+
+        let auto = try coordinator(selection: .automatic)
+        #expect(auto.videoSongInfo(for: target).synthSource == "GM/GS 音源")
+    }
+}
+
+@Suite struct LicenseTextLoaderTests {
+    @Test func componentsCoverTheTechStack() {
+        let names = LicenseTextLoader.components.map(\.name)
+        for expected in [
+            "FluidSynth", "libADLMIDI", "In-house OPL3", "libmt32emu (munt)",
+            "ymfm", "libsoxr", "libsndfile", "GeneralUser GS",
+        ] {
+            #expect(names.contains(expected))
+        }
+        #expect(LicenseTextLoader.components.allSatisfy { !$0.license.isEmpty && !$0.note.isEmpty })
+    }
+
+    @Test func loaderNeverCrashesWhenFilesMissing() throws {
+        let empty = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: empty) }
+        // No bundle resource in the test host and an empty search dir:
+        // must degrade to nil, not crash or hang.
+        let text = LicenseTextLoader.loadText(
+            named: "THIRD_PARTY_LICENSES.md", searchDirectories: [empty])
+        #expect(text == nil || text?.isEmpty == false)
+        _ = LicenseTextLoader.appVersion()
+    }
+
+    @Test func loaderReadsRepoFallbackWhenPresent() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try "MIT fixture"
+            .write(to: dir.appendingPathComponent("LICENSE.txt"), atomically: true, encoding: .utf8)
+        let text = LicenseTextLoader.loadText(
+            named: "LICENSE.txt", bundle: .main, searchDirectories: [dir])
+        #expect(text == "MIT fixture")
+    }
+}

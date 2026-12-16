@@ -30,14 +30,17 @@ public struct SafariSettingsView: View {
             Tab("MT-32 ROM", systemImage: "cpu") {
                 MT32ROMSettingsView()
             }
-            Tab("OPL3", systemImage: "waveform") {
-                OPL3SettingsPage()
+            Tab("FM 音源", systemImage: "waveform") {
+                FMSettingsPage()
             }
             Tab("外觀", systemImage: "paintbrush") {
                 AppearanceSettingsPage()
             }
+            Tab("關於與授權", systemImage: "info.circle") {
+                AboutLicensesView()
+            }
         }
-        .frame(width: 560, height: 520)
+        .frame(width: 620, height: 520)
     }
 }
 
@@ -140,31 +143,31 @@ private struct SourceSettingsPage: View {
                         set: { player.settings.backendMismatchHintEnabled = $0 }
                     )
                 )
-                .help("例如固定用 OPL3 卻播 MT-32 曲時提醒切換；按過「不再提醒」後在這裡重新開啟")
+                .help("例如固定用 FM 音源卻播 MT-32 曲時提醒切換；按過「不再提醒」後在這裡重新開啟")
             } header: {
-                Text("合成引擎")
+                Text("音源")
             } footer: {
-                Text("鎖定 MIDI 標準後，所有曲子都用這個標準判讀音色。FM 引擎的選擇與微調在「OPL3」分頁。")
+                Text("鎖定 MIDI 標準後，所有曲子都用這個標準判讀音色。FM 音源的微調在「FM 音源」分頁。")
                     .font(.caption)
             }
             if FMEngineSettings.isVisible(player) {
                 LabeledContent(
-                    "FM 引擎", value: player.settings.fmEngine == .opl3 ? "自製 OPL3" : "libADLMIDI")
+                    "FM 模式", value: player.settings.fmEngine == .opl3 ? "進階調音模式" : "標準模式")
             }
-            Section("引擎固定參數") {
+            Section("音訊輸出規格") {
                 LabeledContent("取樣率", value: "48 kHz")
-                LabeledContent("Polyphony", value: "512")
+                LabeledContent("最大複音數", value: "512")
                 LabeledContent("輸出裝置", value: "系統預設")
-                LabeledContent("Port 策略", value: "折疊")
+                LabeledContent("多埠處理", value: "自動合併")
             }
         }
         .formStyle(.grouped)
     }
 }
 
-// MARK: - OPL3
+// MARK: - FM 音源
 
-private struct OPL3SettingsPage: View {
+private struct FMSettingsPage: View {
     @Environment(PlayerViewModel.self) private var player
 
     var body: some View {
@@ -172,15 +175,15 @@ private struct OPL3SettingsPage: View {
             Section {
                 FMEngineSettings()
             } header: {
-                Text("FM 引擎")
+                Text("FM 模式")
             } footer: {
-                Text("音源選「OPL3」時才會用到這裡的設定。預設是 libADLMIDI；選了自製 OPL3 才會出現旋鈕與微調，播放中可以改。")
+                Text("音源選「FM 音源（OPL3）」時才會用到這裡的設定。選用進階調音模式會開啟清澈度與音色微調，播放中即可即時調整。")
                     .font(.caption)
             }
             Section("目前音源") {
                 LabeledContent("預設音源", value: currentSourceName)
                 if !FMEngineSettings.isVisible(player) {
-                    Text("這個音源不會用到 FM 引擎。到「音源」分頁把預設音源改成 OPL3，這裡的設定才會生效。")
+                    Text("這個音源不會用到 FM 模式。到「音源」分頁把預設音源改成「FM 音源（OPL3）」，這裡的設定才會生效。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

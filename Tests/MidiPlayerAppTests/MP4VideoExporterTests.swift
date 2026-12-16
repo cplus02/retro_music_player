@@ -85,7 +85,7 @@ private func meanBrightness(_ image: CGImage) -> Double {
         settings.customSubtitle = "作者"
         settings.customFooter = "footer"
         let info = VideoSongInfo(
-            title: "測試曲目 Test", standardBadge: "GS", synthSource: "FluidSynth", durationSeconds: 120
+            title: "測試曲目 Test", standardBadge: "GS", synthSource: "GM/GS 音源", durationSeconds: 120
         )
         let plain = try #require(
             VideoFrameRenderer.renderPreviewImage(
@@ -203,7 +203,7 @@ private func meanBrightness(_ image: CGImage) -> Double {
         try await Task.detached {
             try MP4VideoExporter.export(
                 wav: wav, to: out, settings: settings,
-                info: VideoSongInfo(title: "Song", standardBadge: "GS", synthSource: "FluidSynth"),
+                info: VideoSongInfo(title: "Song", standardBadge: "GS", synthSource: "GM/GS 音源"),
                 progress: { p in reported.mutate { $0.append(p) } })
         }.value
 

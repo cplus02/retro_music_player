@@ -113,7 +113,7 @@ public struct VideoSongInfo: Equatable, Sendable {
     public var title: String
     /// "GS", "MT-32", "XG", "GM2", "GM".
     public var standardBadge: String?
-    /// "MT-32 · CM-32L", "FluidSynth · GeneralUser GS", "OPL3".
+    /// "MT-32 · CM-32L", "GM/GS 音源", "FM 音源（OPL3）".
     public var synthSource: String?
     public var durationSeconds: Double
 

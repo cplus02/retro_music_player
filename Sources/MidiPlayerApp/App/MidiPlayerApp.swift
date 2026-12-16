@@ -116,6 +116,12 @@ struct MidiPlayerApp: App {
             SafariSettingsView()
                 .environment(viewModel)
         }
+        // About & open-source licenses (also a Settings tab).
+        Window("關於與開放原始碼授權", id: "about-licenses") {
+            AboutLicensesView()
+        }
+        .windowResizability(.contentSize)
+        .defaultSize(width: 580, height: 520)
     }
 
     /// Acceptance-only (`--acceptance-root` runs): `--acceptance-show
