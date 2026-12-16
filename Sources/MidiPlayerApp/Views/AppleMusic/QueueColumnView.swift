@@ -100,7 +100,8 @@ struct QueueColumnView: View {
                             item: item, index: index,
                             isCurrent: shell.queueCoordinator.queue.currentIndex == index,
                             isMissing: shell.playlistStore.isMissing(item),
-                            scannedDuration: durationOf(item)
+                            scannedDuration: durationOf(item),
+                            standardOverride: shell.standardOverride(for: item)
                         )
                         .tag(item.id)
                         .contentShape(Rectangle())
@@ -146,6 +147,10 @@ struct QueueColumnView: View {
                         items: picked, targets: shell.playlistStore.summaries,
                         onAdd: { shell.queueCoordinator.addItemsToPlaylist($0, listID: $1) },
                         onCreate: onBeginCreate)
+                    StandardOverrideMenu(
+                        values: picked.map { shell.standardOverride(for: $0) },
+                        onSelect: { std in shell.setStandardOverride(std, for: picked) }
+                    )
                     Divider()
                     Button("從待播清單移除", role: .destructive) {
                         let offsets = IndexSet(

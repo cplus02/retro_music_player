@@ -3,6 +3,7 @@
 // the right; a missing-file warning on a quiet second line only when present.
 // Current track gets an amber bar + speaker in place of its number.
 
+import MidiEngineKit
 import SwiftUI
 
 public struct QueueRow: View {
@@ -12,16 +13,20 @@ public struct QueueRow: View {
     let isMissing: Bool
     /// 曲庫背景掃描得到的時長；項目本身沒有時長時用它顯示。
     let scannedDuration: Double?
+    /// Per-song standard override pin (nil = automatic). Shown in a
+    /// fixed slot so the duration never shifts when it appears.
+    let standardOverride: MIDIStandard?
 
     public init(
         item: PlaylistItem, index: Int, isCurrent: Bool, isMissing: Bool = false,
-        scannedDuration: Double? = nil
+        scannedDuration: Double? = nil, standardOverride: MIDIStandard? = nil
     ) {
         self.scannedDuration = scannedDuration
         self.item = item
         self.index = index
         self.isCurrent = isCurrent
         self.isMissing = isMissing
+        self.standardOverride = standardOverride
     }
 
     public var body: some View {
@@ -56,6 +61,14 @@ public struct QueueRow: View {
                 }
             }
             Spacer(minLength: DesignTokens.space4)
+            // Fixed 12pt slot (invisible while automatic) so the
+            // duration at the trailing edge never shifts.
+            Image(systemName: "pin.fill")
+                .font(.system(size: 8))
+                .foregroundStyle(DesignTokens.accentAmber)
+                .accessibilityHidden(true)
+                .frame(width: 12)
+                .opacity(standardOverride != nil ? 1 : 0)
             Text(
                 (item.durationSec ?? scannedDuration).flatMap {
                     $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil
