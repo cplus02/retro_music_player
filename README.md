@@ -44,7 +44,6 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | MT-32 音源 | 經典 Roland MT-32 | 自備 ROM |
 | PC-98 音源 | 日本 PC-98 的 OPNA | 無 |
 | 系統內建音源 | macOS 的備援音色 | 無 |
-| 外部 MIDI 裝置 | 你接上的真實音源機 | MIDI 裝置 |
 | XG 音源 | Yamaha XG 風格的編曲 | 內建或自訂 SoundFont |
 
 支援的曲目格式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5）。
