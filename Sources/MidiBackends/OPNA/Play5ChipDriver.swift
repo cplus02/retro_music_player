@@ -47,7 +47,7 @@ struct Play5ChipDriver {
                 return false
             }
             acc = sum & 0x0F
-            let step = UInt8(sum >> 4)  // 1: acc ≤ 15 and rate ≤ 15
+            let step = UInt8(sum >> 4)  // 1...15: acc ≤ 15, rate up to 240 in the 63 songs
             if phase == 0 {
                 value = value &+ step
                 if value >= depth {
@@ -427,7 +427,7 @@ struct Play5ChipDriver {
     /// MIDI key → (octave, pitch code). Code 5 is the F-number table's
     /// quarter-tone; the SSG table has plain F there, so both take code 5.
     private func pitchCode(key: UInt8, quarterTone: Bool, ssg: Bool) -> (Int, Int) {
-        let semitones = Int(key) - 12
+        let semitones = max(0, Int(key) - 24)
         let block = semitones / 12
         let semitone = semitones % 12
         let code: Int

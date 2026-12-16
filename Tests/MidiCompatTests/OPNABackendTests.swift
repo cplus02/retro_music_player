@@ -75,9 +75,10 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         let log = RegisterLog()
         var driver = makeDriver(log)
         driver.programChange(1, 0)
-        driver.noteOn(1, key: 48, velocity: 68, legato: false, quarterTone: false)
-        // Block 3 code 0: F 618 → A4 = 0x18 | 2, A0 = 0x6A. Level 32 under
-        // the depth-24 envelope leaves 8 → TL 55. Then all operators on.
+        driver.noteOn(1, key: 60, velocity: 68, legato: false, quarterTone: false)
+        // .M octave 3 → chip block 4 (0x20), code 0: F 618 → A4 = 0x20 | 2,
+        // A0 = 0x6A. Level 32 under the depth-24 envelope leaves 8 → TL 55.
+        // Then all operators on.
         #expect(
             Array(log.writes.suffix(5))
                 == regs([
@@ -89,13 +90,14 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         let log = RegisterLog()
         var driver = makeDriver(log)
         driver.programChange(0, 0)
-        // F3 as code 5: F-number 805 = 0x325, block 3 → A4 = 0x18 | 0x03.
-        driver.noteOn(0, key: 53, velocity: 68, legato: false, quarterTone: true)
+        // F3 as code 5: F-number 805 = 0x325, block 3 → chip block 4:
+        // A4 = 0x20 | 0x03 = 0x23.
+        driver.noteOn(0, key: 65, velocity: 68, legato: false, quarterTone: true)
         #expect(Array(log.writes.suffix(5).prefix(2)) == regs([(0xA4, 0x23), (0xA0, 0x25)]))
-        // C6 (block 7) as a slur: the driver's stored block bits
+        // Block 7 (MIDI 108) as a slur: the driver's stored block bits
         // ((7 + 1) << 3) & 0x38 wrap to 0; no key-on for a slur.
         log.writes.removeAll()
-        driver.noteOn(0, key: 96, velocity: 68, legato: true, quarterTone: false)
+        driver.noteOn(0, key: 108, velocity: 68, legato: true, quarterTone: false)
         #expect(Array(log.writes.prefix(2)) == regs([(0xA4, 0x02), (0xA0, 0x6A)]))
         #expect(log.data(0x28).isEmpty)
     }
@@ -104,9 +106,9 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         let log = RegisterLog()
         var driver = makeDriver(log)
         driver.programChange(0, 0)
-        driver.noteOn(0, key: 48, velocity: 68, legato: false, quarterTone: false)
-        driver.noteOff(0, key: 52)
-        driver.noteOff(0, key: 48)
+        driver.noteOn(0, key: 60, velocity: 68, legato: false, quarterTone: false)
+        driver.noteOff(0, key: 64)
+        driver.noteOff(0, key: 60)
         #expect(log.data(0x28) == [0xF0, 0x00])
     }
 
@@ -114,7 +116,7 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         let log = RegisterLog()
         var driver = makeDriver(log)
         driver.programChange(0, 0)
-        driver.noteOn(0, key: 48, velocity: 68, legato: false, quarterTone: false)
+        driver.noteOn(0, key: 60, velocity: 68, legato: false, quarterTone: false)
         log.writes.removeAll()
         // Depth 24 under a level of 32: one step per interrupt from the
         // second on (rate 15 into a 16-step accumulator), each rewriting
@@ -133,7 +135,7 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         driver.programChange(3, 0)
         #expect(log.writes.isEmpty)
         log.writes.removeAll()
-        driver.noteOn(3, key: 41, velocity: 28, legato: false, quarterTone: true)
+        driver.noteOn(3, key: 53, velocity: 28, legato: false, quarterTone: true)
         // Period 5668 >> 4 = 354 (0x162), amplitude 0, tone+noise on for A.
         // The folded tick steps once (attack acc 8, no carry yet).
         #expect(
@@ -146,7 +148,7 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         #expect(log.data(0x08).isEmpty)  // sustain holds
         // Release; decay rate 2 carries every 8 ticks. Level hits 0 on the
         // third carry but idles only on the borrow after that (driver 0x4DAA).
-        driver.noteOff(3, key: 41)
+        driver.noteOff(3, key: 53)
         driver.stepSSG(3, ticks: 7)
         #expect(log.data(0x08) == [2])
         log.writes.removeAll()
@@ -176,9 +178,9 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         driver.loadVoices(fm: fmVoice, ssg: voice, tempo: 35)
         driver.programChange(3, 0)
         log.writes.removeAll()
-        driver.noteOn(3, key: 48, velocity: 76, legato: false, quarterTone: false)
+        driver.noteOn(3, key: 60, velocity: 76, legato: false, quarterTone: false)
         #expect(log.data(0x08) == [0, 9])
-        driver.noteOff(3, key: 48)
+        driver.noteOff(3, key: 60)
         driver.stepSSG(3, ticks: 20)  // release tail: 9 → 6 over 20 ticks
         #expect(log.data(0x08) == [0, 9, 8, 7, 6])
     }
@@ -187,7 +189,7 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         let log = RegisterLog()
         var driver = makeDriver(log)
         driver.programChange(3, 0)
-        driver.noteOn(3, key: 48, velocity: 68, legato: false, quarterTone: false)
+        driver.noteOn(3, key: 60, velocity: 68, legato: false, quarterTone: false)
         driver.setActive(3, false)
         log.writes.removeAll()
         driver.envelopePass(3)
@@ -203,7 +205,7 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         let log = RegisterLog()
         var driver = makeDriver(log)
         driver.programChange(3, 0)
-        driver.noteOn(3, key: 48, velocity: 68, legato: false, quarterTone: false)
+        driver.noteOn(3, key: 60, velocity: 68, legato: false, quarterTone: false)
         driver.stepSSG(3, ticks: 5)
         log.writes.removeAll()
         driver.killSSG(3)
@@ -220,8 +222,8 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         driver.programChange(3, 0)
         driver.programChange(4, 0)
         log.writes.removeAll()
-        driver.noteOn(3, key: 48, velocity: 68, legato: false, quarterTone: false)
-        driver.noteOn(4, key: 40, velocity: 68, legato: false, quarterTone: false)
+        driver.noteOn(3, key: 60, velocity: 68, legato: false, quarterTone: false)
+        driver.noteOn(4, key: 52, velocity: 68, legato: false, quarterTone: false)
         // Driver 0x470A shifts octave + 2: 7564 >> 5 = 236 (0xEC),
         // 6006 >> 4 = 375 (0x177).
         #expect(log.data(0x00) == [0xEC])
@@ -246,7 +248,7 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         let log = RegisterLog()
         var driver = makeDriver(log)
         driver.programChange(0, 0)
-        driver.noteOn(0, key: 48, velocity: 68, legato: false, quarterTone: false)
+        driver.noteOn(0, key: 60, velocity: 68, legato: false, quarterTone: false)
         driver.setHeld(0, true)
         log.writes.removeAll()
         for _ in 0..<10 { driver.envelopePass(0) }
@@ -255,6 +257,46 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         driver.envelopePass(0)
         driver.envelopePass(0)
         #expect(log.data(0x48) == [0x36])
+    }
+
+    @Test func ssgRestAfterKeyOffStaysInLockstepWithConverter() throws {
+        // The converter test's track: a C4 keyed off at tick 20 and a rest
+        // from tick 48. Replaying its events must reach idle at tick 51
+        // (state 0) with the retouch folding the rest's first step.
+        let tracks: [[UInt8]] = [
+            [0xF0], [0xF0], [0xF0],
+            [0x89, 0xA3, 0xB0, 0xC8, 0x30, 0x86, 0x0E, 0xF0],
+            [0xF0], [0xF0],
+        ]
+        var budget = MemoryBudget(limit: 1 << 20)
+        let file = try Play5.convert(play5File(tracks: tracks), budget: &budget)
+        let log = RegisterLog()
+        var driver = makeDriver(log)
+        for raw in file.tracks[4].events where raw.kind != .meta {
+            switch raw.kind {
+            case .programChange:
+                driver.programChange(3, raw.data1)
+            case .noteOn:
+                driver.noteOn(
+                    3, key: raw.data1, velocity: raw.data2, legato: false, quarterTone: false)
+            case .noteOff:
+                driver.noteOff(3, key: raw.data1)
+            case .controlChange where raw.data1 == Play5.CC.retouch:
+                driver.retouch(3, velocity: raw.data2)
+            case .channelPressure:
+                let value = raw.data1
+                if value & Play5.Marker.envelopePass != 0 {
+                    if value & Play5.Marker.deactivate != 0 { driver.setActive(3, false) }
+                    driver.envelopePass(3)
+                } else if value > 0 {
+                    driver.stepSSG(3, ticks: Int(value))
+                }
+            default:
+                break
+            }
+        }
+        #expect(driver.channels[3].ssgState == 0)
+        #expect(log.data(0x08) == [0, 1, 2, 3, 2, 1, 0, 0, 0])
     }
 }
 
@@ -428,13 +470,14 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
 }
 
 /// The same .M as the converter test, built inline (test targets cannot share helpers).
-private func play5File() -> Data {
-    let tracks: [[UInt8]] = [
-        [0x86, 0xA8, 0xB0, 0xCE, 0x30, 0xE0, 0x34, 0x0E, 0xF1],
-        [0xF0], [0xF0],
-        [0x89, 0xA3, 0xB0, 0xC8, 0xD2, 0x25, 0xF0],
-        [0xF0], [0xF0],
-    ]
+private func play5File(tracks custom: [[UInt8]]? = nil) -> Data {
+    let tracks: [[UInt8]] =
+        custom ?? [
+            [0x86, 0xA8, 0xB0, 0xCE, 0x30, 0xE0, 0x34, 0x0E, 0xF1],
+            [0xF0], [0xF0],
+            [0x89, 0xA3, 0xB0, 0xC8, 0xD2, 0x25, 0xF0],
+            [0xF0], [0xF0],
+        ]
     var bytes: [UInt8] = []
     func u16(_ value: Int) { bytes += [UInt8(value & 0xFF), UInt8(value >> 8)] }
     u16(6)

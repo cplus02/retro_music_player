@@ -126,19 +126,19 @@ private enum Play5Fixture {
         }
         #expect(Int(microseconds) == 1_232_308)
 
-        // FM track (MIDI channel 0): voice, C3 keyed at the first tick
-        // and keyed off at its gate (tick 89); E3 keyed at tick 96 with no
+        // FM track (MIDI channel 0): voice, C4 keyed at the first tick
+        // and keyed off at its gate (tick 89); E4 keyed at tick 96 with no
         // key-off of its own; the rest that follows is a legato
         // continuation (level rewritten, then keyed off at its gate).
         // Zero delay emits no hold events.
         let fm = events(file, track: 1).filter { $0.kind != .meta && $0.kind != .channelPressure }
         let expectedFM: [Event] = [
             (30, .programChange, 0, 0),
-            (30, .noteOn, 48, 68),
-            (1439, .noteOff, 48, 0),
-            (1566, .noteOn, 52, 68),
+            (30, .noteOn, 60, 68),
+            (1439, .noteOff, 60, 0),
+            (1566, .noteOn, 64, 68),
             (3102, .controlChange, 20, 68),
-            (4511, .noteOff, 52, 0),
+            (4511, .noteOff, 64, 0),
         ].map(Event.init)
         #expect(fm == expectedFM)
         // One envelope marker per interrupt; deactivation where a token
@@ -157,11 +157,11 @@ private enum Play5Fixture {
         let expectedSSG: [Event] = [
             (30, .programChange, 0, 0),
             (30, .controlChange, 16, 1),
-            (30, .noteOn, 41, 28),
+            (30, .noteOn, 53, 28),
             (30, .controlChange, 16, 0),
             (30, .controlChange, 19, 0),
             (127, .controlChange, 19, 1),
-            (350, .noteOff, 41, 0),
+            (350, .noteOff, 53, 0),
         ].map(Event.init)
         #expect(ssg == expectedSSG)
         // Attack (rate 8 to level 3) steps ticks 1-5; release (rate 2
@@ -222,6 +222,63 @@ private enum Play5Fixture {
         ]
         .map(Event.init)
         #expect(steps == expectedSteps)
+    }
+
+    @Test func ssgRestAfterKeyOffRetouchesAndKeepsLockstep() throws {
+        // A note keyed off at tick 20 leaves its release tail running at
+        // the token end (level 0, state release, acc 8). The rest at tick
+        // 48 must retouch so the backend folds in the same first step and
+        // the release markers finish at tick 51.
+        let tracks =
+            [[0xF0], [0xF0], [0xF0]] as [[UInt8]]
+            + [[0x89, 0xA3, 0xB0, 0xC8, 0x30, 0x86, 0x0E, 0xF0]] + [[0xF0], [0xF0]]
+        var budget = MemoryBudget(limit: 1 << 20)
+        let file = try Play5.convert(Play5Fixture.file(tracks: tracks), budget: &budget)
+        let ssg = events(file, track: 4)
+        #expect(ssg.filter { $0.kind == .noteOff }.map(\.tick) == [350])
+        #expect(
+            ssg.filter { $0.kind == .controlChange && $0.d1 == 20 }
+                == [(798, .controlChange, 20, 28)].map(Event.init))
+        let steps = ssg.filter { $0.kind == .channelPressure && $0.d1 & 0x40 == 0 }
+        #expect(
+            steps
+                == [
+                    (95, .channelPressure, 5, 0), (767, .channelPressure, 27, 0),
+                    (831, .channelPressure, 3, 0),
+                ].map(Event.init))
+        // The rest starts after the token-end deactivate at tick 47 (768)
+        // and its retouch lands at 798, before the next pass boundary.
+        let deactivates = ssg.filter {
+            $0.kind == .channelPressure && $0.d1 & 0x40 != 0 && $0.d1 & 0x20 != 0
+        }.map(\.tick)
+        #expect(deactivates == [768, 2304])
+    }
+
+    @Test func legatoQuarterToneKeepsPitchCodeFive() throws {
+        // E0 slurs D4 into the next token; that token is code 5 legato, so
+        // it must carry CC16 around the slurred note-on like a fresh attack.
+        let tracks =
+            [[0x86, 0xA8, 0xB0, 0xCE, 0x30, 0xE0, 0x32, 0x35, 0xF0]] as [[UInt8]]
+            + [[0xF0], [0xF0], [0xF0], [0xF0], [0xF0]]
+        var budget = MemoryBudget(limit: 1 << 20)
+        let file = try Play5.convert(Play5Fixture.file(tracks: tracks), budget: &budget)
+        let legato = events(file, track: 1).filter { $0.tick == 3102 }
+        #expect(
+            legato
+                == [
+                    (3102, .controlChange, 17, 1),
+                    (3102, .controlChange, 16, 1),
+                    (3102, .noteOn, 65, 68),
+                    (3102, .controlChange, 16, 0),
+                    (3102, .controlChange, 17, 0),
+                    (3102, .noteOff, 62, 0),
+                ].map(Event.init))
+    }
+
+    @Test func midiNoteMatchesChipBlockOctave() {
+        #expect(Play5.midiNote(0x30) == 60)  // .M octave 3 → chip block 4, C4
+        #expect(Play5.midiNote(0x25) == 53)  // quarter-tone F at octave 2
+        #expect(Play5.midiNote(0x70) == 108)  // octave 7 → chip block 8 (wraps)
     }
 
     @Test func delayHoldsLegatoAndRests() throws {

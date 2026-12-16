@@ -97,9 +97,10 @@ public enum Play5 {
     /// Sub-ticks per Timer B interrupt: always an integer.
     public static func irqSubTicks(tempo: UInt8) -> Int { 16 + Int(tempo) }
 
-    /// Chip-true pitch of a note byte: block 4 is the middle-C octave.
+    /// Chip-true pitch of a note byte (driver 0x45B1 `inc dh`): the chip
+    /// block is the `.M` octave + 1, so octave 3 is block 4, middle C (MIDI 60).
     public static func midiNote(_ byte: UInt8) -> UInt8 {
-        12 + 12 * (byte >> 4) + semitone[Int(byte & 0x0F)]
+        24 + 12 * (byte >> 4) + semitone[Int(byte & 0x0F)]
     }
 
     /// Driver 0x460C: the gate/delay step is 0 below 16 ticks (length codes
@@ -429,7 +430,7 @@ public enum Play5 {
                 }
                 sim.step()  // folded: the backend steps with the note event
             }
-            if let key = sounding, isRest || (legato && key == Play5.midiNote(token.code)) {
+            if isRest || (legato && sounding == Play5.midiNote(token.code)) {
                 // A rest, or a tie onto the same pitch: frequency and level
                 // are rewritten, nothing is keyed.
                 put(pos0, .controlChange, CC.retouch, velocity)
@@ -440,7 +441,13 @@ public enum Play5 {
                 if legato {
                     if sounding != key {
                         put(pos0, .controlChange, CC.slur, 1)
+                        if token.code & 0x0F == 5 {
+                            put(pos0, .controlChange, CC.quarterTone, 1)
+                        }
                         put(pos0, .noteOn, key, velocity)
+                        if token.code & 0x0F == 5 {
+                            put(pos0, .controlChange, CC.quarterTone, 0)
+                        }
                         put(pos0, .controlChange, CC.slur, 0)
                         if let old = sounding { put(pos0, .noteOff, old) }
                         sounding = key
