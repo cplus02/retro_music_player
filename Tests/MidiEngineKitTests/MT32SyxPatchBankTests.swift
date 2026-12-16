@@ -271,7 +271,10 @@ private final class SyxFakeBox: @unchecked Sendable {
             })
     }
 
-    @Test func nonMT32TargetNeverAppliesTheBank() async throws {
+    /// Injection is target-independent (so a later manual switch to
+    /// MT-32 can still apply the bank), but a non-MT-32 load never
+    /// sends it anywhere: no MT-32 emulator is even built.
+    @Test func nonMT32TargetPreparesButNeverSendsTheBank() async throws {
         let dir = try makeRuntimeDir(name: "syx-gm")
         defer { try? FileManager.default.removeItem(at: dir) }
         try Data(dt1(0x030000, 7)).write(to: dir.appendingPathComponent("KQ5.SYX"))
@@ -283,8 +286,36 @@ private final class SyxFakeBox: @unchecked Sendable {
         defer { Task { await pump.stop() } }
         try await engine.load(url: url, options: LoadOptions(backend: .fixed(.fluidsynth)))
         #expect(await engine.currentState() == .ready)
-        let diagnostics = await engine.diagnosticsSummary()
-        #expect(!diagnostics.diagnostics.contains { $0.code == .mt32SyxPatchBank })
         #expect(box.allSysEx.isEmpty)
+        let metadata = await engine.currentSongMetadata()
+        #expect(metadata?.mt32CustomTimbres == true)
+        #expect(metadata?.mt32SyxBankName == "KQ5.SYX")
+    }
+
+    /// Regression: a song the prescan misidentifies (loads as GM/GS)
+    /// keeps its sibling bank in the prepared events, so switching
+    /// the sound source to MT-32 afterwards applies the custom
+    /// timbres through the handoff preload.
+    @Test func misidentifiedSongAppliesBankAfterBackendSwitch() async throws {
+        let dir = try makeRuntimeDir(name: "syx-switch")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bankMsg = dt1(0x030000, 7)
+        try Data(bankMsg).write(to: dir.appendingPathComponent("KQ5.SYX"))
+        // Notes-only song: prescan reads GM, automatic picks FluidSynth.
+        let url = try writeSong(in: dir)
+
+        let box = SyxFakeBox()
+        let engine = makeEngine(box: box)
+        let pump = RuntimePump(engine)
+        defer { Task { await pump.stop() } }
+        try await engine.load(url: url, options: LoadOptions(backend: .automatic))
+        #expect(await engine.currentState() == .ready)
+        #expect(box.allSysEx.isEmpty)  // nothing sent while on GM/GS
+
+        try await engine.setBackend(.fixed(.mt32))
+        #expect(box.allSysEx.contains(bankMsg))  // handoff preload sent it
+        let metadata = await engine.currentSongMetadata()
+        #expect(metadata?.mt32CustomTimbres == true)
+        #expect(metadata?.mt32SyxBankName == "KQ5.SYX")
     }
 }

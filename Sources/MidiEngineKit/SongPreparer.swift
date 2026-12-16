@@ -259,18 +259,17 @@ enum SongPreparer {
         // Loose MT-32 patch bank beside the song (same folder or its
         // original-syx/ subfolder): prepended to the first segment so it
         // takes the same silent-drive preload as embedded DT1 writes.
-        // MT-32 target only — other backends never see a .syx. The
-        // embedded-DT1 fact is recorded for every target (metadata badge;
-        // the sounding backend decides what the UI shows).
+        // Injection is deliberately target-independent: a song the
+        // prescan misidentifies still carries the bank in its events,
+        // so manually switching the sound source to MT-32 later applies
+        // it through the handoff preload. Non-MT-32 backends ignore
+        // MT-32 DT1 writes exactly as they ignore embedded ones.
         let embeddedDT1 = MT32SyxBank.containsEmbeddedDT1(
             segments: prepared.segments, arena: arena)
-        var appliedSyxBankName: String?
-        if target == .mt32 {
-            let injection = injectMT32SyxBank(
-                songURL: url, prepared: &prepared, arena: &arena, budget: &budget)
-            diagnostics += injection.diagnostics
-            appliedSyxBankName = injection.appliedBankName
-        }
+        let injection = injectMT32SyxBank(
+            songURL: url, prepared: &prepared, arena: &arena, budget: &budget)
+        diagnostics += injection.diagnostics
+        let appliedSyxBankName = injection.appliedBankName
         let streams = try buildStreams(
             prepared: prepared, routing: routing, arena: &arena, budget: &budget,
             backendIDs: [liveID], segmentStandards: perSegmentStandards
