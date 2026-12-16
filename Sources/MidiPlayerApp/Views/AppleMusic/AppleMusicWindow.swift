@@ -45,7 +45,11 @@ struct ExportRequest: Identifiable {
 
 public struct AppleMusicWindow: View {
     @Environment(PlayerViewModel.self) private var shell
+    @Environment(AppCommandActions.self) private var commandActions
+    @Environment(\.openWindow) private var openWindow
     @State private var selection: AppleMusicSelection? = .nowPlaying
+    @State private var isSearchPresented = false
+    @State private var showSoundStage = false
     /// The export sheet is item-driven so its choices and starting scope are
     /// delivered atomically with the presentation (a separate flag + data
     /// could present the sheet before the data landed).
@@ -88,19 +92,27 @@ public struct AppleMusicWindow: View {
         } detail: {
             HStack(spacing: 0) {
                 mainColumn
-                Divider()
-                QueueColumnView(
-                    selectedIDs: $queueSelectedIDs, onSaveQueue: { beginSaveQueue() },
-                    onExportItems: { prepareExport(items: $0) },
-                    onBeginCreate: { beginCreate(items: $0) })
+                if shell.settings.queueColumnVisible {
+                    Divider()
+                    QueueColumnView(
+                        selectedIDs: $queueSelectedIDs, onSaveQueue: { beginSaveQueue() },
+                        onExportItems: { prepareExport(items: $0) },
+                        onBeginCreate: { beginCreate(items: $0) })
+                }
             }
         }
         .environment(\.midiUIActive, shell.uiActive)
         .navigationSplitViewColumnWidth(min: 200, ideal: AppleMusicTokens.sidebarWidth, max: 300)
         .toolbar { toolbar }
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
-        .searchable(text: $searchText, prompt: "搜尋播放清單或曲目")
+        .searchable(
+            text: $searchText, isPresented: $isSearchPresented, prompt: "搜尋播放清單或曲目")
+        .onAppear { registerCommandActions() }
+        .onChange(of: shell.queueCoordinator.queue.queue.count) { _, _ in
+            refreshShortcutState()
+        }
         .onChange(of: selection) { _, _ in
+            refreshShortcutState()
             searchText = ""
             // A search jump sets its own selection/highlight for the new page; keep it once.
             if preserveSelectionOnNextNav {
@@ -111,10 +123,14 @@ public struct AppleMusicWindow: View {
             clearHighlight(animated: false)
         }
         .onChange(of: selectedIDs) { _, ids in
+            refreshShortcutState()
             // Picking anything else by hand ends the highlight immediately.
             if let highlight = highlightedTrack, ids != [highlight.itemID] {
                 clearHighlight(animated: true)
             }
+        }
+        .onChange(of: queueSelectedIDs) { _, _ in
+            refreshShortcutState()
         }
         .onChange(of: query.isEmpty, initial: true) { _, empty in
             if !empty { reloadSearchDocuments() }
@@ -317,7 +333,7 @@ public struct AppleMusicWindow: View {
     private var pageContent: some View {
         switch selection ?? .nowPlaying {
         case .nowPlaying:
-            NowPlayingStage()
+            NowPlayingStage(showSoundStage: $showSoundStage)
                 .padding(DesignTokens.blockGap)
         case .synth(let category):
             SynthCategoryView(
@@ -342,6 +358,98 @@ public struct AppleMusicWindow: View {
 
     private var query: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: - Menu / keyboard actions (registered into AppCommandActions)
+
+    /// When the mini player owns the screen, menu actions first bring
+    /// the main window back so dialogs and search land somewhere visible.
+    private func showMainWindowIfNeeded() {
+        if MiniPlayerMode.isActive {
+            MiniPlayerMode.exit(openWindow: openWindow)
+        }
+    }
+
+    private func registerCommandActions() {
+        commandActions.openNewPlaylist = { [self] in
+            showMainWindowIfNeeded()
+            beginCreate()
+        }
+        commandActions.openNewPlaylistFromSelection = { [self] in
+            let items = effectiveSelection()
+            guard !items.isEmpty else { return }
+            showMainWindowIfNeeded()
+            beginCreate(items: items)
+        }
+        commandActions.goToNowPlaying = { [self] in
+            showMainWindowIfNeeded()
+            selection = .nowPlaying
+        }
+        commandActions.focusSearch = { [self] in
+            showMainWindowIfNeeded()
+            isSearchPresented = true
+        }
+        commandActions.toggleSoundStage = { [self] in
+            showMainWindowIfNeeded()
+            selection = .nowPlaying
+            showSoundStage.toggle()
+        }
+        commandActions.openExport = { [self] in
+            showMainWindowIfNeeded()
+            presentExport(exportScopeForShortcut())
+        }
+        commandActions.playSelectedTrack = { [self] in
+            playSelectedTrackFromReturn()
+        }
+        refreshShortcutState()
+    }
+
+    private func refreshShortcutState() {
+        commandActions.hasTrackSelection =
+            selectedIDs.count == 1 || queueSelectedIDs.count == 1
+        commandActions.hasAnySelection =
+            !selectedIDs.isEmpty || !queueSelectedIDs.isEmpty
+        commandActions.canExport = canExport
+    }
+
+    /// ⌘E scope follows the toolbar rules: selection first, then the
+    /// current song, then the whole queue.
+    private func exportScopeForShortcut() -> ExportScope {
+        if !effectiveSelection().isEmpty { return .selected }
+        if shell.hasSong { return .currentSong }
+        return .allQueued
+    }
+
+    /// Return key: play the single selected track (queue first, then the
+    /// main list page), mirroring double-click behaviour.
+    private func playSelectedTrackFromReturn() -> Bool {
+        if queueSelectedIDs.count == 1, let id = queueSelectedIDs.first,
+            let index = shell.queueCoordinator.queue.queue.firstIndex(where: { $0.id == id })
+        {
+            Task { await shell.queueCoordinator.playQueueItem(at: index) }
+            return true
+        }
+        guard selectedIDs.count == 1, let id = selectedIDs.first else { return false }
+        switch selection ?? .nowPlaying {
+        case .nowPlaying:
+            return false
+        case .synth(let category):
+            guard
+                let entry = shell.synthEntries(for: category)
+                    .first(where: { $0.item.id == id })
+            else { return false }
+            Task { await shell.playSynthEntry(entry) }
+            return true
+        case .playlist(let playlistID):
+            guard let doc = shell.playlistStore.loadDocument(id: playlistID),
+                let index = doc.items.firstIndex(where: { $0.id == id })
+            else { return false }
+            if shell.queueCoordinator.requestPlayPlaylistTrack(doc, at: index) {
+                pendingTrackPlay = PendingTrackPlay(
+                    doc: doc, index: index, item: doc.items[index])
+            }
+            return true
+        }
     }
 
     // MARK: - Export target resolution (toolbar follows selection)

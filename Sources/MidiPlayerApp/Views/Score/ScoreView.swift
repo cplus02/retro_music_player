@@ -339,7 +339,8 @@ private struct MeasureRuler: View {
                             .keyboardShortcut("-", modifiers: .command)
                             .help("縮小（50%／100%／200%）")
                         Button(Self.percent(nav.zoom)) { nav.setZoom(1.0) }
-                            .help("回到 100%")
+                            .keyboardShortcut("0", modifiers: .command)
+                            .help("回到 100%（⌘0）")
                             .frame(minWidth: 44)
                         Button("+") { nav.zoomIn() }
                             .keyboardShortcut("+", modifiers: .command)

@@ -257,6 +257,10 @@ public final class PlayerViewModel {
     public internal(set) var soundStage = SoundStageSettings()
     /// One line after the in-house OPL3 engine falls back to libADLMIDI.
     public var fmFallbackNotice: String?
+    /// Master mute (⌥⌘↓ / speaker button). While muted the engine gets
+    /// `DesignTokens.muteGainDB`; `settings.masterGainDB` is untouched.
+    public private(set) var isMasterMuted = false
+    private var preMuteGainDB = 0.0
     var soundStageTask: Task<Void, Never>?
     public var channels: [DestinationKey: ChannelTelemetrySnapshot] = [:]
     public var channelOrder: [DestinationKey] = []
@@ -901,11 +905,47 @@ public final class PlayerViewModel {
         }
     }
 
+    /// Applies the gain to the engine without blocking the caller: the
+    /// UI state (settings / mute flag) is already updated, and the
+    /// engine applies on its command queue right after. Errors surface
+    /// as a toast but never roll the UI state back.
+    private func applyGainToEngine(_ db: Double) {
+        Task { [weak self] in
+            guard let self else { return }
+            do { try await engine.setMasterGainDB(Float(db)) } catch { report(error) }
+        }
+    }
+
     public func setMasterGain(_ db: Double) async {
-        do {
-            try await engine.setMasterGainDB(Float(db))
-            settings.masterGainDB = db
-        } catch { report(error) }
+        settings.masterGainDB = db
+        isMasterMuted = false
+        applyGainToEngine(db)
+    }
+
+    /// Keyboard volume step (⌘↑ / ⌘↓): ±3 dB clamped to −60…+6. Stepping
+    /// up while muted unmutes from the pre-mute level.
+    public func stepMasterGain(by delta: Double) async {
+        let base =
+            (isMasterMuted && delta > 0) ? preMuteGainDB : settings.masterGainDB
+        let target = min(
+            max(base + delta, DesignTokens.volumeMinDB), DesignTokens.volumeMaxDB)
+        settings.masterGainDB = target
+        isMasterMuted = false
+        applyGainToEngine(target)
+    }
+
+    /// Mute toggle (⌥⌘↓ / speaker button): remembers the current level,
+    /// sends the mute gain to the engine without touching the persisted
+    /// `settings.masterGainDB`, and restores the level on unmute.
+    public func toggleMasterMute() async {
+        if isMasterMuted {
+            isMasterMuted = false
+            applyGainToEngine(settings.masterGainDB)
+        } else {
+            preMuteGainDB = settings.masterGainDB
+            isMasterMuted = true
+            applyGainToEngine(DesignTokens.muteGainDB)
+        }
     }
 
     func report(_ error: Error) {

@@ -118,6 +118,16 @@ struct QueueColumnView: View {
                     }
                 }
                 .listStyle(.plain)
+                .onDeleteCommand {
+                    let ids = selectedIDs
+                    let offsets = IndexSet(
+                        shell.queueCoordinator.queue.queue.enumerated().compactMap {
+                            index, item in ids.contains(item.id) ? index : nil
+                        })
+                    if !offsets.isEmpty {
+                        shell.queueCoordinator.removeQueue(at: offsets)
+                    }
+                }
                 .contextMenu(forSelectionType: UUID.self) { ids in
                     let picked = shell.queueCoordinator.queue.queue.filter { ids.contains($0.id) }
                     if picked.count == 1, let item = picked.first,

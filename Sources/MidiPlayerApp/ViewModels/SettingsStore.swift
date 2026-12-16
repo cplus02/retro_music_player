@@ -69,6 +69,7 @@ public final class SettingsStore {
         static let encodingRegion = "encodingRegion"
         static let scoreZoom = "scoreZoom"
         static let queueAutoSort = "queueAutoSort"
+        static let queueColumnVisible = "queueColumnVisible"
         static let soundStage = "soundStageSettingsV1"
         static let fmEngine = "fmEngine"
         static let oplSmart = "oplSmartClarity"
@@ -319,6 +320,19 @@ public final class SettingsStore {
         set {
             withMutation(keyPath: \.backendMismatchHintEnabled) {
                 defaults.set(newValue, forKey: Key.backendMismatchHint)
+            }
+        }
+    }
+
+    /// Whether the right-hand queue column is shown (default shown).
+    public var queueColumnVisible: Bool {
+        get {
+            access(keyPath: \.queueColumnVisible)
+            return defaults.object(forKey: Key.queueColumnVisible) as? Bool ?? true
+        }
+        set {
+            withMutation(keyPath: \.queueColumnVisible) {
+                defaults.set(newValue, forKey: Key.queueColumnVisible)
             }
         }
     }

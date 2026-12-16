@@ -11,7 +11,8 @@ import SwiftUI
 struct NowPlayingStage: View {
     @Environment(PlayerViewModel.self) private var shell
     @State private var nav = ScoreNavigation()
-    @State private var showSoundStage = false
+    /// Owned by AppleMusicWindow so ⌥⌘E can toggle the same popover.
+    @Binding var showSoundStage: Bool
 
     var body: some View {
         VStack(spacing: DesignTokens.blockGap) {

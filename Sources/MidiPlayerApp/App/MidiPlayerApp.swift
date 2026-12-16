@@ -22,6 +22,10 @@ final class OpenBridge: NSObject, NSApplicationDelegate {
     @MainActor static var deliver: (([URL]) -> Void)?
     @MainActor static var coalesceTask: Task<Void, Never>?
 
+    func applicationWillTerminate(_ notification: Notification) {
+        Task { @MainActor in KeyboardShortcutMonitor.uninstall() }
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         Task { @MainActor in
             if let deliver = Self.deliver {
@@ -37,6 +41,7 @@ final class OpenBridge: NSObject, NSApplicationDelegate {
 struct MidiPlayerApp: App {
     @NSApplicationDelegateAdaptor(OpenBridge.self) private var bridge
     @State private var viewModel: PlayerViewModel
+    @State private var commandActions = AppCommandActions()
 
     init() {
         // A separate acceptance instance can use disposable state without
@@ -78,12 +83,15 @@ struct MidiPlayerApp: App {
             AppleMusicWindow()
                 .focusedSceneValue(\.playerViewModel, viewModel)
                 .environment(viewModel)
+                .environment(commandActions)
                 .frame(
                     minWidth: DesignTokens.windowMinWidth,
                     minHeight: DesignTokens.windowMinHeight
                 )
                 .onOpenURL { url in handleOpen(urls: [url]) }
                 .onAppear {
+                    KeyboardShortcutMonitor.install(
+                        viewModel: viewModel, actions: commandActions)
                     Task { @MainActor in
                         installDevIconIfNeeded()
                         applyAcceptanceShow()
@@ -101,12 +109,14 @@ struct MidiPlayerApp: App {
             height: DesignTokens.windowDefaultHeight
         )
         .commands {
-            AppCommands()
+            AppCommands(viewModel: viewModel, actions: commandActions)
         }
         // Mini player: compact always-handy window (replaces vinyl mode).
         Window("迷你播放器", id: MiniPlayerMode.miniID) {
             MiniPlayerView()
+                .focusedSceneValue(\.playerViewModel, viewModel)
                 .environment(viewModel)
+                .environment(commandActions)
         }
         .windowStyle(.plain)
         .windowResizability(.contentSize)

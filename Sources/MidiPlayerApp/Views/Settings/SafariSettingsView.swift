@@ -100,6 +100,9 @@ private struct GeneralSettingsPage: View {
         .onChange(of: gain) { _, value in
             player.scheduleMasterGain(value)
         }
+        .onChange(of: player.settings.masterGainDB) { _, value in
+            if abs(gain - value) > 0.01 { gain = value }
+        }
     }
 }
 

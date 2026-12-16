@@ -171,10 +171,21 @@ struct CapsuleVolumeControl: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: "speaker.wave.2.fill")
-                .font(.system(size: 13))
-                .foregroundStyle(Color.primary.opacity(0.65))
-                .accessibilityHidden(true)
+            // Fixed 18x18 slot: the mute glyph never shifts the slider.
+            Button {
+                Task { await shell.toggleMasterMute() }
+            } label: {
+                Image(
+                    systemName: shell.isMasterMuted
+                        ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 13))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.primary.opacity(0.65))
+            .accessibilityLabel(shell.isMasterMuted ? "取消靜音" : "靜音")
+            .help(shell.isMasterMuted ? "取消靜音（⌥⌘↓）" : "靜音（⌥⌘↓）")
             Slider(value: $gain, in: -60...6)
                 .frame(width: 72)
                 .controlSize(.small)
@@ -183,6 +194,9 @@ struct CapsuleVolumeControl: View {
         .onAppear { gain = shell.settings.masterGainDB }
         .onChange(of: gain) { _, value in
             shell.scheduleMasterGain(value)
+        }
+        .onChange(of: shell.settings.masterGainDB) { _, value in
+            if abs(gain - value) > 0.01 { gain = value }
         }
     }
 }

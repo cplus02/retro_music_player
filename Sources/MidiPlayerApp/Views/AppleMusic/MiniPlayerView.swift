@@ -30,6 +30,12 @@ public enum MiniPlayerMode {
 
     public static var isActive: Bool { miniWindow?.isVisible == true }
 
+    /// True when `window` is the mini-player window (key-monitor role).
+    public static func isMiniWindow(_ window: NSWindow?) -> Bool {
+        guard let window, let miniWindow else { return false }
+        return window === miniWindow
+    }
+
     private static func mainWindow() -> NSWindow? {
         NSApp.windows.first { $0.identifier?.rawValue == mainID && $0 !== miniWindow }
     }
@@ -133,6 +139,9 @@ public struct MiniPlayerView: View {
         .onAppear { gain = shell.settings.masterGainDB }
         .onChange(of: gain) { _, value in
             shell.scheduleMasterGain(value)
+        }
+        .onChange(of: shell.settings.masterGainDB) { _, value in
+            if abs(gain - value) > 0.01 { gain = value }
         }
     }
 
@@ -385,7 +394,8 @@ private struct MiniSeekRow: View {
     }
 
     private var volumeIcon: String {
-        switch gain {
+        if shell.isMasterMuted { return "speaker.slash.fill" }
+        return switch gain {
         case ..<(-40): "speaker.fill"
         case ..<(-20): "speaker.wave.1.fill"
         case ..<(-8): "speaker.wave.2.fill"

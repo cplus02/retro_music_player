@@ -250,6 +250,12 @@ public enum DesignTokens {
     public static let tempoPresets: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
     public static let seekStepShort = 5.0
     public static let seekStepLong = 30.0
+    /// Master-volume range and keyboard step (⌘↑ / ⌘↓).
+    public static let volumeMinDB = -60.0
+    public static let volumeMaxDB = 6.0
+    public static let volumeStepDB = 3.0
+    /// Gain sent to the engine while muted (settings value untouched).
+    public static let muteGainDB = -120.0
     /// 16x16 hardware dot grid (D12 fixed spec).
     public static let dotCellsPerSide = 16
 
@@ -383,10 +389,20 @@ public enum DesignTokens {
         public static let seekForward5 = "前進 5 秒"
         public static let seekBack30 = "後退 30 秒"
         public static let seekForward30 = "前進 30 秒"
+        public static let volumeUp = "調高音量"
+        public static let volumeDown = "調低音量"
+        public static let mute = "靜音"
+        public static let unmute = "取消靜音"
+        public static let shuffle = "隨機播放"
+        public static let repeatMode = "重複模式"
+        public static let loopSection = "單曲循環"
+        public static let repeatOff = "關閉"
+        public static let repeatAll = "全部重複"
+        public static let repeatOne = "單曲重複"
         public static let stepDown = "減少"
         public static let stepUp = "增加"
 
-        /// List joiner ("自動 · GS · FluidSynth", subtitle parts).
+        /// List joiner ("自動 · GS · GM/GS 音源", subtitle parts).
         public static let listSeparator = " · "
         /// U02 simple-mode placeholder glyph (U08 replaces with vinyl).
         public static let placeholderGlyph = "♪"
