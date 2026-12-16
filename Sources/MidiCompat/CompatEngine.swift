@@ -979,13 +979,22 @@ public struct CompatEngine: Sendable {
             guard slot < 3 else { return }
             ports[port].insertions[Int(slot)].apply(
                 address: address, value: value, variation: slot == 2)
+            if slot == 2 && (address < 0x56 || address >= 0x70) {
+                syncVariation(port: port, into: &output)
+            }
             publishInsertion(port: port, slot: slot, into: &output)
         case .effect(let macro):
             if case .xgVariationType(let msb, let lsb) = macro {
-                ports[port].insertions[2].apply(address: 0x40, value: msb, variation: true)
-                if let lsb {
-                    ports[port].insertions[2].apply(address: 0x41, value: lsb, variation: true)
+                let id = UInt16(msb) << 8 | UInt16(lsb ?? 0)
+                if ports[port].insertions[2].type != id {
+                    ports[port].insertions[2].apply(address: 0x40, value: msb, variation: true)
+                    if let lsb {
+                        ports[port].insertions[2].apply(address: 0x41, value: lsb, variation: true)
+                    }
                 }
+                publishInsertion(port: port, slot: 2, into: &output)
+            } else if case .xgWrite(0x41, let lsb) = macro {
+                ports[port].insertions[2].apply(address: 0x41, value: lsb, variation: true)
                 publishInsertion(port: port, slot: 2, into: &output)
             }
             processEffectMacro(port: port, macro: macro, into: &output)
@@ -1029,6 +1038,9 @@ public struct CompatEngine: Sendable {
             }
         case .xgVariationConnection(let system):
             ports[port].variationSystem = system
+            ports[port].effectParams.xg.system = system
+            if system { ports[port].effectParams.xg.active = true }
+            syncVariation(port: port, force: true, into: &output)
             ports[port].insertions[2].enabled = !system
             publishInsertion(port: port, slot: 2, into: &output)
         }
@@ -1107,6 +1119,14 @@ public struct CompatEngine: Sendable {
         }
     }
 
+    private mutating func syncVariation(port: Int, force: Bool = false, into output: inout CompatOutput) {
+        let state = ports[port].insertions[2]
+        for i in 0..<16 { ports[port].effectParams.xg.variation.values[i] = state.parameters[i] }
+        if (force || ports[port].variationSystem) && configs[port].caps.contains(.variationEffect) {
+            output.appendCall(.setEffectParameters(port: UInt8(port), params: ports[port].effectParams))
+        }
+    }
+
     private mutating func processEffectMacro(
         port: Int, macro: EffectMacroEvent, into output: inout CompatOutput
     ) {
@@ -1122,6 +1142,8 @@ public struct CompatEngine: Sendable {
                 (m == 6 || m == 7) ? .variationEffect : .chorus
             case .gsChorusLevel:
                 .chorus
+            case .xgEQ: .reverb
+            case .xgWrite(let a, _): a < 32 ? .reverb : a < 64 ? .chorus : .variationEffect
             case .xgReverbType, .xgReverbReturn, .gm2ReverbType, .gm2ReverbTime:
                 .reverb
             case .xgChorusType, .xgChorusReturn, .gm2ChorusType, .gm2ChorusModRate,
@@ -1130,10 +1152,18 @@ public struct CompatEngine: Sendable {
             case .xgVariationType, .xgVariationReturn:
                 .variationEffect
             }
-        // Insertion connection degrades: Phase 1 renders System Delay only.
+        // Keep the preset even when the connection byte follows the parameters.
         if required == .variationEffect, macroNeedsSystem(macro),
             !ports[port].variationSystem
         {
+            let (pending, diagnostic) = fxMapper.apply(macro, onto: ports[port].effectParams)
+            // Keep incoming writes for the later system connection without
+            // enabling the legacy CC94 bus during insertion or chase.
+            ports[port].effectParams.xg = pending.xg
+            if diagnostic == .xgVariationNotImplemented {
+                reportPendingVariation(port, into: &output)
+                return
+            }
             dedupEmit(port: port, bit: Self.diagVariation, code: .unsupportedEffect, into: &output)
             return
         }
@@ -1145,13 +1175,23 @@ public struct CompatEngine: Sendable {
         let (params, code) = fxMapper.apply(macro, onto: ports[port].effectParams)
         ports[port].effectParams = params
         output.appendCall(.setEffectParameters(port: UInt8(port), params: params))
-        if let code {
+        if code == .xgVariationNotImplemented {
+            reportPendingVariation(port, into: &output)
+        } else if let code {
             dedupEmit(port: port, bit: diagBit(for: required), code: code, into: &output)
+        }
+    }
+
+    private mutating func reportPendingVariation(_ port: Int, into output: inout CompatOutput) {
+        if !ports[port].diagnosedPendingVariation {
+            ports[port].diagnosedPendingVariation = true
+            output.diagnostic = .xgVariationNotImplemented
         }
     }
 
     private func macroNeedsSystem(_ macro: EffectMacroEvent) -> Bool {
         switch macro {
+        case .xgWrite(let a, _): a >= 64
         case .xgVariationType, .xgVariationReturn: true
         default: false
         }

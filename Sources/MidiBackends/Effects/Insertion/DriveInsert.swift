@@ -14,13 +14,23 @@ final class DriveInsert: StereoInsert {
     private var lowMemory = FilterMemory()
     private var midMemory = FilterMemory()
     private var cutoffMemory = FilterMemory()
-    // Symmetric 161-tap Kaiser FIR at 4x. The two passes delay wet audio
+    // Symmetric Kaiser FIR with 40 taps per phase plus the center tap. The two passes delay wet audio
     // by 40 frames plus ADAA's half oversample. Dry stays sample-exact.
     private var rate = 0.0
-    private var up = [Double](repeating: 0, count: 4 * 41)
-    private var down = [Double](repeating: 0, count: 161)
+    private let factor: Int, length: Int
+    private var up: [Double]
+    private var down: [Double]
     private var input = [Double](repeating: 0, count: 82)
-    private var shaped = [Double](repeating: 0, count: 322)
+    private var shaped: [Double]
+
+    init(highRejection: Bool = false) {
+        factor = highRejection ? 8 : 4
+        length = factor * 40 + 1
+        up = .init(repeating: 0, count: factor * 41)
+        down = .init(repeating: 0, count: length)
+        shaped = .init(repeating: 0, count: 2 * length)
+    }
+
     private var head = 0
     private var cursor = 0
     private var previous = 0.0
@@ -34,13 +44,15 @@ final class DriveInsert: StereoInsert {
         // Butterworth pole pairs, -3 dB combined at 30 Hz.
         blocker = Biquad.highpass(frequency: 30, q: 0.541196100146197, sampleRate: rate)
         blocker2 = Biquad.highpass(frequency: 30, q: 1.306562964876377, sampleRate: rate)
-        let fc = min(21000, rate * 0.4375) / (4 * rate)
+        let fc = min(21000, rate * 0.4375) / (Double(factor) * rate)
+        let radius = Double(length / 2)
+        let beta = factor == 8 ? 10.5 : 8.0
         var sum = 0.0
-        for i in 0...160 {
-            let x = Double(i - 80)
+        for i in 0..<length {
+            let x = Double(i) - radius
             let sinc = x == 0 ? 2 * fc : sin(2 * .pi * fc * x) / (.pi * x)
-            // I0(beta * sqrt(1 - r²)), beta = 8. Normalize below.
-            let z = 16 * (1 - x * x / 6400)
+            // I0(beta * sqrt(1 - r²)), Normalize below.
+            let z = (beta * beta * 0.25) * (1 - x * x / (radius * radius))
             var window = 1.0, term = 1.0
             for k in 1...22 {
                 term *= z / Double(k * k)
@@ -49,9 +61,9 @@ final class DriveInsert: StereoInsert {
             down[i] = sinc * window
             sum += down[i]
         }
-        for i in 0...160 {
+        for i in 0..<length {
             down[i] /= sum
-            up[(i % 4) * 41 + i / 4] = 4 * down[i]
+            up[(i % factor) * 41 + i / factor] = Double(factor) * down[i]
         }
     }
 
@@ -156,7 +168,7 @@ final class DriveInsert: StereoInsert {
             if !driveRamp.isSettled {
                 let value = Double(driveRamp.next())
                 // Preserve the exact Double endpoint and update the compensation
-                // together with the pre-gain, once per output sample (not 4x).
+                // together with the pre-gain, once per output sample.
                 let control = driveRamp.isSettled ? (driveTarget ?? value) : value
                 drive = pow(10, 2.4 * control / 127)
                 wetGain = wetLevel / (127 * sqrt(drive))
@@ -168,15 +180,15 @@ final class DriveInsert: StereoInsert {
             src[head] = mono
             src[head + 41] = mono
             var filtered = 0.0
-            for phase in 0..<4 {
+            for phase in 0..<factor {
                 var u = 0.0
                 vDSP_dotprD(src + head, 1, taps + phase * 41, 1, &u, 41)
                 let y = antialiased(u)
-                cursor = cursor == 0 ? 160 : cursor - 1
+                cursor = cursor == 0 ? length - 1 : cursor - 1
                 history[cursor] = y
-                history[cursor + 161] = y
+                history[cursor + length] = y
                 if phase == 0 {
-                    vDSP_dotprD(history + cursor, 1, decimator, 1, &filtered, 161)
+                    vDSP_dotprD(history + cursor, 1, decimator, 1, &filtered, vDSP_Length(length))
                 }
             }
             let bandLimited = cutoffMemory.tick(dc2.tick(dc.tick(filtered, blocker), blocker2), cutoff)

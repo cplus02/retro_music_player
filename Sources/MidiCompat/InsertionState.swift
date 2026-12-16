@@ -69,6 +69,9 @@ public struct InsertionState: Sendable, Equatable {
             if next != type {
                 type = next
                 parameters = Self.defaults(next)
+                if variation, let model = XGEffectTable.model(next) {
+                    for i in 0..<16 { parameters[i] = model.defaults[i] }
+                }
             }
         } else if a == assignment {
             part = value < 16 ? value : 127

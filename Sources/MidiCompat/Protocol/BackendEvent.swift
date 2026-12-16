@@ -106,6 +106,7 @@ public struct EffectParameters: Sendable, Equatable {
         case delay
     }
 
+    public var xg = XGEffectState()
     public var reverbType: ReverbType
     /// 0...1 send/return level.
     public var reverbLevel: Float

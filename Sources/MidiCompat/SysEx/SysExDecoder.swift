@@ -420,6 +420,16 @@ public struct SysExDecoder: Sendable {
             }
             return SysExDecodeResult(events: events)
         }
+        if addr & 0xFFFF00 == 0x02_4000 {
+            for (i, value) in data.enumerated() {
+                let sub = (addr & 255) + i
+                if sub > 20 { break }
+                if sub != 8 && sub != 12 && sub != 16 {
+                    events.append(.effect(.xgEQ(address: UInt8(sub), value: value)))
+                }
+            }
+            return SysExDecodeResult(events: events)
+        }
         // Effect block (02 01 xx): walk sub-addresses.
         if addr & 0xFFFF00 == 0x02_0100 {
             decodeXGEffects(addr: addr, data: data, events: &events)
@@ -483,7 +493,8 @@ public struct SysExDecoder: Sendable {
                     ? bytes[i + 1] : nil
                 events.append(.effect(.xgReverbType(msb: bytes[i], lsb: lsb)))
                 i += lsb == nil ? 1 : 2
-            case 0x01:  // Lone LSB: meaningless without its MSB, consumed.
+            case 0x01...0x0B, 0x0D, 0x10...0x15, 0x21...0x2B, 0x2D...0x2E, 0x30...0x35, 0x41, 0x57...0x59:
+                events.append(.effect(.xgWrite(address: UInt8(sub), value: bytes[i])))
                 i += 1
             case 0x0C:
                 events.append(.effect(.xgReverbReturn(bytes[i])))
@@ -494,8 +505,6 @@ public struct SysExDecoder: Sendable {
                     ? bytes[i + 1] : nil
                 events.append(.effect(.xgChorusType(msb: bytes[i], lsb: lsb)))
                 i += lsb == nil ? 1 : 2
-            case 0x21:
-                i += 1
             case 0x2C:
                 events.append(.effect(.xgChorusReturn(bytes[i])))
                 i += 1
@@ -505,8 +514,6 @@ public struct SysExDecoder: Sendable {
                     ? bytes[i + 1] : nil
                 events.append(.effect(.xgVariationType(msb: bytes[i], lsb: lsb)))
                 i += lsb == nil ? 1 : 2
-            case 0x41:
-                i += 1
             case 0x42...0x55, 0x5B...0x60, 0x70...0x75:
                 events.append(.insertion(slot: 2, address: UInt8(sub), value: bytes[i]))
                 i += 1

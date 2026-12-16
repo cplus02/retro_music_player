@@ -337,6 +337,7 @@ public struct PortState: Sendable, Equatable {
     /// Song-scoped "already diagnosed" bits (reverb/chorus/variation/octave/
     /// mts/tuning/drum/insertion = bits 0-7); cleared only by backend swap, never reset.
     public var diagnosedCaps: UInt8
+    var diagnosedPendingVariation = false
 
     public init(standard: MIDIStandard) {
         channels = (0..<16).map { _ in ChannelState() }
@@ -397,6 +398,7 @@ public struct PortState: Sendable, Equatable {
             lhs.effectParams == rhs.effectParams,
             lhs.variationSystem == rhs.variationSystem,
             lhs.mt32Assignment == rhs.mt32Assignment,
+            lhs.diagnosedPendingVariation == rhs.diagnosedPendingVariation,
             lhs.diagnosedCaps == rhs.diagnosedCaps
         else { return false }
         for i in 0..<16 {

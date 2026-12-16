@@ -12,6 +12,8 @@ public enum EffectMacroEvent: Sendable, Equatable {
     case gsReverbDelayFeedback(UInt8)  // 40 01 35.
     case gsChorusMacro(UInt8)  // 40 01 38, 0-7: character preset.
     case gsChorusLevel(UInt8)  // 40 01 3A.
+    case xgEQ(address: UInt8, value: UInt8)
+    case xgWrite(address: UInt8, value: UInt8)
     case xgReverbType(msb: UInt8, lsb: UInt8?)  // 02 01 00 (+01 when paired).
     case xgReverbReturn(UInt8)  // 02 01 0C.
     case xgChorusType(msb: UInt8, lsb: UInt8?)  // 02 01 20 (+21 when paired).
@@ -68,22 +70,72 @@ public struct EffectMacroMapper: Sendable {
             var next = current
             next.chorusLevel = Self.returnLevel(value)
             return (next, nil)
-        case .xgReverbType(let msb, _):
-            return (mapXGReverbType(msb, onto: current), nil)
+        case .xgEQ(let a, let v):
+            var next = current
+            next.xg.writeEQ(a, v)
+            return (next, nil)
+        case .xgWrite(let a, let v):
+            var next = current
+            switch a {
+            case 1: return apply(.xgReverbType(msb: UInt8(current.xg.reverb.type >> 8), lsb: v), onto: current)
+            case 0x21: return apply(.xgChorusType(msb: UInt8(current.xg.chorus.type >> 8), lsb: v), onto: current)
+            case 0x41: return apply(.xgVariationType(msb: UInt8(current.xg.variation.type >> 8), lsb: v), onto: current)
+            case 0x2E: next.xg.chorusToReverb = v
+            case 0x57: next.xg.variation.pan = max(1, v)
+            case 0x58: next.xg.variationToReverb = v
+            case 0x59: next.xg.variationToChorus = v
+            case 0x00...0x15: next.xg.reverb.set(Int(a), v)
+            case 0x20...0x35: next.xg.chorus.set(Int(a) - 32, v)
+            default: return (current, nil)
+            }
+            if a < 64 || next.xg.system { next.xg.active = true }
+            return (next, nil)
+        case .xgReverbType(let msb, let lsb):
+            var next = mapXGReverbType(msb, onto: current)
+            next.xg.active = true
+            next.xg.reverb.select(UInt16(msb) << 8 | UInt16(lsb ?? 0), block: 1)
+            return (next, nil)
         case .xgReverbReturn(let value):
             var next = current
+            next.xg.active = true
+            next.xg.reverb.level = value
             next.reverbLevel = Self.returnLevel(value)
             return (next, nil)
-        case .xgChorusType(let msb, _):
-            return mapXGChorusType(msb, onto: current)
+        case .xgChorusType(let msb, let lsb):
+            var next = current
+            next.xg.active = true
+            // Keep the legacy summary available to clients inspecting the macro.
+            switch msb {
+            case 65: (next.chorusRateHz, next.chorusDepthMs) = (0.9, 1.8)
+            case 66: (next.chorusRateHz, next.chorusDepthMs) = (1.2, 2.6)
+            case 67: (next.chorusRateHz, next.chorusDepthMs) = (0.6, 1)
+            case 68: (next.chorusRateHz, next.chorusDepthMs) = (0.7, 3.2)
+            case 0: next.chorusLevel = 0
+            default: break
+            }
+            next.xg.chorus.select(UInt16(msb) << 8 | UInt16(lsb ?? 0), block: 2)
+            return (next, nil)
         case .xgChorusReturn(let value):
             var next = current
+            next.xg.active = true
+            next.xg.chorus.level = value
             next.chorusLevel = Self.returnLevel(value)
             return (next, nil)
-        case .xgVariationType(let msb, _):
-            return mapXGVariationType(msb, onto: current)
+        case .xgVariationType(let msb, let lsb):
+            var next = current
+            let id = UInt16(msb) << 8 | UInt16(lsb ?? 0)
+            next.xg.variation.select(id, block: 4)
+            if (5...8).contains(msb), id & 255 == 0 {
+                next.delayTimeMs = msb == 6 ? 280 : msb == 7 ? 350 : msb == 8 ? 320 : 300
+                next.delayFeedback = 0.35
+                return (next, nil)
+            }
+            next.delayLevel = 0
+            let pending = XGEffectTable.model(id) != nil && !XGEffectTable.hasVariationDSP(id)
+            return (next, pending ? .xgVariationNotImplemented : nil)
         case .xgVariationReturn(let value):
             var next = current
+            next.xg.variation.level = value
             next.delayLevel = Self.returnLevel(value)
             return (next, nil)
         case .gm2ReverbType(let type):
@@ -238,69 +290,19 @@ public struct EffectMacroMapper: Sendable {
         return next
     }
 
-    // MARK: - XG chorus (XG effect map: 65 Chorus, 66 Celeste, 67 Flanger, 68 Symphonic, 72 Phaser)
+}
 
-    private func mapXGChorusType(_ msb: UInt8, onto current: EffectParameters)
-        -> (EffectParameters, DiagnosticCode?)
-    {
-        var next = current
-        switch msb {
-        case 65:  // Chorus 1-4
-            next.chorusRateHz = 0.9
-            next.chorusDepthMs = 1.8
-        case 66:  // Celeste 1-4
-            next.chorusRateHz = 1.2
-            next.chorusDepthMs = 2.6
-        case 67:  // Flanger 1-3: chorus approximation.
-            next.chorusRateHz = 0.6
-            next.chorusDepthMs = 1.0
-        case 68:  // Symphonic: multi-voice chorus approximation.
-            next.chorusRateHz = 0.7
-            next.chorusDepthMs = 3.2
-        case 72:  // Phaser: not chorus-like, bypass + diagnose.
-            next.chorusLevel = 0
-            return (next, .unsupportedEffect)
-        case 0:
-            next.chorusLevel = 0
-        default:
-            // Spec NO EFFECT range (1-64, 69-71, 73-127): defined off.
-            next.chorusLevel = 0
+extension XGEffectTable {
+    public static func hasVariationDSP(_ id: UInt16) -> Bool {
+        switch id {
+        case 0, 0x4000,
+             0x4100, 0x4101, 0x4102, 0x4108, 0x4200, 0x4201, 0x4202, 0x4208, 0x4300, 0x4301, 0x4308, 0x4400, 0x4800, 0x4808, 0x5700, 0x4600, 0x4700,
+             0x0500, 0x0600, 0x0700, 0x0800, 0x1400, 0x1401, 0x1402,
+             0x4900, 0x4901, 0x4A00, 0x4B00,
+             0x4C00, 0x4D00, 0x4E00, 0x5200, 0x5208, 0x5300, 0x5400, 0x5100,
+             0x4E01, 0x4E02, 0x5201, 0x5202, 0x5F00, 0x5F01, 0x6000, 0x6001, 0x6100, 0x6101:
+            return true
+        default: return false
         }
-        return (next, nil)
-    }
-
-    // MARK: - XG variation (Phase 1: System Delay only)
-
-    /// Delay-family variation MSBs: 5-8 (Delay L,C,R / L,R / Echo / Cross
-    /// Delay) plus 17 (post-v1.26 Tempo Delay extension).
-    private static let delayFamily: Set<UInt8> = [5, 6, 7, 8, 17]
-
-    /// Spec NO EFFECT / THRU MSBs: silent bypass.
-    private static func isThru(_ msb: UInt8) -> Bool {
-        msb == 0 || msb == 64 || msb == 79 || (12...16).contains(msb)
-            || (18...63).contains(msb)
-    }
-
-    private func mapXGVariationType(_ msb: UInt8, onto current: EffectParameters)
-        -> (EffectParameters, DiagnosticCode?)
-    {
-        var next = current
-        if Self.delayFamily.contains(msb) {
-            switch msb {
-            case 5: next.delayTimeMs = 300  // Delay L,C,R
-            case 6: next.delayTimeMs = 280  // Delay L,R
-            case 7: next.delayTimeMs = 350  // Echo
-            case 8: next.delayTimeMs = 320  // Cross Delay
-            case 17: next.delayTimeMs = 375  // Tempo Delay/Echo
-            default: next.delayTimeMs = 300
-            }
-            next.delayFeedback = 0.35
-            return (next, nil)
-        }
-        next.delayLevel = 0
-        if Self.isThru(msb) {
-            return (next, nil)
-        }
-        return (next, .unsupportedEffect)
     }
 }

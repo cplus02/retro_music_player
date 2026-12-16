@@ -59,6 +59,7 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     case octaveTuningUnsupported
     case mtsTuningUnsupported
     case masterTuningUnsupported
+    case xgVariationNotImplemented
     case unsupportedEffect
     case unsupportedDrumKeyParameter
     case portFolded

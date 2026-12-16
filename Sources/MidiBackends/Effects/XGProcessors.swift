@@ -8,7 +8,7 @@ typealias XGFrame = SIMD2<Float>
 // Wet-only processors. The host owns dry/wet balance and send topology.
 // Parameter units follow the MU100 tables. Reflection geometry, modulation
 // waveforms, diffusion and gain laws approximate the proprietary algorithms.
-private final class History {
+final class History {
     let buffer: UnsafeMutablePointer<Float>
     let count: Int
     var index = 0
@@ -38,7 +38,7 @@ private final class History {
     }
 }
 
-private struct StereoBand {
+struct StereoBand {
     var left = FilterMemory(), right = FilterMemory()
     var coefficient = BiquadCoefficients.identity
     mutating func set(_ c: BiquadCoefficients) {
@@ -55,7 +55,7 @@ private struct StereoBand {
     }
 }
 
-private struct Equalizer {
+struct Equalizer {
     var bands = InlineArray<5, StereoBand>(repeating: StereoBand())
     var enabled = false
     mutating func update(_ eq: SIMD32<UInt8>, rate: Double) {
@@ -212,8 +212,9 @@ final class XGModulator {
     private var phase: Float = 0, shift: Float = 0, step: Float = 0, depth: Float = 0
     private var offset = XGFrame.zero, last = XGFrame.zero
     private var feedback: Float = 0
-    private var stages = 0, kind = 0
-    private var mono = false
+    private var stages = 0, kind = 0, direction = 0
+    private var secondary: Float = 0
+    private var mono = false, widen = true
     private var z = InlineArray<12, XGFrame>(repeating: .zero)
 
     init(_ rate: Double) {
@@ -227,22 +228,32 @@ final class XGModulator {
         z = .init(repeating: .zero)
         eq.reset()
     }
-    func update(_ b: XGEffectBlock) {
-        kind = (XGEffectTable.model(b.type)?.blocks ?? 0) & 2 == 0 ? 0 : Int(b.type >> 8)
+    func update(_ b: XGEffectBlock, block: Int = 2) {
+        kind = (XGEffectTable.model(b.type)?.blocks ?? 0) & block == 0 ? 0 : Int(b.type >> 8)
         if kind == 0 { return }
-        func p(_ i: Int) -> Int { b.bounded(i, block: 2) }
+        func p(_ i: Int) -> Int { b.bounded(i, block: block) }
         func ms(_ i: Int) -> Float { Float(XGEffectTable.value(2, p(i)) * rate / 1000) }
+        widen = block == 2
         mono = (kind == 65 || kind == 66) && p(14) == 0
         step = Float(XGEffectTable.value(1, p(0)) / rate)
         depth = Float(p(1)) / 127
         shift = kind == 67 ? Float(p(13) - 64) / 120 : 0.25
         feedback = kind == 68 || kind == 87 ? 0 : Float(p(kind == 72 ? 3 : 2) - 64) / 68
         offset = .init(repeating: ms(kind == 68 ? 2 : 3))
-        if kind == 72 {
+        if kind == 70 || kind == 71 {
+            direction = p(3)
+            secondary = Float(p(2)) / 127
+            mono = kind == 70 && p(14) == 0
+            shift = Float(p(13) - 64) / 120
+        } else if kind == 72 {
             stages = p(10)
             offset = .init(repeating: Float(p(2)) / 127)
             shift = p(11) == 0 ? 0 : 0.5
             mono = p(11) == 0
+            if b.type == 0x4808 {
+                mono = false
+                shift = Float(p(12) - 64) / 120
+            }
         } else if kind == 87 {
             offset = XGFrame(ms(1), ms(2))
             step = Float((1 - pow(2, Double(p(0)-64) / 1200)) / (0.03 * rate))
@@ -267,14 +278,45 @@ final class XGModulator {
         phase -= floor(phase)
         let x = mono ? XGFrame(repeating: (input.x + input.y) * 0.5) : input
         var y = XGFrame.zero
-        if kind == 72 {
+        if kind == 70 {
+            for i in 0..<2 {
+                let wave = (1 + sin(2 * Float.pi * (phase + shift * Float(i)))) * 0.5
+                let delay = wave * secondary * Float(rate * 0.006)
+                lines[i].push(x[i])
+                y[i] = lines[i].read(1 + delay) * (1 - wave * depth)
+            }
+        } else if kind == 71 {
+            let angle = 2 * Float.pi * phase
+            let pan: Float
+            switch direction {
+            case 1, 2:
+                // Short return ramp keeps a one-way sweep continuous at wrap.
+                let sweep = min(phase / 0.96, (1 - phase) / 0.04) * 2 - 1
+                pan = direction == 1 ? sweep : -sweep
+            case 3: pan = -cos(angle)
+            case 4: pan = cos(angle)
+            case 5: pan = min(1, max(-1, -8 * sin(angle)))
+            default: pan = sin(angle)
+            }
+            let distance = direction == 3 || direction == 4 ? sin(angle) : -1
+            y = x * XGFrame(1 - pan * depth, 1 + pan * depth).squareRoot()
+                * (1 - secondary * (1 + distance) * 0.5)
+        } else if kind == 72 {
             var a = XGFrame.zero
             for i in 0..<2 {
                 let lfo = sin(2 * Float.pi * (phase + Float(i) * shift))
                 a[i] = min(0.95, max(-0.95, offset[i] * 1.8 - 0.9 + depth * lfo * 0.7))
             }
             y = x + last * feedback
+            // Normalized scattering keeps the time-varying network passive.
+            let complement = (XGFrame(repeating: 1) - a * a).squareRoot()
             for i in 0..<stages {
+                if !widen {
+                    let next = complement * z[i] - a * y
+                    z[i] = complement * y + a * z[i]
+                    y = next
+                    continue
+                }
                 let next = z[i] - a * y
                 z[i] = y + a * next
                 y = next
@@ -306,7 +348,7 @@ final class XGModulator {
         if kind == 66 {
             // Compensate for averaging two voices with different delays.
             y *= Float(2).squareRoot()
-        } else if kind == 68 || (kind == 72 && !mono) {
+        } else if widen && (kind == 68 || (kind == 72 && !mono)) {
             let side = (y.x - y.y) * (kind == 68 ? 0.32 : 0.12)
             y += XGFrame(side, -side)
         }
@@ -314,8 +356,7 @@ final class XGModulator {
     }
 }
 
-/// Existing system delay family. Further Variation algorithms belong to XP-2b.
-private final class XGDelay {
+final class XGDelay {
     let rate: Double
     let left: History, right: History
     var taps = SIMD8<Int32>.zero
@@ -334,11 +375,21 @@ private final class XGDelay {
         filtered = .zero
         eq.reset()
     }
+    func configurePair(left: Int, right: Int, repeatTime: Int, feedback: Int) {
+        kind = 6
+        taps[0] = Int32(left)
+        taps[1] = Int32(right)
+        taps[2] = Int32(repeatTime)
+        taps[3] = taps[2]
+        gain = .init(repeating: Float(feedback - 64) / 68)
+        damp = 1
+        eq = Equalizer()
+    }
     func update(_ b: XGEffectBlock, system: Bool) {
         kind = system && b.type & 255 == 0 ? Int(b.type >> 8) : 0
         guard (5...8).contains(kind) else { kind = 0; return }
         func p(_ i: Int) -> Int { b.bounded(i, block: 4) }
-        for i in 0..<7 { taps[i] = Int32(Double(p(i)) * rate / 10000) }
+        for i in 0..<7 { taps[i] = Int32((Double(p(i)) * rate / 10000).rounded()) }
         gain = XGFrame(repeating: Float(p(kind == 8 ? 2 : 4) - 64) / 68)
         if kind == 7 { gain = XGFrame(Float(p(1)-64), Float(p(3)-64)) / 68 }
         damp = Float(p(kind == 5 ? 6 : kind == 6 ? 5 : 4)) / 10
@@ -368,7 +419,8 @@ private final class XGDelay {
         default:
             if inputSelect == 0 { x.y = 0 }
             if inputSelect == 1 { x.x = 0 }
-            fb = XGFrame(output.y, output.x)
+            output = XGFrame(output.y, output.x)
+            fb = output
         }
         filtered += (fb - filtered) * damp
         let write = x + gain * filtered
@@ -379,7 +431,7 @@ private final class XGDelay {
 }
 
 final class XGSystem {
-    private let room: XGRoom, chorus: XGModulator, delay: XGDelay
+    private let room: XGRoom, chorus: XGModulator, processor: XGVariation
     private let rate: Double
     private var state = XGEffectState()
     private var master = Equalizer()
@@ -391,24 +443,24 @@ final class XGSystem {
         self.rate = rate
         room = XGRoom(rate)
         chorus = XGModulator(rate)
-        delay = XGDelay(rate)
+        processor = XGVariation(rate)
     }
     func reset() {
         room.reset()
         chorus.reset()
-        delay.reset()
+        processor.reset()
         master.reset()
     }
     func update(_ next: XGEffectState) {
         if state.eq != next.eq { master.update(next.eq, rate: rate) }
         if state.active != next.active || state.reverb.type != next.reverb.type { room.reset() }
         if state.active != next.active || state.chorus.type != next.chorus.type { chorus.reset() }
-        if state.system != next.system || state.variation.type != next.variation.type { delay.reset() }
+        if state.active && !next.active { processor.reset() }
         if next.active {
             if !state.active || next.reverb != state.reverb { room.update(next.reverb) }
             if !state.active || next.chorus != state.chorus { chorus.update(next.chorus) }
             if !state.active || state.system != next.system || next.variation != state.variation {
-                delay.update(next.variation, system: next.system)
+                processor.update(next.variation, system: next.system)
             }
             // MU100 anchors 0/96/127 = mute/unity/+6 dB. Approximate
             // intermediate values with two linear amplitude segments.
@@ -431,7 +483,7 @@ final class XGSystem {
     func equalize(_ signal: XGFrame) -> XGFrame { master.tick(signal) }
     func mix(_ dry: XGFrame, _ r: Float, _ c: XGFrame, _ v: XGFrame, _ scale: Float) -> XGFrame {
         // System buses are wet only. Cross sends tap before return and pan.
-        let d = delay.tick(v)
+        let d = processor.tick(v)
         let m = chorus.tick(c + d * vc)
         let feed = d * vr + m * cr
         let tail = room.tick(r + 0.5 * (feed.x + feed.y))

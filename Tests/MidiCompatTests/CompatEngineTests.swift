@@ -1157,3 +1157,55 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
     send(sysEx(.reset(.xg), arena: &arena))
     #expect(engine.channelState(port: 0, channel: 3)?.ac1Controller == 16)
 }
+
+@Test func xgEffectAddressBatchesAndResets() {
+    var engine = makeEngine(standard: .xg, caps: fullCaps.union(.insertionEffects))
+    var arena = PayloadArena()
+    var output = CompatOutput()
+    let decoder = SysExDecoder()
+    func write(_ address: UInt8, _ bytes: [UInt8], group: UInt8 = 1) {
+        let message: [UInt8] = [240, 67, 16, 76, 2, group, address] + bytes + [247]
+        let events = decoder.decode(message[...]).events
+        for event in events { engine.process(sysEx(event, arena: &arena), into: &output) }
+    }
+    func state() -> XGEffectState { engine.portState(port: 0)!.effectParams.xg }
+    for base: UInt8 in [0, 32] {
+        write(base, [base == 0 ? 2 : 65, 1] + Array(2...21))
+        let b = base == 0 ? state().reverb : state().chorus
+        #expect(b.type == (base == 0 ? 0x0201 : 0x4101))
+        #expect(b.level == 12 && b.pan == 13)
+        for i in 0..<16 { #expect(b.values[i] == UInt16(i < 10 ? i+2 : i+6)) }
+        write(base+1, [2])
+        let changed = base == 0 ? state().reverb : state().chorus
+        #expect(changed.values == XGEffectTable.model(changed.type)?.defaults)
+    }
+    #expect(state().chorusToReverb == 14)
+    write(64, [6, 0] + Array(1...20) + [41, 42, 43, 44, 1])
+    write(112, Array(50...55))
+    let x = state()
+    #expect(x.system && x.active && x.variation.type == 0x0600)
+    #expect(x.variation.level == 41 && x.variation.pan == 42)
+    #expect(x.variationToReverb == 43 && x.variationToChorus == 44)
+    for i in 0..<10 {
+        let value = (2*i+1)*128 + (2*i+2)
+        #expect(x.variation.values[i] == UInt16(value))
+    }
+    for i in 10..<16 { #expect(x.variation.values[i] == UInt16(40+i)) }
+    write(64, [17, 0])
+    #expect(output.diagnostic == .xgVariationNotImplemented)
+    write(64, [9, 1])
+    #expect(output.diagnostic == nil)
+    for type: UInt8 in 0...4 {
+        write(0, [type], group: 64)
+        #expect(state().eq == XGEffectTable.eq(type))
+    }
+    let bands: [UInt8] = [56, 32, 8, 1, 70, 26, 6, 0, 62, 34, 5, 0, 57, 40, 10, 0, 66, 47, 4, 1]
+    write(1, bands, group: 64)
+    for i in bands.indices { #expect(state().eq[i] == bands[i]) }
+    for reset: UInt8 in [126,127] {
+        write(0,[4,0])
+        let bytes: [UInt8] = [240,67,16,76,0,0,reset,0,247]
+        for e in decoder.decode(bytes[...]).events { engine.process(sysEx(e, arena: &arena), into: &output) }
+        #expect(state() == XGEffectState())
+    }
+}

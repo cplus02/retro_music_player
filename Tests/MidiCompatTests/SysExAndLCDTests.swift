@@ -226,8 +226,8 @@ private func effectParams() -> EffectParameters {
     #expect(r.events == [.effect(.xgReverbType(msb: 1, lsb: 1))])
     r = decoder.decode(xg([0x02, 0x01, 0x00], [0x01]))
     #expect(r.events == [.effect(.xgReverbType(msb: 1, lsb: nil))])
-    // Lone LSB is consumed silently.
-    #expect(decoder.decode(xg([0x02, 0x01, 0x01], [0x02])).events.isEmpty)
+    // A separate LSB write resolves against the active per-port MSB.
+    #expect(decoder.decode(xg([2, 1, 1], [2])).events == [.effect(.xgWrite(address: 1, value: 2))])
     r = decoder.decode(xg([0x02, 0x01, 0x0C], [80]))
     #expect(r.events == [.effect(.xgReverbReturn(80))])
     r = decoder.decode(xg([0x02, 0x01, 0x40], [0x05, 0x00]))
@@ -274,22 +274,22 @@ private func effectParams() -> EffectParameters {
     #expect(next.reverbType == .off && diag == nil)
     (next, _) = mapper.apply(.xgChorusType(msb: 65, lsb: 0), onto: base)
     #expect(next.chorusRateHz == 0.9 && next.chorusDepthMs == 1.8)
-    // Phaser: bypass + diagnose.
+    // Phaser 1 has a dedicated XG processor.
     (next, diag) = mapper.apply(.xgChorusType(msb: 72, lsb: 0), onto: base)
-    #expect(next.chorusLevel == 0 && diag == .unsupportedEffect)
+    #expect(next.xg.chorus.type == 0x4800 && diag == nil)
     // Variation System Delay family.
     (next, diag) = mapper.apply(.xgVariationType(msb: 5, lsb: 0), onto: base)
     #expect(next.delayTimeMs == 300 && diag == nil)
-    (next, _) = mapper.apply(.xgVariationType(msb: 17, lsb: 0), onto: base)
-    #expect(next.delayTimeMs == 375)
+    (next, diag) = mapper.apply(.xgVariationType(msb: 17, lsb: 0), onto: base)
+    #expect(next.delayLevel == 0 && diag == .xgVariationNotImplemented)
     // Variation off / thru: silent bypass.
     (next, diag) = mapper.apply(.xgVariationType(msb: 0, lsb: 0), onto: base)
     #expect(next.delayLevel == 0 && diag == nil)
     (next, diag) = mapper.apply(.xgVariationType(msb: 13, lsb: 0), onto: base)
     #expect(next.delayLevel == 0 && diag == nil)
-    // Distortion and friends: bypass + diagnose.
+    // System distortion has its own processor.
     (next, diag) = mapper.apply(.xgVariationType(msb: 73, lsb: 0), onto: base)
-    #expect(next.delayLevel == 0 && diag == .unsupportedEffect)
+    #expect(next.delayLevel == 0 && diag == nil)
     // Returns.
     (next, _) = mapper.apply(.xgVariationReturn(64), onto: base)
     #expect(next.delayLevel == 1.0)

@@ -1221,3 +1221,28 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
     let calls = StateChaser.applyEvents(target: target, caps: [.insertionEffects]).calls
     #expect(calls.contains(.setInsertion(port: 0, slot: 1, state: expected)))
 }
+
+@Test func xgEffectsChaseRestoresMixAndPartialParameters() throws {
+    var arena = PayloadArena()
+    let prefix: [UInt8] = [240, 67, 16, 76, 2]
+    let track = ParsedMIDIFile.Track(events: [
+        sysEx(prefix + [1, 0, 2, 1, 22, 247], tick: 0, arena: &arena),
+        sysEx(prefix + [1, 46, 95, 247], tick: 1, arena: &arena),
+        sysEx(prefix + [1, 66, 7, 4, 247], tick: 2, arena: &arena),
+        sysEx(prefix + [1, 90, 1, 247], tick: 3, arena: &arena),
+        sysEx(prefix + [64, 0, 3, 69, 247], tick: 4, arena: &arena)
+    ], endTick: 60)
+    let events = mergeFixture([track], arena: arena)
+    let base = makeBase(standard: .xg, caps: [.reverb, .chorus, .variationEffect, .insertionEffects])
+    var budget = MemoryBudget()
+    let index = try KeyframeIndex.build(
+        events: events, tempoMap: TempoMap(events: events, division: .ppq(480), endTick: 60),
+        routing: routing1to1(), arena: arena, baseEngine: base, loop: .disabled, budget: &budget)
+    let target = StateChaser.computeTargetState(
+        atTick: 20, events: events, keyframes: index, routing: routing1to1(),
+        arena: arena, baseEngine: base)
+    #expect(target.ports == livePorts(events: events, toTick: 20, base: base, routing: routing1to1(), arena: arena))
+    let x = target.ports[0].effectParams.xg
+    #expect(x.system && x.variation.values[0] == 900 && x.chorusToReverb == 95)
+    #expect(x.reverb.values[0] == 22 && x.eqType == 3 && x.eq[0] == 69)
+}
