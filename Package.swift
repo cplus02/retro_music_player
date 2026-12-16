@@ -14,6 +14,7 @@ let releaseExclusivity: [SwiftSetting] = [
 
 let package = Package(
     name: "MidiEngineKit",
+    defaultLocalization: "zh-Hant",
     platforms: [.macOS("27.0")],
     products: [
         .library(name: "MidiEngineKit", targets: ["MidiEngineKit"]),
@@ -119,7 +120,8 @@ let package = Package(
             name: "MidiPlayerAppKit",
             dependencies: ["MidiEngineKit", "MidiAudio"],
             path: "Sources/MidiPlayerApp",
-            exclude: ["App"]
+            exclude: ["App"],
+            resources: [.process("Resources")]
         ),
         .executableTarget(
             name: "MidiPlayerApp",

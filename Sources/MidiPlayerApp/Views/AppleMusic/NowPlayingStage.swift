@@ -23,7 +23,7 @@ struct NowPlayingStage: View {
                     .foregroundStyle(Color.secondary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .accessibilityLabel("歌詞：\(line.text)")
+                    .accessibilityLabel(L10n.tr("ui.809043b8ce", "\(line.text)"))
             }
             // Progress stays full-width under the spectrum (Music-style),
             // drag previews locally and seeks on release (existing behavior).
@@ -48,11 +48,11 @@ struct NowPlayingStage: View {
     }
 
     private var transposeText: String {
-        shell.transport.transpose == 0 ? "移調 ±0" : "移調 \(shell.transport.transpose > 0 ? "+" : "")\(shell.transport.transpose)"
+        shell.transport.transpose == 0 ? L10n.tr("ui.1b3e1d64be") : L10n.tr("ui.53b8a52de4", "\(shell.transport.transpose > 0 ? "+" : "")", "\(shell.transport.transpose)")
     }
 
     private func transposeMenuText(_ value: Int) -> String {
-        value == 0 ? "±0（原調）" : (value > 0 ? "+\(value)" : "\(value)")
+        value == 0 ? L10n.tr("ui.012fe20eea") : (value > 0 ? "+\(value)" : "\(value)")
     }
 
     /// Tight up/down pair for fine steps: the native stepper's arrows sit
@@ -82,16 +82,33 @@ struct NowPlayingStage: View {
     }
 
     /// Compact in-song controls wired to the existing VM methods.
-    /// Three separate groups (whitespace only, no divider lines): loop, tempo (icon, value menu, mini stepper) | transpose (icon, value menu, mini stepper).
+    // Measure whole controls so translations never wrap inside a button.
     private var transportStrip: some View {
-        HStack(spacing: 28) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 28) {
+                playbackControls
+                soundControls
+            }
+            VStack(alignment: .leading, spacing: DesignTokens.space8) {
+                playbackControls
+                soundControls
+            }
+        }
+        .lineLimit(1)
+        .foregroundStyle(Color.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, DesignTokens.space4)
+    }
+
+    private var playbackControls: some View {
+        HStack(spacing: 20) {
             Button {
                 Task { await shell.transport.toggleLoop() }
             } label: {
                 HStack(spacing: DesignTokens.space8) {
                     stripIcon(shell.transport.loopMode != .off ? "repeat.circle.fill" : "repeat.circle")
-                    Text(shell.transport.loopMode != .off ? "循環：開" : "循環：關")
-                        .frame(width: 52, alignment: .leading)
+                    Text(shell.transport.loopMode != .off ? L10n.tr("ui.eb396c6d73") : L10n.tr("ui.9b814566e9"))
+                        .frame(minWidth: 52, alignment: .leading)
                 }
                 .font(DesignTokens.auxFont)
             }
@@ -121,11 +138,11 @@ struct NowPlayingStage: View {
                     }
                     .disabled(!shell.transport.tempoIsCustom)
                 } label: {
-                    Text("速度 \(DesignTokens.Copy.tempoText(shell.transport.tempoScale))")
+                    Text(L10n.tr("ui.8030e4568f", "\(DesignTokens.Copy.tempoText(shell.transport.tempoScale))"))
                         .font(DesignTokens.auxFont)
                         .monospacedDigit()
                         .lineLimit(1)
-                        .frame(width: 76, alignment: .leading)
+                        .frame(minWidth: 76, alignment: .leading)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -134,16 +151,16 @@ struct NowPlayingStage: View {
                     shell.transport.tempoIsCustom ? DesignTokens.accentAmber : Color.secondary)
                 .help(shell.transport.tempoIsCustom
                     ? DesignTokens.Copy.tempoRememberedTip
-                    : "速度：點文字快速選擇（0.5× 到 2×）")
+                    : L10n.tr("ui.c5cfe730f6"))
                 miniStepper(
-                    upLabel: "速度調高",
-                    downLabel: "速度調低",
+                    upLabel: L10n.tr("ui.451f570ff9"),
+                    downLabel: L10n.tr("ui.2219fda084"),
                     onUp: { shell.transport.stepTempo(by: DesignTokens.tempoStep) },
                     onDown: { shell.transport.stepTempo(by: -DesignTokens.tempoStep) })
             }
             HStack(spacing: DesignTokens.space8) {
                 stripIcon("pianokeys")
-                    .help("音源種類：此曲指定 > 全域鎖定 > 自動偵測")
+                    .help(L10n.tr("ui.0c1ed1d375"))
                 SongStandardMenu(
                     currentStandard: shell.transport.songStandardOverride,
                     detectedStandard: shell.transport.detectedStandard,
@@ -162,12 +179,12 @@ struct NowPlayingStage: View {
                                 .scaledToFit()
                                 .frame(width: 8, height: 8)
                         }
-                        Text(shell.transport.effectiveStandardOverride.map(displayName) ?? "自動")
+                        Text(shell.transport.effectiveStandardOverride.map(displayName) ?? L10n.tr("SafariSettingsView.automatic"))
                             .font(DesignTokens.auxFont)
                             .lineLimit(1)
                     }
                     .font(DesignTokens.auxFont)
-                    .frame(width: 64, alignment: .leading)
+                    .frame(minWidth: 64, alignment: .leading)
                     .foregroundStyle(
                         shell.transport.effectiveStandardOverride == nil
                             ? Color.secondary : DesignTokens.accentAmber)
@@ -180,6 +197,12 @@ struct NowPlayingStage: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
             }
+        }
+        .fixedSize()
+    }
+
+    private var soundControls: some View {
+        HStack(spacing: 20) {
             HStack(spacing: DesignTokens.space8) {
                 stripIcon("arrow.up.arrow.down.circle")
                     .help(DesignTokens.Copy.transposeTip)
@@ -204,7 +227,7 @@ struct NowPlayingStage: View {
                         .font(DesignTokens.auxFont)
                         .monospacedDigit()
                         .lineLimit(1)
-                        .frame(width: 64, alignment: .leading)
+                        .frame(minWidth: 64, alignment: .leading)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -213,16 +236,14 @@ struct NowPlayingStage: View {
                     shell.transport.transpose == 0 ? Color.secondary : DesignTokens.accentAmber)
                 .help(DesignTokens.Copy.transposeTip)
                 miniStepper(
-                    upLabel: "移調調高",
-                    downLabel: "移調調低",
+                    upLabel: L10n.tr("ui.9ffbaf99ba"),
+                    downLabel: L10n.tr("ui.6f53cfe971"),
                     onUp: { shell.transport.stepTranspose(by: 1) },
                     onDown: { shell.transport.stepTranspose(by: -1) })
             }
             soundStageButton
-            Spacer(minLength: 0)
         }
-        .foregroundStyle(Color.secondary)
-        .padding(.horizontal, DesignTokens.space4)
+        .fixedSize()
     }
 
     /// 音場／EQ 快速面板（點開 popover；完整設定在設定視窗）。啟用時圖示與文字用琥珀色。
@@ -233,14 +254,14 @@ struct NowPlayingStage: View {
         } label: {
             HStack(spacing: DesignTokens.space8) {
                 stripIcon("slider.horizontal.3")
-                Text(on ? "音場：開" : "音場：關")
-                    .frame(width: 52, alignment: .leading)
+                Text(on ? L10n.tr("ui.f2520837d0") : L10n.tr("ui.f8fd3bdd39"))
+                    .frame(minWidth: 52, alignment: .leading)
             }
             .font(DesignTokens.auxFont)
         }
         .buttonStyle(.plain)
         .foregroundStyle(on ? DesignTokens.accentAmber : Color.secondary)
-        .help("音色（EQ）與音場快速設定")
+        .help(L10n.tr("ui.fd78fdfc4d"))
         .popover(isPresented: $showSoundStage, arrowEdge: .bottom) {
             SoundStageQuickView()
         }

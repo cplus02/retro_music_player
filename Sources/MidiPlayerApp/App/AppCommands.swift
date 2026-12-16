@@ -55,7 +55,7 @@ struct AppCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
-            Button("開放原始碼授權…") { openWindow(id: "about-licenses") }
+            Button(L10n.tr("ui.a61d35d50a")) { openWindow(id: "about-licenses") }
         }
         // File menu head: open flows, playlist creation, export, search.
         CommandGroup(after: .newItem) {
@@ -68,10 +68,10 @@ struct AppCommands: Commands {
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
             Divider()
-            Button("新增播放清單…") { actions.openNewPlaylist?() }
+            Button(L10n.tr("ui.86bd9852c0")) { actions.openNewPlaylist?() }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(actions.openNewPlaylist == nil)
-            Button("從已選曲目新增播放清單…") { actions.openNewPlaylistFromSelection?() }
+            Button(L10n.tr("ui.9e16c85ead")) { actions.openNewPlaylistFromSelection?() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(actions.openNewPlaylistFromSelection == nil || !actions.hasAnySelection)
             Divider()
@@ -83,16 +83,16 @@ struct AppCommands: Commands {
             Button(DesignTokens.Copy.saveListAs) {
                 Task {
                     await viewModel.queueCoordinator.saveQueueAs(
-                        name: viewModel.queueCoordinator.queue.sourceListName ?? "未命名清單")
+                        name: viewModel.queueCoordinator.queue.sourceListName ?? L10n.tr("copy.untitledList"))
                 }
             }
             .keyboardShortcut("s", modifiers: [.command, .shift])
             .disabled(viewModel.queueCoordinator.queue.queue.isEmpty)
             Divider()
-            Button("匯出…") { actions.openExport?() }
+            Button(L10n.tr("ui.b7ce4590c6")) { actions.openExport?() }
                 .keyboardShortcut("e", modifiers: .command)
                 .disabled(actions.openExport == nil || !actions.canExport)
-            Button("搜尋") { actions.focusSearch?() }
+            Button(L10n.tr("ui.0a4379b264")) { actions.focusSearch?() }
                 .keyboardShortcut("f", modifiers: .command)
                 .disabled(actions.focusSearch == nil)
         }
@@ -158,7 +158,7 @@ struct AppCommands: Commands {
             } else {
                 Button(DesignTokens.Copy.shuffle) { viewModel.queueCoordinator.toggleShuffle() }
             }
-            Button("\(DesignTokens.Copy.repeatMode)：\(repeatModeText)") {
+            Button(L10n.tr("format.label", DesignTokens.Copy.repeatMode, repeatModeText)) {
                 viewModel.queueCoordinator.cycleQueueRepeat()
             }
             if viewModel.transport.loopMode != .off {
@@ -174,20 +174,20 @@ struct AppCommands: Commands {
             }
         }
         CommandMenu(DesignTokens.Copy.menuView) {
-            Button("回到正在播放") { actions.goToNowPlaying?() }
+            Button(L10n.tr("ui.bab50c8735")) { actions.goToNowPlaying?() }
                 .keyboardShortcut("l", modifiers: .command)
                 .disabled(actions.goToNowPlaying == nil)
             Button(
-                viewModel.settings.queueColumnVisible ? "隱藏待播清單" : "顯示待播清單"
+                viewModel.settings.queueColumnVisible ? L10n.tr("ui.9d8865284a") : L10n.tr("ui.e52a13d9ba")
             ) {
                 viewModel.settings.queueColumnVisible.toggle()
             }
             .keyboardShortcut("u", modifiers: [.command, .option])
-            Button("音場／EQ 快速設定") { actions.toggleSoundStage?() }
+            Button(L10n.tr("ui.ee2328bbaa")) { actions.toggleSoundStage?() }
                 .keyboardShortcut("e", modifiers: [.command, .option])
                 .disabled(actions.toggleSoundStage == nil)
             Divider()
-            Button("迷你播放器") {
+            Button(L10n.tr("ui.eda31aaf1f")) {
                 MiniPlayerMode.toggle(openWindow: openWindow)
             }
             .keyboardShortcut("m", modifiers: [.command, .shift])

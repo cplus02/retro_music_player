@@ -9,7 +9,7 @@ import MidiEngineKit
 import MidiPlayerAppKit
 import Testing
 
-@Suite struct DotMatrixAnimationsTests {
+@Suite(TraditionalChinese()) struct DotMatrixAnimationsTests {
     @Test func everyFrameIsExactlySixteenBySixteenAndNotEmpty() {
         for style in DotMatrixAnimationStyle.allCases {
             #expect(!style.frames.isEmpty)

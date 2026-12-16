@@ -7,7 +7,7 @@ import Testing
 @testable import MidiEngineKit
 @testable import MidiPlayerAppKit
 
-@Suite struct ScoreAndListeningTests {
+@Suite(TraditionalChinese()) struct ScoreAndListeningTests {
     private func segment(_ count: Int, bars: Int = 12) -> ScoreTimelineSnapshot.Segment {
         let parts = (0..<count).map { i -> ScorePart in
             let drum = i % 16 == 9

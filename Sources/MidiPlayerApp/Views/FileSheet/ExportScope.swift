@@ -16,10 +16,10 @@ public enum ExportScope: String, CaseIterable, Identifiable, Sendable {
     /// Short name for the sheet's scope picker.
     public var title: String {
         switch self {
-        case .currentSong: "當前曲目"
-        case .allQueued: "全部待播曲目"
-        case .selected: "已選曲目"
-        case .wholeList: "此清單全部曲目"
+        case .currentSong: L10n.tr("ExportScope.currentSong")
+        case .allQueued: L10n.tr("ExportScope.allQueued")
+        case .selected: L10n.tr("ExportScope.selected")
+        case .wholeList: L10n.tr("ExportScope.wholeList")
         }
     }
 }
@@ -53,12 +53,12 @@ public struct ExportScopeChoice: Identifiable, Equatable, Sendable {
         case .currentSong: scope.title
         case .wholeList:
             if let name = labelOverride, !name.isEmpty {
-                "「\(name)」全部曲目（共 \(targets.count + skipped) 首）"
+                L10n.tr("ui.ef49a0926e", "\(name)", Int64(targets.count + skipped))
             } else {
-                "\(scope.title)（共 \(targets.count + skipped) 首）"
+                L10n.tr("ui.75a2bed2bd", "\(scope.title)", Int64(targets.count + skipped))
             }
         case .allQueued, .selected:
-            "\(scope.title)（共 \(targets.count + skipped) 首）"
+            L10n.tr("ui.75a2bed2bd", "\(scope.title)", Int64(targets.count + skipped))
         }
     }
 }

@@ -19,11 +19,11 @@ public enum MP4VideoExportError: Error, LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .sourceUnreadable(let why): "無法讀取音訊來源：\(why)"
-        case .backgroundUnreadable(let name): "無法讀取背景圖片：\(name)"
-        case .destinationExists(let name): "目標檔案已存在：\(name)"
-        case .writerFailed(let why): "MP4 寫入失敗：\(why)"
-        case .timedOut: "MP4 編碼逾時"
+        case .sourceUnreadable(let why): L10n.tr("ui.16706168f6", "\(why)")
+        case .backgroundUnreadable(let name): L10n.tr("ui.373dedca2b", "\(name)")
+        case .destinationExists(let name): L10n.tr("ui.a1023b14d8", "\(name)")
+        case .writerFailed(let why): L10n.tr("ui.0a89e5d651", "\(why)")
+        case .timedOut: L10n.tr("MP4VideoExporter.timedOut")
         }
     }
 }
@@ -52,7 +52,7 @@ public enum MP4VideoExporter {
         let format = file.processingFormat
         let rate = format.sampleRate
         let totalFrames = file.length
-        guard totalFrames > 0, rate > 0 else { throw MP4VideoExportError.sourceUnreadable("音訊是空的") }
+        guard totalFrames > 0, rate > 0 else { throw MP4VideoExportError.sourceUnreadable(L10n.tr("ui.efb9ee76c5")) }
 
         if let url = settings.backgroundImageURL,
             VideoFrameRenderer.loadBackground(url: url, maxPixel: 64) == nil
@@ -113,7 +113,7 @@ public enum MP4VideoExporter {
             ])
         audioInput.expectsMediaDataInRealTime = false
         guard writer.canAdd(videoInput), writer.canAdd(audioInput) else {
-            throw MP4VideoExportError.writerFailed("無法建立影音軌")
+            throw MP4VideoExportError.writerFailed(L10n.tr("ui.f9c49340a6"))
         }
         writer.add(videoInput)
         writer.add(audioInput)
@@ -154,7 +154,7 @@ public enum MP4VideoExporter {
             allocator: kCFAllocatorDefault, asbd: &asbd, layoutSize: 0, layout: nil,
             magicCookieSize: 0, magicCookie: nil, extensions: nil,
             formatDescriptionOut: &formatDescription)
-        guard let formatDescription else { throw abort(MP4VideoExportError.writerFailed("音訊格式")) }
+        guard let formatDescription else { throw abort(MP4VideoExportError.writerFailed(L10n.tr("ui.01e1db05fe"))) }
 
         var position: Int64 = 0
         var produced = 0

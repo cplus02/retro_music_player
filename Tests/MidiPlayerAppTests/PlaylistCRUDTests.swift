@@ -66,7 +66,7 @@ private final class Harness {
     }
 }
 
-@Suite struct PlaylistCRUDTests {
+@Suite(TraditionalChinese()) struct PlaylistCRUDTests {
     @Test @MainActor func createTrimsNameAndGuardsBlank() throws {
         let h = try Harness()
         defer { h.tearDown() }

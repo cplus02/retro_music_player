@@ -12,22 +12,22 @@ import MidiAudio
 public enum SoundStageVocab {
     public static func name(of preset: EQPreset) -> String {
         switch preset {
-        case .flat: return "平直"
-        case .classical: return "古典"
-        case .jazz: return "爵士"
-        case .vintageWarm: return "復古溫暖"
-        case .bassBoost: return "低音加強"
-        case .vocalClarity: return "人聲清晰"
-        case .nightQuiet: return "夜間小聲"
-        case .custom: return "自訂"
+        case .flat: return L10n.tr("ui.64ca1ffc2e")
+        case .classical: return L10n.tr("ui.202a27ac49")
+        case .jazz: return L10n.tr("ui.a365595c39")
+        case .vintageWarm: return L10n.tr("ui.e2bdfe44d9")
+        case .bassBoost: return L10n.tr("ui.6db7180b3f")
+        case .vocalClarity: return L10n.tr("ui.5d135434d7")
+        case .nightQuiet: return L10n.tr("ui.cff72b0b2d")
+        case .custom: return L10n.tr("ui.3df24c065f")
         }
     }
 
     public static func name(of seat: ListeningSeat) -> String {
         switch seat {
-        case .front: return "前排"
-        case .middle: return "中排"
-        case .back: return "後排"
+        case .front: return L10n.tr("ui.af291fe843")
+        case .middle: return L10n.tr("ui.3fd46324d0")
+        case .back: return L10n.tr("ui.39fbc4dd01")
         }
     }
 
@@ -47,13 +47,13 @@ public enum SpaceChoice: Hashable, CaseIterable, Sendable {
 
     public var title: String {
         switch self {
-        case .off: return "無"
-        case .studio: return "錄音室"
-        case .jazzClub: return "爵士俱樂部"
-        case .chamber: return "室內樂廳"
-        case .concertHall: return "音樂廳"
-        case .cathedral: return "大教堂"
-        case .custom: return "自訂"
+        case .off: return L10n.tr("ui.9ecc4ea4aa")
+        case .studio: return L10n.tr("ui.bb183afcb8")
+        case .jazzClub: return L10n.tr("ui.f426611d8d")
+        case .chamber: return L10n.tr("ui.d627c84c41")
+        case .concertHall: return L10n.tr("ui.dd697caafc")
+        case .cathedral: return L10n.tr("ui.3980958305")
+        case .custom: return L10n.tr("ui.3df24c065f")
         }
     }
 
@@ -76,9 +76,9 @@ public enum SongReverbMode: Hashable, CaseIterable, Sendable {
 
     public var title: String {
         switch self {
-        case .untouched: return "不調整"
-        case .auto: return "自動"
-        case .manual: return "手動"
+        case .untouched: return L10n.tr("ui.04f9f4e7ba")
+        case .auto: return L10n.tr("SafariSettingsView.automatic")
+        case .manual: return L10n.tr("ui.74af959fb1")
         }
     }
 }

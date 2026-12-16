@@ -42,7 +42,7 @@ public struct SongStandardMenu<Label: View>: View {
                 }
             }
             if currentStandard != nil || mixed {
-                Button("恢復自動") { action(nil) }
+                Button(L10n.tr("ui.017d8cd53e")) { action(nil) }
             }
             Divider()
             ForEach(MIDIStandard.allCases, id: \.rawValue) { standard in
@@ -62,11 +62,11 @@ public struct SongStandardMenu<Label: View>: View {
     }
 
     private var autoTitle: String {
-        if let detectedFormat { return "自動（偵測：\(detectedFormat)）" }
+        if let detectedFormat { return L10n.tr("ui.2a132fad62", "\(detectedFormat)") }
         if let detectedStandard {
-            return "自動（偵測：\(displayName(for: detectedStandard))）"
+            return L10n.tr("ui.2a132fad62", "\(displayName(for: detectedStandard))")
         }
-        return "自動"
+        return L10n.tr("SafariSettingsView.automatic")
     }
 }
 
@@ -80,7 +80,7 @@ extension SongStandardMenu where Label == SwiftUI.Label<Text, Image> {
             currentStandard: currentStandard, mixed: mixed,
             detectedStandard: detectedStandard, action: action
         ) {
-            SwiftUI.Label("指定音源種類", systemImage: "pianokeys")
+            SwiftUI.Label(L10n.tr("ui.dc9c9f98b5"), systemImage: "pianokeys")
         }
     }
 }

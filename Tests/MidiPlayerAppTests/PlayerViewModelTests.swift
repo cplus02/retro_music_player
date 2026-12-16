@@ -24,7 +24,7 @@ private func makeSnap(
     )
 }
 
-@Suite struct PlayerViewModelLogicTests {
+@Suite(TraditionalChinese()) struct PlayerViewModelLogicTests {
     /// Polls `condition` until true or `timeout` seconds pass.
     @MainActor private func wait(
         _ timeout: TimeInterval, _ condition: @MainActor () -> Bool

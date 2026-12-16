@@ -6,7 +6,7 @@ struct BackendPicker: View {
     @Environment(PlayerViewModel.self) private var player
     var body: some View {
         VStack(alignment: .leading) {
-            Picker("音源", selection: BackendChoices.binding(player)) {
+            Picker(L10n.tr("ui.32590f2e04"), selection: BackendChoices.binding(player)) {
                 BackendChoices.options(player)
             }
             .disabled(player.backendChanging)
@@ -43,7 +43,7 @@ enum BackendChoices {
     }
 
     @ViewBuilder static func options(_ player: PlayerViewModel) -> some View {
-        Text("自動").tag("auto")
+        Text(L10n.tr("SafariSettingsView.automatic")).tag("auto")
         ForEach(
             BackendID.allCases.filter { $0.descriptor.menuTitle != nil }, id: \.self
         ) { id in
@@ -63,7 +63,7 @@ enum BackendChoices {
         if let first = player.romLibrary.inspection.complete.first {
             return "MT-32 · \(first.controlDescription)"
         }
-        return "MT-32 音源（降級映射）"
+        return L10n.tr("ui.e94b2e92c1")
     }
 }
 
@@ -102,21 +102,21 @@ struct BackendMenu: View {
 
     var body: some View {
         Menu {
-            Picker("音源", selection: BackendChoices.binding(player)) {
+            Picker(L10n.tr("ui.32590f2e04"), selection: BackendChoices.binding(player)) {
                 BackendChoices.options(player)
             }
             .pickerStyle(.inline)
             .labelsHidden()
             Divider()
             if let currentlyUsing {
-                Text("目前使用：\(currentlyUsing)")
+                Text(L10n.tr("ui.ed8ff3c950", "\(currentlyUsing)"))
             }
-            Button("音源設定…") { openSettings() }
+            Button(L10n.tr("ui.a8848b7256")) { openSettings() }
         } label: {
-            ToolbarDropdownLabel(systemImage: "cable.connector", title: "音源")
+            ToolbarDropdownLabel(systemImage: "cable.connector", title: L10n.tr("ui.32590f2e04"))
         }
         .menuIndicator(.hidden)
         .disabled(player.backendChanging)
-        .help("切換音源")
+        .help(L10n.tr("ui.690189091b"))
     }
 }

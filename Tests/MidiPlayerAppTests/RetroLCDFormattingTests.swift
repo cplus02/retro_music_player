@@ -8,7 +8,7 @@ import Testing
 
 @testable import MidiPlayerAppKit
 
-@Suite struct BPMLookupTests {
+@Suite(TraditionalChinese()) struct BPMLookupTests {
     private func snapshot(_ tempos: [TempoMap.TempoSegment]) -> ScoreTimelineSnapshot {
         let timeline = ScoreTimeline(
             parts: [], notesByMeasure: [], totalMeasures: 4,
@@ -52,7 +52,7 @@ import Testing
     }
 }
 
-@Suite struct RetroLCDFormattingTests {
+@Suite(TraditionalChinese()) struct RetroLCDFormattingTests {
     private func song(_ standards: [MIDIStandard] = [.gs]) -> RetroLCDInput {
         var i = RetroLCDInput()
         i.hasSong = true
@@ -268,7 +268,7 @@ import Testing
     }
 }
 
-@Suite struct RetroLCDTelemetryTests {
+@Suite(TraditionalChinese()) struct RetroLCDTelemetryTests {
     private func song(
         _ standards: [MIDIStandard] = [.gs], override: MIDIStandard? = nil
     ) -> RetroLCDInput {
@@ -303,4 +303,17 @@ import Testing
         i.state = .ended
         #expect(RetroLCDFormatting.telemetry(i).status == "已結束")
     }
+}
+
+@Test func lcdFlagsRequireSong() {
+    var input = RetroLCDInput()
+    input.state = .playing
+    input.isMT32CustomTimbres = true
+    let empty = RetroLCDFormatting.telemetry(input)
+    #expect(empty.state == .idle)
+    #expect(!empty.isMT32CustomTimbres)
+    input.hasSong = true
+    let active = RetroLCDFormatting.telemetry(input)
+    #expect(active.state == .playing)
+    #expect(active.isMT32CustomTimbres)
 }

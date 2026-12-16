@@ -20,9 +20,9 @@ struct PlaylistSearchResultsView: View {
                         .font(.system(size: DesignTokens.songTitleSize))
                         .foregroundStyle(Color.secondary)
                         .accessibilityHidden(true)
-                    Text("在播放清單中找不到「\(query)」")
+                    Text(L10n.tr("ui.1c69dc2180", "\(query)"))
                         .font(DesignTokens.bodyFont)
-                    Text("此搜尋涵蓋所有播放清單名稱與清單內的曲目")
+                    Text(L10n.tr("ui.4ea5a97d83"))
                         .font(DesignTokens.auxFont)
                         .foregroundStyle(Color.secondary)
                 }
@@ -32,7 +32,7 @@ struct PlaylistSearchResultsView: View {
             } else {
                 List {
                     if !result.playlists.isEmpty {
-                        Section("播放清單（\(result.playlists.count)）") {
+                        Section(L10n.tr("ui.907b4c2cec", "\(result.playlists.count)")) {
                             ForEach(result.playlists) { match in
                                 Button {
                                     onSelectPlaylist(match.id)
@@ -45,7 +45,7 @@ struct PlaylistSearchResultsView: View {
                                         Text(match.name).font(DesignTokens.bodyFont)
                                             .lineLimit(1)
                                         Spacer(minLength: DesignTokens.space4)
-                                        Text("\(match.trackCount) 首")
+                                        Text(L10n.tr("ui.08cad27423", Int64(match.trackCount)))
                                             .font(DesignTokens.auxFont)
                                             .monospacedDigit()
                                             .foregroundStyle(Color.secondary)
@@ -53,12 +53,12 @@ struct PlaylistSearchResultsView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("播放清單 \(match.name)，\(match.trackCount) 首")
+                                .accessibilityLabel(L10n.tr("ui.8fb5115018", "\(match.name)", Int64(match.trackCount)))
                             }
                         }
                     }
                     if !result.tracks.isEmpty {
-                        Section("播放清單內的曲目（\(result.tracks.count)）") {
+                        Section(L10n.tr("ui.024f795892", "\(result.tracks.count)")) {
                             ForEach(result.tracks) { match in
                                 let category = categoryOf(match.item)
                                 Button {
@@ -72,7 +72,7 @@ struct PlaylistSearchResultsView: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(match.item.title).font(DesignTokens.bodyFont)
                                                 .lineLimit(1)
-                                            Text("位於「\(match.playlistName)」")
+                                            Text(L10n.tr("ui.426c75a865", "\(match.playlistName)"))
                                                 .font(DesignTokens.auxFont)
                                                 .foregroundStyle(Color.secondary)
                                                 .lineLimit(1)
@@ -95,7 +95,7 @@ struct PlaylistSearchResultsView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("\(match.item.title)，位於 \(match.playlistName)")
+                                .accessibilityLabel(L10n.tr("ui.130f7890c5", "\(match.item.title)", "\(match.playlistName)"))
                             }
                         }
                     }

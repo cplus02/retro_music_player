@@ -13,12 +13,12 @@ extension ExportMediaFormat {
     /// enum carries only technical identifiers.
     var displayName: String {
         switch self {
-        case .wav: "WAV（無損）"
-        case .flac: "FLAC（無損壓縮）"
-        case .m4aAAC: "M4A / AAC（高相容壓縮）"
-        case .alac: "ALAC（Apple 無損）"
-        case .aiff: "AIFF（無損）"
-        case .mp4Video: "MP4 影片（H.264 + AAC）"
+        case .wav: L10n.tr("ExportView.wav")
+        case .flac: L10n.tr("ExportView.flac")
+        case .m4aAAC: L10n.tr("ExportView.m4aAAC")
+        case .alac: L10n.tr("ExportView.alac")
+        case .aiff: L10n.tr("ExportView.aiff")
+        case .mp4Video: L10n.tr("ExportView.mp4Video")
         }
     }
 }
@@ -75,8 +75,8 @@ struct ExportView: View {
     var body: some View {
         Form {
             if visibleChoices.count > 1 {
-                Section("匯出範圍") {
-                    Picker("範圍", selection: $scope) {
+                Section(L10n.tr("ui.df63088084")) {
+                    Picker(L10n.tr("ui.9c84223500"), selection: $scope) {
                         ForEach(visibleChoices) { choice in
                             Text(choice.title).tag(choice.scope)
                         }
@@ -91,42 +91,42 @@ struct ExportView: View {
             {
                 // Only one scope on offer (sidebar right-click): still say
                 // which playlist this exports.
-                Section("匯出範圍") {
+                Section(L10n.tr("ui.df63088084")) {
                     Label(named.title, systemImage: "music.note.list")
                 }
             }
             Section {
                 if targets.isEmpty {
-                    Text("沒有可匯出的曲目").foregroundStyle(.secondary)
+                    Text(L10n.tr("ui.165d6a03f3")).foregroundStyle(.secondary)
                 } else if !isBatch, let target = targets.first {
-                    LabeledContent("匯出曲目", value: target.title)
+                    LabeledContent(L10n.tr("ui.bd8f5c0264"), value: target.title)
                     if skipped > 0 {
-                        Text("有 \(skipped) 首找不到檔案，已略過。")
+                        Text(L10n.tr("ui.32929c4fb9", Int64(skipped)))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 } else {
-                    Text("批次匯出 \(targets.count) 首曲目")
+                    Text(L10n.tr("ui.9deba3d895", Int64(targets.count)))
                         .font(.headline)
                     ForEach(targets.prefix(8)) { target in
                         Text(target.title).lineLimit(1)
                     }
                     if targets.count > 8 {
-                        Text("…等 \(targets.count) 首").foregroundStyle(.secondary)
+                        Text(L10n.tr("ui.1901702b64", Int64(targets.count))).foregroundStyle(.secondary)
                     }
                     if skipped > 0 {
-                        Text("其中 \(skipped) 首找不到檔案，將略過，只匯出其餘 \(targets.count) 首。")
+                        Text(L10n.tr("ui.0b9e02ebb0", "\(skipped)", "\(targets.count)"))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             } header: {
                 Text(
                     targets.count <= 1
-                        ? (targets.first.map { "匯出「\($0.title)」" } ?? "匯出")
-                        : "批次匯出"
+                        ? (targets.first.map { L10n.tr("ui.df6ff6eb35", "\($0.title)") } ?? L10n.tr("ui.894aa2f237"))
+                        : L10n.tr("ui.a04dbb6783")
                 )
             }
-            Section("格式") {
-                Picker("格式", selection: $mediaFormat) {
+            Section(L10n.tr("ui.9d2601c843")) {
+                Picker(L10n.tr("ui.9d2601c843"), selection: $mediaFormat) {
                     ForEach(ExportMediaFormat.allCases) { format in
                         Text(format.displayName).tag(format)
                     }
@@ -135,14 +135,14 @@ struct ExportView: View {
                     quality = quality.normalized(for: format)
                 }
                 if !mediaFormat.supportedBitDepths.isEmpty {
-                    Picker("位元深度", selection: $quality.bitDepth) {
+                    Picker(L10n.tr("ui.dc904985e8"), selection: $quality.bitDepth) {
                         ForEach(mediaFormat.supportedBitDepths) { depth in
                             Text(mediaFormat == .wav ? depth.wavTitle : depth.title).tag(depth)
                         }
                     }
                 }
                 if !mediaFormat.supportedBitrates.isEmpty, !mediaFormat.isVideo {
-                    Picker("位元率", selection: $quality.aacBitrateKbps) {
+                    Picker(L10n.tr("ui.cf47e808e9"), selection: $quality.aacBitrateKbps) {
                         ForEach(mediaFormat.supportedBitrates, id: \.self) { rate in
                             Text("\(rate) kbps").tag(rate)
                         }
@@ -150,38 +150,38 @@ struct ExportView: View {
                 }
             }
             if mediaFormat.isVideo { videoSections }
-            Section("設定") {
-                Stepper("輪數：\(rounds)", value: $rounds, in: 1...99)
+            Section(L10n.tr("copy.settings")) {
+                Stepper(L10n.tr("ui.11a3f3fa56", "\(rounds)"), value: $rounds, in: 1...99)
                 HStack {
-                    Text("淡出秒數")
+                    Text(L10n.tr("ui.10e3c34afe"))
                     Spacer()
                     TextField("", text: $fadeText)
                         .frame(width: 50)
                         .multilineTextAlignment(.trailing)
                         .textFieldStyle(.roundedBorder)
                         .monospacedDigit()
-                    Text("秒").foregroundStyle(.secondary)
+                    Text(L10n.tr("ui.eb6aaba1a1")).foregroundStyle(.secondary)
                     Stepper("", onIncrement: { stepFade(by: 1) }, onDecrement: { stepFade(by: -1) })
                         .labelsHidden()
                 }
                 HStack {
-                    Text("上限秒數（0 為不限）")
+                    Text(L10n.tr("ui.44f4534e7b"))
                     Spacer()
                     TextField("", text: $limitText)
                         .frame(width: 50)
                         .multilineTextAlignment(.trailing)
                         .textFieldStyle(.roundedBorder)
                         .monospacedDigit()
-                    Text("秒").foregroundStyle(.secondary)
+                    Text(L10n.tr("ui.eb6aaba1a1")).foregroundStyle(.secondary)
                     Stepper(
                         "", onIncrement: { stepLimit(by: 1) }, onDecrement: { stepLimit(by: -1) }
                     )
                     .labelsHidden()
                 }
-                Toggle("套用目前演奏狀態（速度／移調／靜音獨奏）", isOn: $applyPerformance)
+                Toggle(L10n.tr("ui.9e32ecf735"), isOn: $applyPerformance)
                     .font(.body)
                 if isBatch {
-                    Text("多首批次預設關閉，避免把單首靜音套到整批不同編制的曲子。")
+                    Text(L10n.tr("ui.b23b7f9eaf"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -191,17 +191,17 @@ struct ExportView: View {
                         Text(status).font(.body)
                     }
                     ProgressView(value: player.exports.exportProgress)
-                    Button("取消", role: .cancel) { player.exports.cancelExport() }
+                    Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) { player.exports.cancelExport() }
                 } else {
-                    Button(isBatch ? "選擇資料夾並匯出…" : "選擇位置並匯出…") {
+                    Button(isBatch ? L10n.tr("ui.668d4eca7f") : L10n.tr("ui.4efc359878")) {
                         startExport()
                     }
                     .disabled(targets.isEmpty)
                 }
             } header: {
-                Text("輸出")
+                Text(L10n.tr("ui.310ecfe988"))
             } footer: {
-                Text("匯出在背景執行，關閉此視窗後仍會繼續，進度顯示於底部膠囊。")
+                Text(L10n.tr("ui.708410ac1f"))
                     .font(.caption)
             }
         }
@@ -238,7 +238,7 @@ struct ExportView: View {
     }
 
     @ViewBuilder private var videoSections: some View {
-        Section("影片預覽") {
+        Section(L10n.tr("ui.0832444c23")) {
             Group {
                 if let image = previewImage {
                     Image(decorative: image, scale: 1)
@@ -253,69 +253,69 @@ struct ExportView: View {
                         .overlay(ProgressView().controlSize(.small))
                 }
             }
-            .accessibilityLabel("影片預覽")
-            Text("預覽為示意畫面（頻譜與進度為範例），實際影片依曲目即時產生。")
+            .accessibilityLabel(L10n.tr("ui.0832444c23"))
+            Text(L10n.tr("ui.b9ed5b39db"))
                 .font(.caption).foregroundStyle(.secondary)
         }
         .task(id: previewKey) { await refreshPreview() }
 
-        Section("背景") {
+        Section(L10n.tr("ui.b13d33a528")) {
             HStack {
-                Button("選擇背景圖片…") { chooseBackground() }
+                Button(L10n.tr("ui.f5de98486d")) { chooseBackground() }
                 if let url = video.backgroundImageURL {
                     Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("清除") { video.backgroundImageURL = nil }
+                    Button(L10n.tr("ui.7b15e5e8e7")) { video.backgroundImageURL = nil }
                 } else {
                     Spacer()
-                    Text("未選擇（使用預設 LCD 背景）").foregroundStyle(.secondary)
+                    Text(L10n.tr("ui.78f5634e25")).foregroundStyle(.secondary)
                 }
             }
             if video.backgroundImageURL != nil {
-                Picker("縮放方式", selection: $video.backgroundScaleMode) {
+                Picker(L10n.tr("ui.2bc1a46a13"), selection: $video.backgroundScaleMode) {
                     ForEach(VideoBackgroundScaleMode.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
             }
             HStack {
-                Text("背景變暗")
+                Text(L10n.tr("ui.1ceb98fdfc"))
                 Slider(value: $video.backgroundDimOpacity, in: 0...VideoExportSettings.maxDim)
                 Text("\(Int((video.backgroundDimOpacity * 100).rounded()))%")
                     .monospacedDigit().frame(width: 44, alignment: .trailing)
             }
         }
 
-        Section("自訂訊息") {
-            Toggle("顯示標題與副標題", isOn: $video.showTitle)
+        Section(L10n.tr("ui.bba8e68892")) {
+            Toggle(L10n.tr("ui.007d8927c0"), isOn: $video.showTitle)
             if video.showTitle {
-                TextField("標題", text: $video.customTitle)
+                TextField(L10n.tr("ui.bec815141b"), text: $video.customTitle)
                 if isBatch {
-                    Text("留空自動套用各曲曲名；填入則所有曲目都使用此標題。")
+                    Text(L10n.tr("ui.e799a21b16"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                TextField("副標題／作者", text: $video.customSubtitle)
+                TextField(L10n.tr("ui.bc078d28c7"), text: $video.customSubtitle)
             }
-            TextField("頁尾文字（留空則不顯示）", text: $video.customFooter)
+            TextField(L10n.tr("ui.6f4c02bbee"), text: $video.customFooter)
         }
 
-        Section("影片元素與品質") {
-            Picker("解析度", selection: $video.resolution) {
+        Section(L10n.tr("ui.a33d9abbaa")) {
+            Picker(L10n.tr("ui.8450f4168b"), selection: $video.resolution) {
                 ForEach(VideoResolution.allCases) { Text($0.title).tag($0) }
             }
-            Picker("音訊位元率", selection: $video.audioBitrateKbps) {
+            Picker(L10n.tr("ui.7f6d71f218"), selection: $video.audioBitrateKbps) {
                 ForEach(VideoExportSettings.audioBitrates, id: \.self) {
                     Text("\($0) kbps").tag($0)
                 }
             }
-            Picker("主題色", selection: $video.accentTheme) {
+            Picker(L10n.tr("ui.5cd6b1a732"), selection: $video.accentTheme) {
                 ForEach(VideoAccentTheme.allCases) { Text($0.title).tag($0) }
             }
-            Toggle("顯示標準標籤（GM／GS／XG…）", isOn: $video.showStandardBadge)
-            Toggle("顯示音源名稱", isOn: $video.showSynthSource)
-            Toggle("顯示頻譜", isOn: $video.showSpectrum)
-            Toggle("顯示進度條", isOn: $video.showProgressBar)
-            Text("固定 30 fps，H.264 影片 + AAC 音訊。")
+            Toggle(L10n.tr("ui.fdd7f56457"), isOn: $video.showStandardBadge)
+            Toggle(L10n.tr("ui.4f71fe85b3"), isOn: $video.showSynthSource)
+            Toggle(L10n.tr("ui.2cafdc3dac"), isOn: $video.showSpectrum)
+            Toggle(L10n.tr("ui.6b15fd939f"), isOn: $video.showProgressBar)
+            Text(L10n.tr("ui.32261fe0b3"))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -325,7 +325,7 @@ struct ExportView: View {
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.prompt = "選擇"
+        panel.prompt = L10n.tr("ui.c0ac5af297")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         video.backgroundImageURL = url
     }
@@ -337,7 +337,7 @@ struct ExportView: View {
         let settings = video
         let info =
             targets.first.map { player.exports.videoSongInfo(for: $0) }
-            ?? VideoSongInfo(title: "曲名", standardBadge: "GS", synthSource: "GM/GS 音源")
+            ?? VideoSongInfo(title: L10n.tr("ui.caeac8b0e5"), standardBadge: "GS", synthSource: L10n.tr("EngineMessage+Display.gmGS"))
         let image = await Task.detached(priority: .userInitiated) {
             VideoFrameRenderer.renderPreviewImage(
                 settings: settings, metadata: info, size: CGSize(width: 800, height: 450))
@@ -362,7 +362,7 @@ struct ExportView: View {
         guard let fade = Double(fadeText), fade.isFinite, fade >= 0,
             let limit = Double(limitText), limit.isFinite, limit >= 0
         else {
-            player.toasts.enqueue("請輸入有效的秒數")
+            player.toasts.enqueue(L10n.tr("ui.17383f531f"))
             return
         }
         let q = quality.normalized(for: mediaFormat)
@@ -371,7 +371,7 @@ struct ExportView: View {
             panel.canChooseDirectories = true
             panel.canChooseFiles = false
             panel.canCreateDirectories = true
-            panel.prompt = "匯出到此資料夾"
+            panel.prompt = L10n.tr("ui.47a8edc0e8")
             guard panel.runModal() == .OK, let dir = panel.url else { return }
             player.exports.exportMedia(
                 targets: targets, to: dir, mediaFormat: mediaFormat, quality: q,

@@ -82,9 +82,9 @@ public final class SongPreferencesStore: @unchecked Sendable {
             case .sqlite(let message):
                 return message
             case .unreadable(let path):
-                return "無法讀取檔案：\(path)"
+                return L10n.tr("ui.e8d81c3bb2", "\(path)")
             case .unavailable:
-                return "歌曲設定儲存未啟用"
+                return L10n.tr("ui.b244d7bb71")
             }
         }
     }

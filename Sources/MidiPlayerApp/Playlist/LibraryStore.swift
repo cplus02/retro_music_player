@@ -155,7 +155,7 @@ public final class LibraryStore {
             let folder = url.deletingLastPathComponent().lastPathComponent
             entries.append(
                 LibraryEntry(
-                    item: item, folderName: folder.isEmpty ? "未分類" : folder))
+                    item: item, folderName: folder.isEmpty ? L10n.tr("copy.unknownFolderName") : folder))
             added += 1
         }
         if added > 0 {
@@ -318,8 +318,9 @@ public final class LibraryStore {
             entry.standards = meta.standards.map(\.rawValue)
             var item = entry.item
             item.durationSec = meta.durationSeconds
-            let primary = entry.primaryStandardLabel
-            item.standard = primary == "待辨識" ? nil : primary
+            let category = entry.container == .play5
+                ? SynthCategory.play5 : SynthCategory.parse(entry.standards.first)
+            item.standard = category == .unidentified ? nil : category.rawValue
             entry.item = item
             entry.inspected = true
             if let idx = entries.firstIndex(where: { $0.id == entry.id }) {

@@ -5,7 +5,7 @@ import SwiftUI
 
 extension DesignTokens {
     enum Score {
-        static let nameWidth: CGFloat = 120, groupWidth: CGFloat = 68, clefWidth: CGFloat = 36
+        static let nameWidth: CGFloat = 120, groupWidth: CGFloat = 84, clefWidth: CGFloat = 36
         static let controls: CGFloat = 132, meterWidth: CGFloat = 48, button: CGFloat = 22
         static let row: CGFloat = 48, compactRow: CGFloat = 36, portHeight: CGFloat = 24
         static let staffGap: CGFloat = 4, head: CGFloat = 7, activeScale: CGFloat = 1.25
@@ -44,14 +44,14 @@ struct ScoreLayoutModel {
         var groupHeight: CGFloat = 0
         var groupName: String {
             switch family {
-            case .woodwind: "木管"
-            case .brass: "銅管"
-            case .percussion: "打擊"
-            case .keyboard: "鍵盤"
-            case .guitarBass: "吉他貝斯"
-            case .synth: "合成"
-            case .strings: "弦樂"
-            case .other: "其他"
+            case .woodwind: L10n.tr("ScoreLayoutModel.woodwind")
+            case .brass: L10n.tr("ScoreLayoutModel.brass")
+            case .percussion: L10n.tr("ScoreLayoutModel.percussion")
+            case .keyboard: L10n.tr("ScoreLayoutModel.keyboard")
+            case .guitarBass: L10n.tr("ScoreLayoutModel.guitarBass")
+            case .synth: L10n.tr("ScoreLayoutModel.synth")
+            case .strings: L10n.tr("ScoreLayoutModel.strings")
+            case .other: L10n.tr("ScoreLayoutModel.other")
             }
         }
     }

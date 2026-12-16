@@ -112,3 +112,9 @@ import Testing
         #expect(resolve(51, in: context(canPlay: true)) == nil)  // Delete
     }
 }
+
+@Test func settingsRoleUsesStableIdentifier() {
+    #expect(ShortcutWindowRole.auxiliaryRole(identifier: ShortcutWindowRole.settingsID) == .settings)
+    #expect(ShortcutWindowRole.auxiliaryRole(identifier: "Settings") == .other)
+    #expect(ShortcutWindowRole.auxiliaryRole(identifier: nil) == .other)
+}

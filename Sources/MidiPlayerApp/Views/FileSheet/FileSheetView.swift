@@ -55,7 +55,7 @@ public struct FileSheetView: View {
 
     private var currentTabTitle: String {
         player.fileWarningCount > 0
-            ? "\(DesignTokens.Copy.currentFileTab)（\(player.fileWarningCount)）"
+            ? L10n.tr("format.detail", DesignTokens.Copy.currentFileTab, String(player.fileWarningCount))
             : DesignTokens.Copy.currentFileTab
     }
 
@@ -74,7 +74,7 @@ public struct FileSheetView: View {
                 .font(DesignTokens.auxFont)
             }
             if player.recentFiles.isEmpty {
-                Text("開過的歌曲會列在這裡。")
+                Text(L10n.tr("ui.45ab6a84ef"))
                     .font(DesignTokens.auxFont)
                     .foregroundStyle(Color.secondary)
                 Spacer(minLength: 0)
@@ -97,7 +97,7 @@ public struct FileSheetView: View {
                 .accessibilityHidden(true)
             Text(DesignTokens.Copy.dropHint)
                 .font(DesignTokens.bodyFont.weight(.semibold))
-            Text(DesignTokens.Copy.dropRule + "。支援 .mid .midi .smf .rmi .kar 與 .m3u8 清單。")
+            Text(DesignTokens.Copy.dropRule + L10n.tr("ui.ef573acb01"))
                 .font(DesignTokens.auxFont)
                 .foregroundStyle(Color.secondary)
                 .multilineTextAlignment(.center)
@@ -144,32 +144,32 @@ public struct FileSheetView: View {
                     player.songTitle ?? metadata.url?.deletingPathExtension().lastPathComponent
                         ?? DesignTokens.Copy.currentFileTab
                 ) {
-                    LabeledContent("格式", value: metadata.formatDescription)
+                    LabeledContent(L10n.tr("ui.9d2601c843"), value: metadata.formatDescription)
                     LabeledContent("Port", value: "\(metadata.standards.count)")
                     LabeledContent(
-                        "偵測標準",
+                        L10n.tr("ui.7556fd75cd"),
                         value: metadata.container == .play5
                             ? "PLAY5" : metadata.standards.map(displayName).joined(separator: " / ")
                     )
                     LabeledContent(
-                        "時長", value: DesignTokens.Copy.formatClock(metadata.durationSeconds))
+                        L10n.tr("ui.f9cf84c304"), value: DesignTokens.Copy.formatClock(metadata.durationSeconds))
                     if let measures = player.scoreSnapshot?.segments.reduce(
                         0, { $0 + $1.measures.count })
                     {
-                        LabeledContent("小節數", value: "\(measures)")
+                        LabeledContent(L10n.tr("ui.ff9e666c0b"), value: "\(measures)")
                     }
                     if let folder = metadata.url?.deletingLastPathComponent().path {
-                        LabeledContent("位置") {
+                        LabeledContent(L10n.tr("ui.88c34452cc")) {
                             Text(folder)
                                 .lineLimit(1).truncationMode(.middle)
                                 .textSelection(.enabled)
                         }
                     }
                 }
-                Section("文字編碼") {
-                    LabeledContent("偵測結果", value: metadata.encodingName ?? "UTF-8 / ASCII")
+                Section(L10n.tr("ui.0864b211c8")) {
+                    LabeledContent(L10n.tr("ui.77721f0682"), value: metadata.encodingName ?? "UTF-8 / ASCII")
                     Picker(
-                        "強制編碼",
+                        L10n.tr("ui.66cb846b9a"),
                         selection: Binding(
                             get: { player.settings.encodingRegion },
                             set: { value in
@@ -179,7 +179,7 @@ public struct FileSheetView: View {
                                 }
                             })
                     ) {
-                        Text("自動").tag("auto")
+                        Text(L10n.tr("SafariSettingsView.automatic")).tag("auto")
                         Text("UTF-8").tag("UTF-8")
                         Text("Big5").tag("Big5")
                         Text("Shift-JIS").tag("Shift-JIS")
@@ -187,7 +187,7 @@ public struct FileSheetView: View {
                     }
                 }
                 if !player.lyricTimeline.lines.isEmpty {
-                    Section("歌詞") { lyrics }
+                    Section(L10n.tr("ui.2ea817c772")) { lyrics }
                 }
                 Section { DiagnosticsView() }
                 Section { ExportView() }
@@ -246,7 +246,7 @@ public struct FileSheetView: View {
             }
             return url
         } catch {
-            player.toasts.enqueue("無法建立示範曲：\(error.localizedDescription)")
+            player.toasts.enqueue(L10n.tr("ui.5d13751487", "\(error.localizedDescription)"))
             return nil
         }
     }

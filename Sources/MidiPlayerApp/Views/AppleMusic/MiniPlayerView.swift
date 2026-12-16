@@ -154,7 +154,7 @@ public struct MiniPlayerView: View {
 
     private var topStrip: some View {
         HStack(spacing: DesignTokens.space4) {
-            stripButton("xmark", on: false, label: "關閉迷你播放器") {
+            stripButton("xmark", on: false, label: L10n.tr("ui.be7a6872ca")) {
                 MiniPlayerMode.miniWindow?.close()
             }
             .opacity(hovering ? 1 : 0)
@@ -170,11 +170,11 @@ public struct MiniPlayerView: View {
                     // Same box, swapped content: hover tools replace the status.
                     HStack(spacing: DesignTokens.space4) {
                         stripButton(
-                            "shuffle", on: shell.queueCoordinator.queue.shuffleEnabled, label: "隨機"
+                            "shuffle", on: shell.queueCoordinator.queue.shuffleEnabled, label: L10n.tr("ui.96f8065ea8")
                         ) { shell.queueCoordinator.toggleShuffle() }
                         stripButton(
                             shell.queueCoordinator.queue.repeatMode == .one ? "repeat.1" : "repeat",
-                            on: shell.queueCoordinator.queue.repeatMode != .off, label: "重複"
+                            on: shell.queueCoordinator.queue.repeatMode != .off, label: L10n.tr("ui.945ef04d63")
                         ) { shell.queueCoordinator.cycleQueueRepeat() }
                     }
                     .fixedSize()
@@ -185,14 +185,14 @@ public struct MiniPlayerView: View {
             HStack(spacing: DesignTokens.space4) {
                 stripButton(
                     pinned ? "pin.fill" : "pin", on: pinned,
-                    label: pinned ? "取消置頂" : "保持在最上層"
+                    label: pinned ? L10n.tr("ui.a385a15d13") : L10n.tr("ui.15a2114495")
                 ) { pinned.toggle() }
                 .opacity(hovering ? 1 : 0)
                 .allowsHitTesting(hovering)
                 // The tile used to be the "back to main window" button; the
                 // expand control now stays visible even without hovering.
                 stripButton(
-                    "arrow.up.left.and.arrow.down.right", on: false, label: "返回主視窗"
+                    "arrow.up.left.and.arrow.down.right", on: false, label: L10n.tr("ui.7225bebcb8")
                 ) { MiniPlayerMode.exit(openWindow: openWindow) }
             }
             .frame(width: 56, alignment: .trailing)
@@ -240,7 +240,7 @@ public struct MiniPlayerView: View {
             if shell.hasSong || !shell.queueCoordinator.queue.queue.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     MarqueeLabel(
-                        text: shell.songTitle ?? shell.queueCoordinator.queue.currentItem?.title ?? "未載入歌曲",
+                        text: shell.songTitle ?? shell.queueCoordinator.queue.currentItem?.title ?? L10n.tr("ui.e6f221f665"),
                         font: DesignTokens.bodyFont.weight(.semibold))
                     if let tag = standardTag {
                         Text(tag)
@@ -253,7 +253,7 @@ public struct MiniPlayerView: View {
                                 Capsule().strokeBorder(
                                     Color.secondary.opacity(0.28), lineWidth: 0.5)
                             )
-                            .accessibilityLabel("曲目標準 \(tag)")
+                            .accessibilityLabel(L10n.tr("ui.7e18f95942", "\(tag)"))
                     }
                 }
                 Text(shell.engineLine ?? " ")
@@ -265,10 +265,10 @@ public struct MiniPlayerView: View {
                     Task { await shell.openDocument() }
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("拖放 MIDI 檔到這裡")
+                        Text(L10n.tr("ui.4a37ace58f"))
                             .font(DesignTokens.bodyFont.weight(.semibold))
                             .lineLimit(1)
-                        Text("或點這裡開啟檔案")
+                        Text(L10n.tr("ui.a3169afc9a"))
                             .font(DesignTokens.auxFont)
                             .foregroundStyle(Color.secondary)
                     }
@@ -315,13 +315,13 @@ public struct MiniPlayerView: View {
     // MARK: Context menu
 
     @ViewBuilder private var menu: some View {
-        Button(pinned ? "取消置頂" : "保持在最上層") { pinned.toggle() }
+        Button(pinned ? L10n.tr("ui.a385a15d13") : L10n.tr("ui.15a2114495")) { pinned.toggle() }
         Divider()
-        Button(shell.queueCoordinator.queue.shuffleEnabled ? "關閉隨機" : "隨機播放") { shell.queueCoordinator.toggleShuffle() }
-        Button("切換重複模式") { shell.queueCoordinator.cycleQueueRepeat() }
+        Button(shell.queueCoordinator.queue.shuffleEnabled ? L10n.tr("ui.edb11b6db0") : L10n.tr("copy.shuffle")) { shell.queueCoordinator.toggleShuffle() }
+        Button(L10n.tr("ui.5415d40190")) { shell.queueCoordinator.cycleQueueRepeat() }
         Divider()
-        Button("開啟檔案…") { Task { await shell.openDocument() } }
-        Button("返回主視窗") { MiniPlayerMode.exit(openWindow: openWindow) }
+        Button(L10n.tr("copy.openFile")) { Task { await shell.openDocument() } }
+        Button(L10n.tr("ui.7225bebcb8")) { MiniPlayerMode.exit(openWindow: openWindow) }
     }
 }
 
@@ -367,13 +367,13 @@ private struct MiniSeekRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("音量")
+            .accessibilityLabel(L10n.tr("ui.1aa999a596"))
             .miniNoDrag("volume")
             .popover(isPresented: $showVolume, arrowEdge: .bottom) {
                 VStack(spacing: DesignTokens.space8) {
                     Slider(value: $gain, in: -60...6)
                         .frame(width: 150)
-                        .accessibilityLabel("音量")
+                        .accessibilityLabel(L10n.tr("ui.1aa999a596"))
                     Text(String(format: "%+.0f dB", gain))
                         .font(DesignTokens.auxFont)
                         .foregroundStyle(Color.secondary)

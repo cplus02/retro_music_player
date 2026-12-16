@@ -42,7 +42,7 @@ public final class SoundFontEditor {
         do {
             for url in urls {
                 guard SoundFontFile.extensions.contains(url.pathExtension.lowercased()) else {
-                    throw EngineError.fileReadFailed("不支援的音色庫格式")
+                    throw EngineError.fileReadFailed(L10n.tr("ui.0fd23c2183"))
                 }
                 _ = try await MIDIPlayerEngine.inspectSoundFont(at: url)
             }
@@ -57,14 +57,14 @@ public final class SoundFontEditor {
                         settings.resolveSoundFont(&copy) ?? URL(fileURLWithPath: item.fallbackPath)
                     return resolved.resolvingSymlinksInPath().standardizedFileURL == canonical
                 }) {
-                    toasts.enqueue("音色庫已存在：\(url.lastPathComponent)")
+                    toasts.enqueue(L10n.tr("ui.7928d74382", "\(url.lastPathComponent)"))
                 } else {
                     list.append(SoundFontEntry(url: url, isEnabled: false))
                 }
             }
             if target == "default" { defaults = list } else { overrides[target] = list }
             editSoundFonts(defaultStack: defaults, overrides: overrides)
-        } catch { toasts.enqueue("音色庫無效：\(error.localizedDescription)") }
+        } catch { toasts.enqueue(L10n.tr("ui.9d1e951f57", "\(error.localizedDescription)")) }
     }
 
     public func editSoundFonts(
@@ -98,7 +98,7 @@ public final class SoundFontEditor {
                 soundFontOverrides = soundFontOverridesCommitted
                 soundFontReport = await engine.activeSoundFontReport()
                 soundFontApplying = false
-                toasts.enqueue("音色庫設定已更新")
+                toasts.enqueue(L10n.tr("ui.34dc4c95ee"))
             } catch {
                 guard let self, revision == soundFontRevision else { return }
                 soundFontDefault = soundFontCommitted
@@ -107,7 +107,7 @@ public final class SoundFontEditor {
                 settings.perStandardEntries = soundFontOverridesCommitted
                 soundFontApplying = false
                 if !(error is CancellationError) {
-                    toasts.enqueue("音色庫套用失敗：\(error.localizedDescription)")
+                    toasts.enqueue(L10n.tr("ui.6dfa18b65e", "\(error.localizedDescription)"))
                 }
             }
         }

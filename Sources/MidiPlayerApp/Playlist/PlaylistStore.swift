@@ -153,7 +153,7 @@ public final class PlaylistStore {
 
     @discardableResult
     public func createPlaylist(named name: String, items: [PlaylistItem] = []) -> PlaylistDocument {
-        var doc = PlaylistDocument(name: name.isEmpty ? "未命名清單" : name, items: items)
+        var doc = PlaylistDocument(name: name.isEmpty ? L10n.tr("copy.untitledList") : name, items: items)
         doc.modifiedAt = Date()
         save(doc)
         return doc
@@ -195,7 +195,7 @@ public final class PlaylistStore {
         guard let doc = loadDocument(id: id) else { return nil }
         var copy = doc
         copy.id = UUID()
-        copy.name = doc.name + " 複本"
+        copy.name = doc.name + L10n.tr("ui.544689de04")
         copy.createdAt = Date()
         save(copy)
         return loadDocument(id: copy.id) ?? copy

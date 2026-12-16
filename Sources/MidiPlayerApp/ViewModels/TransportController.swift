@@ -209,7 +209,7 @@ public final class TransportController {
             refreshEngineLineAction?()
             refreshSynthCatalogAction?()
             toasts.enqueue(
-                standard.map { "此曲已指定 \(displayName(for: $0))" } ?? "此曲已恢復自動偵測"
+                standard.map { L10n.tr("ui.4c01695d40", "\(displayName(for: $0))") } ?? L10n.tr("ui.e9e653ae96")
             )
         } catch {
             reportErrorAction?(error)
@@ -324,7 +324,7 @@ public final class TransportController {
             standardOverride = standard
             settings.standardRaw = standard?.rawValue ?? "auto"
             refreshEngineLineAction?()
-            toasts.enqueue(standard.map { "已鎖定 \(displayName(for: $0))" } ?? "已切換至自動偵測")
+            toasts.enqueue(standard.map { L10n.tr("ui.4361b2561a", "\(displayName(for: $0))") } ?? L10n.tr("ui.5313eb278e"))
         } catch {
             reportErrorAction?(error)
         }

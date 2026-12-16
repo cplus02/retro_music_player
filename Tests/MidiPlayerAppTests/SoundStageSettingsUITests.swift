@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // P2-06c: 「音色與音場」 settings — value rules, persistence, restart restore.
 
-import Foundation
+import AppKit
 import MidiAudio
 import MidiEngineKit
-import MidiPlayerAppKit
+@testable import MidiPlayerAppKit
 import Testing
 
 private func ephemeralDefaults() throws -> (UserDefaults, String) {
@@ -251,4 +251,27 @@ private func waitFor(
         try await Task.sleep(for: .milliseconds(20))
     }
     #expect(await condition(), "condition not met within \(timeout) s")
+}
+
+@Test @MainActor func localizedSoundStageControlsFit() throws {
+    let resources = try #require(Bundle.module.resourceURL)
+    for language in ["zh-Hant", "en", "ja"] {
+        let bundle = try #require(Bundle(url: resources.appendingPathComponent(language + ".lproj")))
+        L10n.$bundle.withValue(bundle) {
+            let seats = ListeningSeat.allCases.map { SoundStageVocab.name(of: $0) }
+            let modes = SongReverbMode.allCases.map(\.title)
+            for labels in [seats, modes] {
+                let control = NSSegmentedControl(
+                    labels: labels, trackingMode: .selectOne, target: nil, action: nil)
+                control.segmentStyle = .rounded
+                let width = control.fittingSize.width
+                #expect(width > 0 && width <= StageLayout.segmented, "\(language) \(labels)")
+            }
+            let font = NSFont.systemFont(ofSize: DesignTokens.auxSize)
+            for label in [L10n.tr("ui.fdb8d0f772"), L10n.tr("ui.1ab2d78962"), L10n.tr("ui.b40aee5bbb")] {
+                let width = (label as NSString).size(withAttributes: [.font: font]).width
+                #expect(width <= StageLayout.title, "\(language) \(label)")
+            }
+        }
+    }
 }

@@ -25,7 +25,7 @@ private func scanned(
         inspected: inspected)
 }
 
-@Suite struct SynthCategoryTests {
+@Suite(TraditionalChinese()) struct SynthCategoryTests {
     @Test func parseAcceptsRawValuesAndDisplayNames() {
         #expect(SynthCategory.parse("mt32") == .mt32)
         #expect(SynthCategory.parse("gs") == .gs)
@@ -193,7 +193,7 @@ private final class Detected: @unchecked Sendable {
     }
 }
 
-@Suite @MainActor struct SynthLibraryHookTests {
+@Suite(TraditionalChinese()) @MainActor struct SynthLibraryHookTests {
     private func midi() -> Data {
         let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
         return Data(

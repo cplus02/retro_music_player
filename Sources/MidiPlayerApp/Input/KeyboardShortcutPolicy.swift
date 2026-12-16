@@ -10,6 +10,12 @@ import Foundation
 /// Which window the key event belongs to. Only the main and mini-player
 /// windows may claim unmodified playback keys.
 public enum ShortcutWindowRole: Sendable, Equatable {
+    public static let settingsID = "retro-music-player.settings"
+
+    public static func auxiliaryRole(identifier: String?) -> Self {
+        identifier == settingsID ? .settings : .other
+    }
+
     case main
     case miniPlayer
     case settings

@@ -122,10 +122,7 @@ enum KeyboardShortcutMonitor {
         // The Settings scene window is the only other titled app window
         // that should never claim playback keys; everything else also
         // falls through to .other, which the policy passes through.
-        if window.title == "Settings" || window.title == "設定" {
-            return .settings
-        }
-        return .other
+        return .auxiliaryRole(identifier: window.identifier?.rawValue)
     }
 
     private static func isTextInput(_ responder: NSResponder?) -> Bool {

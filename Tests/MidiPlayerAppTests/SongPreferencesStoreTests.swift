@@ -27,7 +27,7 @@ private func tempDir() throws -> URL {
     return dir
 }
 
-@Suite struct SongPreferencesStoreTests {
+@Suite(TraditionalChinese()) struct SongPreferencesStoreTests {
     @Test func tempoRoundTripAndDefaultClearsRow() throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -103,7 +103,7 @@ private func tempDir() throws -> URL {
     }
 }
 
-@Suite(.serialized) struct SongTempoMemoryViewModelTests {
+@Suite(.serialized, TraditionalChinese()) struct SongTempoMemoryViewModelTests {
     @MainActor
     private final class Harness {
         let player: PlayerViewModel
@@ -264,7 +264,7 @@ private func makeV1Database(
     }
 }
 
-@Suite struct SongStandardPreferenceTests {
+@Suite(TraditionalChinese()) struct SongStandardPreferenceTests {
     @Test func v1DatabaseMigratesAndKeepsTempo() throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -364,7 +364,7 @@ private func makeV1Database(
     }
 }
 
-@Suite struct SongPreferencesDegradedTests {
+@Suite(TraditionalChinese()) struct SongPreferencesDegradedTests {
     /// Degraded mode (no database): reads degrade to no-value, writes
     /// throw `StoreError.unavailable`, and nothing traps.
     @Test func degradedStoreFailsSoft() {

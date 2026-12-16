@@ -216,12 +216,12 @@ public final class QueueCoordinator {
         let urls = entries.compactMap { BookmarkResolver.resolve($0.item).url }
         let missing = entries.count - urls.count
         guard !urls.isEmpty else {
-            toasts.enqueue(missing > 0 ? "找不到檔案，已略過 \(missing) 首" : DesignTokens.Copy.noMIDIFound)
+            toasts.enqueue(missing > 0 ? L10n.tr("ui.f71b9527f7", Int64(missing)) : DesignTokens.Copy.noMIDIFound)
             return
         }
         appendToQueue(urls: urls)
         var note = DesignTokens.Copy.addedToQueue(urls.count)
-        if missing > 0 { note += "（\(missing) 首找不到，已略過）" }
+        if missing > 0 { note += L10n.tr("ui.89eaa1cdd5", Int64(missing)) }
         toasts.enqueue(note)
     }
 
@@ -235,7 +235,7 @@ public final class QueueCoordinator {
             queue.markSaved(sourceID: doc.id, name: doc.name)
         } else {
             let doc = playlistStore.createPlaylist(
-                named: queue.sourceListName ?? "未命名清單", items: queue.queue)
+                named: queue.sourceListName ?? L10n.tr("copy.untitledList"), items: queue.queue)
             queue.markSaved(sourceID: doc.id, name: doc.name)
         }
         syncQueueState()
@@ -353,7 +353,7 @@ public final class QueueCoordinator {
     /// sounding in the background), and shows an undoable toast.
     public func clearQueue() async {
         guard !queue.queue.isEmpty else {
-            toasts.enqueue("待播清單本來就是空的")
+            toasts.enqueue(L10n.tr("ui.39445e0016"))
             return
         }
         queue.clear()
@@ -361,7 +361,7 @@ public final class QueueCoordinator {
         await engine.unload()
         resetSongStateAction()
         clearVoicesAction()
-        toasts.enqueue("已清空待播清單", action: .undoQueue)
+        toasts.enqueue(L10n.tr("ui.6ff730c452"), action: .undoQueue)
     }
 
     public func removeMissingTracks() {
@@ -381,7 +381,7 @@ public final class QueueCoordinator {
     func loadQueueItem(_ item: PlaylistItem) async {
         let resolved = BookmarkResolver.resolve(item)
         guard let url = resolved.url else {
-            toasts.enqueue("\(DesignTokens.Copy.missingFile)：\(item.title)")
+            toasts.enqueue(L10n.tr("format.label", DesignTokens.Copy.missingFile, item.title))
             // 缺檔時卸載舊歌：否則佇列已指到新歌，播放鍵卻續播舊歌。
             await engine.unload()
             resetSongStateAction()
@@ -413,16 +413,16 @@ public final class QueueCoordinator {
             // Only auto-transport.play when the load actually produced a song.
             if hasSongProvider() { await playAction() }
             if skipped > 0 {
-                toasts.enqueue("已跳過 \(skipped) 首找不到的曲目")
+                toasts.enqueue(L10n.tr("ui.2c0b4ea9bd", Int64(skipped)))
             }
             return
         }
-        if skipped > 0 { toasts.enqueue("已跳過 \(skipped) 首找不到的曲目") }
+        if skipped > 0 { toasts.enqueue(L10n.tr("ui.2c0b4ea9bd", Int64(skipped))) }
         // Tail with Repeat off: stay at the end (engine already ended).
         syncQueueState()
     }
 
-    static let untitledPlaylistName = "未命名播放清單"
+    static var untitledPlaylistName: String { L10n.tr("copy.untitledPlaylistName") }
 
     // MARK: - Create
 
@@ -433,7 +433,7 @@ public final class QueueCoordinator {
         let doc = playlistStore.createPlaylist(named: finalName, items: freshItems(items))
         playlistStore.refreshMissing(for: doc.items)
         finishPlaylistChange()
-        toasts.enqueue("已新增播放清單「\(doc.name)」")
+        toasts.enqueue(L10n.tr("ui.5792e3fabc", "\(doc.name)"))
         return doc
     }
 
@@ -444,7 +444,7 @@ public final class QueueCoordinator {
         let finalName = trimmed.isEmpty ? Self.untitledPlaylistName : trimmed
         let doc = playlistStore.createPlaylist(named: finalName, items: freshItems(queue.queue))
         finishPlaylistChange()
-        toasts.enqueue("已將待播清單存成播放清單「\(doc.name)」（\(doc.items.count) 首）")
+        toasts.enqueue(L10n.tr("ui.02392001d8", "\(doc.name)", Int64(doc.items.count)))
         return doc
     }
 
@@ -461,7 +461,7 @@ public final class QueueCoordinator {
             syncQueueState()
         }
         finishPlaylistChange()
-        toasts.enqueue("已重新命名為「\(trimmed)」")
+        toasts.enqueue(L10n.tr("ui.f74d85423b", "\(trimmed)"))
         return true
     }
 
@@ -469,7 +469,7 @@ public final class QueueCoordinator {
     public func duplicatePlaylist(id: UUID) -> PlaylistDocument? {
         guard let copy = playlistStore.duplicate(id: id) else { return nil }
         finishPlaylistChange()
-        toasts.enqueue("已複製播放清單「\(copy.name)」")
+        toasts.enqueue(L10n.tr("ui.d934e9f3eb", "\(copy.name)"))
         return copy
     }
 
@@ -491,7 +491,7 @@ public final class QueueCoordinator {
     public func addFilesToPlaylist(_ urls: [URL], listID: UUID) {
         let files = MIDIFileIntake.midiFiles(in: urls)
         guard !files.isEmpty else {
-            toasts.enqueue("沒有可加入的 MIDI 檔案")
+            toasts.enqueue(L10n.tr("ui.957c600f66"))
             return
         }
         library.add(urls: files)
@@ -522,9 +522,9 @@ public final class QueueCoordinator {
         let name = before.name
         var note =
             result.added > 0
-            ? "已加入 \(result.added) 首到「\(name)」"
-            : "「\(name)」沒有新增曲目"
-        if result.skippedDuplicates > 0 { note += "（略過 \(result.skippedDuplicates) 首重複）" }
+            ? L10n.tr("ui.1eae86ee47", Int64(result.added), "\(name)")
+            : L10n.tr("ui.7458eaefa5", "\(name)")
+        if result.skippedDuplicates > 0 { note += L10n.tr("ui.6b811356ea", Int64(result.skippedDuplicates)) }
         toasts.enqueue(note)
     }
 
@@ -532,7 +532,7 @@ public final class QueueCoordinator {
         guard !ids.isEmpty else { return }
         playlistStore.removeItems(ids: ids, from: listID)
         finishPlaylistChange()
-        toasts.enqueue("已從播放清單移除 \(ids.count) 首（檔案仍保留在電腦上）")
+        toasts.enqueue(L10n.tr("ui.418af505d1", Int64(ids.count)))
     }
 
     public func movePlaylistItems(from source: IndexSet, to destination: Int, in listID: UUID) {
@@ -548,7 +548,7 @@ public final class QueueCoordinator {
         panel.allowsMultipleSelection = true
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
-        panel.message = "選擇要加入播放清單的 MIDI 檔案或資料夾"
+        panel.message = L10n.tr("ui.45889b9e5c")
         panel.allowedContentTypes = MIDIFileIntake.contentTypes(includePlaylists: false)
         guard panel.runModal() == .OK else { return }
         addFilesToPlaylist(panel.urls, listID: listID)
@@ -566,9 +566,9 @@ public final class QueueCoordinator {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try playlistStore.exportM3U(listID: id, to: url)
-            toasts.enqueue("已匯出 \(doc.items.count) 首")
+            toasts.enqueue(L10n.tr("ui.73c15b7070", Int64(doc.items.count)))
         } catch {
-            toasts.enqueue("無法匯出：\(error.localizedDescription)")
+            toasts.enqueue(L10n.tr("ui.580041f4d1", "\(error.localizedDescription)"))
         }
     }
 
@@ -583,7 +583,7 @@ public final class QueueCoordinator {
             return false
         }
         guard !doc.items.isEmpty else {
-            toasts.enqueue("這張播放清單還沒有曲目")
+            toasts.enqueue(L10n.tr("ui.78a369a902"))
             return false
         }
         if queue.queue.isEmpty {
@@ -644,12 +644,12 @@ public final class QueueCoordinator {
             }
         }
         guard !urls.isEmpty else {
-            if missing > 0 { toasts.enqueue("找不到檔案，已略過 \(missing) 首") }
+            if missing > 0 { toasts.enqueue(L10n.tr("ui.f71b9527f7", Int64(missing))) }
             return
         }
         appendToQueue(urls: urls)
         var note = DesignTokens.Copy.addedToQueue(urls.count)
-        if missing > 0 { note += "（\(missing) 首找不到，已略過）" }
+        if missing > 0 { note += L10n.tr("ui.89eaa1cdd5", Int64(missing)) }
         toasts.enqueue(note)
     }
 
@@ -677,7 +677,7 @@ public final class QueueCoordinator {
     public func handleSystemOpen(urls: [URL]) async -> SystemOpenOutcome {
         let (supported, skipped) = planSystemOpen(urls: urls)
         guard !supported.isEmpty else {
-            if skipped > 0 { toasts.enqueue("不支援的檔案格式，已略過 \(skipped) 個") }
+            if skipped > 0 { toasts.enqueue(L10n.tr("ui.fb27b30b4b", Int64(skipped))) }
             return .ignored(skipped: skipped)
         }
         if queue.isDirty {
@@ -713,10 +713,10 @@ public final class QueueCoordinator {
             await loadSongAction(url)
             if hasSongProvider() {
                 await playAction()
-                if skipped > 0 { toasts.enqueue("已略過 \(skipped) 個不支援的檔案") }
+                if skipped > 0 { toasts.enqueue(L10n.tr("ui.4a8b5a6272", Int64(skipped))) }
                 return .openedSingle(url)
             }
-            toasts.enqueue("無法開啟該檔案，已略過")
+            toasts.enqueue(L10n.tr("ui.eb66ad9089"))
             return .ignored(skipped: skipped + 1)
         }
         // Multi-file: append (then auto-sort) and start from the first
@@ -745,12 +745,12 @@ public final class QueueCoordinator {
             failed += 1
         }
         guard let firstOK else {
-            toasts.enqueue("所選檔案皆無法開啟，已略過")
+            toasts.enqueue(L10n.tr("ui.8e43881879"))
             return .ignored(skipped: skipped + supported.count)
         }
         await playAction()
         let totalSkipped = skipped + failed
-        if totalSkipped > 0 { toasts.enqueue("已略過 \(totalSkipped) 個不支援或損壞的檔案") }
+        if totalSkipped > 0 { toasts.enqueue(L10n.tr("ui.d96942643f", Int64(totalSkipped))) }
         return .openedQueue(start: firstOK, total: supported.count, skipped: totalSkipped)
     }
 }

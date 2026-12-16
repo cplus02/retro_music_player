@@ -21,7 +21,15 @@ echo "==> U12 bundle: $APP (id=$BUNDLE_ID v=$VERSION)"
 mkdir -p "$DIST" "$MACOS" "$RES" "$FW"
 
 # 1. Release build.
-swift build -c release --product MidiPlayerApp 2>&1 | tail -3
+swift build -c release --product MidiPlayerApp
+for lang in zh-Hant en ja; do
+    rm -f "$RES/$lang.lproj/Localizable.strings" "$RES/$lang.lproj/Localizable.stringsdict"
+done
+xcrun xcstringstool compile "$REPO/Sources/MidiPlayerApp/Resources/Localizable.xcstrings" --output-directory "$RES"
+for lang in zh-Hant en ja; do
+    test -s "$RES/$lang.lproj/Localizable.strings" || { echo "Missing localization: $lang" >&2; exit 1; }
+done
+test -s "$RES/en.lproj/Localizable.stringsdict" || { echo "Missing English plurals" >&2; exit 1; }
 BIN="$REPO/.build/release/MidiPlayerApp"
 test -x "$BIN" || { echo "release binary missing: $BIN"; exit 1; }
 
@@ -50,6 +58,8 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key><array><string>zh-Hant</string><string>en</string><string>ja</string></array>
     <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
     <key>CFBundleName</key><string>Retro Music Player</string>
     <key>CFBundleDisplayName</key><string>Retro Music Player</string>

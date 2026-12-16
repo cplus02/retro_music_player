@@ -9,7 +9,7 @@ import Testing
 
 @testable import MidiPlayerAppKit
 
-@Suite @MainActor struct LibraryStoreTests {
+@Suite(TraditionalChinese()) @MainActor struct LibraryStoreTests {
     private func minimalMIDI() -> Data {
         let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]
         return Data(
@@ -271,5 +271,27 @@ import Testing
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(weakPlayer == nil)
+    }
+}
+
+extension LibraryStoreTests {
+    @Test func legacyUnidentifiedLibrary() async throws {
+        let dir = try makeLibraryDir()
+        let store = LibraryStore(directory: dir)
+        store.add(urls: [try makeMusicDir()])
+        #expect(await store.waitForInspection())
+        let url = dir.appendingPathComponent("library.json")
+        var file = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var entries = try #require(file["entries"] as? [[String: Any]])
+        var item = try #require(entries[0]["item"] as? [String: Any])
+        item["standard"] = "待辨識"
+        entries[0]["item"] = item
+        entries[0]["standards"] = [String]()
+        file["entries"] = entries
+        try JSONSerialization.data(withJSONObject: file).write(to: url)
+        let loaded = LibraryStore(directory: dir)
+        let entry = try #require(loaded.entries.first)
+        #expect(entry.item.standard == nil)
+        #expect(entry.primaryStandardLabel == "待辨識")
     }
 }

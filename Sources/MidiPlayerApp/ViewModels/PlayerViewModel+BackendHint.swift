@@ -25,12 +25,12 @@ public func backendMismatchHint(
     switch standard {
     case .mt32 where id != .mt32:
         return BackendMismatchHint(
-            text: "這首是 MT-32 格式，目前音源是 \(displayName(for: id))，音色可能不對",
+            text: L10n.tr("ui.ea543a32c6", "\(displayName(for: id))"),
             action: .switchMT32)
     case .gs, .xg, .gm2:
         guard id == .mt32 else { return nil }
         return BackendMismatchHint(
-            text: "這首是 \(displayName(for: standard)) 格式，目前音源是 MT-32，音色可能不對",
+            text: L10n.tr("ui.e531cf7a60", "\(displayName(for: standard))"),
             action: .switchAutomatic)
     default:
         return nil

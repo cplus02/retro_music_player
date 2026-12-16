@@ -27,7 +27,7 @@ public final class ExportCoordinator {
         public var activeBackendID: BackendID?
         public var backendName: String?
         public var soundFontReport: ActiveSoundFontReport?
-        public var mt32Title: String = "MT-32 音源（降級映射）"
+        public var mt32Title: String = L10n.tr("ui.e94b2e92c1")
         public var romAvailable = false
     }
 
@@ -218,9 +218,9 @@ public final class ExportCoordinator {
                             self.exportProgress = progress
                         }
                     }
-                    toasts.enqueue("\(mediaFormat.shortName) 匯出完成")
+                    toasts.enqueue(L10n.tr("ui.95e5bb42df", "\(mediaFormat.shortName)"))
                 } catch is CancellationError {
-                    toasts.enqueue("已取消匯出")
+                    toasts.enqueue(L10n.tr("ui.5d1725dd18"))
                 } catch { reportErrorAction?(error) }
             } else {
                 var completed = 0
@@ -258,11 +258,11 @@ public final class ExportCoordinator {
                     }
                 }
                 if stopped || Task.isCancelled {
-                    toasts.enqueue("已取消匯出")
+                    toasts.enqueue(L10n.tr("ui.5d1725dd18"))
                 } else if failed > 0 {
-                    toasts.enqueue("批次匯出完成（\(completed) 首，\(failed) 首失敗）")
+                    toasts.enqueue(L10n.tr("ui.00a4b01c1a", "\(completed)", "\(failed)"))
                 } else {
-                    toasts.enqueue("批次匯出完成（\(completed) 首）")
+                    toasts.enqueue(L10n.tr("ui.cc8eee19e4", Int64(completed)))
                 }
             }
             exportProgress = nil

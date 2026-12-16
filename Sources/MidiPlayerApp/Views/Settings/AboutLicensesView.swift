@@ -27,32 +27,32 @@ public enum LicenseTextLoader {
     public static let components: [LicenseComponent] = [
         LicenseComponent(
             name: "FluidSynth", version: "2.6.4", license: "LGPL-2.1-or-later",
-            note: "SoundFont 音色庫合成引擎"),
+            note: L10n.tr("ui.7d358b2ae3")),
         LicenseComponent(
             name: "libADLMIDI", version: "1.6.2.1", license: "GPL-3.0-or-later",
-            note: "OPL3 FM 合成引擎（標準模式）"),
+            note: L10n.tr("ui.11a792c151")),
         LicenseComponent(
             name: "In-house OPL3", license: "MIT",
-            note: "OPL3 FM 合成引擎（進階調音模式）"),
+            note: L10n.tr("ui.0cc6389c05")),
         LicenseComponent(
             name: "libmt32emu (munt)", version: "2.8.6", license: "LGPL-2.1-or-later",
-            note: "MT-32 / CM-32L 模擬引擎"),
+            note: L10n.tr("ui.253376341b")),
         LicenseComponent(
             name: "ymfm", license: "BSD-3-Clause",
-            note: "YM2203 / PC-98 晶片模擬引擎"),
+            note: L10n.tr("ui.4ff0202b37")),
         LicenseComponent(
             name: "libsoxr", version: "0.1.3", license: "LGPL-2.1-or-later",
-            note: "高品質取樣率轉換"),
+            note: L10n.tr("ui.92058f51e3")),
         LicenseComponent(
             name: "libsndfile", version: "1.2.2", license: "LGPL-2.1-or-later",
-            note: "音訊與壓縮音色庫解碼"),
+            note: L10n.tr("ui.e625b0348e")),
         LicenseComponent(
             name: "libogg / libvorbis / FLAC / Opus", license: "BSD-3-Clause",
-            note: "音訊與壓縮音色庫解碼"),
+            note: L10n.tr("ui.e625b0348e")),
         LicenseComponent(
             name: "GeneralUser GS", version: "2.0.3 rev.6",
-            license: "S. Christian Collins 授權",
-            note: "內建預設音色庫"),
+            license: L10n.tr("ui.3066df78bd"),
+            note: L10n.tr("ui.557f0c6e87")),
     ]
 
     /// Bundled file names (bundle-app.sh copies THIRD_PARTY_LICENSES.md
@@ -123,19 +123,19 @@ public struct AboutLicensesView: View {
     public var body: some View {
         Form {
             Section {
-                LabeledContent("應用程式", value: "MIDIPlayer")
+                LabeledContent(L10n.tr("ui.f701045959"), value: "MIDIPlayer")
                 LabeledContent(
-                    "版本",
-                    value: LicenseTextLoader.appVersion() ?? "開發版")
+                    L10n.tr("ui.989d1affa0"),
+                    value: LicenseTextLoader.appVersion() ?? L10n.tr("ui.ecafabf7ee"))
                 LabeledContent(
-                    "軟體授權",
+                    L10n.tr("ui.40c9054615"),
                     value: "GNU General Public License v3.0 or later")
-                LabeledContent("著作權", value: "© 2026 Retro Music Player contributors")
-                LabeledContent("原始碼") {
+                LabeledContent(L10n.tr("ui.c78de25990"), value: "© 2026 Retro Music Player contributors")
+                LabeledContent(L10n.tr("ui.b2788d57f8")) {
                     Link("github.com/cplus02/retro_music_player", destination: Self.sourceCodeURL)
                 }
             } header: {
-                Text("關於")
+                Text(L10n.tr("ui.9c67191a47"))
             }
             Section {
                 ForEach(LicenseTextLoader.components, id: \.name) { component in
@@ -158,19 +158,19 @@ public struct AboutLicensesView: View {
                     .padding(.vertical, 1)
                 }
             } header: {
-                Text("使用的開源技術與音色庫")
+                Text(L10n.tr("ui.84b88b14d5"))
             }
             Section {
-                Picker("授權全文", selection: $showingThirdParty) {
-                    Text("第三方授權").tag(true)
-                    Text("本軟體授權（GPL-3.0）").tag(false)
+                Picker(L10n.tr("ui.e048aae3ee"), selection: $showingThirdParty) {
+                    Text(L10n.tr("ui.bbc1161fa0")).tag(true)
+                    Text(L10n.tr("ui.91cb9b7b03")).tag(false)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 licenseText
                     .frame(maxHeight: 240)
             } header: {
-                Text("授權全文")
+                Text(L10n.tr("ui.e048aae3ee"))
             }
         }
         .formStyle(.grouped)
@@ -191,7 +191,7 @@ public struct AboutLicensesView: View {
                     .padding(8)
             }
         } else {
-            Text("找不到 \(fileName)（開發模式下請見專案根目錄的同名檔案）。")
+            Text(L10n.tr("ui.fdea60e0d1", "\(fileName)"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

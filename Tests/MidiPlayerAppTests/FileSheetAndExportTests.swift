@@ -19,7 +19,7 @@ private actor FontSwapGate {
     }
 }
 
-@Suite struct FileSheetAndExportTests {
+@Suite(TraditionalChinese()) struct FileSheetAndExportTests {
     @Test @MainActor func fontEditRetriesAfterSongChange() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

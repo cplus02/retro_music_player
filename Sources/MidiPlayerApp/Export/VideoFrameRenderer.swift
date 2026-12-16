@@ -128,7 +128,7 @@ public final class VideoFrameRenderer: @unchecked Sendable {
     ) -> CGImage? {
         var info = metadata
         if info.durationSeconds <= 0 { info.durationSeconds = 225 }
-        if info.title.isEmpty { info.title = "曲名" }
+        if info.title.isEmpty { info.title = L10n.tr("ui.caeac8b0e5") }
         let renderer = VideoFrameRenderer(
             settings: settings, info: info, size: size, background: background)
         guard let ctx = makeContext(width: Int(size.width), height: Int(size.height)) else {

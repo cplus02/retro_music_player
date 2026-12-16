@@ -15,7 +15,7 @@ public enum VideoResolution: String, CaseIterable, Identifiable, Sendable, Hasha
     public var height: Int { self == .hd1080 ? 1080 : 720 }
     /// Fixed frame rate of every export.
     public static let framesPerSecond = 30
-    public var title: String { self == .hd1080 ? "1080p（1920×1080）" : "720p（1280×720）" }
+    public var title: String { self == .hd1080 ? L10n.tr("format.detail", "1080p", "1920×1080") : L10n.tr("format.detail", "720p", "1280×720") }
     /// Average H.264 bit rate that suits the frame size (mostly static card).
     public var videoBitRate: Int { self == .hd1080 ? 6_000_000 : 3_500_000 }
 }
@@ -27,7 +27,7 @@ public enum VideoBackgroundScaleMode: String, CaseIterable, Identifiable, Sendab
     case fit
 
     public var id: String { rawValue }
-    public var title: String { self == .fill ? "填滿（裁切）" : "完整顯示" }
+    public var title: String { self == .fill ? L10n.tr("ui.a7ed2086bd") : L10n.tr("ui.a16b33a8a9") }
 }
 
 public enum VideoAccentTheme: String, CaseIterable, Identifiable, Sendable, Hashable {
@@ -39,9 +39,9 @@ public enum VideoAccentTheme: String, CaseIterable, Identifiable, Sendable, Hash
 
     public var title: String {
         switch self {
-        case .lcdGreen: "LCD 綠"
-        case .lcdAmber: "LCD 琥珀"
-        case .cleanWhite: "純白"
+        case .lcdGreen: L10n.tr("VideoExportSettings.lcdGreen")
+        case .lcdAmber: L10n.tr("VideoExportSettings.lcdAmber")
+        case .cleanWhite: L10n.tr("VideoExportSettings.cleanWhite")
         }
     }
 

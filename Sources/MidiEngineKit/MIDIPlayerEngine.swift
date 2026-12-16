@@ -183,7 +183,7 @@ public actor MIDIPlayerEngine {
     /// Fixed at 4 virtual chips (72 voices); no user setting.
     private let savedOplChips = 4
     /// One line after OPL3 load failure. Cleared by a successful OPL3 build.
-    private var fmFallbackNoticeStored: String?
+    private var fmFallbackNoticeStored: EngineMessage?
     /// Last fold-pacing freeze ID for which a resume waiter was spawned (§6.4).
     /// Keyed by monotonic ID (not a boolean rising edge) so consecutive fast
     /// folds that complete and re-freeze between telemetry polls never deadlock.
@@ -386,7 +386,7 @@ public actor MIDIPlayerEngine {
         }
         if case .fixed(.opl3) = selection, song.backendIDs.first != .opl3 {
             fmFallbackNoticeStored =
-                song.diagnostics.last(where: { $0.code == .oplEngineFailed })?.message
+                song.diagnostics.last(where: { $0.code == .oplEngineFailed })?.engineMessage
                 ?? OPL3Backend.fallbackNotice
             savedSelection = .fixed(.adlmidi)
         } else if song.backendIDs.first == .opl3 {
@@ -467,10 +467,7 @@ public actor MIDIPlayerEngine {
             oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem
         )
         if case .fixed(.opl3) = selection, song.backendIDs.first != .opl3 {
-            let notice =
-                song.diagnostics.last(where: { $0.code == .oplEngineFailed })?.message
-                ?? OPL3Backend.fallbackNotice
-            throw EngineError.backendInitFailed(notice)
+            throw EngineError.backendInitFailed(DiagnosticCode.oplEngineFailed.rawValue)
         }
         let payload = CommitSongPayload(
             song: SequencerSong(
@@ -1348,7 +1345,7 @@ public actor MIDIPlayerEngine {
         live.backendIDs = [resolvedID]
         if let notice = built.fmNotice {
             live.diagnostics.append(
-                Diagnostic(severity: .warning, code: .oplEngineFailed, message: notice))
+                Diagnostic(severity: .warning, code: .oplEngineFailed, engineMessage: notice))
         }
         live.catalogs = built.catalogs
         live.stackPaths = wantedStack
@@ -1555,7 +1552,7 @@ public actor MIDIPlayerEngine {
     }
 
     /// One-line reason the in-house OPL3 engine was replaced by libADLMIDI.
-    public func fmFallbackNotice() -> String? { fmFallbackNoticeStored }
+    public func fmFallbackNotice() -> EngineMessage? { fmFallbackNoticeStored }
 
     /// Backend actually sounding, after a load or a switch.
     public func liveBackendID() -> BackendID? { current?.backendIDs.first }

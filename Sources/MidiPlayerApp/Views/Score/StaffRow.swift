@@ -34,8 +34,8 @@ struct StaffState {
     static func voice(
         _ channel: UInt8, _ name: String, muted: Bool, solo: Bool, quiet: Bool, sounding: Bool
     ) -> String {
-        let state = muted ? "靜音" : quiet ? "未獨奏" : sounding ? "演奏中" : "休止"
-        return "頻道 \(Int(channel)+1)，\(name)，" + (solo ? "獨奏，" : "") + state
+        let state = muted ? L10n.tr("score.muted") : quiet ? L10n.tr("ui.05961d9c3c") : sounding ? L10n.tr("ui.40cb7cb502") : L10n.tr("ui.88d5ec9a76")
+        return L10n.tr("ui.b6dc9b99b9", "\(Int(channel)+1)", "\(name)") + (solo ? L10n.tr("ui.7aef0cd4d6") : "") + state
     }
 
     var label: String {
@@ -97,7 +97,7 @@ struct StaffRow: View {
     /// Mixer-style M/S keys (item 14): 20x16 rounded rects, amber/green fills.
     private func toggle(_ mute: Bool) -> some View {
         let on = mute ? state.muted : state.solo
-        let title = mute ? "靜音" : "獨奏"
+        let title = mute ? L10n.tr("copy.mute") : L10n.tr("ui.75d966e7e9")
         return Button {
             busy = true
             Task {
@@ -133,7 +133,7 @@ struct StaffRow: View {
                 .contentShape(
                     Rectangle())
         }.buttonStyle(.plain).disabled(busy).help(title)
-            .accessibilityLabel("\(state.row.id.label) \(title)").accessibilityValue(on ? "開" : "關")
+            .accessibilityLabel("\(state.row.id.label) \(title)").accessibilityValue(on ? L10n.tr("ui.99529c90ae") : L10n.tr("ui.c56d81678d"))
     }
 }
 

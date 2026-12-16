@@ -47,6 +47,17 @@ struct MidiPlayerApp: App {
         // A separate acceptance instance can use disposable state without
         // touching the user's settings, queue or managed ROM library.
         let args = CommandLine.arguments
+        if args.contains("--l10n-check") || args.contains("--l10n-probe") {
+            L10n.apply(SettingsStore().appLanguage)
+        }
+        if args.contains("--l10n-check") {
+            print(DesignTokens.Copy.play, (0...2).map(DesignTokens.Copy.trackCount))
+            exit(0)
+        }
+        if args.contains("--l10n-probe") {
+            print(L10n.tr("l10n.probe"))
+            exit(0)
+        }
         if let index = args.firstIndex(of: "--acceptance-root"), index + 1 < args.count {
             let root = URL(fileURLWithPath: args[index + 1], isDirectory: true)
             let suite =
@@ -56,6 +67,7 @@ struct MidiPlayerApp: App {
                 fatalError("--acceptance-root: invalid defaults suite \(suite)")
             }
             let settings = SettingsStore(defaults: acceptanceDefaults)
+            L10n.apply(settings.appLanguage)
             if let fontIndex = args.firstIndex(of: "--acceptance-soundfont"),
                 fontIndex + 1 < args.count
             {
@@ -74,7 +86,9 @@ struct MidiPlayerApp: App {
                     songPreferences: try? SongPreferencesStore(
                         url: root.appendingPathComponent("song_prefs.sqlite"))))
         } else {
-            _viewModel = State(initialValue: PlayerViewModel())
+            let settings = SettingsStore()
+            L10n.apply(settings.appLanguage)
+            _viewModel = State(initialValue: PlayerViewModel(settings: settings))
         }
     }
 
@@ -83,6 +97,7 @@ struct MidiPlayerApp: App {
             AppleMusicWindow()
                 .focusedSceneValue(\.playerViewModel, viewModel)
                 .environment(viewModel)
+                .environment(\.locale, L10n.interfaceLocale)
                 .environment(commandActions)
                 .frame(
                     minWidth: DesignTokens.windowMinWidth,
@@ -112,10 +127,11 @@ struct MidiPlayerApp: App {
             AppCommands(viewModel: viewModel, actions: commandActions)
         }
         // Mini player: compact always-handy window (replaces vinyl mode).
-        Window("迷你播放器", id: MiniPlayerMode.miniID) {
+        Window(L10n.tr("ui.eda31aaf1f"), id: MiniPlayerMode.miniID) {
             MiniPlayerView()
                 .focusedSceneValue(\.playerViewModel, viewModel)
                 .environment(viewModel)
+                .environment(\.locale, L10n.interfaceLocale)
                 .environment(commandActions)
         }
         .windowStyle(.plain)
@@ -124,11 +140,17 @@ struct MidiPlayerApp: App {
         // Safari-style Settings window (top icon tabs + centered forms).
         Settings {
             SafariSettingsView()
+                .background(SettingsWindowMarker())
                 .environment(viewModel)
+                .environment(\.locale, L10n.interfaceLocale)
         }
         // About & open-source licenses (also a Settings tab).
-        Window("關於與開放原始碼授權", id: "about-licenses") {
+        Window(L10n.tr("ui.ac20d6a80c"), id: "about-licenses") {
             AboutLicensesView()
+                .environment(\.locale, L10n.interfaceLocale)
+            #if DEBUG
+                .safeAreaInset(edge: .bottom) { Text(verbatim: L10n.tr("l10n.probe")) }
+            #endif
         }
         .windowResizability(.contentSize)
         .defaultSize(width: 580, height: 520)
@@ -215,4 +237,16 @@ struct MidiPlayerApp: App {
             }
         }
     }
+}
+
+private struct SettingsWindowMarker: NSViewRepresentable {
+    final class Marker: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.identifier = NSUserInterfaceItemIdentifier(ShortcutWindowRole.settingsID)
+        }
+    }
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ view: Marker, context: Context) {}
 }

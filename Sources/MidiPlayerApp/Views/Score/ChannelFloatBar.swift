@@ -16,15 +16,15 @@ struct ChannelFloatBar: View {
         else { return nil }
         let msb = info.requestedCC0.map(String.init) ?? "–"
         let lsb = info.requestedCC32.map(String.init) ?? "–"
-        return "原 Bank \(msb)/\(lsb) → 實際 Bank \(info.appliedBank)"
+        return L10n.tr("ui.b1070f3c8f", "\(msb)", "\(lsb)", "\(info.appliedBank)")
     }
     static func routes(_ sources: [(port: UInt8, channel: UInt8)], to id: StaffID) -> String? {
         guard
             sources.count > 1
                 || sources.contains(where: { $0.port != id.port || $0.channel != id.channel })
         else { return nil }
-        return "來源 "
-            + sources.map { "P\(Int($0.port)+1) Ch \(Int($0.channel)+1)" }.joined(separator: "、")
+        return L10n.tr("ui.20430de88e")
+            + sources.map { "P\(Int($0.port)+1) Ch \(Int($0.channel)+1)" }.joined(separator: L10n.tr("format.separator"))
     }
 
     /// Thin value bar (items: Volume / Reverb / Chorus, 0...127).
@@ -125,7 +125,7 @@ struct ChannelFloatBar: View {
                 }
             }.font(DesignTokens.bodyFont)
             Spacer(minLength: 0)
-            TipIconButton(icon: "xmark", label: "關閉聲部資訊", tip: "關閉聲部資訊", action: close)
+            TipIconButton(icon: "xmark", label: L10n.tr("ui.8708454cb5"), tip: L10n.tr("ui.8708454cb5"), action: close)
         }.padding(.horizontal, DesignTokens.space16).padding(.vertical, DesignTokens.space8)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: DesignTokens.radiusWidget))
     }

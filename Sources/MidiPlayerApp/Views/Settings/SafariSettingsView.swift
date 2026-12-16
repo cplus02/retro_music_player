@@ -10,13 +10,13 @@ public struct SafariSettingsView: View {
 
     public var body: some View {
         TabView {
-            Tab("一般", systemImage: "gearshape") {
+            Tab(L10n.tr("ui.f0aaccbc0d"), systemImage: "gearshape") {
                 GeneralSettingsPage()
             }
-            Tab("音源", systemImage: "cable.connector") {
+            Tab(L10n.tr("ui.32590f2e04"), systemImage: "cable.connector") {
                 SourceSettingsPage()
             }
-            Tab("音色與音場", systemImage: "slider.horizontal.3") {
+            Tab(L10n.tr("ui.ef2a6e9a83"), systemImage: "slider.horizontal.3") {
                 Form {
                     Section {
                         SoundStageSettingsView()
@@ -24,23 +24,23 @@ public struct SafariSettingsView: View {
                 }
                 .formStyle(.grouped)
             }
-            Tab("音色庫", systemImage: "music.note") {
+            Tab(L10n.tr("ui.1c760e6a84"), systemImage: "music.note") {
                 SoundFontStackView()
             }
             Tab("MT-32 ROM", systemImage: "cpu") {
                 MT32ROMSettingsView()
             }
-            Tab("FM 音源", systemImage: "waveform") {
+            Tab(L10n.tr("ui.3b84e2053b"), systemImage: "waveform") {
                 FMSettingsPage()
             }
-            Tab("外觀", systemImage: "paintbrush") {
+            Tab(L10n.tr("ui.3231c51541"), systemImage: "paintbrush") {
                 AppearanceSettingsPage()
             }
-            Tab("關於與授權", systemImage: "info.circle") {
+            Tab(L10n.tr("ui.9c419c9559"), systemImage: "info.circle") {
                 AboutLicensesView()
             }
         }
-        .frame(width: 620, height: 520)
+        .frame(width: 720, height: 520)
     }
 }
 
@@ -53,7 +53,7 @@ private struct GeneralSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("主音量") {
+                LabeledContent(L10n.tr("ui.5b292b448f")) {
                     HStack(spacing: DesignTokens.space8) {
                         Slider(value: $gain, in: -60...6)
                         Text("\(Int(gain)) dB")
@@ -62,33 +62,33 @@ private struct GeneralSettingsPage: View {
                     }
                 }
                 Toggle(
-                    "略過曲首空白",
+                    L10n.tr("ui.1eb815f9d1"),
                     isOn: Binding(
                         get: { player.settings.trimLeadingSilence },
                         set: { player.settings.trimLeadingSilence = $0 }
                     ))
             } header: {
-                Text("播放")
+                Text(L10n.tr("copy.play"))
             } footer: {
-                Text("開啟後會略過曲子開頭的空白，按下播放立刻出聲。")
+                Text(L10n.tr("ui.cdd33a2aac"))
                     .font(.caption)
             }
-            Section("文字與總譜") {
+            Section(L10n.tr("ui.308fedb3bb")) {
                 Picker(
-                    "預設文字編碼",
+                    L10n.tr("ui.a3fcab139b"),
                     selection: Binding(
                         get: { player.settings.encodingRegion },
                         set: { player.settings.encodingRegion = $0 }
                     )
                 ) {
-                    Text("自動偵測").tag("auto")
+                    Text(L10n.tr("ui.6d3f981a9a")).tag("auto")
                     Text("UTF-8").tag("UTF-8")
                     Text("Big5").tag("Big5")
                     Text("Shift-JIS").tag("Shift-JIS")
                     Text("GB18030").tag("GB18030")
                 }
                 Toggle(
-                    "總譜顯示空聲部",
+                    L10n.tr("ui.b147e5bd4d"),
                     isOn: Binding(
                         get: { player.settings.showEmptyChannels },
                         set: { player.settings.showEmptyChannels = $0 }
@@ -114,12 +114,12 @@ private struct SourceSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Picker("預設音源", selection: BackendChoices.binding(player)) {
+                Picker(L10n.tr("ui.fecfa30d93"), selection: BackendChoices.binding(player)) {
                     BackendChoices.options(player)
                 }
                 .disabled(player.backendChanging)
                 Picker(
-                    "MIDI 標準",
+                    L10n.tr("ui.9672839569"),
                     selection: Binding(
                         get: { player.transport.standardOverride?.rawValue ?? "auto" },
                         set: { raw in
@@ -127,41 +127,41 @@ private struct SourceSettingsPage: View {
                         }
                     )
                 ) {
-                    Text("自動偵測").tag("auto")
+                    Text(L10n.tr("ui.6d3f981a9a")).tag("auto")
                     ForEach(MIDIStandard.allCases, id: \.rawValue) { standard in
                         Text(displayName(for: standard)).tag(standard.rawValue)
                     }
                 }
                 if let songStandard = player.transport.songStandardOverride {
-                    LabeledContent("此曲") {
-                        Text("已指定 \(displayName(for: songStandard))")
+                    LabeledContent(L10n.tr("ui.c41896d6a9")) {
+                        Text(L10n.tr("ui.73118b9d25", "\(displayName(for: songStandard))"))
                             .foregroundStyle(DesignTokens.accentAmber)
                     }
-                    .help("單曲指定優先於全域標準；可在播放面板的「音源」選單恢復自動")
+                    .help(L10n.tr("ui.6e0ff2cf07"))
                 }
                 Toggle(
-                    "音源與曲目格式不符時提醒",
+                    L10n.tr("ui.78e9b4bb92"),
                     isOn: Binding(
                         get: { player.settings.backendMismatchHintEnabled },
                         set: { player.settings.backendMismatchHintEnabled = $0 }
                     )
                 )
-                .help("例如固定用 FM 音源卻播 MT-32 曲時提醒切換；按過「不再提醒」後在這裡重新開啟")
+                .help(L10n.tr("ui.5d81bc0761"))
             } header: {
-                Text("音源")
+                Text(L10n.tr("ui.32590f2e04"))
             } footer: {
-                Text("鎖定 MIDI 標準後，所有曲子都用這個標準判讀音色。FM 音源的微調在「FM 音源」分頁。")
+                Text(L10n.tr("ui.1e8cea9ac7"))
                     .font(.caption)
             }
             if FMEngineSettings.isVisible(player) {
                 LabeledContent(
-                    "FM 模式", value: player.settings.fmEngine == .opl3 ? "進階調音模式" : "標準模式")
+                    L10n.tr("ui.55e0858735"), value: player.settings.fmEngine == .opl3 ? L10n.tr("ui.ffd2b1e640") : L10n.tr("ui.b0f3117454"))
             }
-            Section("音訊輸出規格") {
-                LabeledContent("取樣率", value: "48 kHz")
-                LabeledContent("最大複音數", value: "512")
-                LabeledContent("輸出裝置", value: "系統預設")
-                LabeledContent("多埠處理", value: "自動合併")
+            Section(L10n.tr("ui.de96e2cccb")) {
+                LabeledContent(L10n.tr("ui.e1f87e2cf4"), value: "48 kHz")
+                LabeledContent(L10n.tr("ui.7755970e3a"), value: "512")
+                LabeledContent(L10n.tr("ui.4fd4bfe8fb"), value: L10n.tr("ui.2211c217ad"))
+                LabeledContent(L10n.tr("ui.2c6e5a9911"), value: L10n.tr("ui.7228313845"))
             }
         }
         .formStyle(.grouped)
@@ -178,15 +178,15 @@ private struct FMSettingsPage: View {
             Section {
                 FMEngineSettings()
             } header: {
-                Text("FM 模式")
+                Text(L10n.tr("ui.55e0858735"))
             } footer: {
-                Text("音源選「FM 音源（OPL3）」時才會用到這裡的設定。選用進階調音模式會開啟清澈度與音色微調，播放中即可即時調整。")
+                Text(L10n.tr("ui.51941dc034"))
                     .font(.caption)
             }
-            Section("目前音源") {
-                LabeledContent("預設音源", value: currentSourceName)
+            Section(L10n.tr("ui.53a6bd82a5")) {
+                LabeledContent(L10n.tr("ui.fecfa30d93"), value: currentSourceName)
                 if !FMEngineSettings.isVisible(player) {
-                    Text("這個音源不會用到 FM 模式。到「音源」分頁把預設音源改成「FM 音源（OPL3）」，這裡的設定才會生效。")
+                    Text(L10n.tr("ui.5383cc8d4b"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -197,7 +197,7 @@ private struct FMSettingsPage: View {
 
     private var currentSourceName: String {
         switch player.backendSelection {
-        case .automatic: "自動"
+        case .automatic: L10n.tr("SafariSettingsView.automatic")
         case .fixed(let id): displayName(for: id.descriptor.menuRowID)
         }
     }
@@ -210,16 +210,30 @@ private struct AppearanceSettingsPage: View {
 
     var body: some View {
         Form {
-            Section("顯示") {
+            Section(L10n.tr("copy.menuView")) {
                 Picker(
-                    "點陣 LCD 顏色",
+                    L10n.tr("language.label"),
+                    selection: Binding(
+                        get: { player.settings.appLanguage },
+                        set: {
+                            player.settings.appLanguage = $0
+                            L10n.apply($0)
+                        }
+                    )
+                ) {
+                    ForEach(AppLanguage.allCases, id: \.self) { language in
+                        Text(verbatim: language.title).tag(language)
+                    }
+                }
+                Picker(
+                    L10n.tr("ui.b83a51294c"),
                     selection: Binding(
                         get: { player.settings.lcdTintRaw },
                         set: { player.settings.lcdTintRaw = $0 }
                     )
                 ) {
-                    Text("綠色").tag(DesignTokens.LCDTint.green.rawValue)
-                    Text("琥珀色").tag(DesignTokens.LCDTint.amber.rawValue)
+                    Text(L10n.tr("ui.78429eb666")).tag(DesignTokens.LCDTint.green.rawValue)
+                    Text(L10n.tr("ui.e74715bce2")).tag(DesignTokens.LCDTint.amber.rawValue)
                 }
             }
         }

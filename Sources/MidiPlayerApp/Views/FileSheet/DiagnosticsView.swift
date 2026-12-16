@@ -4,17 +4,17 @@ import SwiftUI
 struct DiagnosticsView: View {
     @Environment(PlayerViewModel.self) private var player
     var body: some View {
-        DisclosureGroup("診斷（\(player.fileWarningCount) 個警告）") {
+        DisclosureGroup(L10n.tr("ui.4925b8b122", Int64(player.fileWarningCount))) {
             let fallbacks = player.diagnostics.filter { $0.code == .presetFallback }.count
-            Text("Preset 降級：\(fallbacks) 次")
+            Text(L10n.tr("ui.53e2f1513c", "\(fallbacks)"))
             ForEach(Array(player.transport.loopRanges.enumerated()), id: \.offset) { index, range in
                 if range.enabled {
-                    Text("段落 \(index + 1)：Loop \(range.startTick)–\(range.endTick) tick")
+                    Text(L10n.tr("ui.e221e2a584", "\(index + 1)", "\(range.startTick)", "\(range.endTick)"))
                 }
             }
-            if player.diagnostics.isEmpty { Text("沒有診斷訊息").foregroundStyle(.secondary) }
+            if player.diagnostics.isEmpty { Text(L10n.tr("ui.ab217d8886")).foregroundStyle(.secondary) }
             ForEach(Array(player.diagnostics.enumerated()), id: \.offset) { _, diagnostic in
-                Text(diagnostic.message).frame(maxWidth: .infinity, alignment: .leading)
+                Text(diagnostic.displayMessage).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }

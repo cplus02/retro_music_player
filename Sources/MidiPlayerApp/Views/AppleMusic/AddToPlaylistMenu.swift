@@ -7,7 +7,7 @@ import SwiftUI
 struct AddToPlaylistMenu: View {
     let items: [PlaylistItem]
     var excluding: UUID? = nil
-    var title: String = "加入播放清單"
+    var title: String = L10n.tr("ui.8c529dd3d7")
     let targets: [PlaylistSummary]
     let onAdd: ([PlaylistItem], UUID) -> Void
     let onCreate: ([PlaylistItem]) -> Void
@@ -22,7 +22,7 @@ struct AddToPlaylistMenu: View {
                     Button(summary.name) { onAdd(items, summary.id) }
                 }
                 if !filtered.isEmpty { Divider() }
-                Button("新建播放清單並加入…") { onCreate(items) }
+                Button(L10n.tr("ui.4abaae5f3f")) { onCreate(items) }
             }
         }
     }

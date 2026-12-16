@@ -287,77 +287,77 @@ public enum DesignTokens {
     // Program, SoundFont, ROM, LCD — never translated or re-coined)
 
     public enum Copy {
-        public static let playlist = "播放清單"
-        public static let file = "檔案"
-        public static let settings = "設定"
-        public static let transposeTip = "移調 ±12 半音，鼓組頻道自動跳過"
-        public static let tempoTip = "播放速度 0.25–4 倍，音高不變"
-        public static let degradedMode = "降級映射模式"
-        public static let emptyScore = "拖入 MIDI 檔案，或按「檔案」開啟"
-        public static let emptyQueue = "拖入 MIDI 檔案加入佇列"
+        public static var playlist: String { L10n.tr("copy.playlist") }
+        public static var file: String { L10n.tr("copy.file") }
+        public static var settings: String { L10n.tr("copy.settings") }
+        public static var transposeTip: String { L10n.tr("copy.transposeTip") }
+        public static var tempoTip: String { L10n.tr("copy.tempoTip") }
+        public static var degradedMode: String { L10n.tr("copy.degradedMode") }
+        public static var emptyScore: String { L10n.tr("copy.emptyScore") }
+        public static var emptyQueue: String { L10n.tr("copy.emptyQueue") }
         /// File sheet dismiss (p.6 完成鈕).
-        public static let done = "完成"
-        public static let closeDrawer = "關閉播放清單"
-        public static let closeSettings = "關閉設定"
+        public static var done: String { L10n.tr("copy.done") }
+        public static var closeDrawer: String { L10n.tr("copy.closeDrawer") }
+        public static var closeSettings: String { L10n.tr("copy.closeSettings") }
         public static let midiBadge = "MIDI"
-        public static let midiTip = "硬體輸出無回傳音訊，顯示頻道活動"
-        public static let librarySection = "已儲存清單"
-        public static let queueSection = "目前佇列"
-        public static let queueTip = "佇列是工作副本，儲存才寫回清單"
-        public static let saveList = "儲存清單"
-        public static let saveListAs = "另存新清單"
-        public static let addToQueue = "加入目前佇列"
-        public static let exportM3U = "匯出.m3u8"
-        public static let importList = "匯入清單"
-        public static let missingFile = "找不到檔案"
+        public static var midiTip: String { L10n.tr("copy.midiTip") }
+        public static var librarySection: String { L10n.tr("copy.librarySection") }
+        public static var queueSection: String { L10n.tr("copy.queueSection") }
+        public static var queueTip: String { L10n.tr("copy.queueTip") }
+        public static var saveList: String { L10n.tr("copy.saveList") }
+        public static var saveListAs: String { L10n.tr("copy.saveListAs") }
+        public static var addToQueue: String { L10n.tr("copy.addToQueue") }
+        public static var exportM3U: String { L10n.tr("copy.exportM3U") }
+        public static var importList: String { L10n.tr("copy.importList") }
+        public static var missingFile: String { L10n.tr("copy.missingFile") }
         public static func missingFileTip(path: String) -> String {
-            "原路徑：\(path)，可重新連結。"
+            L10n.tr("ui.7ee12af8aa", "\(path)")
         }
 
         public static let lcdReady = "READY"
 
         // Playlist drawer / library / file sheet (redesign).
-        public static let queueTab = "佇列"
-        public static let libraryTab = "清單庫"
-        public static let searchQueue = "搜尋佇列"
-        public static let searchLibrary = "搜尋清單"
+        public static var queueTab: String { L10n.tr("copy.queueTab") }
+        public static var libraryTab: String { L10n.tr("copy.libraryTab") }
+        public static var searchQueue: String { L10n.tr("copy.searchQueue") }
+        public static var searchLibrary: String { L10n.tr("copy.searchLibrary") }
         public static let nextUp = "NEXT"
-        public static let unsavedQueue = "未儲存的佇列"
-        public static let newList = "新增清單"
-        public static let untitledList = "未命名清單"
-        public static let loadIntoQueue = "載入佇列"
-        public static let appendToQueueEnd = "加到佇列尾端"
-        public static let playNext = "下一首播放"
-        public static let remove = "移除"
-        public static let rename = "重新命名"
-        public static let duplicate = "複製一份"
-        public static let delete = "刪除"
-        public static let revealInFinder = "在 Finder 顯示"
-        public static let relink = "重新連結…"
-        public static let removeMissing = "移除找不到的曲目"
-        public static let undo = "復原"
-        public static let undoRemove = "復原移除"
-        public static let relinked = "已重新連結"
-        public static let listUnreadable = "無法讀取"
-        public static let noMIDIFound = "沒有找到 MIDI 檔案"
-        public static let emptyLibrary = "還沒有儲存的清單。在佇列按 ⌘S，把目前的歌曲存成清單。"
-        public static let noSearchResult = "沒有符合的項目"
-        public static let openTab = "開啟"
-        public static let currentFileTab = "目前檔案"
-        public static let dropHint = "把 MIDI 檔或資料夾拖到這裡"
-        public static let dropRule = "拖入一首會直接播放，多首會加入佇列"
-        public static let openFileOrFolder = "開啟檔案或資料夾…"
-        public static let recentFiles = "最近開啟"
-        public static let demoSong = "內建示範曲"
-        public static let noSongLoaded = "還沒有載入歌曲。到「開啟」選一首。"
+        public static var unsavedQueue: String { L10n.tr("copy.unsavedQueue") }
+        public static var newList: String { L10n.tr("copy.newList") }
+        public static var untitledList: String { L10n.tr("copy.untitledList") }
+        public static var loadIntoQueue: String { L10n.tr("copy.loadIntoQueue") }
+        public static var appendToQueueEnd: String { L10n.tr("copy.appendToQueueEnd") }
+        public static var playNext: String { L10n.tr("copy.playNext") }
+        public static var remove: String { L10n.tr("copy.remove") }
+        public static var rename: String { L10n.tr("copy.rename") }
+        public static var duplicate: String { L10n.tr("copy.duplicate") }
+        public static var delete: String { L10n.tr("copy.delete") }
+        public static var revealInFinder: String { L10n.tr("copy.revealInFinder") }
+        public static var relink: String { L10n.tr("copy.relink") }
+        public static var removeMissing: String { L10n.tr("copy.removeMissing") }
+        public static var undo: String { L10n.tr("copy.undo") }
+        public static var undoRemove: String { L10n.tr("copy.undoRemove") }
+        public static var relinked: String { L10n.tr("copy.relinked") }
+        public static var listUnreadable: String { L10n.tr("copy.listUnreadable") }
+        public static var noMIDIFound: String { L10n.tr("copy.noMIDIFound") }
+        public static var emptyLibrary: String { L10n.tr("copy.emptyLibrary") }
+        public static var noSearchResult: String { L10n.tr("copy.noSearchResult") }
+        public static var openTab: String { L10n.tr("copy.openTab") }
+        public static var currentFileTab: String { L10n.tr("copy.currentFileTab") }
+        public static var dropHint: String { L10n.tr("copy.dropHint") }
+        public static var dropRule: String { L10n.tr("copy.dropRule") }
+        public static var openFileOrFolder: String { L10n.tr("copy.openFileOrFolder") }
+        public static var recentFiles: String { L10n.tr("copy.recentFiles") }
+        public static var demoSong: String { L10n.tr("copy.demoSong") }
+        public static var noSongLoaded: String { L10n.tr("copy.noSongLoaded") }
 
-        public static func trackCount(_ n: Int) -> String { "\(n) 首" }
-        public static func addedToQueue(_ n: Int) -> String { "已加入佇列 \(n) 首" }
+        public static func trackCount(_ n: Int) -> String { L10n.tr("ui.08cad27423", Int64(n)) }
+        public static func addedToQueue(_ n: Int) -> String { L10n.tr("ui.966b780927", Int64(n)) }
         public static func importedList(_ n: Int, missing: Int) -> String {
-            missing > 0 ? "匯入 \(n) 首，\(missing) 首找不到" : "匯入 \(n) 首"
+            missing > 0 ? L10n.tr("ui.b9e95d499d", "\(n)", "\(missing)") : L10n.tr("ui.5fe60d081e", Int64(n))
         }
-        public static func deletedList(_ name: String) -> String { "已刪除「\(name)」" }
-        public static func restoredList(_ name: String) -> String { "已復原「\(name)」" }
+        public static func deletedList(_ name: String) -> String { L10n.tr("ui.89c5bdb5d3", "\(name)") }
+        public static func restoredList(_ name: String) -> String { L10n.tr("ui.c46147be42", "\(name)") }
         /// LCD slot readout "03/15" (1-based, zero-padded to the count width).
         public static func slotReadout(_ index: Int?, _ count: Int) -> String {
             let width = max(2, String(count).count)
@@ -368,39 +368,39 @@ public enum DesignTokens {
         }
 
         // Control labels (U03 transport/cluster; single words + tips).
-        public static let play = "播放"
-        public static let pause = "暫停"
-        public static let previous = "上一首"
-        public static let next = "下一首"
-        public static let stop = "停止"
-        public static let progressLabel = "進度"
+        public static var play: String { L10n.tr("copy.play") }
+        public static var pause: String { L10n.tr("copy.pause") }
+        public static var previous: String { L10n.tr("copy.previous") }
+        public static var next: String { L10n.tr("copy.next") }
+        public static var stop: String { L10n.tr("copy.stop") }
+        public static var progressLabel: String { L10n.tr("copy.progressLabel") }
         public static let loopLabel = "Loop"
         public static let tempoLabel = "Tempo"
-        public static let transposeLabel = "移調"
-        public static let measurePrefix = "小節"
+        public static var transposeLabel: String { L10n.tr("copy.transposeLabel") }
+        public static var measurePrefix: String { L10n.tr("copy.measurePrefix") }
         public static let unknownValue = "–"
 
         // Menus (U02; shortcuts bound in AppCommands).
-        public static let menuFile = "檔案"
-        public static let menuPlayback = "播放"
-        public static let menuView = "顯示"
-        public static let openFile = "開啟檔案…"
-        public static let seekBack5 = "後退 5 秒"
-        public static let seekForward5 = "前進 5 秒"
-        public static let seekBack30 = "後退 30 秒"
-        public static let seekForward30 = "前進 30 秒"
-        public static let volumeUp = "調高音量"
-        public static let volumeDown = "調低音量"
-        public static let mute = "靜音"
-        public static let unmute = "取消靜音"
-        public static let shuffle = "隨機播放"
-        public static let repeatMode = "重複模式"
-        public static let loopSection = "單曲循環"
-        public static let repeatOff = "關閉"
-        public static let repeatAll = "全部重複"
-        public static let repeatOne = "單曲重複"
-        public static let stepDown = "減少"
-        public static let stepUp = "增加"
+        public static var menuFile: String { L10n.tr("copy.file") }
+        public static var menuPlayback: String { L10n.tr("copy.play") }
+        public static var menuView: String { L10n.tr("copy.menuView") }
+        public static var openFile: String { L10n.tr("copy.openFile") }
+        public static var seekBack5: String { L10n.tr("copy.seekBack5") }
+        public static var seekForward5: String { L10n.tr("copy.seekForward5") }
+        public static var seekBack30: String { L10n.tr("copy.seekBack30") }
+        public static var seekForward30: String { L10n.tr("copy.seekForward30") }
+        public static var volumeUp: String { L10n.tr("copy.volumeUp") }
+        public static var volumeDown: String { L10n.tr("copy.volumeDown") }
+        public static var mute: String { L10n.tr("copy.mute") }
+        public static var unmute: String { L10n.tr("copy.unmute") }
+        public static var shuffle: String { L10n.tr("copy.shuffle") }
+        public static var repeatMode: String { L10n.tr("copy.repeatMode") }
+        public static var loopSection: String { L10n.tr("copy.loopSection") }
+        public static var repeatOff: String { L10n.tr("copy.repeatOff") }
+        public static var repeatAll: String { L10n.tr("copy.repeatAll") }
+        public static var repeatOne: String { L10n.tr("copy.repeatOne") }
+        public static var stepDown: String { L10n.tr("copy.stepDown") }
+        public static var stepUp: String { L10n.tr("copy.stepUp") }
 
         /// List joiner ("自動 · GS · GM/GS 音源", subtitle parts).
         public static let listSeparator = " · "
@@ -448,8 +448,8 @@ public enum DesignTokens {
         }
 
         /// Reset item of the speed menu (clears the song's remembered speed).
-        public static let tempoResetItem = "恢復 1× 並清除記憶"
-        public static let tempoRememberedTip = "此曲速度已記憶，下次播放會自動套用"
+        public static var tempoResetItem: String { L10n.tr("copy.tempoResetItem") }
+        public static var tempoRememberedTip: String { L10n.tr("copy.tempoRememberedTip") }
 
         public static func tempoValue(_ text: String) -> Double? {
             Double(text.replacingOccurrences(of: "×", with: ""))

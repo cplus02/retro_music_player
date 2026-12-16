@@ -28,19 +28,19 @@ public enum SynthCategory: String, CaseIterable, Hashable, Sendable {
         case .gm2: displayName(for: MIDIStandard.gm2)
         case .gm: displayName(for: MIDIStandard.gm1)
         case .play5: "PLAY5"
-        case .unidentified: "待辨識"
+        case .unidentified: L10n.tr("SynthCategory.unidentified")
         }
     }
 
     public var detail: String {
         switch self {
-        case .mt32: "Roland MT-32 / LA 合成器"
-        case .gs: "Roland GS（SC-55 / SC-88）"
-        case .xg: "Yamaha XG（MU 系列）"
+        case .mt32: L10n.tr("SynthCategory.mt32")
+        case .gs: L10n.tr("format.detail", "Roland GS", "SC-55 / SC-88")
+        case .xg: L10n.tr("SynthCategory.xg")
         case .gm2: "General MIDI Level 2"
         case .gm: "General MIDI"
-        case .play5: "elf PLAY5（PC-98 .M）"
-        case .unidentified: "背景偵測中或無法讀取檔案"
+        case .play5: L10n.tr("format.detail", "elf PLAY5", "PC-98 .M")
+        case .unidentified: L10n.tr("SynthCategory.unidentified.2")
         }
     }
 
@@ -103,8 +103,8 @@ public struct SynthTrackEntry: Identifiable, Equatable, Sendable {
 
 public enum SynthTrackCatalog {
     /// Source label used for the current queue.
-    public static let queueSourceName = "待播清單"
-    public static let unknownFolderName = "未分類"
+    public static var queueSourceName: String { L10n.tr("copy.queueSourceName") }
+    public static var unknownFolderName: String { L10n.tr("copy.unknownFolderName") }
 
     /// Same normalisation as the library index (`LibraryStore`).
     public static func normalizedPath(_ path: String) -> String {

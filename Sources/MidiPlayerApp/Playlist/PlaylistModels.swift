@@ -45,7 +45,8 @@ public struct PlaylistItem: Sendable, Codable, Equatable, Identifiable {
         bookmark = (try? c.decode(Data.self, forKey: .bookmark)) ?? Data()
         fallbackPath = try c.decode(String.self, forKey: .fallbackPath)
         durationSec = try c.decodeIfPresent(Double.self, forKey: .durationSec)
-        standard = try c.decodeIfPresent(String.self, forKey: .standard)
+        let stored = try c.decodeIfPresent(String.self, forKey: .standard)
+        standard = stored == "待辨識" ? nil : stored
     }
 }
 

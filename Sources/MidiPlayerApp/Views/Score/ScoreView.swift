@@ -165,7 +165,7 @@ struct ScoreView: View {
         .onChange(of: nav.zoom) { _, z in vm.settings.scoreZoom = Double(z) }
         .overlay(alignment: .topTrailing) {
             if nav.center != nil {
-                Button("回到播放位置") { nav.center = nil }.buttonStyle(.glass).padding(
+                Button(L10n.tr("ui.f84ebc87a5")) { nav.center = nil }.buttonStyle(.glass).padding(
                     DesignTokens.space8)
             }
         }
@@ -333,18 +333,18 @@ private struct MeasureRuler: View {
                                 Task { await vm.transport.seek(to: target) }
                             }
                     )
-                    .accessibilityLabel("小節尺，拖曳可跳轉")
+                    .accessibilityLabel(L10n.tr("ui.9a54fd536d"))
                     HStack(spacing: 2) {
                         Button("−") { nav.zoomOut() }
                             .keyboardShortcut("-", modifiers: .command)
-                            .help("縮小（50%／100%／200%）")
+                            .help(L10n.tr("ui.59b9a1eb52"))
                         Button(Self.percent(nav.zoom)) { nav.setZoom(1.0) }
                             .keyboardShortcut("0", modifiers: .command)
-                            .help("回到 100%（⌘0）")
+                            .help(L10n.tr("ui.3b24b2f6d2"))
                             .frame(minWidth: 44)
                         Button("+") { nav.zoomIn() }
                             .keyboardShortcut("+", modifiers: .command)
-                            .help("放大（50%／100%／200%）")
+                            .help(L10n.tr("ui.ae46bb20f4"))
                     }
                     .buttonStyle(.plain)
                     .font(DesignTokens.auxFont)
@@ -358,7 +358,7 @@ private struct MeasureRuler: View {
                 if vm.songMetadata?.mt32CustomTimbres == true,
                     vm.activeBackendID == .mt32
                 {
-                    Text("自訂音色")
+                    Text(L10n.tr("ui.87eb3a54d8"))
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(DesignTokens.accentAmber)
                         .padding(.horizontal, 6)
@@ -369,7 +369,7 @@ private struct MeasureRuler: View {
                             Capsule().strokeBorder(
                                 DesignTokens.accentAmber.opacity(0.55), lineWidth: 0.5))
                         .padding(.leading, 8)
-                        .accessibilityLabel("MT-32 自訂音色")
+                        .accessibilityLabel(L10n.tr("ui.a8fafec639"))
                         .allowsHitTesting(false)
                 }
             }
@@ -490,6 +490,7 @@ private struct NotationStatic: View, Equatable {
         var staff = Path()
         var quietStaff = Path()
         var labels: [(text: Text, at: CGPoint, anchor: UnitPoint, quiet: Bool)] = []
+        var groupLabels: [(name: String, area: CGRect)] = []
         for state in states {
             let row = state.row
             let y = row.y
@@ -519,11 +520,7 @@ private struct NotationStatic: View, Equatable {
                     p.addLine(to: CGPoint(x: bx + DesignTokens.space4, y: h))
                 }
                 brackets[family] = p
-                labels.append(
-                    (
-                        Text(row.groupName).font(DesignTokens.auxFont),
-                        CGPoint(x: DesignTokens.space4, y: (top + bottom) / 2), .leading, false
-                    ))
+                groupLabels.append((row.groupName, CGRect(x: 0, y: top, width: bx, height: bottom - top)))
             }
             guard visible.minY <= y, y <= visible.maxY else { continue }
             var c = ctx
@@ -572,6 +569,27 @@ private struct NotationStatic: View, Equatable {
         var q = ctx
         q.opacity = S.quiet
         q.stroke(quietStaff, with: .color(ink), lineWidth: 1)
+        // 分類名稱（木管、Keyboards…）：在括號左側的可用寬度內換行並垂直置中；
+        // 英文、日文名稱較長時，放不下再逐級縮小字級，不會壓到括號或譜面。
+        for g in groupLabels {
+            let avail = CGSize(
+                width: max(g.area.width - DesignTokens.space4 - DesignTokens.space4, 1),
+                height: max(g.area.height, 1))
+            for size in [11.0, 10.0, 9.0] {
+                let resolved = ctx.resolve(
+                    Text(g.name).font(.system(size: size)).foregroundStyle(Color.primary))
+                let fit = resolved.measure(in: CGSize(width: avail.width, height: .infinity))
+                if fit.height <= avail.height || size == 9.0 {
+                    let h = min(fit.height, avail.height)
+                    ctx.draw(
+                        resolved,
+                        in: CGRect(
+                            x: DesignTokens.space4, y: g.area.midY - h / 2, width: avail.width,
+                            height: h))
+                    break
+                }
+            }
+        }
         for l in labels {
             if l.quiet {
                 q.draw(l.text, at: l.at, anchor: l.anchor)

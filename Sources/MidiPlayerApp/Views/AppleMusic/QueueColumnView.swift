@@ -29,9 +29,9 @@ struct QueueColumnView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: DesignTokens.space8) {
-                Text("待播清單")
+                Text(L10n.tr("copy.queueSourceName"))
                     .font(DesignTokens.bodyFont.weight(.semibold))
-                Text("\(shell.queueCoordinator.queue.queue.count) 首")
+                Text(L10n.tr("ui.08cad27423", Int64(shell.queueCoordinator.queue.queue.count)))
                     .font(DesignTokens.auxFont)
                     .foregroundStyle(Color.secondary)
                 Spacer()
@@ -46,28 +46,28 @@ struct QueueColumnView: View {
                         ? Color.secondary.opacity(0.5) : Color.accentColor
                 )
                 .disabled(shell.queueCoordinator.queue.queue.isEmpty)
-                .help("將待播清單存成播放清單…")
-                .accessibilityLabel("存成播放清單")
+                .help(L10n.tr("ui.f6565a4967"))
+                .accessibilityLabel(L10n.tr("AppleMusicWindow.saveQueue"))
                 Menu {
-                    Button("依名稱 A → Z") { shell.queueCoordinator.sortQueue(ascending: true) }
+                    Button(L10n.tr("ui.000011690f")) { shell.queueCoordinator.sortQueue(ascending: true) }
                         .disabled(shell.queueCoordinator.queue.queue.count < 2)
-                    Button("依名稱 Z → A") { shell.queueCoordinator.sortQueue(ascending: false) }
+                    Button(L10n.tr("ui.6ea608bf7d")) { shell.queueCoordinator.sortQueue(ascending: false) }
                         .disabled(shell.queueCoordinator.queue.queue.count < 2)
                     Divider()
-                    Section("新增檔案後自動排序") {
-                        autoSortOption("A → Z（預設）", .ascending)
+                    Section(L10n.tr("ui.99e3330469")) {
+                        autoSortOption(L10n.tr("ui.b79d19f356"), .ascending)
                         autoSortOption("Z → A", .descending)
-                        autoSortOption("不自動排序", .off)
+                        autoSortOption(L10n.tr("ui.7860018e9c"), .off)
                     }
                 } label: {
-                    Label("排序", systemImage: "arrow.up.arrow.down")
+                    Label(L10n.tr("ui.dc35af8d69"), systemImage: "arrow.up.arrow.down")
                         .labelStyle(.iconOnly)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("排序待播清單")
-                Button("清空") {
+                .help(L10n.tr("ui.4a394bee83"))
+                Button(L10n.tr("ui.84fcd70d42")) {
                     Task { await shell.queueCoordinator.clearQueue() }
                 }
                 .buttonStyle(.plain)
@@ -84,7 +84,7 @@ struct QueueColumnView: View {
                 VStack(spacing: DesignTokens.space8) {
                     Image(systemName: "music.note.list")
                         .foregroundStyle(Color.secondary)
-                    Text("沒有待播歌曲")
+                    Text(L10n.tr("ui.ec23c4bcdf"))
                         .font(DesignTokens.auxFont)
                         .foregroundStyle(Color.secondary)
                 }
@@ -136,12 +136,12 @@ struct QueueColumnView: View {
                             $0.id == item.id
                         })
                     {
-                        Button("播放") {
+                        Button(L10n.tr("copy.play")) {
                             Task { await shell.queueCoordinator.playQueueItem(at: idx) }
                         }
-                        Button("匯出…") { onExportItems([item]) }
+                        Button(L10n.tr("ui.b7ce4590c6")) { onExportItems([item]) }
                     } else if picked.count > 1 {
-                        Button("匯出已選的 \(picked.count) 首…") { onExportItems(picked) }
+                        Button(L10n.tr("ui.d562a674af", Int64(picked.count))) { onExportItems(picked) }
                     }
                     AddToPlaylistMenu(
                         items: picked, targets: shell.playlistStore.summaries,
@@ -152,7 +152,7 @@ struct QueueColumnView: View {
                         onSelect: { std in shell.setStandardOverride(std, for: picked) }
                     )
                     Divider()
-                    Button("從待播清單移除", role: .destructive) {
+                    Button(L10n.tr("ui.f4cfb1e90c"), role: .destructive) {
                         let offsets = IndexSet(
                             picked.compactMap { item in
                                 shell.queueCoordinator.queue.queue.firstIndex(where: {

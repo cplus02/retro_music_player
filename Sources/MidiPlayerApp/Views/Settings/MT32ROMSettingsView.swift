@@ -16,9 +16,9 @@ struct MT32ROMSettingsView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("目前使用", value: activeName)
+                LabeledContent(L10n.tr("ui.e078e5ac13"), value: activeName)
                 Picker(
-                    "偏好機型",
+                    L10n.tr("ui.285afb528f"),
                     selection: Binding(
                         get: { player.settings.mt32MachineID ?? "auto" },
                         set: { value in
@@ -26,21 +26,21 @@ struct MT32ROMSettingsView: View {
                         }
                     )
                 ) {
-                    Text("自動（CM-32L > MT-32 New > MT-32 Old）").tag("auto")
+                    Text(L10n.tr("ui.8b9680ce5f")).tag("auto")
                     ForEach(player.romLibrary.inspection.complete, id: \.machineID) { set in
                         Text(set.controlDescription).tag(set.machineID)
                     }
                 }
-                LabeledContent("ROM 檔案") {
-                    Button("匯入 ROM…") { choose() }
+                LabeledContent(L10n.tr("ui.b6ac33575a")) {
+                    Button(L10n.tr("ui.35b48611cf")) { choose() }
                 }
             } header: {
-                Text("狀態與機型")
+                Text(L10n.tr("ui.232674dc82"))
             } footer: {
-                Text("支援拖放匯入；請只使用您擁有版權的 ROM（BYOR），App 不提供 ROM。")
+                Text(L10n.tr("ui.41cdc17c67"))
                     .font(.caption)
             }
-            Section("已辨識的完整機型") {
+            Section(L10n.tr("ui.1cea03d96c")) {
                 ForEach(player.romLibrary.inspection.complete, id: \.machineID) { set in
                     ROMSetRow(set: set, active: player.activeROMReport) {
                         removal = ROMRemoval(
@@ -49,14 +49,14 @@ struct MT32ROMSettingsView: View {
                 }
             }
             if !player.romLibrary.inspection.incomplete.isEmpty {
-                Section("不完整（待補齊）") {
+                Section(L10n.tr("ui.d03e36e37c")) {
                     ForEach(player.romLibrary.inspection.incomplete, id: \.machineID) { set in
                         HStack {
                             Text(
-                                "\(set.machineID)：缺 \(set.missing == .pcm ? "PCM" : "Control") ROM"
+                                L10n.tr("ui.bf00c5700a", "\(set.machineID)", "\(set.missing == .pcm ? "PCM" : "Control")")
                             ).font(.caption)
                             Spacer()
-                            Button("移除") {
+                            Button(L10n.tr("copy.remove")) {
                                 let hashes = player.romLibrary.inspection.identifiedFiles.filter {
                                     $0.matchedMachineIDs.contains(set.machineID)
                                 }.map(\.sha1)
@@ -90,21 +90,21 @@ struct MT32ROMSettingsView: View {
         }
         .sheet(isPresented: $showingPreview, onDismiss: { player.romLibrary.discardPreview() }) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("匯入 ROM 預覽").font(.headline)
+                Text(L10n.tr("ui.e538eb8b61")).font(.headline)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("可加入").font(.subheadline.bold())
+                        Text(L10n.tr("ui.ce6b3ac150")).font(.subheadline.bold())
                         ForEach(player.romLibrary.preview?.identifiedFiles ?? [], id: \.sourceURL) {
                             file in
                             Text("\(file.sourceURL.lastPathComponent) · \(file.sha1.prefix(8))")
                         }
-                        Text("不完整（將保留待補齊）").font(.subheadline.bold())
+                        Text(L10n.tr("ui.2f19fb66b8")).font(.subheadline.bold())
                         ForEach(player.romLibrary.preview?.incomplete ?? [], id: \.machineID) {
                             set in
                             Text(
-                                "\(set.machineID)：缺 \(set.missing == .pcm ? "PCM" : "Control") ROM")
+                                L10n.tr("ui.bf00c5700a", "\(set.machineID)", "\(set.missing == .pcm ? "PCM" : "Control")"))
                         }
-                        Text("無法辨識（不匯入）").font(.subheadline.bold())
+                        Text(L10n.tr("ui.7c86341832")).font(.subheadline.bold())
                         ForEach(player.romLibrary.preview?.unrecognized ?? [], id: \.self) { url in
                             Text(url.lastPathComponent)
                         }
@@ -112,8 +112,8 @@ struct MT32ROMSettingsView: View {
                 }
                 HStack {
                     Spacer()
-                    Button("取消") { showingPreview = false }
-                    Button("匯入") {
+                    Button(L10n.tr("ui.4d0b4688c7")) { showingPreview = false }
+                    Button(L10n.tr("ui.11e6267c28")) {
                         Task {
                             await commit()
                             showingPreview = false
@@ -124,20 +124,20 @@ struct MT32ROMSettingsView: View {
             }.padding().frame(width: 480, height: 380)
         }
         .alert(
-            "移除 ROM？",
+            L10n.tr("ui.023a0aee14"),
             isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
             presenting: removal
         ) { request in
-            Button("取消", role: .cancel) { removal = nil }
-            Button("移除", role: .destructive) { Task { await remove(request) } }
+            Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) { removal = nil }
+            Button(L10n.tr("copy.remove"), role: .destructive) { Task { await remove(request) } }
         } message: { _ in
-            Text("其他完整機型共用的 ROM 會保留；播放中的音源會維持到下次切換或載曲。")
+            Text(L10n.tr("ui.b7183962a7"))
         }
     }
     private var activeName: String {
         switch player.activeROMReport {
-        case .notInUse: "未使用"
-        case .fallbackMapping: "降級映射模式"
+        case .notInUse: L10n.tr("MT32ROMSettingsView.notInUse")
+        case .fallbackMapping: L10n.tr("copy.degradedMode")
         case .active(let set): set.controlDescription
         }
     }
@@ -161,11 +161,11 @@ struct MT32ROMSettingsView: View {
                 case .fallbackMapping = player.activeROMReport,
                 player.backendSelection == .automatic || player.backendSelection == .fixed(.mt32)
             {
-                player.toasts.enqueue("已匯入 MT-32 ROM", action: .switchMT32)
+                player.toasts.enqueue(L10n.tr("ui.326778880b"), action: .switchMT32)
             } else {
-                player.toasts.enqueue("ROM 匯入完成")
+                player.toasts.enqueue(L10n.tr("ui.f42f66cb4e"))
             }
-        } catch { player.toasts.enqueue("ROM 匯入失敗：\(error.localizedDescription)") }
+        } catch { player.toasts.enqueue(L10n.tr("ui.c80b3d0b82", "\(error.localizedDescription)")) }
     }
     private func remove(_ request: ROMRemoval) async {
         do {
@@ -194,8 +194,8 @@ struct MT32ROMSettingsView: View {
                 await player.selectMT32Machine(nil)
             }
             await player.romLibrary.refresh()
-            player.toasts.enqueue("下次切換或載曲後生效")
-        } catch { player.toasts.enqueue("移除失敗：\(error.localizedDescription)") }
+            player.toasts.enqueue(L10n.tr("ui.c9f0401083"))
+        } catch { player.toasts.enqueue(L10n.tr("ui.1c131a2cb3", "\(error.localizedDescription)")) }
         removal = nil
     }
 }
@@ -221,7 +221,7 @@ private struct ROMSetRow: View {
             }
             Spacer(minLength: 8)
             if case .active(let current) = active, current.machineID == set.machineID {
-                Text("使用中").font(.caption).foregroundStyle(.secondary)
+                Text(L10n.tr("ui.e6aa2cbd7b")).font(.caption).foregroundStyle(.secondary)
             }
             Button {
                 showingDetails.toggle()
@@ -232,11 +232,11 @@ private struct ROMSetRow: View {
             .popover(isPresented: $showingDetails) {
                 VStack(alignment: .leading) {
                     Text(set.controlDescription)
-                    Text("Control：\(set.controlSHA1)").textSelection(.enabled)
-                    Text("PCM：\(set.pcmSHA1)").textSelection(.enabled)
+                    Text(L10n.tr("format.label", "Control", set.controlSHA1)).textSelection(.enabled)
+                    Text(L10n.tr("format.label", "PCM", set.pcmSHA1)).textSelection(.enabled)
                 }.padding()
             }
-            Button("移除", action: remove)
+            Button(L10n.tr("copy.remove"), action: remove)
         }
     }
 }

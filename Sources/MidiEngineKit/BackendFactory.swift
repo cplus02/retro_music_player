@@ -32,7 +32,7 @@ struct BuiltBackend: Sendable {
     /// The backend that was actually built. OPL3 load failure resolves
     /// to libADLMIDI and sets `fmNotice`.
     var resolvedID: BackendID
-    var fmNotice: String?
+    var fmNotice: EngineMessage?
 }
 
 /// Builds backends on demand. Internal on purpose: the public engine

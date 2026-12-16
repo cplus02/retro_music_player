@@ -151,16 +151,13 @@ enum SongPreparer {
             diagnostics.append(
                 Diagnostic(
                     severity: .info, code: .play5Sequence,
-                    message:
-                        "PLAY5 .M 曲僅在 PC-98 音源以原始驅動播放；"
-                        + "目前改用 \(target.descriptor.displayName) 播放轉換後的 MIDI 音符"))
+                    engineMessage: .play5Converted(target.descriptor.nameKey)))
         }
         if selection == .automatic, !automaticMT32, wantsMT32 {
             diagnostics.append(
                 Diagnostic(
                     severity: .warning, code: .mt32ROMFallback,
-                    message:
-                        "找不到可用的 MT-32 ROM，已改用 GM/GS 音源降級映射"
+                    engineMessage: .missingROM
                 ))
         }
         // Effective stacks per standard (E26): resolve once, reuse for the
@@ -211,7 +208,7 @@ enum SongPreparer {
             liveID = built.resolvedID
             if let notice = built.fmNotice {
                 diagnostics.append(
-                    Diagnostic(severity: .warning, code: .oplEngineFailed, message: notice))
+                    Diagnostic(severity: .warning, code: .oplEngineFailed, engineMessage: notice))
             }
         }
         // Defensive refill for fresh backends only — never on the reused
@@ -232,8 +229,7 @@ enum SongPreparer {
             diagnostics.append(
                 Diagnostic(
                     severity: .info, code: .embeddedDLSIgnored,
-                    message:
-                        "目前音源（\(target.descriptor.displayName)）不支援曲目內嵌音色，已略過"
+                    engineMessage: .embeddedUnsupported(target.descriptor.nameKey)
                 ))
         }
         try Task.checkCancellation()
@@ -466,8 +462,7 @@ enum SongPreparer {
             return ([
                 Diagnostic(
                     severity: .info, code: .mt32SyxPatchBank,
-                    message:
-                        "曲目已內嵌 MT-32 音色設定，略過同資料夾音色檔 \(bankName)")
+                    engineMessage: .bankEmbedded(bankName))
             ], nil)
         }
         guard let data = try? Data(contentsOf: bankURL),
@@ -476,7 +471,7 @@ enum SongPreparer {
             return ([
                 Diagnostic(
                     severity: .warning, code: .mt32SyxPatchBank,
-                    message: "無法讀取音色檔 \(bankName)，已略過並繼續播放")
+                    engineMessage: .bankUnreadable(bankName))
             ], nil)
         }
         do {
@@ -485,7 +480,7 @@ enum SongPreparer {
             return ([
                 Diagnostic(
                     severity: .warning, code: .mt32SyxPatchBank,
-                    message: "音色檔 \(bankName) 過大，已略過並繼續播放")
+                    engineMessage: .bankTooLarge(bankName))
             ], nil)
         }
         var prepended: [MergedEvent] = []
@@ -504,15 +499,14 @@ enum SongPreparer {
         var diagnostics = [
             Diagnostic(
                 severity: .info, code: .mt32SyxPatchBank,
-                message: "已套用 MT-32 音色設定：\(bankName)（\(messages.count) 則）")
+                engineMessage: .bankApplied(bankName, count: messages.count))
         ]
         let ignored = candidates.filter { $0 != bankURL }
         if !ignored.isEmpty {
             diagnostics.append(
                 Diagnostic(
                     severity: .info, code: .mt32SyxPatchBank,
-                    message:
-                        "同資料夾另有 \(ignored.count) 份音色檔未套用（已優先採用 \(bankName)）"))
+                    engineMessage: .banksIgnored(bankName, count: ignored.count)))
         }
         return (diagnostics, bankName)
     }

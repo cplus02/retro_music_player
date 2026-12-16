@@ -106,7 +106,7 @@ public struct AppleMusicWindow: View {
         .toolbar { toolbar }
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .searchable(
-            text: $searchText, isPresented: $isSearchPresented, prompt: "搜尋播放清單或曲目")
+            text: $searchText, isPresented: $isSearchPresented, prompt: L10n.tr("ui.5e03afef53"))
         .onAppear { registerCommandActions() }
         .onChange(of: shell.queueCoordinator.queue.queue.count) { _, _ in
             refreshShortcutState()
@@ -144,55 +144,55 @@ public struct AppleMusicWindow: View {
         .alert(
             namingTitle, isPresented: namingPresented, presenting: naming
         ) { request in
-            TextField("播放清單名稱", text: $namingText)
+            TextField(L10n.tr("ui.d87b2bbfd6"), text: $namingText)
             Button(namingConfirmTitle(request)) { commitNaming(request) }
-            Button("取消", role: .cancel) {}
+            Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) {}
         } message: { request in
             Text(namingMessage(request))
         }
         .alert(
-            "清空待播清單？",
+            L10n.tr("ui.7380554bf1"),
             isPresented: Binding(
                 get: { shell.queueCoordinator.pendingPlayDoc != nil },
                 set: { if !$0 { shell.queueCoordinator.pendingPlayDoc = nil } }
             ),
             presenting: shell.queueCoordinator.pendingPlayDoc
         ) { doc in
-            Button("清空並播放", role: .destructive) {
+            Button(L10n.tr("ui.836321ef89"), role: .destructive) {
                 selection = .nowPlaying
                 Task { await shell.queueCoordinator.confirmPlayPlaylist(doc) }
             }
-            Button("取消", role: .cancel) {}
+            Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) {}
         } message: { doc in
-            Text("播放「\(doc.name)」會先清空目前的待播清單，再加入此清單的曲目並開始播放。")
+            Text(L10n.tr("ui.590ce3be43", "\(doc.name)"))
         }
         .confirmationDialog(
-            "加入或取代待播清單？",
+            L10n.tr("ui.d0a15acf82"),
             isPresented: Binding(
                 get: { pendingTrackPlay != nil },
                 set: { if !$0 { pendingTrackPlay = nil } }
             ),
             presenting: pendingTrackPlay
         ) { request in
-            Button("加入待播清單") { shell.queueCoordinator.appendPlaylistTrackToQueue(request.item) }
-            Button("取代並播放", role: .destructive) {
+            Button(L10n.tr("ui.4548fcc14c")) { shell.queueCoordinator.appendPlaylistTrackToQueue(request.item) }
+            Button(L10n.tr("ui.c524ab5102"), role: .destructive) {
                 Task { await shell.queueCoordinator.replaceQueueAndPlay(request.doc, at: request.index) }
             }
-            Button("取消", role: .cancel) {}
+            Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) {}
         } message: { request in
-            Text("「\(request.item.title)」要加到目前待播清單的尾端，還是取代整個待播清單並立即播放？")
+            Text(L10n.tr("ui.46bad7bdb6", "\(request.item.title)"))
         }
         .confirmationDialog(
-            "刪除播放清單？", isPresented: deletePresented, presenting: deleteTarget
+            L10n.tr("ui.49150b838f"), isPresented: deletePresented, presenting: deleteTarget
         ) { target in
-            Button("刪除「\(target.name)」", role: .destructive) { performDelete(target) }
-            Button("取消", role: .cancel) {}
+            Button(L10n.tr("ui.225e92a431", "\(target.name)"), role: .destructive) { performDelete(target) }
+            Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) {}
         } message: { target in
-            Text("只會刪除播放清單「\(target.name)」，不會刪除電腦上的 MIDI 檔案。刪除後可在提示中復原。")
+            Text(L10n.tr("ui.1367ad40ad", "\(target.name)"))
         }
         .sheet(item: $exportRequest) { request in
             VStack(alignment: .leading, spacing: DesignTokens.space12) {
-                Text("匯出").font(DesignTokens.songTitleFont)
+                Text(L10n.tr("ui.894aa2f237")).font(DesignTokens.songTitleFont)
                 ExportView(choices: request.choices, initialScope: request.scope, sheetSizing: true)
                 HStack {
                     Spacer()
@@ -222,12 +222,12 @@ public struct AppleMusicWindow: View {
 
     private var sidebar: some View {
         List(selection: $selection) {
-            Section("正在播放") {
+            Section(L10n.tr("AppleMusicWindow.nowPlaying")) {
                 NavigationLink(value: AppleMusicSelection.nowPlaying) {
-                    Label("正在播放", systemImage: "play.circle")
+                    Label(L10n.tr("AppleMusicWindow.nowPlaying"), systemImage: "play.circle")
                 }
             }
-            Section("合成器種類") {
+            Section(L10n.tr("ui.9f927b9c55")) {
                 ForEach(SynthCategory.primaryCategories, id: \.self) { category in
                     synthSidebarRow(category)
                 }
@@ -246,17 +246,17 @@ public struct AppleMusicWindow: View {
                     Button {
                         beginCreate()
                     } label: {
-                        Label("新增播放清單…", systemImage: "plus.circle")
+                        Label(L10n.tr("ui.86bd9852c0"), systemImage: "plus.circle")
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.secondary)
-                    .help("新增播放清單")
+                    .help(L10n.tr("ui.f3e847e1b4"))
                 }
             } header: {
                 HStack {
-                    Text("播放清單")
+                    Text(L10n.tr("copy.playlist"))
                     Spacer()
                     Button {
                         beginCreate()
@@ -266,8 +266,8 @@ public struct AppleMusicWindow: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .help("新增播放清單")
-                    .accessibilityLabel("新增播放清單")
+                    .help(L10n.tr("ui.f3e847e1b4"))
+                    .accessibilityLabel(L10n.tr("ui.f3e847e1b4"))
                 }
                 .padding(.trailing, 6)
             }
@@ -298,10 +298,10 @@ public struct AppleMusicWindow: View {
 
     private var pageTitle: String {
         switch selection ?? .nowPlaying {
-        case .nowPlaying: "正在播放"
+        case .nowPlaying: L10n.tr("AppleMusicWindow.nowPlaying")
         case .synth(let category): category.title
         case .playlist(let id):
-            shell.playlistStore.loadDocument(id: id)?.name ?? "播放清單"
+            shell.playlistStore.loadDocument(id: id)?.name ?? L10n.tr("copy.playlist")
         }
     }
 
@@ -506,8 +506,8 @@ public struct AppleMusicWindow: View {
             let skipped = choices.first(where: { $0.scope == scope })?.skipped ?? 0
             shell.toasts.enqueue(
                 skipped > 0
-                    ? "找不到檔案，已略過 \(skipped) 首"
-                    : (scope == .currentSong ? "還沒有載入歌曲" : "沒有可匯出的曲目"))
+                    ? L10n.tr("ui.f71b9527f7", Int64(skipped))
+                    : (scope == .currentSong ? L10n.tr("ui.233d437be7") : L10n.tr("ui.165d6a03f3")))
             return
         }
         exportRequest = ExportRequest(choices: choices, scope: scope)
@@ -521,7 +521,7 @@ public struct AppleMusicWindow: View {
             return
         }
         guard !doc.items.isEmpty else {
-            shell.toasts.enqueue("這張播放清單還沒有曲目")
+            shell.toasts.enqueue(L10n.tr("ui.78a369a902"))
             return
         }
         let choices = ExportScopePlanner.choices(
@@ -532,7 +532,7 @@ public struct AppleMusicWindow: View {
         else {
             let skipped =
                 choices.first(where: { $0.scope == .wholeList })?.skipped ?? doc.items.count
-            shell.toasts.enqueue("找不到檔案，已略過 \(skipped) 首")
+            shell.toasts.enqueue(L10n.tr("ui.f71b9527f7", Int64(skipped)))
             return
         }
         exportRequest = ExportRequest(choices: choices, scope: .wholeList)
@@ -553,7 +553,7 @@ public struct AppleMusicWindow: View {
             Button {
                 openSettings()
             } label: {
-                Label("設定", systemImage: "gearshape")
+                Label(L10n.tr("copy.settings"), systemImage: "gearshape")
             }
             .buttonStyle(.glass)
         }
@@ -566,33 +566,33 @@ public struct AppleMusicWindow: View {
         let queueCount = shell.queueCoordinator.queue.queue.count
         let list = isListPage ? mainItems() : []
         return Menu {
-            Button(shell.hasSong ? "當前曲目（\(shell.songTitle ?? "MIDI")）…" : "當前曲目…") {
+            Button(shell.hasSong ? L10n.tr("ui.18e078b0b1", "\(shell.songTitle ?? "MIDI")") : L10n.tr("ui.33bbe542cd")) {
                 presentExport(.currentSong)
             }
             .disabled(!shell.hasSong)
-            Button("全部待播曲目（共 \(queueCount) 首）…") {
+            Button(L10n.tr("ui.059d97d8d8", Int64(queueCount))) {
                 presentExport(.allQueued)
             }
             .disabled(queueCount == 0)
             if !selected.isEmpty || !list.isEmpty {
                 Divider()
                 if !selected.isEmpty {
-                    Button("已選曲目（共 \(selected.count) 首）…") {
+                    Button(L10n.tr("ui.40a4489487", Int64(selected.count))) {
                         presentExport(.selected)
                     }
                 }
                 if !list.isEmpty {
-                    Button("此清單全部曲目（共 \(list.count) 首）…") {
+                    Button(L10n.tr("ui.8182a4d685", Int64(list.count))) {
                         presentExport(.wholeList)
                     }
                 }
             }
         } label: {
-            ToolbarDropdownLabel(systemImage: "square.and.arrow.up", title: "匯出")
+            ToolbarDropdownLabel(systemImage: "square.and.arrow.up", title: L10n.tr("ui.894aa2f237"))
         }
         .menuIndicator(.hidden)
         .disabled(!canExport)
-        .help("匯出音訊")
+        .help(L10n.tr("ui.0df0cc8e48"))
     }
 
     // MARK: - Floating Liquid Glass transport capsule
@@ -630,8 +630,8 @@ extension AppleMusicWindow {
                     handlePlaylistDrop(providers, listID: summary.id)
                 }
                 .contextMenu {
-                    Button("播放此清單") { playPlaylistAndShowNowPlaying(id: summary.id) }
-                    Button("加入待播清單") { shell.queueCoordinator.appendListToQueue(id: summary.id) }
+                    Button(L10n.tr("ui.cc2b62a5a6")) { playPlaylistAndShowNowPlaying(id: summary.id) }
+                    Button(L10n.tr("ui.4548fcc14c")) { shell.queueCoordinator.appendListToQueue(id: summary.id) }
                     Divider()
                     playlistManageItems(id: summary.id, name: summary.name)
                 }
@@ -641,13 +641,13 @@ extension AppleMusicWindow {
     /// Rename / duplicate / export / delete (shared by sidebar menu and ⋯ menu).
     @ViewBuilder
     func playlistManageItems(id: UUID, name: String) -> some View {
-        Button("重新命名…") { beginRename(id) }
-        Button("複製播放清單") { shell.queueCoordinator.duplicatePlaylist(id: id) }
-        Button("匯出全部曲目…") { presentPlaylistExport(id: id) }
+        Button(L10n.tr("ui.e7b016c87f")) { beginRename(id) }
+        Button(L10n.tr("ui.b22515831c")) { shell.queueCoordinator.duplicatePlaylist(id: id) }
+        Button(L10n.tr("ui.d361aee5c7")) { presentPlaylistExport(id: id) }
             .disabled(isPlaylistEmptyOrUnreadable(id))
-        Button("匯出清單為 M3U…") { shell.queueCoordinator.exportPlaylistM3U(id: id) }
+        Button(L10n.tr("ui.3240528b83")) { shell.queueCoordinator.exportPlaylistM3U(id: id) }
         Divider()
-        Button("刪除播放清單…", role: .destructive) {
+        Button(L10n.tr("ui.67a77f8fc6"), role: .destructive) {
             deleteTarget = shell.playlistStore.summaries.first { $0.id == id }
         }
     }
@@ -692,7 +692,7 @@ extension AppleMusicWindow {
 
     func beginSaveQueue() {
         guard !shell.queueCoordinator.queue.queue.isEmpty else { return }
-        namingText = shell.queueCoordinator.queue.sourceListName.map { "\($0) 複本" } ?? ""
+        namingText = shell.queueCoordinator.queue.sourceListName.map { L10n.tr("ui.aaf9744f45", "\($0)") } ?? ""
         naming = .saveQueue
     }
 
@@ -706,23 +706,23 @@ extension AppleMusicWindow {
 
     var namingTitle: String {
         switch naming {
-        case .rename: "重新命名播放清單"
-        case .saveQueue: "存成播放清單"
-        case .create, .none: "新增播放清單"
+        case .rename: L10n.tr("AppleMusicWindow.rename")
+        case .saveQueue: L10n.tr("AppleMusicWindow.saveQueue")
+        case .create, .none: L10n.tr("ui.f3e847e1b4")
         }
     }
 
     func namingConfirmTitle(_ request: PlaylistNaming) -> String {
-        if case .rename = request { return "重新命名" }
-        return "建立"
+        if case .rename = request { return L10n.tr("copy.rename") }
+        return L10n.tr("ui.4c3d8db078")
     }
 
     func namingMessage(_ request: PlaylistNaming) -> String {
         switch request {
         case .create(let items):
-            items.isEmpty ? "輸入新播放清單的名稱。" : "輸入名稱，建立後會加入已選的 \(items.count) 首。"
-        case .rename: "輸入新的名稱。"
-        case .saveQueue: "將目前的待播清單（\(shell.queueCoordinator.queue.queue.count) 首）存成新的播放清單。"
+            items.isEmpty ? L10n.tr("ui.6e815aafb1") : L10n.tr("ui.fbcd1fd34e", Int64(items.count))
+        case .rename: L10n.tr("AppleMusicWindow.rename.2")
+        case .saveQueue: L10n.tr("AppleMusicWindow.saveQueue.2", Int64(shell.queueCoordinator.queue.queue.count))
         }
     }
 
@@ -733,7 +733,7 @@ extension AppleMusicWindow {
             if items.isEmpty { selection = .playlist(doc.id) }
         case .rename(let id):
             if !shell.queueCoordinator.renamePlaylist(id: id, to: namingText) {
-                shell.toasts.enqueue("播放清單名稱不能是空白")
+                shell.toasts.enqueue(L10n.tr("ui.a5fc05b0b8"))
             }
         case .saveQueue:
             shell.queueCoordinator.saveQueueAsPlaylist(named: namingText)

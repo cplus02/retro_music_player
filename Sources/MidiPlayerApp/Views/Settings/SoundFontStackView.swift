@@ -13,7 +13,7 @@ struct SoundFontStackView: View {
     @State private var dropPending = 0
     @State private var dropURLs: [Int: URL] = [:]
     private let standards: [(String, String)] = [
-        ("gm1", "GM"), ("gm2", "GM2"), ("gs", "GS"), ("xg", "XG"), ("mt32", "MT-32 降級"),
+        ("gm1", "GM"), ("gm2", "GM2"), ("gs", "GS"), ("xg", "XG"), ("mt32", L10n.tr("ui.a3dee7b4a4")),
     ]
     private var isCustom: Bool { target == "default" || player.soundFontEditor.soundFontOverrides[target] != nil }
     private var entries: [SoundFontEntry] {
@@ -22,17 +22,17 @@ struct SoundFontStackView: View {
     }
     var body: some View {
         Form {
-            Section("適用範圍") {
-                Picker("適用對象", selection: $target) {
-                    Text("預設（全部標準）").tag("default")
+            Section(L10n.tr("ui.d979d23e57")) {
+                Picker(L10n.tr("ui.b1ed97cb8b"), selection: $target) {
+                    Text(L10n.tr("ui.1ddcd68fb4")).tag("default")
                     ForEach(standards, id: \.0) { key, name in Text(name).tag(key) }
                 }
                 HStack {
-                    Button("加入音色庫…") { chooseFiles() }
-                    Button("恢復內建音色庫") {
+                    Button(L10n.tr("ui.b5f577c45a")) { chooseFiles() }
+                    Button(L10n.tr("ui.97310c09f5")) {
                         let path = SettingsStore.bundledGUPath()
                         guard !path.isEmpty else {
-                            player.toasts.enqueue("找不到內建音色庫")
+                            player.toasts.enqueue(L10n.tr("ui.30ba33e3ca"))
                             return
                         }
                         var list = player.soundFontEditor.soundFontDefault
@@ -46,7 +46,7 @@ struct SoundFontStackView: View {
                             defaultStack: list, overrides: player.soundFontEditor.soundFontOverrides)
                     }
                     if target != "default" {
-                        Button(isCustom ? "恢復沿用預設" : "自訂") {
+                        Button(isCustom ? L10n.tr("ui.4ce294a610") : L10n.tr("ui.3df24c065f")) {
                             var overrides = player.soundFontEditor.soundFontOverrides
                             overrides[target] = isCustom ? nil : player.soundFontEditor.soundFontDefault
                             player.soundFontEditor.editSoundFonts(
@@ -57,7 +57,7 @@ struct SoundFontStackView: View {
                     if player.soundFontEditor.soundFontApplying { ProgressView().controlSize(.small) }
                 }
                 if player.soundFontEditor.soundFontReport?.embeddedDLSOnTop == true {
-                    Text("曲目內嵌 DLS（僅本曲）").font(.caption).foregroundStyle(.secondary)
+                    Text(L10n.tr("ui.af94a7c977")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section {
@@ -90,15 +90,15 @@ struct SoundFontStackView: View {
                         }
                 }
                 .disabled(!isCustom)
-                if entries.isEmpty { Text("載入音色庫…").foregroundStyle(.secondary) }
+                if entries.isEmpty { Text(L10n.tr("ui.540b370d44")).foregroundStyle(.secondary) }
             } header: {
-                Text("音色庫優先順序")
+                Text(L10n.tr("ui.0ec3cfa3da"))
             } footer: {
-                Text("由上往下套用，支援拖放 .sf2／.sf3／.dls 匯入與排序。")
+                Text(L10n.tr("ui.daeca505e1"))
                     .font(.caption)
             }
             if let report = player.soundFontEditor.soundFontReport {
-                Section("目前生效") {
+                Section(L10n.tr("ui.a271871c85")) {
                     ForEach(report.perPort, id: \.destinationPort) { port in
                         LabeledContent("Port \(port.destinationPort + 1)") {
                             Text(
@@ -164,7 +164,7 @@ struct SoundFontStackView: View {
                     .help(url?.path ?? entry.fallbackPath)
                 Text(
                     entry.isBundled
-                        ? "內建" : URL(fileURLWithPath: entry.fallbackPath).pathExtension.uppercased()
+                        ? L10n.tr("ui.f41e61f091") : URL(fileURLWithPath: entry.fallbackPath).pathExtension.uppercased()
                 )
                 .font(.caption2).foregroundStyle(.secondary)
             }
@@ -187,13 +187,13 @@ struct SoundFontStackView: View {
             }
             .buttonStyle(.plain).disabled(index == entries.count - 1)
             Menu {
-                if url == nil { Button("重新連結…") { relink(index) } }
-                Button("在 Finder 顯示") {
+                if url == nil { Button(L10n.tr("copy.relink")) { relink(index) } }
+                Button(L10n.tr("copy.revealInFinder")) {
                     NSWorkspace.shared.activateFileViewerSelecting([
                         url ?? URL(fileURLWithPath: entry.fallbackPath)
                     ])
                 }
-                Button("移除", role: .destructive) {
+                Button(L10n.tr("copy.remove"), role: .destructive) {
                     var list = entries
                     list.remove(at: index)
                     apply(list)
@@ -201,7 +201,7 @@ struct SoundFontStackView: View {
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
-        }.help(protected ? "預設清單至少需保留一個有效且啟用的音色庫" : entry.fallbackPath)
+        }.help(protected ? L10n.tr("ui.4996b46842") : entry.fallbackPath)
     }
     private func move(_ index: Int, by offset: Int) {
         var list = entries
@@ -253,7 +253,7 @@ struct SoundFontStackView: View {
                     overrides[destination] = list
                 }
                 player.soundFontEditor.editSoundFonts(defaultStack: defaults, overrides: overrides)
-            } catch { player.toasts.enqueue("音色庫無效：\(error.localizedDescription)") }
+            } catch { player.toasts.enqueue(L10n.tr("ui.9d1e951f57", "\(error.localizedDescription)")) }
         }
     }
 }
@@ -275,9 +275,9 @@ private struct SoundFontInfoButton: View {
             VStack(alignment: .leading) {
                 if let info {
                     Text(
-                        "\(info.format.rawValue.uppercased()) · \(ByteCountFormatter.string(fromByteCount: info.fileSize, countStyle: .file))\(bundled ? " · 內建" : "")"
+                        "\(info.format.rawValue.uppercased()) · \(ByteCountFormatter.string(fromByteCount: info.fileSize, countStyle: .file))\(bundled ? L10n.tr("ui.aee3034b76") : "")"
                     )
-                    Text("音色數：\(info.presetCount)")
+                    Text(L10n.tr("ui.f8c94497a3", "\(info.presetCount)"))
                     if let copyright = info.copyright { Text(copyright).textSelection(.enabled) }
                 } else {
                     ProgressView()

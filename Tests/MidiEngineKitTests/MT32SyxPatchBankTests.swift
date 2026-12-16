@@ -161,7 +161,7 @@ private final class SyxFakeBox: @unchecked Sendable {
         let diagnostics = await engine.diagnosticsSummary()
         #expect(
             diagnostics.diagnostics.contains {
-                $0.code == .mt32SyxPatchBank && $0.message.contains("已套用 MT-32 音色設定")
+                $0.code == .mt32SyxPatchBank && $0.engineMessage == .bankApplied("KQ5.SYX", count: 1)
             })
         let metadata = await engine.currentSongMetadata()
         #expect(metadata?.mt32CustomTimbres == true)
@@ -204,7 +204,7 @@ private final class SyxFakeBox: @unchecked Sendable {
         let diagnostics = await engine.diagnosticsSummary()
         #expect(
             diagnostics.diagnostics.contains {
-                $0.code == .mt32SyxPatchBank && $0.message.contains("已內嵌")
+                $0.code == .mt32SyxPatchBank && $0.engineMessage == .bankEmbedded("HOF_SYX.syx")
             })
         let metadata = await engine.currentSongMetadata()
         #expect(metadata?.mt32CustomTimbres == true)
@@ -231,7 +231,7 @@ private final class SyxFakeBox: @unchecked Sendable {
         let diagnostics = await engine.diagnosticsSummary()
         #expect(
             diagnostics.diagnostics.contains {
-                $0.code == .mt32SyxPatchBank && $0.message.contains("已優先採用 CNI.SYX")
+                $0.code == .mt32SyxPatchBank && $0.engineMessage == .banksIgnored("CNI.SYX", count: 1)
             })
     }
 

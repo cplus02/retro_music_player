@@ -61,7 +61,7 @@ private final class Harness {
     }
 }
 
-@Suite struct QueueManagementTests {
+@Suite(TraditionalChinese()) struct QueueManagementTests {
     @Test @MainActor func playNextMovesTrackAfterCurrent() throws {
         let h = try Harness()
         defer { h.tearDown() }

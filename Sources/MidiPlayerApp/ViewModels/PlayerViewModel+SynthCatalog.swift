@@ -102,8 +102,8 @@ extension PlayerViewModel {
             guard !result.written.isEmpty else { return }
             self.refreshSynthCatalog()
             self.toasts.enqueue(
-                standard.map { "已將 \(result.written.count) 首指定為 \(displayName(for: $0))" }
-                    ?? "已將 \(result.written.count) 首恢復自動偵測"
+                standard.map { L10n.tr("ui.09b278c5cd", Int64(result.written.count), "\(displayName(for: $0))") }
+                    ?? L10n.tr("ui.c1e1b80774", Int64(result.written.count))
             )
             // The playing song follows immediately when it was in the batch.
             if let current = self.songMetadata?.url {
@@ -208,7 +208,7 @@ extension PlayerViewModel {
         guard !urls.isEmpty else { return }
         synthSyncSkipped.subtract(entries.map(\.normalizedPath))
         library.reinspect(urls: urls)
-        toasts.enqueue("重新偵測 \(urls.count) 首合成器種類…")
+        toasts.enqueue(L10n.tr("ui.dd99caa065", Int64(urls.count)))
         requestSynthRefresh()
     }
 
@@ -248,16 +248,16 @@ extension PlayerViewModel {
         }
         guard !urls.isEmpty else {
             if missing > 0 {
-                toasts.enqueue("找不到檔案，已略過 \(missing) 首")
+                toasts.enqueue(L10n.tr("ui.f71b9527f7", Int64(missing)))
             } else if alreadyQueued > 0 {
-                toasts.enqueue("這些歌曲已在待播清單")
+                toasts.enqueue(L10n.tr("ui.09e555447e"))
             }
             return
         }
         queueCoordinator.appendToQueue(urls: urls)
         var note = DesignTokens.Copy.addedToQueue(urls.count)
-        if alreadyQueued > 0 { note += "（\(alreadyQueued) 首已在待播清單）" }
-        if missing > 0 { note += "（\(missing) 首找不到，已略過）" }
+        if alreadyQueued > 0 { note += L10n.tr("ui.8bfb68e82e", Int64(alreadyQueued)) }
+        if missing > 0 { note += L10n.tr("ui.89eaa1cdd5", Int64(missing)) }
         toasts.enqueue(note)
     }
 }

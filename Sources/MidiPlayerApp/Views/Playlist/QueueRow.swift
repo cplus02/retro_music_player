@@ -92,7 +92,7 @@ public struct QueueRow: View {
         .contentShape(Rectangle())
         .help(isMissing ? DesignTokens.Copy.missingFileTip(path: item.fallbackPath) : "")
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(item.title)\(isMissing ? "，找不到檔案" : "")\(isCurrent ? "，播放中" : "")")
+        .accessibilityLabel("\(item.title)\(isMissing ? L10n.tr("ui.f8152136f3") : "")\(isCurrent ? L10n.tr("ui.a559b048aa") : "")")
     }
 
     /// Only the playing row scrolls long titles; the rest stay still (no page-wide motion).

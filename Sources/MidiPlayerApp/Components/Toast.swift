@@ -29,11 +29,11 @@ public enum ToastAction: Sendable, Hashable {
     var title: String {
         switch self {
         case .undoDeleteList, .undoQueue: DesignTokens.Copy.undo
-        case .switchMT32: "改用 MT-32 播放"
-        case .switchAutomatic: "改用自動音源"
-        case .muteBackendHint: "不再提醒"
-        case .applyMT32: "立即套用"
-        case .openMT32, .openSoundFont: "開啟設定"
+        case .switchMT32: L10n.tr("Toast.switchMT32")
+        case .switchAutomatic: L10n.tr("Toast.switchAutomatic")
+        case .muteBackendHint: L10n.tr("Toast.muteBackendHint")
+        case .applyMT32: L10n.tr("Toast.applyMT32")
+        case .openMT32, .openSoundFont: L10n.tr("ui.d212a02d2b")
         }
     }
 }

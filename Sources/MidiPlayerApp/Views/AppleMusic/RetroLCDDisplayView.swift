@@ -7,6 +7,7 @@
 // PlayerViewModel state (never on frames). No engine names, sound-source
 // kinds or SoundFont file names appear here.
 
+import AppKit
 import SwiftUI
 
 struct RetroLCDDisplayView: View {
@@ -74,7 +75,7 @@ struct RetroLCDDisplayView: View {
     private func topRow(
         lines: RetroLCDLines, telemetry: RetroLCDTelemetry, tint: Color, narrow: Bool
     ) -> some View {
-        let playing = telemetry.status == "播放中"
+        let playing = telemetry.state == .playing
         return HStack(spacing: 8) {
             Circle()
                 .fill(tint.opacity(playing ? 0.95 : 0.35))
@@ -86,7 +87,7 @@ struct RetroLCDDisplayView: View {
                 .tracking(1)
                 .foregroundStyle(tint.opacity(0.85))
                 .lineLimit(1)
-                .frame(width: 52, alignment: .leading)
+                .frame(width: Self.statusSlotWidth(), alignment: .leading)
             standardCapsule(lines.standard, tint: tint)
             if !lines.secondary.isEmpty {
                 Text(lines.secondary)
@@ -99,6 +100,18 @@ struct RetroLCDDisplayView: View {
             }
             Spacer(minLength: 0)
         }
+    }
+
+    /// 狀態文字的固定欄寬：取目前語言所有狀態文字中最寬的一個（字型、字距與
+    /// 畫面一致），所以切換狀態時不會推動旁邊的標籤，英文、日文也不會被截斷。
+    static func statusSlotWidth() -> CGFloat {
+        let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let widest = RetroLCDFormatting.allStatusTexts.map { text in
+            NSAttributedString(
+                string: text, attributes: [.font: font, .kern: 1]
+            ).size().width
+        }.max() ?? 0
+        return max(52, ceil(widest) + 2)
     }
 
     private func standardCapsule(_ standard: String, tint: Color) -> some View {
@@ -125,11 +138,11 @@ struct RetroLCDDisplayView: View {
     ) -> some View {
         HStack(spacing: 6) {
             card(
-                label: "曲速", value: t.bpm, unit: "BPM", tint: tint, narrow: narrow)
+                label: L10n.tr("ui.6be71fae84"), value: t.bpm, unit: "BPM", tint: tint, narrow: narrow)
             card(
-                label: "小節", value: t.bar, unit: nil, tint: tint, narrow: narrow)
+                label: L10n.tr("copy.measurePrefix"), value: t.bar, unit: nil, tint: tint, narrow: narrow)
             card(
-                label: "發聲", value: t.voices, unit: nil, tint: tint, narrow: narrow)
+                label: L10n.tr("ui.d0d1427b3e"), value: t.voices, unit: nil, tint: tint, narrow: narrow)
         }
     }
 
@@ -180,13 +193,13 @@ struct RetroLCDDisplayView: View {
         var parts = [
             lines.title,
             lines.statusText,
-            "標準 \(lines.standard)",
-            "曲速 \(bpm) BPM",
-            "小節 \(telemetry.bar)",
-            "發聲 \(telemetry.voices.trimmingCharacters(in: .whitespaces))",
+            L10n.tr("ui.c71805cb90", "\(lines.standard)"),
+            L10n.tr("ui.c3461dd49d", "\(bpm)"),
+            L10n.tr("ui.8616af35f6", "\(telemetry.bar)"),
+            L10n.tr("ui.e6b6d7e2ea", "\(telemetry.voices.trimmingCharacters(in: .whitespaces))"),
         ]
-        if lines.secondary.contains("自訂音色") {
-            parts.append("自訂音色")
+        if telemetry.isMT32CustomTimbres {
+            parts.append(L10n.tr("ui.87eb3a54d8"))
         }
         return parts.joined(separator: ", ")
     }

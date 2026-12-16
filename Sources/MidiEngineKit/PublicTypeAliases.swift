@@ -27,3 +27,6 @@ public typealias LoopRange = MidiSequencer.LoopRange
 public typealias ScoreClef = MidiSequencer.ScoreClef
 public typealias ScoreNoteSpan = MidiSequencer.ScoreNoteSpan
 public typealias ScorePart = MidiSequencer.ScorePart
+
+public typealias BackendNameKey = MidiEngineCore.BackendNameKey
+public typealias EngineMessage = MidiEngineCore.EngineMessage

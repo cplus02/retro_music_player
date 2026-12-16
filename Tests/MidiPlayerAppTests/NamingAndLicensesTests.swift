@@ -10,7 +10,7 @@ import Testing
 
 @testable import MidiPlayerAppKit
 
-@Suite struct BackendNamingGuardTests {
+@Suite(TraditionalChinese()) struct BackendNamingGuardTests {
     private let banned = [
         "FluidSynth", "ADLMIDI", "mt32emu", "munt", "ymfm", "Audio Unit",
         "CoreMIDI", "OPNA", "自製", "FLUIDSYNTH",
@@ -49,7 +49,7 @@ import Testing
     }
 }
 
-@Suite struct EngineErrorWhiteTextTests {
+@Suite(TraditionalChinese()) struct EngineErrorWhiteTextTests {
     @Test func mappingIsPlainAndComplete() {
         let cases: [(EngineError, String)] = [
             (.fileReadFailed("mt32emu_open_synth: no such file"), "無法讀取檔案"),
@@ -83,7 +83,7 @@ import Testing
     }
 }
 
-@Suite struct ExportSourceLabelTests {
+@Suite(TraditionalChinese()) struct ExportSourceLabelTests {
     @MainActor private func coordinator(
         selection: BackendSelection
     ) throws -> ExportCoordinator {
@@ -133,7 +133,7 @@ import Testing
     }
 }
 
-@Suite struct LicenseTextLoaderTests {
+@Suite(TraditionalChinese()) struct LicenseTextLoaderTests {
     @Test func componentsCoverTheTechStack() {
         let names = LicenseTextLoader.components.map(\.name)
         for expected in [
@@ -169,4 +169,12 @@ import Testing
             named: "LICENSE.txt", bundle: .main, searchDirectories: [dir])
         #expect(text == "MIT fixture")
     }
+}
+
+@Test(TraditionalChinese()) func engineMessageDisplayCopy() {
+    #expect(EngineMessage.fmFallback.displayMessage == "進階 FM 模式載入失敗，已自動切回標準模式。")
+    #expect(EngineMessage.fmPanic.displayMessage == "進階 FM 模式發生錯誤，已自動切回標準模式。")
+    #expect(EngineMessage.bankApplied("A.SYX", count: 2).displayMessage == "已套用 MT-32 音色設定：A.SYX（2 則）")
+    #expect(EngineMessage.embeddedUnsupported(.fm).displayMessage == "目前音源（FM 音源（OPL3））不支援曲目內嵌音色，已略過")
+    #expect(L10n.tr("l10n.missing") == "l10n.missing")
 }

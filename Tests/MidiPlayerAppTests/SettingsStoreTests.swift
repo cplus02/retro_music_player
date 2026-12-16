@@ -15,6 +15,19 @@ private struct EphemeralDefaults {
 }
 
 @Suite struct SettingsStoreTests {
+    @Test @MainActor func languageRoundTrip() {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        #expect(store.appLanguage == .system)
+        for choice in AppLanguage.allCases.reversed() {
+            store.appLanguage = choice
+            #expect(SettingsStore(defaults: ephemeral.defaults).appLanguage == choice)
+        }
+        ephemeral.defaults.set("unknown", forKey: "appLanguage")
+        #expect(store.appLanguage == .system)
+    }
+
     @Test @MainActor func defaults() {
         let ephemeral = EphemeralDefaults()
         defer { ephemeral.scrub() }

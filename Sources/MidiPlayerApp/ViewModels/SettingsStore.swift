@@ -64,6 +64,7 @@ public final class SettingsStore {
         static let trimLeading = "trimLeadingSilence"
         static let backendMismatchHint = "backendMismatchHintEnabled"
         static let lcdModel = "lcdModel"
+        static let appLanguage = "appLanguage"
         static let lcdTint = "lcdTint"
         static let showEmptyChannels = "showEmptyChannels"
         static let encodingRegion = "encodingRegion"
@@ -357,6 +358,18 @@ public final class SettingsStore {
         set {
             withMutation(keyPath: \.lcdModel) {
                 defaults.set(newValue.rawValue, forKey: Key.lcdModel)
+            }
+        }
+    }
+
+    public var appLanguage: AppLanguage {
+        get {
+            access(keyPath: \.appLanguage)
+            return AppLanguage(rawValue: defaults.string(forKey: Key.appLanguage) ?? "") ?? .system
+        }
+        set {
+            withMutation(keyPath: \.appLanguage) {
+                defaults.set(newValue.rawValue, forKey: Key.appLanguage)
             }
         }
     }

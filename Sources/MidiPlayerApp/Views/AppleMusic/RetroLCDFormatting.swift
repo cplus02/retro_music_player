@@ -67,6 +67,8 @@ public struct RetroLCDTelemetry: Equatable, Sendable {
     public var voices: String
     /// Chinese status, same vocabulary as `RetroLCDLines.statusText`.
     public var status: String
+    public var state: MIDIPlayerState
+    public var isMT32CustomTimbres: Bool
 }
 
 public enum RetroLCDFormatting {
@@ -104,7 +106,8 @@ public enum RetroLCDFormatting {
             tempoScale: scaleText,
             bar: barText,
             voices: String(format: "%3d", voices),
-            status: statusText(input))
+            status: statusText(input), state: input.hasSong ? input.state : .idle,
+            isMT32CustomTimbres: input.hasSong && input.isMT32CustomTimbres)
     }
 
     // MARK: Standard
@@ -130,15 +133,23 @@ public enum RetroLCDFormatting {
 
     // MARK: Status / secondary info
 
+    /// 目前語言下所有可能出現的狀態文字，用來量固定欄寬。
+    public static var allStatusTexts: [String] {
+        [
+            L10n.tr("ui.1a0db8dc43"), L10n.tr("ui.5f7e5d5768"), L10n.tr("ui.0478e8abbe"),
+            L10n.tr("ui.2825622986"), L10n.tr("ui.c75836dd98"), L10n.tr("ui.1e57a486db"),
+        ]
+    }
+
     public static func statusText(_ input: RetroLCDInput) -> String {
-        guard input.hasSong else { return "待命" }
+        guard input.hasSong else { return L10n.tr("ui.1a0db8dc43") }
         switch input.state {
-        case .playing: return "播放中"
-        case .paused: return "已暫停"
-        case .idle, .ready: return "待命"
-        case .ended: return "已結束"
-        case .loading: return "載入中"
-        case .failed: return "無法播放"
+        case .playing: return L10n.tr("ui.5f7e5d5768")
+        case .paused: return L10n.tr("ui.0478e8abbe")
+        case .idle, .ready: return L10n.tr("ui.1a0db8dc43")
+        case .ended: return L10n.tr("ui.2825622986")
+        case .loading: return L10n.tr("ui.c75836dd98")
+        case .failed: return L10n.tr("ui.1e57a486db")
         }
     }
 
@@ -151,10 +162,10 @@ public enum RetroLCDFormatting {
             parts.append(meter)
         }
         if case .fallbackMapping = input.romReport {
-            parts.append("降級映射")
+            parts.append(L10n.tr("ui.08d206cdea"))
         }
         if input.isMT32CustomTimbres {
-            parts.append("自訂音色")
+            parts.append(L10n.tr("ui.87eb3a54d8"))
         }
         if input.lcdText != nil, input.displaySource != nil {
             parts.append("SysEx")

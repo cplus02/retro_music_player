@@ -29,7 +29,7 @@ struct SynthTrackRow: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 HStack(spacing: DesignTokens.space4) {
-                    Text(entry.sourceNames.joined(separator: "、"))
+                    Text(entry.sourceNames.joined(separator: L10n.tr("format.separator")))
                     Text("·")
                     Text(entry.folderName)
                     if isMissing {
@@ -52,7 +52,9 @@ struct SynthTrackRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
-            "\(entry.item.title)（\(entry.category.title)，\(entry.sourceNames.joined(separator: "、"))）\(isMissing ? "，找不到檔案" : "")"
+            L10n.tr("format.track", entry.item.title, entry.category.title,
+                    entry.sourceNames.joined(separator: L10n.tr("format.separator")))
+                + (isMissing ? L10n.tr("ui.f8152136f3") : "")
         )
     }
 

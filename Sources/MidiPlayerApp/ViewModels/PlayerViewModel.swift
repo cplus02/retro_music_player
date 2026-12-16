@@ -34,17 +34,17 @@ public func displayName(for backend: BackendID) -> String {
 /// must never reach the user.
 public func userFacingMessage(for error: EngineError) -> String {
     switch error {
-    case .fileReadFailed: "無法讀取檔案"
-    case .invalidMIDIFormat: "檔案格式不正確或不受支援"
-    case .limitExceeded: "檔案過大或超出處理上限"
-    case .noSoundFont: "尚未載入可用音色庫，請在設定中檢查音色庫"
-    case .romUnavailable: "尚未匯入 MT-32 ROM，請在設定中匯入"
-    case .cancelled: "操作已取消"
-    case .invalidSequenceIndex: "曲目段落索引無效"
-    case .invalidStateTransition: "目前狀態無法執行此操作"
-    case .backendInitFailed: "音源初始化失敗，請稍後再試或改用其他音源"
-    case .audioDeviceUnavailable: "找不到可用的音訊輸出裝置"
-    case .exportFailed: "匯出失敗，請檢查輸出位置與磁碟空間"
+    case .fileReadFailed: L10n.tr("PlayerViewModel.fileReadFailed")
+    case .invalidMIDIFormat: L10n.tr("PlayerViewModel.invalidMIDIFormat")
+    case .limitExceeded: L10n.tr("PlayerViewModel.limitExceeded")
+    case .noSoundFont: L10n.tr("PlayerViewModel.noSoundFont")
+    case .romUnavailable: L10n.tr("PlayerViewModel.romUnavailable")
+    case .cancelled: L10n.tr("PlayerViewModel.cancelled")
+    case .invalidSequenceIndex: L10n.tr("PlayerViewModel.invalidSequenceIndex")
+    case .invalidStateTransition: L10n.tr("PlayerViewModel.invalidStateTransition")
+    case .backendInitFailed: L10n.tr("PlayerViewModel.backendInitFailed")
+    case .audioDeviceUnavailable: L10n.tr("PlayerViewModel.audioDeviceUnavailable")
+    case .exportFailed: L10n.tr("PlayerViewModel.exportFailed")
     }
 }
 
@@ -175,12 +175,12 @@ public struct ExportTarget: Identifiable, Sendable, Equatable {
 /// Strips characters macOS won't take in a file name (`/`, `:`, …).
 public func sanitizedExportBaseName(_ raw: String) -> String {
     var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    if name.isEmpty { return "未命名" }
+    if name.isEmpty { return L10n.tr("ui.35563060dc") }
     let illegal = CharacterSet(charactersIn: "/:\\?%*|\"<>").union(.controlCharacters)
     name = name.components(separatedBy: illegal).joined(separator: "_")
     name = name.trimmingCharacters(in: .whitespacesAndNewlines)
     while name.hasSuffix(".") { name.removeLast() }
-    if name.isEmpty { return "未命名" }
+    if name.isEmpty { return L10n.tr("ui.35563060dc") }
     if name.count > 120 { name = String(name.prefix(120)) }
     return name
 }
@@ -385,7 +385,7 @@ public final class PlayerViewModel {
                 ? SongPreferencesStore.standard() : SongPreferencesStore.inMemory())
         if self.songPreferences.isDegraded {
             // Degraded (no database): settings will not survive this launch.
-            toasts.enqueue("歌曲設定無法儲存，僅本次啟動有效")
+            toasts.enqueue(L10n.tr("ui.5c4e3da156"))
         }
         self.romLibrary = romLibrary ?? MT32ROMLibrary()
         self.demoDirectory =
@@ -719,7 +719,7 @@ public final class PlayerViewModel {
                     await romLibrary.inspectSelection([old])
                     try await romLibrary.importPreview()
                 } else {
-                    romMigrationWarning = "原 MT-32 ROM 路徑不存在，請重新匯入"
+                    romMigrationWarning = L10n.tr("ui.6382323f78")
                 }
                 settings.mt32ROMDirectory = nil
             }
@@ -727,7 +727,7 @@ public final class PlayerViewModel {
             await engine.setMT32ROM(
                 directory: romLibrary.directory, machineID: settings.mt32MachineID)
         } catch {
-            toasts.enqueue("MT-32 ROM 資料庫準備失敗：\(error.localizedDescription)")
+            toasts.enqueue(L10n.tr("ui.0e275c06a1", "\(error.localizedDescription)"))
         }
     }
 
@@ -736,7 +736,7 @@ public final class PlayerViewModel {
         settings.mt32MachineID = machineID
         await engine.setMT32ROM(directory: romLibrary.directory, machineID: machineID)
         if case .active = await engine.activeMT32ROMReport() {
-            toasts.enqueue("已選擇 MT-32 機型", action: .applyMT32)
+            toasts.enqueue(L10n.tr("ui.1d319d2802"), action: .applyMT32)
         }
     }
 
@@ -763,7 +763,7 @@ public final class PlayerViewModel {
         do {
             let result = try await engine.applyMT32ROMSelection()
             activeROMReport = await engine.activeMT32ROMReport()
-            toasts.enqueue(result == .cancelledBySongChange ? "曲目已變更，請重新套用" : "MT-32 設定已套用")
+            toasts.enqueue(result == .cancelledBySongChange ? L10n.tr("ui.99d522311d") : L10n.tr("ui.35cc90d3bf"))
         } catch { report(error) }
     }
 
@@ -800,11 +800,11 @@ public final class PlayerViewModel {
             guard persistenceHealth.consumeNotification(source) else { continue }
             let label: String
             switch source {
-            case .library: label = "曲庫資料"
-            case .playlists: label = "播放清單"
-            case .songPreferences: label = "歌曲設定"
+            case .library: label = L10n.tr("ui.ad5c3e3302")
+            case .playlists: label = L10n.tr("copy.playlist")
+            case .songPreferences: label = L10n.tr("ui.49b9f6ea37")
             }
-            toasts.enqueue("\(label)儲存失敗：\(message)")
+            toasts.enqueue(L10n.tr("ui.6d8e4bf2d0", "\(label)", "\(message)"))
         }
     }
 
@@ -843,7 +843,7 @@ public final class PlayerViewModel {
             }
             settings.backendSelection = backendSelection
             refreshEngineLine()
-            await noteFMFallback(fallbackToast: "音源已切換")
+            await noteFMFallback(fallbackToast: L10n.tr("ui.aa9948689c"))
             lastBackendHintKey = nil
             if hasSong { noteBackendMismatch() }
         } catch {
@@ -887,7 +887,7 @@ public final class PlayerViewModel {
 
     /// Shows the fallback line once. `fallbackToast` is used when nothing failed.
     private func noteFMFallback(fallbackToast: String? = nil) async {
-        let notice = await engine.fmFallbackNotice()
+        let notice = await engine.fmFallbackNotice()?.displayMessage
         if let notice {
             let changed = fmFallbackNotice != notice
             fmFallbackNotice = notice
@@ -1018,7 +1018,7 @@ public final class PlayerViewModel {
                     guard let self else { break }
                     self.diagnostics.append(item.payload)
                     if item.payload.code == .oplEngineFailed {
-                        self.fmFallbackNotice = item.payload.message
+                        self.fmFallbackNotice = item.payload.displayMessage
                         Task { [weak self] in
                             await self?.setBackend(.fixed(.adlmidi))
                             self?.settings.fmEngine = .adlmidi

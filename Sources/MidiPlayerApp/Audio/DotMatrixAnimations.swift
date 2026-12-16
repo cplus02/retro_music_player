@@ -26,11 +26,11 @@ public enum DotMatrixAnimationStyle: String, CaseIterable, Sendable {
 
     public var title: String {
         switch self {
-        case .bouncingNote: "跳動音符"
-        case .cassette: "復古卡帶"
-        case .pulseSpeaker: "脈衝揚聲器"
-        case .miniPiano: "像素琴鍵"
-        case .retroWave: "星海波浪"
+        case .bouncingNote: L10n.tr("DotMatrixAnimations.bouncingNote")
+        case .cassette: L10n.tr("DotMatrixAnimations.cassette")
+        case .pulseSpeaker: L10n.tr("DotMatrixAnimations.pulseSpeaker")
+        case .miniPiano: L10n.tr("DotMatrixAnimations.miniPiano")
+        case .retroWave: L10n.tr("DotMatrixAnimations.retroWave")
         }
     }
 
@@ -90,12 +90,12 @@ public enum DotMatrixAnimationMode: Equatable, Hashable, Sendable {
 
     public var title: String {
         switch self {
-        case .autoCycle: "自動輪播"
+        case .autoCycle: L10n.tr("DotMatrixAnimations.autoCycle")
         case .fixed(let style): style.title
         }
     }
 
-    public var helpText: String { "點陣動畫：\(title)（點一下切換點陣動畫）" }
+    public var helpText: String { L10n.tr("ui.9a68045db6", "\(title)") }
 }
 
 // MARK: - Clock

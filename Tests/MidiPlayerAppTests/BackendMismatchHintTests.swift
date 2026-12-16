@@ -8,7 +8,7 @@ import Testing
 
 @testable import MidiPlayerAppKit
 
-@Suite struct BackendMismatchHintRuleTests {
+@Suite(TraditionalChinese()) struct BackendMismatchHintRuleTests {
     @Test func mt32SongOnOtherFixedBackendsSuggestsMT32() {
         for id in [BackendID.adlmidi, .opl3, .fluidsynth, .audiounit] {
             let hint = backendMismatchHint(selection: .fixed(id), standard: .mt32)
@@ -64,7 +64,7 @@ private final class Harness {
 
 /// 載入流程需要真的音訊裝置（固定音源），所以這裡用「使用者指定格式」代替偵測結果，
 /// 直接驗證提醒的去重與觸發。
-@Suite struct BackendMismatchHintStateTests {
+@Suite(TraditionalChinese()) struct BackendMismatchHintStateTests {
     static func metadata(_ standards: [MIDIStandard], strict: Bool) -> SongMetadata {
         SongMetadata(
             title: "t", formatDescription: "SMF Type 0", container: .smf, durationSeconds: 1,

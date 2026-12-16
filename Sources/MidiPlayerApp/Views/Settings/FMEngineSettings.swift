@@ -36,36 +36,36 @@ struct FMEngineSettings: View {
 
     @ViewBuilder private var pickerBody: some View {
         Picker(
-            "FM 模式",
+            L10n.tr("ui.55e0858735"),
             selection: Binding(
                 get: { player.settings.fmEngine },
                 set: { choice in Task { await player.setFMEngine(choice) } }
             )
         ) {
-            Text("標準模式（預設）").tag(FMEngineChoice.adlmidi)
-            Text("進階調音模式").tag(FMEngineChoice.opl3)
+            Text(L10n.tr("ui.175f934bf5")).tag(FMEngineChoice.adlmidi)
+            Text(L10n.tr("ui.ffd2b1e640")).tag(FMEngineChoice.opl3)
         }
         .disabled(player.backendChanging)
         if player.settings.fmEngine == .opl3 {
-            LabeledContent("智慧旋鈕") {
+            LabeledContent(L10n.tr("ui.5b2b28ce92")) {
                 HStack(spacing: DesignTokens.space8) {
                     Slider(value: $smart, in: 0...1)
-                    Text(smart == 0 ? "關" : String(format: "%.2f", smart))
+                    Text(smart == 0 ? L10n.tr("ui.c56d81678d") : String(format: "%.2f", smart))
                         .monospacedDigit()
                         .frame(
                             minWidth: DesignTokens.space32 + DesignTokens.space8,
                             alignment: .trailing)
                 }
             }
-            .help("0 是晶片原來的算法。開大之後，只有偵測到會嗚的聲音才平滑收掉。播放中約 30 毫秒滑過去。")
+            .help(L10n.tr("ui.16c9bf2537"))
             Toggle(
-                "酒吧鋼琴調制 ×0.75",
+                L10n.tr("ui.84414f29c9"),
                 isOn: Binding(
                     get: { player.settings.oplHonkyTrim },
                     set: { on in Task { await player.setOplHonkyTrim(on) } }
                 ))
             Toggle(
-                "調制器震音留一半",
+                L10n.tr("ui.558f11ec61"),
                 isOn: Binding(
                     get: { player.settings.oplModTremoloTrim },
                     set: { on in Task { await player.setOplModTremoloTrim(on) } }

@@ -2,7 +2,8 @@
 // U01: DesignTokens acceptance — locked hex, radii, spacing, type, motion,
 // breakpoints, ranges, formatters, and the p.14 copy table (verbatim).
 
-import MidiPlayerAppKit
+import Foundation
+@testable import MidiPlayerAppKit
 import Testing
 
 @Suite struct DesignTokensTests {
@@ -101,7 +102,7 @@ import Testing
         #expect(DesignTokens.transposeMax == 12)
     }
 
-    @Test func copyTableVerbatim() {
+    @Test(TraditionalChinese()) func copyTableVerbatim() {
         #expect(DesignTokens.Copy.playlist == "播放清單")
         #expect(DesignTokens.Copy.file == "檔案")
         #expect(DesignTokens.Copy.settings == "設定")
@@ -128,7 +129,7 @@ import Testing
         #expect(DesignTokens.Copy.missingFileTip(path: "/a/b.mid").contains("/a/b.mid"))
     }
 
-    @Test func formatters() {
+    @Test(TraditionalChinese()) func formatters() {
         #expect(DesignTokens.Copy.formatClock(0) == "00:00")
         #expect(DesignTokens.Copy.formatClock(83) == "01:23")
         #expect(DesignTokens.Copy.formatClock(59.6) == "00:59")  // truncates, never rounds up
@@ -154,5 +155,60 @@ import Testing
         #expect(DesignTokens.tempoStep == 0.05)
         #expect(DesignTokens.dotCellsPerSide == 16)
         #expect(DesignTokens.lcdDotHeight >= DesignTokens.lcdDotMinHeight)
+    }
+
+    @Test func languagePreferences() {
+        let auto = AppLanguage.system
+        #expect(auto.resolved(preferences: []) == .english)
+        #expect(auto.resolved(preferences: ["fr-FR", "zh-Hans-CN"]) == .english)
+        #expect(auto.resolved(preferences: ["fr-FR", "ja-JP", "en-US"]) == .japanese)
+        #expect(auto.resolved(preferences: ["zh-TW"]) == .traditionalChinese)
+        #expect(auto.resolved(preferences: ["zh-HK"]) == .traditionalChinese)
+        #expect(auto.resolved(preferences: ["en-GB", "ja"]) == .english)
+        #expect(AppLanguage.japanese.resolved(preferences: ["en"]) == .japanese)
+    }
+
+    @Test func missingTranslationUsesEnglish() {
+        L10n.$bundle.withValue(Bundle(for: NSObject.self)) {
+            L10n.$locale.withValue(Locale(identifier: "ja")) {
+                #expect(L10n.tr("language.label") == "Language")
+                #expect(DesignTokens.Copy.trackCount(1) == "1 song")
+            }
+        }
+    }
+
+    @Test func localizedPlaybackAndCounts() throws {
+        let resources = try #require(Bundle.module.resourceURL)
+        for (language, play, counts) in [
+            ("zh-Hant", "播放", ["0 首", "1 首", "2 首"]),
+            ("en", "Play", ["0 songs", "1 song", "2 songs"]),
+            ("ja", "再生", ["0曲", "1曲", "2曲"]),
+        ] {
+            let bundle = try #require(Bundle(url: resources.appendingPathComponent(language + ".lproj")))
+            L10n.$bundle.withValue(bundle) {
+                L10n.$locale.withValue(Locale(identifier: language)) {
+                    #expect(DesignTokens.Copy.play == play)
+                    #expect((0...2).map(DesignTokens.Copy.trackCount) == counts)
+                    if language == "en" {
+                        #expect(L10n.tr("ui.4322f54162", "A", Int64(1)) == "Applied MT-32 timbres from A (1 message)")
+                        #expect(L10n.tr("ui.82c54ee665", Int64(2), "A") == "Used A and skipped 2 other timbre files in the same folder.")
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct TraditionalChinese: SuiteTrait, TestTrait, TestScoping {
+    var isRecursive: Bool { true }
+
+    func provideScope(
+        for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void
+    ) async throws {
+        let resources = try #require(Bundle.module.resourceURL)
+        let bundle = try #require(Bundle(url: resources.appendingPathComponent("zh-Hant.lproj")))
+        try await L10n.$bundle.withValue(bundle) {
+            try await L10n.$locale.withValue(Locale(identifier: "zh-Hant"), operation: function)
+        }
     }
 }

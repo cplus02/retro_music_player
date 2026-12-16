@@ -13,6 +13,18 @@ public struct Diagnostic: Sendable, Equatable {
     public var code: DiagnosticCode
     public var location: DiagnosticLocation?
     public var message: String
+    public let engineMessage: EngineMessage?
+
+    public init(
+        severity: Severity, code: DiagnosticCode, location: DiagnosticLocation? = nil,
+        engineMessage: EngineMessage
+    ) {
+        self.severity = severity
+        self.code = code
+        self.location = location
+        self.message = code.rawValue
+        self.engineMessage = engineMessage
+    }
 
     public init(
         severity: Severity,
@@ -24,6 +36,7 @@ public struct Diagnostic: Sendable, Equatable {
         self.code = code
         self.location = location
         self.message = message
+        self.engineMessage = nil
     }
 }
 
@@ -99,4 +112,21 @@ public struct DiagnosticLocation: Sendable, Equatable {
         self.byteOffset = byteOffset
         self.tick = tick
     }
+}
+
+public enum BackendNameKey: String, Sendable, Equatable {
+    case gmGS, fm, mt32, pc98, system, external
+}
+
+public enum EngineMessage: Sendable, Equatable {
+    case play5Converted(BackendNameKey)
+    case missingROM
+    case embeddedUnsupported(BackendNameKey)
+    case bankEmbedded(String)
+    case bankUnreadable(String)
+    case bankTooLarge(String)
+    case bankApplied(String, count: Int)
+    case banksIgnored(String, count: Int)
+    case fmFallback
+    case fmPanic
 }

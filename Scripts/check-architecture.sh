@@ -70,6 +70,34 @@ check "MidiAudio does not import MidiBackends" \
   'import[[:space:]]+MidiBackends' \
   Sources/MidiAudio
 
+# 7. Reject CJK text outside comments, including multiline strings.
+if find Sources/MidiEngineKit Sources/MidiBackends Sources/MidiCompat Sources/MidiSequencer \
+    Sources/MidiAudio Sources/MidiEngineCore -name '*.swift' -exec perl -CSD -ne '
+    my $source = "";
+    while (length) {
+        if ($depth) {
+            if (s{^/\*}{}) { ++$depth }
+            elsif (s{^\*/}{}) { --$depth }
+            else { s/^.//s }
+        } elsif (!$multiline && s{^//.*}{}s) { last }
+        elsif (!$multiline && s{^/\*}{}) { ++$depth }
+        elsif (s/^"""//) { $multiline = !$multiline }
+        elsif (!$multiline && s/^("(?:\\.|[^"\\])*")//) { $source .= $1 }
+        else { $source .= substr($_, 0, 1, "") }
+    }
+    if ($source =~ /[\p{Han}\p{Hiragana}\p{Katakana}]/) {
+        print "$ARGV:$.: $source\n";
+        $bad = 1;
+    }
+    if (eof) { close ARGV; $depth = $multiline = 0 }
+    END { exit 1 if $bad }
+' {} +; then
+  echo "PASS: engine contains no Chinese or Japanese literals"
+else
+  echo "FAIL: engine contains Chinese or Japanese literals"
+  failures=$((failures + 1))
+fi
+
 if [ "$failures" -gt 0 ]; then
   echo "check-architecture: $failures rule(s) violated"
   exit 1

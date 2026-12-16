@@ -65,7 +65,7 @@ private final class ExportHarness {
     }
 }
 
-@Suite struct BatchExportTests {
+@Suite(TraditionalChinese()) struct BatchExportTests {
     @Test @MainActor func singleNonPlayingTargetExportsWithoutSwitchingSong() async throws {
         let h = try ExportHarness()
         defer { h.tearDown() }

@@ -53,10 +53,10 @@ struct TransportCapsule: View {
     private var capsuleContent: some View {
         HStack(spacing: DesignTokens.space12) {
             HStack(spacing: DesignTokens.space4) {
-                capsuleButton(icon: "shuffle", selected: shell.queueCoordinator.queue.shuffleEnabled, label: "隨機") {
+                capsuleButton(icon: "shuffle", selected: shell.queueCoordinator.queue.shuffleEnabled, label: L10n.tr("ui.96f8065ea8")) {
                     shell.queueCoordinator.toggleShuffle()
                 }
-                capsuleButton(icon: "backward.fill", tint: transportTint, label: "上一首") {
+                capsuleButton(icon: "backward.fill", tint: transportTint, label: L10n.tr("copy.previous")) {
                     Task { await shell.queueCoordinator.stepPrevious() }
                 }
                 Button {
@@ -72,17 +72,17 @@ struct TransportCapsule: View {
                 .disabled(!shell.hasSong && shell.queueCoordinator.queue.queue.isEmpty && !shell.transport.isPlaying)
                 .accessibilityLabel(
                     shell.transport.isPlaying ? DesignTokens.Copy.pause : DesignTokens.Copy.play)
-                capsuleButton(icon: "forward.fill", tint: transportTint, label: "下一首") {
+                capsuleButton(icon: "forward.fill", tint: transportTint, label: L10n.tr("copy.next")) {
                     Task { await shell.queueCoordinator.stepNext() }
                 }
                 let mode = shell.queueCoordinator.queue.repeatMode
                 capsuleButton(
                     icon: mode == .one ? "repeat.1" : "repeat",
-                    selected: mode != .off, label: "重複"
+                    selected: mode != .off, label: L10n.tr("ui.945ef04d63")
                 ) {
                     shell.queueCoordinator.cycleQueueRepeat()
                 }
-                capsuleButton(icon: "rectangle.on.rectangle", label: "迷你播放器") {
+                capsuleButton(icon: "rectangle.on.rectangle", label: L10n.tr("ui.eda31aaf1f")) {
                     MiniPlayerMode.enter(openWindow: openWindow)
                 }
             }
@@ -93,7 +93,7 @@ struct TransportCapsule: View {
                     if shell.hasSong {
                         VStack(alignment: .leading, spacing: 2) {
                             MarqueeLabel(
-                                text: shell.songTitle ?? "未載入歌曲",
+                                text: shell.songTitle ?? L10n.tr("ui.e6f221f665"),
                                 font: DesignTokens.bodyFont.weight(.semibold))
                             Text(
                                 shell.exports.exportBatchStatus
@@ -110,12 +110,12 @@ struct TransportCapsule: View {
                             ProgressView(value: shell.exports.exportProgress)
                                 .frame(width: 56)
                                 .controlSize(.small)
-                                .accessibilityLabel("匯出進度")
+                                .accessibilityLabel(L10n.tr("ui.7452e6573b"))
                         }
                     } else if shell.exports.exportProgress != nil {
                         // Background batch export with no song loaded (item: 膠囊進度).
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("正在匯出 \(shell.exports.exportFormatLabel ?? "音訊")…")
+                            Text(L10n.tr("ui.432c8afe40", "\(shell.exports.exportFormatLabel ?? L10n.tr("ui.88d5a44c8e"))"))
                                 .font(DesignTokens.bodyFont)
                                 .fontWeight(.semibold)
                                 .lineLimit(1)
@@ -128,7 +128,7 @@ struct TransportCapsule: View {
                         ProgressView(value: shell.exports.exportProgress)
                             .frame(width: 56)
                             .controlSize(.small)
-                            .accessibilityLabel("匯出進度")
+                            .accessibilityLabel(L10n.tr("ui.7452e6573b"))
                     } else {
                         Image(systemName: "music.note")
                             .foregroundStyle(Color.secondary)
@@ -140,7 +140,7 @@ struct TransportCapsule: View {
             }
             .buttonStyle(.plain)
             .keyboardShortcut("1", modifiers: .command)
-            .accessibilityLabel("回到正在播放")
+            .accessibilityLabel(L10n.tr("ui.bab50c8735"))
             CapsuleVolumeControl()
         }
     }
@@ -184,12 +184,12 @@ struct CapsuleVolumeControl: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color.primary.opacity(0.65))
-            .accessibilityLabel(shell.isMasterMuted ? "取消靜音" : "靜音")
-            .help(shell.isMasterMuted ? "取消靜音（⌥⌘↓）" : "靜音（⌥⌘↓）")
+            .accessibilityLabel(shell.isMasterMuted ? L10n.tr("copy.unmute") : L10n.tr("copy.mute"))
+            .help(shell.isMasterMuted ? L10n.tr("ui.7064e18221") : L10n.tr("ui.dd92e13d3d"))
             Slider(value: $gain, in: -60...6)
                 .frame(width: 72)
                 .controlSize(.small)
-                .accessibilityLabel("音量")
+                .accessibilityLabel(L10n.tr("ui.1aa999a596"))
         }
         .onAppear { gain = shell.settings.masterGainDB }
         .onChange(of: gain) { _, value in

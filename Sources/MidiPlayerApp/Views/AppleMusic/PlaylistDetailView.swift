@@ -107,7 +107,7 @@ struct PlaylistDetailView<ManageItems: View>: View {
                     }
                 }
             } else {
-                Text("找不到這張清單").foregroundStyle(Color.secondary)
+                Text(L10n.tr("ui.a5c52514e6")).foregroundStyle(Color.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -139,16 +139,16 @@ struct PlaylistDetailView<ManageItems: View>: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.secondary)
-                    .help("重新命名播放清單")
-                    .accessibilityLabel("重新命名播放清單")
+                    .help(L10n.tr("AppleMusicWindow.rename"))
+                    .accessibilityLabel(L10n.tr("AppleMusicWindow.rename"))
                 }
-                Text("\(doc.items.count) 首")
+                Text(L10n.tr("ui.08cad27423", Int64(doc.items.count)))
                     .font(DesignTokens.auxFont)
                     .foregroundStyle(Color.secondary)
             }
             Spacer(minLength: DesignTokens.space8)
             if !selectedIDs.isEmpty {
-                Text("已選 \(selectedIDs.count) 首")
+                Text(L10n.tr("ui.6eab8bd4d1", Int64(selectedIDs.count)))
                     .font(DesignTokens.auxFont)
                     .foregroundStyle(Color.secondary)
                     .lineLimit(1)
@@ -159,24 +159,24 @@ struct PlaylistDetailView<ManageItems: View>: View {
             } label: {
                 Image(systemName: "plus")
             }
-            .help("新增曲目…")
-            .accessibilityLabel("新增曲目")
+            .help(L10n.tr("ui.ed42a456bd"))
+            .accessibilityLabel(L10n.tr("ui.3ac228c8e1"))
             Button {
                 onPlayPlaylist(doc.id)
             } label: {
                 Image(systemName: "play.fill")
             }
             .disabled(doc.items.isEmpty)
-            .help("播放此清單")
-            .accessibilityLabel("播放")
+            .help(L10n.tr("ui.cc2b62a5a6"))
+            .accessibilityLabel(L10n.tr("copy.play"))
             Button {
                 shell.queueCoordinator.appendListToQueue(id: doc.id)
             } label: {
                 Image(systemName: "text.badge.plus")
             }
             .disabled(doc.items.isEmpty)
-            .help("加入待播清單")
-            .accessibilityLabel("加入待播")
+            .help(L10n.tr("ui.4548fcc14c"))
+            .accessibilityLabel(L10n.tr("ui.06f05d3531"))
             Menu {
                 manageItems(doc.id, doc.name)
             } label: {
@@ -184,8 +184,8 @@ struct PlaylistDetailView<ManageItems: View>: View {
             }
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("更多")
-            .accessibilityLabel("更多")
+            .help(L10n.tr("ui.9b0c6c7858"))
+            .accessibilityLabel(L10n.tr("ui.9b0c6c7858"))
         }
         .buttonStyle(.bordered)
         .controlSize(.regular)
@@ -198,11 +198,11 @@ struct PlaylistDetailView<ManageItems: View>: View {
                 .font(.system(size: DesignTokens.songTitleSize))
                 .foregroundStyle(Color.secondary)
                 .accessibilityHidden(true)
-            Text("這張播放清單還沒有曲目。可將 MIDI 檔案拖放到這裡，或點擊下方按鈕加入。")
+            Text(L10n.tr("ui.e404a01eca"))
                 .font(DesignTokens.bodyFont)
                 .foregroundStyle(Color.secondary)
                 .multilineTextAlignment(.center)
-            Button("新增曲目…") { shell.queueCoordinator.pickFilesForPlaylist(listID: id) }
+            Button(L10n.tr("ui.ed42a456bd")) { shell.queueCoordinator.pickFilesForPlaylist(listID: id) }
                 .buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, DesignTokens.space32)
@@ -215,12 +215,12 @@ struct PlaylistDetailView<ManageItems: View>: View {
     private func playlistItemMenu(ids: Set<UUID>, in doc: PlaylistDocument) -> some View {
         let picked = doc.items.filter { ids.contains($0.id) }
         if picked.isEmpty {
-            Button("新增曲目…") { shell.queueCoordinator.pickFilesForPlaylist(listID: doc.id) }
+            Button(L10n.tr("ui.ed42a456bd")) { shell.queueCoordinator.pickFilesForPlaylist(listID: doc.id) }
         } else {
             if picked.count == 1, let item = picked.first,
                 let index = doc.items.firstIndex(where: { $0.id == item.id })
             {
-                Button("播放") {
+                Button(L10n.tr("copy.play")) {
                     shell.queueCoordinator.openList(doc, force: true)
                     Task {
                         await shell.queueCoordinator.playQueueItem(
@@ -231,20 +231,20 @@ struct PlaylistDetailView<ManageItems: View>: View {
             StandardOverrideMenu(
                 values: picked.map { shell.standardOverride(for: $0) },
                 onSelect: { shell.setStandardOverride($0, for: picked) })
-            Button("加入待播清單") { shell.queueCoordinator.appendItemsToQueue(picked) }
+            Button(L10n.tr("ui.4548fcc14c")) { shell.queueCoordinator.appendItemsToQueue(picked) }
             AddToPlaylistMenu(
-                items: picked, excluding: doc.id, title: "加入到其他播放清單",
+                items: picked, excluding: doc.id, title: L10n.tr("ui.5bca94837e"),
                 targets: shell.playlistStore.summaries,
                 onAdd: { shell.queueCoordinator.addItemsToPlaylist($0, listID: $1) },
                 onCreate: onBeginCreate)
             Divider()
             if picked.count == 1, let item = picked.first {
-                Button("匯出…") { onExportItems([item]) }
+                Button(L10n.tr("ui.b7ce4590c6")) { onExportItems([item]) }
             } else {
-                Button("匯出已選的 \(picked.count) 首…") { onExportItems(picked) }
+                Button(L10n.tr("ui.d562a674af", Int64(picked.count))) { onExportItems(picked) }
             }
             Divider()
-            Button("從此播放清單移除", role: .destructive) {
+            Button(L10n.tr("ui.aa020eea7e"), role: .destructive) {
                 shell.queueCoordinator.removeItemsFromPlaylist(
                     ids: Set(picked.map(\.id)), listID: doc.id)
                 selectedIDs.subtract(picked.map(\.id))
@@ -290,7 +290,7 @@ private struct PlaylistTrackRow: View {
             )
             .help(
                 chosenStandard.map {
-                    "已指定 \(displayName(for: $0))，重新偵測不會清除"
+                    L10n.tr("ui.1310a8bff3", "\(displayName(for: $0))")
                 } ?? category.detail)
             Text(durationText)
                 .font(DesignTokens.auxFont)

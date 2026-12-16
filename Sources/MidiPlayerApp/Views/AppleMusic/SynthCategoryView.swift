@@ -31,29 +31,29 @@ struct SynthCategoryView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(category.title).font(DesignTokens.songTitleFont)
-                Text("\(category.detail) · \(entries.count) 首")
+                Text(L10n.tr("ui.4c0e9759a8", "\(category.detail)", Int64(entries.count)))
                     .font(DesignTokens.auxFont)
                     .foregroundStyle(Color.secondary)
                     .lineLimit(1)
             }
             Spacer()
             if !selectedIDs.isEmpty {
-                Text("已選 \(selectedIDs.count) 首")
+                Text(L10n.tr("ui.6eab8bd4d1", Int64(selectedIDs.count)))
                     .font(DesignTokens.auxFont)
                     .foregroundStyle(Color.secondary)
             }
             if !entries.isEmpty {
-                Button("全部加入待播") { shell.appendSynthEntriesToQueue(entries) }
+                Button(L10n.tr("ui.ba05657fe8")) { shell.appendSynthEntriesToQueue(entries) }
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.accentColor)
                     .controlSize(.small)
             }
-            Button("重新偵測") { shell.reinspectSynthTracks(entries) }
+            Button(L10n.tr("ui.bb9ee544ec")) { shell.reinspectSynthTracks(entries) }
                 .buttonStyle(.plain)
                 .foregroundStyle(entries.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor)
                 .controlSize(.small)
                 .disabled(entries.isEmpty)
-                .help("重新讀取這些檔案，更新合成器種類")
+                .help(L10n.tr("ui.f57089e07a"))
         }
         .padding(DesignTokens.panelInset)
     }
@@ -103,15 +103,15 @@ struct SynthCategoryView: View {
                 .foregroundStyle(Color.secondary)
                 .accessibilityHidden(true)
             if category == .unidentified {
-                Text("沒有待辨識的曲目")
+                Text(L10n.tr("ui.0ea194235e"))
                     .font(DesignTokens.bodyFont)
-                Text("所有曲目都已偵測完成。")
+                Text(L10n.tr("ui.21a8c3efd1"))
                     .font(DesignTokens.auxFont)
                     .foregroundStyle(Color.secondary)
             } else {
-                Text("沒有 \(category.title) 曲目")
+                Text(L10n.tr("ui.9cf4d3dc93", "\(category.title)"))
                     .font(DesignTokens.bodyFont)
-                Text("目前播放清單與待播清單中沒有 \(category.title) 曲目。將 MIDI 加入待播清單或播放清單後，會自動偵測合成器種類。")
+                Text(L10n.tr("ui.8080d0e713", "\(category.title)"))
                     .font(DesignTokens.auxFont)
                     .foregroundStyle(Color.secondary)
                     .multilineTextAlignment(.center)
@@ -126,17 +126,17 @@ struct SynthCategoryView: View {
     private func synthMenu(ids: Set<UUID>, in entries: [SynthTrackEntry]) -> some View {
         let picked = entries.filter { ids.contains($0.id) }
         if picked.count == 1, let entry = picked.first {
-            Button("播放") { Task { await shell.playSynthEntry(entry) } }
-            Button("匯出…") { onExportItems([entry.item]) }
+            Button(L10n.tr("copy.play")) { Task { await shell.playSynthEntry(entry) } }
+            Button(L10n.tr("ui.b7ce4590c6")) { onExportItems([entry.item]) }
         } else if picked.count > 1 {
-            Button("匯出已選的 \(picked.count) 首…") {
+            Button(L10n.tr("ui.d562a674af", Int64(picked.count))) {
                 onExportItems(picked.map(\.item))
             }
         }
         StandardOverrideMenu(
             values: picked.map { shell.standardOverride(for: $0.item) },
             onSelect: { shell.setStandardOverride($0, for: picked.map(\.item)) })
-        Button("加入待播清單") { shell.appendSynthEntriesToQueue(picked) }
+        Button(L10n.tr("ui.4548fcc14c")) { shell.appendSynthEntriesToQueue(picked) }
             .disabled(picked.isEmpty)
         AddToPlaylistMenu(
             items: picked.map(\.item), targets: shell.playlistStore.summaries,

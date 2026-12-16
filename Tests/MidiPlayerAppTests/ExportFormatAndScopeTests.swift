@@ -77,7 +77,7 @@ private final class Harness {
     }
 }
 
-@Suite struct ExportFormatMetadataTests {
+@Suite(TraditionalChinese()) struct ExportFormatMetadataTests {
     @Test func fiveAudioFormatsPlusMP4WithExpectedExtensionsAndTypes() {
         #expect(ExportMediaFormat.allCases == [.wav, .flac, .m4aAAC, .alac, .aiff, .mp4Video])
         #expect(
@@ -130,7 +130,7 @@ private final class Harness {
     }
 }
 
-@Suite struct ExportScopeTests {
+@Suite(TraditionalChinese()) struct ExportScopeTests {
     @Test @MainActor func choicesForQueueSelectionAndList() throws {
         let h = try Harness()
         defer { h.tearDown() }
@@ -252,7 +252,7 @@ private final class Harness {
     }
 }
 
-@Suite struct ExportMediaIntegrationTests {
+@Suite(TraditionalChinese()) struct ExportMediaIntegrationTests {
     @Test @MainActor func singleExportWritesEachFormat() async throws {
         let h = try Harness()
         defer { h.tearDown() }
