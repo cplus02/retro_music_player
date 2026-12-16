@@ -297,7 +297,14 @@ public struct AppleMusicWindow: View {
     @ViewBuilder
     private var mainList: some View {
         if !query.isEmpty {
-            playlistSearchResultsView
+            PlaylistSearchResultsView(
+                query: query, documents: searchDocuments,
+                categoryOf: { shell.synthCategory(for: $0) },
+                onSelectPlaylist: { id in
+                    searchText = ""
+                    selection = .playlist(id)
+                },
+                onSelectTrack: { jumpToSearchResult(playlistID: $0, itemID: $1) })
         } else {
             pageContent
         }
@@ -1213,103 +1220,6 @@ extension AppleMusicWindow {
         }
     }
 
-    var playlistSearchResultsView: some View {
-        let result = PlaylistSearchEngine.search(query: query, in: searchDocuments)
-        return Group {
-            if result.isEmpty {
-                VStack(spacing: DesignTokens.space8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: DesignTokens.songTitleSize))
-                        .foregroundStyle(Color.secondary)
-                        .accessibilityHidden(true)
-                    Text("在播放清單中找不到「\(query)」")
-                        .font(DesignTokens.bodyFont)
-                    Text("此搜尋涵蓋所有播放清單名稱與清單內的曲目")
-                        .font(DesignTokens.auxFont)
-                        .foregroundStyle(Color.secondary)
-                }
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, DesignTokens.space32)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List {
-                    if !result.playlists.isEmpty {
-                        Section("播放清單（\(result.playlists.count)）") {
-                            ForEach(result.playlists) { match in
-                                Button {
-                                    searchText = ""
-                                    selection = .playlist(match.id)
-                                } label: {
-                                    HStack(spacing: DesignTokens.space8) {
-                                        Image(systemName: "music.note.list")
-                                            .foregroundStyle(Color.accentColor)
-                                            .frame(width: 20)
-                                            .accessibilityHidden(true)
-                                        Text(match.name).font(DesignTokens.bodyFont)
-                                            .lineLimit(1)
-                                        Spacer(minLength: DesignTokens.space4)
-                                        Text("\(match.trackCount) 首")
-                                            .font(DesignTokens.auxFont)
-                                            .monospacedDigit()
-                                            .foregroundStyle(Color.secondary)
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("播放清單 \(match.name)，\(match.trackCount) 首")
-                            }
-                        }
-                    }
-                    if !result.tracks.isEmpty {
-                        Section("播放清單內的曲目（\(result.tracks.count)）") {
-                            ForEach(result.tracks) { match in
-                                let category = shell.synthCategory(for: match.item)
-                                Button {
-                                    jumpToSearchResult(
-                                        playlistID: match.playlistID, itemID: match.item.id)
-                                } label: {
-                                    HStack(spacing: DesignTokens.space8) {
-                                        Image(systemName: "music.note")
-                                            .foregroundStyle(Color.secondary)
-                                            .frame(width: 20)
-                                            .accessibilityHidden(true)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(match.item.title).font(DesignTokens.bodyFont)
-                                                .lineLimit(1)
-                                            Text("位於「\(match.playlistName)」")
-                                                .font(DesignTokens.auxFont)
-                                                .foregroundStyle(Color.secondary)
-                                                .lineLimit(1)
-                                        }
-                                        Spacer(minLength: DesignTokens.space4)
-                                        Label(category.title, systemImage: category.symbolName)
-                                            .font(DesignTokens.auxFont)
-                                            .foregroundStyle(Color.secondary)
-                                            .help(category.detail)
-                                        Text(
-                                            match.item.durationSec.flatMap {
-                                                $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil
-                                            } ?? "--:--"
-                                        )
-                                        .font(DesignTokens.auxFont)
-                                        .monospacedDigit()
-                                        .foregroundStyle(Color.secondary)
-                                        .frame(width: 44, alignment: .trailing)
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("\(match.item.title)，位於 \(match.playlistName)")
-                            }
-                        }
-                    }
-                    // Keep the last rows clear of the floating player capsule.
-                    Color.clear.frame(height: 72).listRowSeparator(.hidden)
-                }
-                .listStyle(.inset)
-            }
-        }
-    }
 }
 
 /// 播放清單內雙擊曲目、等使用者選擇如何處理待播清單的請求。
