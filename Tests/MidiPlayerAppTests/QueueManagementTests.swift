@@ -471,6 +471,13 @@ private final class Harness {
         for item in p.queueCoordinator.queue.queue {
             #expect(lookup(item) != nil)
         }
+
+        // Identification rides the same scan: synthesized standards
+        // must resolve the category (no longer "待辨識").
+        p.refreshSynthCatalog()
+        for item in p.queueCoordinator.queue.queue {
+            #expect(p.synthCategory(for: item) != .unidentified)
+        }
     }
 }
 

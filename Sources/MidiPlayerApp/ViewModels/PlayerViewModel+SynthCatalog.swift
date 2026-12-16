@@ -163,14 +163,16 @@ extension PlayerViewModel {
     public func syncPlaylistStandardsToInspector() {
         let urls = unindexedSynthURLs()
         guard !urls.isEmpty else { return }
-        synthSyncTask?.cancel()
-        synthSyncTask = Task { @MainActor [weak self] in
-            guard let self, !Task.isCancelled else { return }
-            self.library.add(urls: urls)
-            let known = self.library.entriesByNormalizedPath()
-            for url in urls where known[SynthTrackCatalog.normalizedPath(url.path)] == nil {
-                self.synthSyncSkipped.insert(SynthTrackCatalog.normalizedPath(url.path))
-            }
+        // Synchronous on purpose: this used to hop through a cancellable
+        // Task, and repeated triggers (every playlist mutation) could
+        // cancel it before it ever ran — files then never reached the
+        // inspector, so durations and synth categories stayed missing.
+        // library.add only registers paths + bookmarks and schedules
+        // the background scan itself.
+        library.add(urls: urls)
+        let known = library.entriesByNormalizedPath()
+        for url in urls where known[SynthTrackCatalog.normalizedPath(url.path)] == nil {
+            synthSyncSkipped.insert(SynthTrackCatalog.normalizedPath(url.path))
         }
     }
 
