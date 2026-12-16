@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 /// Saved-playlist detail: header, track list (reorder, highlight scroll,
 /// drop-to-add) and its menus. Naming/deletion dialogs stay with the owner.
-struct PlaylistDetailView: View {
+struct PlaylistDetailView<ManageItems: View>: View {
     @Environment(PlayerViewModel.self) private var shell
     let id: UUID
     let query: String
@@ -19,7 +19,7 @@ struct PlaylistDetailView: View {
     let onPendingTrackPlay: (PlaylistDocument, Int, PlaylistItem) -> Void
     let onExportItems: ([PlaylistItem]) -> Void
     let onBeginCreate: ([PlaylistItem]) -> Void
-    let manageItems: (UUID, String) -> AnyView
+    let manageItems: (UUID, String) -> ManageItems
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

@@ -336,7 +336,7 @@ public struct AppleMusicWindow: View {
                 },
                 onExportItems: { prepareExport(items: $0) },
                 onBeginCreate: { beginCreate(items: $0) },
-                manageItems: { AnyView(playlistManageItems(id: $0, name: $1)) })
+                manageItems: { playlistManageItems(id: $0, name: $1) })
         }
     }
 
