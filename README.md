@@ -10,11 +10,14 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ## 畫面
 
-![播放器主畫面](Assets/Screenshots/player.png)
+從播放清單、兩種音源的即時總譜，到設定，都在同一個視窗裡完成。
 
-![設定](Assets/Screenshots/settings.png)
-
-![曲庫](Assets/Screenshots/library.png)
+| 畫面 | 看點 |
+| :---: | --- |
+| ![播放清單與待播佇列](Assets/Screenshots/playlist-queue.png) | **播放清單與待播佇列。** 左側依合成器種類分類，右側是這次的待播順序；每首曲子都標出使用的音源與長度，可以直接雙擊切換。 |
+| ![PLAY5 播放中的復古 LCD 與總譜](Assets/Screenshots/play5-score.png) | **PLAY5（PC-98／OPNA）播放中。** 綠色點陣 LCD、即時五線譜、播放頭與時間全部同步，正在發聲的音符會跟著亮起。 |
+| ![MT-32 自訂音色播放中的琥珀色 LCD 與總譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 自訂音色播放中。** 套用曲目內嵌的 `.syx` 音色時，LCD 與總譜會標示「自訂音色」，琥珀色主題呈現另一種年代的質感。 |
+| ![設定（一般）](Assets/Screenshots/settings.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」；音源、MT-32 ROM、FM 音源與外觀則各有獨立分頁。 |
 
 ## 我們在意的事
 
