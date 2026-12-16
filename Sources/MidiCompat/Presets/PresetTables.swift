@@ -221,14 +221,98 @@ public enum PresetTables {
 
     /// Static XG→GS melodic variation table (§5.4 XG rule, GS-compatible layout).
     ///
-    /// Returns the GS bank (CC0) for an XG `(LSB, program)` voice, or nil to
-    /// continue the chain with `(CC32, program) → (0, program)`. Phase 1 ships
-    /// only the structurally certain identity (`LSB 0` = Normal = bank 0);
-    /// XG and GS variation numberings are incompatible systems and no other
-    /// mapping is verified, so every other bank falls through to the chain.
-    public static func xgToGSBank(xgLSB: UInt8, program _: UInt8) -> UInt8? {
-        xgLSB == 0 ? 0 : nil
+    /// Both addresses are zero-based. Only map same-program variations
+    /// with a suitable target in the bundled banks. A missing bank still
+    /// goes through the resolver's normal fallback and diagnostic path.
+    public static func xgToGSBank(xgLSB: UInt8, program: UInt8) -> UInt8? {
+        if xgLSB == 0 { return 0 }
+        guard xgLSB < 128, program < 128 else { return nil }
+        let bank = xgVariations[Int(xgLSB) * 128 + Int(program)]
+        return bank == 0 ? nil : bank
     }
+
+    // Zero means unmapped. Do not infer a bank from a matching LSB number.
+    // The reference font is the bundled GeneralUser GS; other GS-layout fonts
+    // may place different voices at the same bank/program.
+    private static let xgVariations: [UInt8] = {
+        var t = [UInt8](repeating: 0, count: 128 * 128)
+        t[6 * 128 + 60] = 1
+        t[6 * 128 + 80] = 12
+        t[6 * 128 + 81] = 12
+        t[8 * 128 + 40] = 8
+        t[12 * 128 + 5] = 8
+        t[14 * 128 + 102] = 2
+        t[16 * 128 + 56] = 1
+        t[18 * 128 + 0] = 8
+        t[18 * 128 + 57] = 1
+        t[24 * 128 + 38] = 8
+        t[27 * 128 + 62] = 8
+        t[32 * 128 + 4] = 8
+        t[32 * 128 + 5] = 8
+        t[32 * 128 + 16] = 8
+        t[32 * 128 + 17] = 8
+        t[32 * 128 + 19] = 8
+        t[32 * 128 + 21] = 8
+        t[32 * 128 + 27] = 8
+        t[32 * 128 + 81] = 20
+        t[33 * 128 + 27] = 8
+        t[35 * 128 + 6] = 8
+        t[35 * 128 + 19] = 8
+        t[35 * 128 + 25] = 8
+        t[35 * 128 + 50] = 8
+        t[40 * 128 + 0] = 11
+        t[40 * 128 + 28] = 8
+        t[40 * 128 + 30] = 8
+        t[40 * 128 + 38] = 11
+        t[40 * 128 + 48] = 12
+        t[40 * 128 + 61] = 8
+        t[40 * 128 + 63] = 8
+        t[40 * 128 + 98] = 11
+        t[41 * 128 + 30] = 8
+        t[41 * 128 + 39] = 8
+        t[41 * 128 + 48] = 12
+        t[41 * 128 + 81] = 8
+        t[42 * 128 + 39] = 8
+        t[43 * 128 + 28] = 8
+        t[48 * 128 + 5] = 8
+        t[64 * 128 + 27] = 12
+        t[64 * 128 + 50] = 11
+        t[64 * 128 + 88] = 12
+        t[64 * 128 + 98] = 1
+        t[64 * 128 + 117] = 8
+        t[64 * 128 + 118] = 8
+        t[65 * 128 + 31] = 8
+        t[65 * 128 + 39] = 11
+        t[65 * 128 + 80] = 8
+        t[66 * 128 + 25] = 8
+        t[66 * 128 + 68] = 17
+        t[66 * 128 + 80] = 8
+        t[67 * 128 + 5] = 8
+        t[69 * 128 + 5] = 8
+        t[69 * 128 + 98] = 11
+        t[70 * 128 + 4] = 8
+        t[71 * 128 + 5] = 8
+        t[73 * 128 + 27] = 8
+        t[73 * 128 + 39] = 11
+        t[73 * 128 + 61] = 11
+        t[74 * 128 + 27] = 8
+        t[74 * 128 + 39] = 11
+        t[74 * 128 + 98] = 11
+        t[75 * 128 + 39] = 11
+        t[78 * 128 + 80] = 8
+        t[79 * 128 + 80] = 13
+        t[86 * 128 + 81] = 8
+        t[96 * 128 + 14] = 8
+        t[96 * 128 + 24] = 8
+        t[96 * 128 + 25] = 16
+        t[96 * 128 + 26] = 8
+        t[96 * 128 + 107] = 8
+        t[96 * 128 + 115] = 8
+        t[96 * 128 + 116] = 8
+        t[97 * 128 + 14] = 9
+        t[97 * 128 + 25] = 16
+        return t
+    }()
 
     /// Static XG-SFX→GM approximation table (§5.4 XG SFX rule): maps a standard
     /// XG SFX program to the nearest GM melodic program (bank 0). Returns nil
@@ -342,6 +426,7 @@ public enum PresetTables {
         _ =
             gmNames.count + mt32Names.count + xgSFXNames.count
             + xgKit127Names.count + xgKit126Names.count + gsKitNames.count
+        _ = xgVariations.count
         _ = xgSFXToGMProgram(sfxProgram: 0)
     }
 }

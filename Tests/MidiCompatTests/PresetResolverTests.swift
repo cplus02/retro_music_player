@@ -251,6 +251,65 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
     #expect(r.bank == 0 && r.fallbackDetail?.kind == .variationToCapital)
 }
 
+@Test func xgMelodicVariationsUseVerifiedBanks() {
+    let mappings: [(UInt8, UInt8, UInt8)] = [
+        (6, 60, 1), (6, 80, 12), (6, 81, 12), (16, 56, 1),
+        (18, 0, 8), (18, 57, 1), (27, 62, 8), (32, 4, 8),
+        (32, 5, 8), (32, 16, 8), (32, 19, 8), (32, 21, 8),
+        (35, 25, 8), (35, 50, 8), (40, 28, 8), (40, 48, 12),
+        (40, 61, 8), (41, 30, 8), (41, 81, 8), (43, 28, 8),
+        (64, 27, 12), (64, 98, 1), (64, 117, 8), (66, 80, 8),
+        (96, 14, 8), (96, 24, 8), (96, 25, 16), (96, 116, 8),
+        (97, 14, 9),
+        (8, 40, 8), (12, 5, 8), (14, 102, 2), (32, 17, 8),
+        (32, 27, 8), (32, 81, 20), (33, 27, 8), (35, 6, 8),
+        (35, 19, 8), (40, 0, 11), (40, 30, 8), (40, 38, 11),
+        (40, 63, 8), (40, 98, 11), (41, 48, 12), (48, 5, 8),
+        (64, 50, 11), (64, 88, 12), (64, 118, 8), (65, 31, 8),
+        (65, 39, 11), (65, 80, 8), (66, 25, 8), (66, 68, 17),
+        (67, 5, 8), (69, 5, 8), (69, 98, 11), (70, 4, 8),
+        (71, 5, 8), (73, 27, 8), (73, 39, 11), (73, 61, 11),
+        (74, 27, 8), (74, 39, 11), (74, 98, 11), (75, 39, 11),
+        (78, 80, 8), (79, 80, 13), (86, 81, 8), (96, 26, 8),
+        (96, 107, 8), (96, 115, 8), (97, 25, 16),
+        (24, 38, 8), (41, 39, 8), (42, 39, 8),
+    ]
+    let resolver = PresetResolver()
+    for (lsb, program, bank) in mappings {
+        let query = PresetQuery(standard: .xg, cc0: 0, cc32: lsb, program: program)
+        let base = entry(topSource, 0, program, "Capital")
+        let variant = entry(topSource, bank, program, "Variation")
+        let hit = resolved(resolver.resolve(query, in: PresetCatalog(entries: [base, variant])))
+        #expect(hit.bank == bank && hit.program == program)
+        #expect(hit.fallbackDetail?.kind == .staticTableRemap)
+        let miss = resolved(resolver.resolve(query, in: PresetCatalog(entries: [base])))
+        #expect(miss.bank == 0 && miss.fallbackDetail?.kind == .variationToCapital)
+    }
+}
+
+@Test func xgMelodicRespectsNativeBanksAndAmbiguousVariations() {
+    let resolver = PresetResolver()
+    let native = PresetCatalog(entries: [
+        entry(topSource, 127, 0, "Kit"), entry(topSource, 66, 80, "Native"),
+        entry(topSource, 8, 80, "GS"),
+    ])
+    let query = PresetQuery(standard: .xg, cc0: 0, cc32: 66, program: 80)
+    let hit = resolved(resolver.resolve(query, in: native))
+    #expect(hit.bank == 66 && hit.fallbackDetail == nil)
+    let gs = PresetCatalog(entries: [
+        entry(topSource, 0, 38, "Capital"), entry(topSource, 8, 38, "Other"),
+    ])
+    let bass = PresetQuery(standard: .xg, cc0: 0, cc32: 24, program: 38)
+    let remapped = resolved(resolver.resolve(bass, in: gs))
+    #expect(remapped.bank == 8 && remapped.fallbackDetail?.kind == .staticTableRemap)
+    // Stereo-to-mono substitutions stay unmapped.
+    for (lsb, pc): (UInt8, UInt8) in [(3, 48), (3, 49)] {
+        #expect(PresetTables.xgToGSBank(xgLSB: lsb, program: pc) == nil)
+    }
+    #expect(PresetTables.xgToGSBank(xgLSB: 255, program: 0) == nil)
+    #expect(PresetTables.xgToGSBank(xgLSB: 66, program: 255) == nil)
+}
+
 @Test func xgMelodicNeverHijacksBank64SFXOrGSBanks() {
     let resolver = PresetResolver()
     // kurai.mid ch07 shape: GS-compatible stack [GU (top), Timbres of Heaven XGM (bottom)]
