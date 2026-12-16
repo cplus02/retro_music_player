@@ -9,6 +9,9 @@ public struct InsertionState: Sendable, Equatable {
     public var depths = InlineArray<5, UInt8>(repeating: 64)
     public var supportsDSP: Bool { Self.model(type)?.supportsDSP == true }
 
+    /// Zero-based AC1 target from the Effect Parameter List. Modulation is applied separately.
+    public var ac1ParameterIndex: Int? { Self.model(type)?.ac1ParameterIndex }
+
     public init(variation: Bool = false) {
         type = variation ? 0x0500 : 0x4900
         parameters = Self.defaults(type)
@@ -17,17 +20,24 @@ public struct InsertionState: Sendable, Equatable {
     private struct Model: Sendable {
         let id: UInt16
         let supportsDSP: Bool
+        var ac1ParameterIndex: Int? = nil
         let defaults: InlineArray<16, UInt16>
     }
 
-    private static let models: InlineArray<3, Model> = [
-        Model(id: 0x4900, supportsDSP: false,
+    private static let models: InlineArray<5, Model> = [
+        // MU100 Data List, Insertion Effect 1/2 reset: P5 is 0x40, not generic XG's 48.
+        Model(id: 0x4900, supportsDSP: true, ac1ParameterIndex: 0,
               defaults: [40, 20, 72, 53, 64, 0, 43, 74, 10, 127, 120, 0, 0, 0, 0, 0]),
         Model(id: 0x0500, supportsDSP: false,
               defaults: [3333, 1667, 5000, 5000, 74, 100, 10, 0, 0, 32, 0, 60, 28, 64, 46, 64]),
-        // Neutral shelves until explicit parameter writes.
+        // XG Effect Default Data, Distortion/Variation blocks. Preserve reserved
+        // bytes for chase, but only process parameters defined by the MU100.
+        Model(id: 0x4A00, supportsDSP: true, ac1ParameterIndex: 0,
+              defaults: [29, 24, 68, 45, 55, 0, 41, 72, 10, 127, 104, 0, 0, 0, 0, 0]),
+        Model(id: 0x4C00, supportsDSP: true,
+              defaults: [70, 34, 60, 10, 70, 28, 46, 0, 0, 127, 0, 0, 0, 0, 0, 0]),
         Model(id: 0x4D00, supportsDSP: true,
-              defaults: [16, 64, 46, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+              defaults: [28, 70, 46, 70, 0, 0, 0, 0, 0, 127, 34, 64, 10, 0, 0, 0]),
     ]
 
     private static func model(_ type: UInt16) -> Model? {

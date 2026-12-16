@@ -103,3 +103,61 @@ private final class DelayProbe: StereoInsert {
     func energy(_ x: [Float]) -> Float { x.reduce(0) { $0 + $1 * $1 } }
     #expect(energy(cut) > 0 && energy(cut) < energy(baseline) * 0.6)
 }
+
+@Test func insertionThreeBandMonoAndStereoMidGain() {
+    let slot = InsertionSlot()
+    var state = InsertionState()
+    state.apply(address: 0, value: 0x4C, variation: false)
+    state.part = 0
+    state.parameters[0] = 64
+    state.parameters[2] = 76
+    state.parameters[4] = 64
+    for mode: UInt16 in [0, 1] {
+        state.parameters[14] = mode
+        slot.update(state, sampleRate: 48000)
+        var l = (0..<4800).map { Float(sin(Double($0) * .pi / 24)) }
+        var r = [Float](repeating: 0, count: l.count)
+        slot.render(channel: 0, left: &l, right: &r, count: 4800)
+        let amplitude = sqrt(l.suffix(2400).reduce(Float.zero) { $0 + $1 * $1 } / 1200)
+        #expect(abs(amplitude - (mode == 0 ? 1.99 : 3.98)) < 0.02)
+        #expect(mode == 0 ? l == r : r.allSatisfy { $0 == 0 })
+    }
+}
+
+@Test func insertionDrivesRespectMixAndSuppressFoldback() {
+    // 11 kHz at 48 kHz: the third harmonic folds onto 15 kHz without filtering.
+    let signal = (0..<4800).map { Float(sin(2 * .pi * Double($0) * 11 / 48)) }
+    func amplitude(_ samples: [Float], _ khz: Double) -> Double {
+        var a = 0.0, b = 0.0
+        for i in 2400..<4800 {
+            let phase = 2 * Double.pi * Double(i) * khz / 48
+            a += Double(samples[i]) * cos(phase)
+            b += Double(samples[i]) * sin(phase)
+        }
+        return hypot(a, b) / 1200
+    }
+    let slot = InsertionSlot()
+    for model: UInt8 in [0x49, 0x4A] {
+        var state = InsertionState()
+        state.apply(address: 0, value: model, variation: false)
+        state.part = 0
+        state.parameters[0] = 100
+        state.parameters[2] = 64
+        state.parameters[3] = 60
+        state.parameters[7] = 64
+        for mix: UInt16 in [1, 127] {
+            state.parameters[9] = mix
+            slot.update(state, sampleRate: 48000)
+            var l = signal, r = [Float](repeating: 0, count: signal.count)
+            slot.render(channel: 0, left: &l, right: &r, count: signal.count)
+            if mix == 1 {
+                #expect(l == signal && r.allSatisfy { $0 == 0 })
+            } else {
+                #expect(l == r && l.allSatisfy { $0.isFinite && abs($0) < 1 })
+                let fundamental = amplitude(l, 11)
+                #expect(fundamental > 0.01)
+                #expect(amplitude(l, 15) < fundamental * 0.1)
+            }
+        }
+    }
+}

@@ -852,11 +852,15 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                 let a = l.baseAddress!
                 let b = r.baseAddress!
                 backend.render(left: a, right: b, frameCount: 128)
+                let models: InlineArray<4, UInt8> = [0x4D, 0x4C, 0x49, 0x4A]
                 RTAllocHookGate.begin()
-                backend.setInsertion(port: 0, slot: 0, state: state)
-                backend.setInsertion(port: 0, slot: 1, state: state)
-                for _ in 0..<100 {
-                    backend.render(left: a, right: b, frameCount: 128)
+                for index in models.indices {
+                    state.apply(address: 0, value: models[index], variation: false)
+                    backend.setInsertion(port: 0, slot: 0, state: state)
+                    backend.setInsertion(port: 0, slot: 1, state: state)
+                    for _ in 0..<100 {
+                        backend.render(left: a, right: b, frameCount: 128)
+                    }
                 }
                 let count = RTAllocHookGate.end()
                 #expect(count == 0)
