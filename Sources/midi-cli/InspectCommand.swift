@@ -215,6 +215,7 @@ enum InspectCommand {
         case .masterVolume: return "masterVolume"
         case .masterFineTuning: return "masterFineTuning"
         case .masterCoarseTuning: return "masterCoarseTuning"
+        case .insertion: return "xg.insertion"
         case .xgPartPan: return "xgPartPan"
         case .partCoarseTuning: return "partCoarseTuning"
         case .effect: return "effect"

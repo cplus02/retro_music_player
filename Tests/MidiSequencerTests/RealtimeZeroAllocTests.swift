@@ -833,6 +833,37 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         #expect(first == 0 && second == 0)
     }
 
+    @Test func insertionEQRenderZeroAlloc() throws {
+        let backend = FluidSynthBackend()
+        try backend.configure(sampleRate: 48_000)
+        _ = try backend.loadSoundFontStack([e21GUPath])
+        var state = InsertionState()
+        state.apply(address: 0, value: 0x4D, variation: false)
+        state.part = 0
+        state.parameters[1] = 76
+        state.parameters[3] = 52
+        let note = TimedBackendEvent(
+            sampleOffset: 0, port: 0, channel: 0, event: .noteOn(note: 60, velocity: 100))
+        [note].withUnsafeBufferPointer { backend.send($0) }
+        var left = [Float](repeating: 0, count: 128)
+        var right = left
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in
+                let a = l.baseAddress!
+                let b = r.baseAddress!
+                backend.render(left: a, right: b, frameCount: 128)
+                RTAllocHookGate.begin()
+                backend.setInsertion(port: 0, slot: 0, state: state)
+                backend.setInsertion(port: 0, slot: 1, state: state)
+                for _ in 0..<100 {
+                    backend.render(left: a, right: b, frameCount: 128)
+                }
+                let count = RTAllocHookGate.end()
+                #expect(count == 0)
+            }
+        }
+    }
+
     // §5 pinned path: selectPreset must stay allocation-free (pin already
     // loaded the samples off the RT thread).
     @Test func dynamicPinnedSelectRendersZeroAlloc() throws {

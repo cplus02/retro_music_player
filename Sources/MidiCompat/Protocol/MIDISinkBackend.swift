@@ -4,7 +4,15 @@
 
 import MidiEngineCore
 
-public protocol MIDISinkBackend: AnyObject, Sendable {
+public protocol InsertionEffectSink: AnyObject {
+    func setInsertion(port: UInt8, slot: UInt8, state: InsertionState)
+}
+
+extension InsertionEffectSink {
+    public func setInsertion(port: UInt8, slot: UInt8, state: InsertionState) {}
+}
+
+public protocol MIDISinkBackend: InsertionEffectSink, Sendable {
     var id: String { get }
     var displayName: String { get }
     /// 例如 FluidSynth = 4 (64ch), MT-32 = 1 (16ch)

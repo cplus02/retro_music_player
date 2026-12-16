@@ -218,6 +218,12 @@ public enum StateChaser {
                 // must not survive a seek; entries below re-establish the target.
                 calls.append(.clearDrumKeyParameters(port: UInt8(port)))
             }
+            if caps[port].contains(.insertionEffects) {
+                for slot in 0..<3 {
+                    calls.append(.setInsertion(
+                        port: UInt8(port), slot: UInt8(slot), state: state.insertions[slot]))
+                }
+            }
             let fxOK =
                 caps[port].contains(.reverb) || caps[port].contains(.chorus)
                 || caps[port].contains(.variationEffect)

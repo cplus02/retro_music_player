@@ -111,6 +111,8 @@ private func p1Run(
                 backend.setMasterVolume(port: port, gain)
             case .setMasterTuning(let port, let coarse, let fine):
                 backend.setMasterTuning(port: port, coarseSemitones: coarse, fineCents: fine)
+            case .setInsertion(let port, let slot, let state):
+                backend.setInsertion(port: port, slot: slot, state: state)
             case .setEffectParameters(let port, let params):
                 backend.setEffectParameters(port: port, params)
             case .setOctaveTuning(let port, let channel, let tuning):

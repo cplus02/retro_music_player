@@ -314,6 +314,8 @@ public struct PortState: Sendable, Equatable {
     public var masterVolume: Float
     public var masterFineCents: Float
     public var masterCoarseSemitones: Int8
+    /// Slots 0/1 are dedicated inserts, 2 holds Variation for chase.
+    public var insertions: InlineArray<3, InsertionState>
     public var effectParams: EffectParameters
     /// XG variation connection (false = insertion = Phase 1 degrade).
     public var variationSystem: Bool
@@ -321,7 +323,7 @@ public struct PortState: Sendable, Equatable {
     /// Inverted assignment: part 0-8 per channel, -1 = unassigned.
     public var mt32PartForChannel: InlineArray<16, Int8>
     /// Song-scoped "already diagnosed" bits (reverb/chorus/variation/octave/
-    /// mts/tuning/drum = bits 0-6); cleared only by backend swap, never reset.
+    /// mts/tuning/drum/insertion = bits 0-7); cleared only by backend swap, never reset.
     public var diagnosedCaps: UInt8
 
     public init(standard: MIDIStandard) {
@@ -336,6 +338,7 @@ public struct PortState: Sendable, Equatable {
         masterFineCents = 0
         masterCoarseSemitones = 0
         effectParams = EffectParameters.powerOnDefault
+        insertions = [.init(), .init(), .init(variation: true)]
         variationSystem = false
         mt32Assignment = MT32FallbackMapper.factoryAssignment
         mt32PartForChannel = InlineArray(repeating: -1)
@@ -351,6 +354,7 @@ public struct PortState: Sendable, Equatable {
         masterFineCents = 0
         masterCoarseSemitones = 0
         effectParams = EffectParameters.powerOnDefault
+        insertions = [.init(), .init(), .init(variation: true)]
         variationSystem = false
         if standard == .mt32 {
             mt32Assignment = MT32FallbackMapper.factoryAssignment
@@ -375,6 +379,9 @@ public struct PortState: Sendable, Equatable {
             lhs.masterVolume == rhs.masterVolume,
             lhs.masterFineCents == rhs.masterFineCents,
             lhs.masterCoarseSemitones == rhs.masterCoarseSemitones,
+            lhs.insertions[0] == rhs.insertions[0],
+            lhs.insertions[1] == rhs.insertions[1],
+            lhs.insertions[2] == rhs.insertions[2],
             lhs.effectParams == rhs.effectParams,
             lhs.variationSystem == rhs.variationSystem,
             lhs.mt32Assignment == rhs.mt32Assignment,

@@ -1157,3 +1157,36 @@ private func mtsOctave(mask: UInt16, deltas: [Int] = [Int](repeating: 0, count: 
     seek(to: 150)
     #expect(abs(c4() / tunedLinear - 1) < 0.005)
 }
+
+@Test func insertionChaseRestoresAllSlotsAndClearsAfterSystemOn() throws {
+    var arena = PayloadArena()
+    let prefix: [UInt8] = [0xF0, 0x43, 0x10, 0x4C]
+    let track = ParsedMIDIFile.Track(events: [
+        sysEx(prefix + [3, 0, 0, 0x4D, 0, 16, 76, 0xF7], tick: 1, arena: &arena),
+        sysEx(prefix + [3, 0, 12, 3, 0xF7], tick: 2, arena: &arena),
+        sysEx(prefix + [3, 1, 12, 4, 0xF7], tick: 3, arena: &arena),
+        sysEx(prefix + [2, 1, 0x5A, 0, 5, 70, 0xF7], tick: 4, arena: &arena),
+        sysEx(xgReset, tick: 30, arena: &arena),
+    ], endTick: 60)
+    let events = mergeFixture([track], arena: arena)
+    let base = makeBase(standard: .xg, caps: .insertionEffects)
+    var budget = MemoryBudget()
+    let index = try KeyframeIndex.build(
+        events: events, tempoMap: TempoMap(events: events, division: .ppq(480), endTick: 60),
+        routing: routing1to1(), arena: arena, baseEngine: base, loop: .disabled, budget: &budget)
+    for tick: UInt32 in [20, 40] {
+        let target = StateChaser.computeTargetState(
+            atTick: tick, events: events, keyframes: index, routing: routing1to1(),
+            arena: arena, baseEngine: base)
+        let slots = target.ports[0].insertions
+        if tick == 20 {
+            #expect(slots[0].parameters[1] == 76)
+            #expect(slots[2].depths[0] == 70)
+        }
+        let calls = StateChaser.applyEvents(target: target, caps: [.insertionEffects]).calls
+        for i in 0..<3 {
+            #expect(slots[i].part == (tick == 20 ? UInt8(i + 3) : 127))
+            #expect(calls.contains(.setInsertion(port: 0, slot: UInt8(i), state: slots[i])))
+        }
+    }
+}

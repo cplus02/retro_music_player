@@ -83,7 +83,7 @@ let package = Package(
         .target(
             name: "MidiBackends",
             dependencies: [
-                "MidiEngineCore", "MidiCompat",
+                "MidiEngineCore", "MidiCompat", "MidiAudio",
                 "CFluidSynth", "CMT32Emu", "CADLMIDI", "COPL3", "CYMFM",
             ],
             resources: [

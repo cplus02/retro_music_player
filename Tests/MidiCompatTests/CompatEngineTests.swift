@@ -79,6 +79,8 @@ private func run(
             backend.setMasterVolume(port: port, gain)
         case .setMasterTuning(let port, let coarse, let fine):
             backend.setMasterTuning(port: port, coarseSemitones: coarse, fineCents: fine)
+        case .setInsertion(let port, let slot, let state):
+            backend.setInsertion(port: port, slot: slot, state: state)
         case .setEffectParameters(let port, let params):
             backend.setEffectParameters(port: port, params)
         case .setOctaveTuning(let port, let channel, let tuning):
@@ -1089,5 +1091,18 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
         #expect(note == 60)
     } else {
         Issue.record("expected noteOff")
+    }
+}
+
+@Test func insertionUnsupportedBackendDiagnosesOnceWithoutSendingCalls() {
+    var engine = makeEngine(standard: .xg, caps: [])
+    var arena = PayloadArena()
+    var output = CompatOutput()
+    for part: UInt8 in [3, 4] {
+        engine.process(
+            sysEx(.insertion(slot: 0, address: 12, value: part), arena: &arena), into: &output)
+        #expect(output.callCount == 0)
+        #expect(output.diagnostic == (part == 3 ? .unsupportedEffect : nil))
+        #expect(engine.portState(port: 0)?.insertions[0].part == part)
     }
 }

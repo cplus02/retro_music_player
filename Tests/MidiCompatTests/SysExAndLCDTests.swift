@@ -39,6 +39,8 @@ private func effectParams() -> EffectParameters {
 @Test func universalResetsDecode() {
     #expect(decoder.decode([0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7][...]).events == [.reset(.gm1)])
     #expect(decoder.decode([0xF0, 0x7E, 0x7F, 0x09, 0x03, 0xF7][...]).events == [.reset(.gm2)])
+    #expect(decoder.decode(xg([0, 0, 0x7F], [0])).events == [.reset(.xg)])
+    #expect(decoder.decode(xg([0, 0, 0x7F], [1])).events.isEmpty)
     #expect(decoder.decode(xg([0x00, 0x00, 0x7E], [0x00])).events == [.reset(.xg)])
 }
 
@@ -527,4 +529,58 @@ private func effectParams() -> EffectParameters {
     let gs = decoder.decode(dt1(0x10, 0x42, [0x40, 0x01, 0x30], [0x03]))
     #expect(gs.events.count == 1)
     if case .mtsPassthrough = gs.events.first { Issue.record("GS must not pass raw") }
+}
+
+@Test func xgInsertionBatchAndExclusiveBanks() {
+    var state = InsertionState()
+    func write(_ address: UInt8, _ data: [UInt8]) {
+        for event in decoder.decode(xg([3, 1, address], data)).events {
+            guard case .insertion(let slot, let sub, let value) = event else {
+                Issue.record("Unexpected insertion event")
+                continue
+            }
+            #expect(slot == 1)
+            state.apply(address: sub, value: value, variation: false)
+        }
+    }
+    write(0, [0x4D, 0, 18, 76, 46, 52, 0, 0, 0, 0, 0, 0, 15, 0, 1, 2, 3, 4])
+    write(0x30, [1, 2])
+    #expect(state.parameters[0] == 18)
+    #expect(state.part == 15)
+    #expect(state.depths[4] == 4)
+    write(0, [5, 0])
+    write(0x30, [2, 3])
+    write(2, [77])
+    #expect(state.parameters[0] == 259)
+    write(0x42, [127, 127])
+    #expect(state.parameters[9] == 16383)
+    write(0x25, [86])
+    #expect(state.parameters[15] == 86)
+    write(12, [16])
+    #expect(state.part == 127)
+    write(12, [0])
+    #expect(state.part == 0)
+    write(12, [127])
+    #expect(state.part == 127)
+    #expect(decoder.decode(xg([3, 2, 0], [77, 0])).events.isEmpty)
+}
+
+@Test func xgVariationInsertionBytes() {
+    var state = InsertionState(variation: true)
+    for (address, data): (UInt8, [UInt8]) in [
+        (0x42, [1, 5]), (0x54, [2, 6]), (0x5B, [3, 1, 2, 3, 4, 5]), (0x75, [72]),
+    ] {
+        for event in decoder.decode(xg([2, 1, address], data)).events {
+            guard case .insertion(2, let sub, let value) = event else {
+                Issue.record("Unexpected variation event")
+                continue
+            }
+            state.apply(address: sub, value: value, variation: true)
+        }
+    }
+    #expect(state.parameters[0] == 133)
+    #expect(state.parameters[9] == 262)
+    #expect(state.part == 3)
+    #expect(state.depths[4] == 5)
+    #expect(state.parameters[15] == 72)
 }

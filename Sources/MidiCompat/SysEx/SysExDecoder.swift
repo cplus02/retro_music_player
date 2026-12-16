@@ -51,6 +51,7 @@ public enum DecodedSysEx: Sendable, Equatable {
     case masterCoarseTuning(semitones: Int8)
     /// GS `40 1p 16` / XG `08 pp 08` Part Key Shift (semitones, ±24).
     case partCoarseTuning(channel: UInt8, semitones: Int8)
+    case insertion(slot: UInt8, address: UInt8, value: UInt8)
     case xgPartPan(channel: UInt8, value: UInt8)
     case effect(EffectMacroEvent)
     /// Full message bytes with Device ID rewritten to 0x7F (caller arenas it).
@@ -351,6 +352,10 @@ public struct SysExDecoder: Sendable {
         let addr = Int(at(message, 4)) << 16 | Int(at(message, 5)) << 8 | Int(at(message, 6))
         let data = message[(base + 7)..<(base + n - 1)]
         var events: [DecodedSysEx] = []
+        // MU128 System, All Parameter Reset (receive only).
+        if addr == 0x00_007F, data.count == 1, data.first == 0 {
+            return SysExDecodeResult(events: [.reset(.xg)])
+        }
         // Master Volume (single byte).
         if addr == 0x00_0004, let first = data.first {
             events.append(.masterVolume(level: Float(first) / 127))
@@ -399,6 +404,20 @@ public struct SysExDecoder: Sendable {
                         .dotMatrix(
                             source: .mu, page: 0, matrix: display.muBitmap(data)
                         )))
+            }
+            return SysExDecodeResult(events: events)
+        }
+        // Preserve byte order. The active model is per port and may change mid-message.
+        if addr & 0xFFFE00 == 0x03_0000 {
+            let slot = UInt8((addr >> 8) & 1)
+            for (offset, value) in data.enumerated() {
+                let sub = (addr & 0xFF) + offset
+                if sub > 0x43 { break }
+                switch sub {
+                case 0...0x11, 0x20...0x25, 0x30...0x43:
+                    events.append(.insertion(slot: slot, address: UInt8(sub), value: value))
+                default: break
+                }
             }
             return SysExDecodeResult(events: events)
         }
@@ -475,6 +494,9 @@ public struct SysExDecoder: Sendable {
                 events.append(.effect(.xgVariationType(msb: bytes[i], lsb: lsb)))
                 i += lsb == nil ? 1 : 2
             case 0x41:
+                i += 1
+            case 0x42...0x55, 0x5B...0x60, 0x70...0x75:
+                events.append(.insertion(slot: 2, address: UInt8(sub), value: bytes[i]))
                 i += 1
             case 0x56:
                 events.append(.effect(.xgVariationReturn(bytes[i])))

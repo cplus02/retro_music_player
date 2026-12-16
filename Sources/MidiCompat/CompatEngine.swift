@@ -47,6 +47,7 @@ public enum CompatBackendCall: Sendable, Equatable {
     case reset(port: UInt8, standard: MIDIStandard)
     case setMasterVolume(port: UInt8, gain: Float)
     case setMasterTuning(port: UInt8, coarseSemitones: Int8, fineCents: Float)
+    case setInsertion(port: UInt8, slot: UInt8, state: InsertionState)
     case setEffectParameters(port: UInt8, params: EffectParameters)
     case setOctaveTuning(port: UInt8, channel: UInt8, tuning: OctaveTuning)
     /// Seek/fold Chase: forget every per-key drum override the backend still
@@ -135,6 +136,7 @@ public struct CompatEngine: Sendable {
     private static let diagOctave: UInt8 = 0x08
     private static let diagMTS: UInt8 = 0x10
     private static let diagTuning: UInt8 = 0x20
+    private static let diagInsertion: UInt8 = 0x80
     private static let diagDrum: UInt8 = 0x40
 
     /// XG drum NRPN MSBs defined but out of Phase 1 scope (per-key filter/env
@@ -941,7 +943,19 @@ public struct CompatEngine: Sendable {
         case .masterCoarseTuning(let semitones):
             ports[port].masterCoarseSemitones = semitones
             emitMasterTuning(port: port, into: &output)
+        case .insertion(let slot, let address, let value):
+            guard slot < 3 else { return }
+            ports[port].insertions[Int(slot)].apply(
+                address: address, value: value, variation: slot == 2)
+            publishInsertion(port: port, slot: slot, into: &output)
         case .effect(let macro):
+            if case .xgVariationType(let msb, let lsb) = macro {
+                ports[port].insertions[2].apply(address: 0x40, value: msb, variation: true)
+                if let lsb {
+                    ports[port].insertions[2].apply(address: 0x41, value: lsb, variation: true)
+                }
+                publishInsertion(port: port, slot: 2, into: &output)
+            }
             processEffectMacro(port: port, macro: macro, into: &output)
         case .mtsPassthrough:
             if configs[port].caps.contains(.mtsTuning) {
@@ -983,6 +997,8 @@ public struct CompatEngine: Sendable {
             }
         case .xgVariationConnection(let system):
             ports[port].variationSystem = system
+            ports[port].insertions[2].enabled = !system
+            publishInsertion(port: port, slot: 2, into: &output)
         }
     }
 
@@ -1027,6 +1043,20 @@ public struct CompatEngine: Sendable {
         } else {
             dedupEmit(
                 port: port, bit: Self.diagTuning, code: .masterTuningUnsupported, into: &output)
+        }
+    }
+
+    private mutating func publishInsertion(
+        port: Int, slot: UInt8, into output: inout CompatOutput
+    ) {
+        let state = ports[port].insertions[Int(slot)]
+        let supported = configs[port].caps.contains(.insertionEffects)
+        // Always deliver OFF and unsupported changes to remove the previous DSP.
+        if supported {
+            output.appendCall(.setInsertion(port: UInt8(port), slot: slot, state: state))
+        }
+        if !supported || (state.enabled && state.part < 16 && (slot == 2 || !state.supportsDSP)) {
+            dedupEmit(port: port, bit: Self.diagInsertion, code: .unsupportedEffect, into: &output)
         }
     }
 
