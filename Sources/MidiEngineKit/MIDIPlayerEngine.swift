@@ -1131,6 +1131,7 @@ public actor MIDIPlayerEngine {
         let target = resolveBackend(
             savedSelection, standards: song.perSegmentSource.flatMap { $0 },
             manualStandard: effectiveStandardOverride,
+            isPLAY5: song.metadata.container == .play5,
             mt32ROMDirectory: romDirectory, mt32MachineID: romMachine
         )
         // Relock-only keeps the loaded catalogs. A locked standard whose
@@ -1226,6 +1227,7 @@ public actor MIDIPlayerEngine {
         let target = resolveBackend(
             selection, standards: song.perSegmentSource.flatMap { $0 },
             manualStandard: effectiveStandardOverride,
+            isPLAY5: song.metadata.container == .play5,
             mt32ROMDirectory: romDirectory, mt32MachineID: romMachine
         )
         if !force, song.backendIDs.count == 1, song.backendIDs.first == target {
@@ -2213,17 +2215,20 @@ public actor MIDIPlayerEngine {
 
 extension MIDIPlayerEngine {
     /// Resolves a selection to one backend (Phase 1: single-backend songs).
-    /// Automatic picks MT-32 only when every selected port reads MT-32 AND a
-    /// ROM set resolves for the effective directory + machine (E23/E27);
-    /// otherwise FluidSynth + §5.6 fallback.
+    /// Automatic picks the PLAY5 (OPNA) backend for PLAY5 containers —
+    /// mirroring the load path, where the container wins over any
+    /// standard read — MT-32 only when every selected port reads MT-32
+    /// AND a ROM set resolves for the effective directory + machine
+    /// (E23/E27); otherwise FluidSynth + §5.6 fallback.
     fileprivate func resolveBackend(
         _ selection: BackendSelection, standards: [MIDIStandard],
-        manualStandard: MIDIStandard? = nil,
+        manualStandard: MIDIStandard? = nil, isPLAY5: Bool = false,
         mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil
     ) -> BackendID {
         let hasFakeMT32 = backendFactory.hasInjectedMT32Emulator
         switch selection {
         case .automatic:
+            if isPLAY5 { return .opna }
             // A manual standard overrides the detected one; only MT-32 asks
             // for the emulator.
             let wantsMT32: Bool
