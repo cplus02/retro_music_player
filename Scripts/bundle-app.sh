@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# U12: bundle a standalone MIDIPlayer.app + .dmg (zero Homebrew deps).
+# U12: bundle a standalone Retro Music Player.app + .dmg (zero Homebrew deps).
 # Order (v1.8 B4): release build -> render-icon -> optional actool Assets.car
 # -> Info.plist -> copy resources/dylibs -> install_name_tool @rpath fix
 # -> zero-external-dep + zero-ROM audit -> codesign -> plutil/codesign verify
@@ -8,12 +8,12 @@
 set -eu
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$REPO/dist"
-APP="$DIST/MIDIPlayer.app"
+APP="$DIST/Retro Music Player.app"
 CONTENTS="$APP/Contents"
 MACOS="$CONTENTS/MacOS"
 RES="$CONTENTS/Resources"
 FW="$CONTENTS/Frameworks"
-DMG="$DIST/MIDIPlayer.dmg"
+DMG="$DIST/Retro Music Player.dmg"
 BUNDLE_ID="${MIDI_PLAYER_BUNDLE_ID:-org.midiplayer.app}"
 VERSION="${MIDI_PLAYER_VERSION:-$(cat "$REPO/VERSION" 2>/dev/null || echo 1.0)}"
 
@@ -51,8 +51,8 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-    <key>CFBundleName</key><string>MIDIPlayer</string>
-    <key>CFBundleDisplayName</key><string>MIDIPlayer</string>
+    <key>CFBundleName</key><string>Retro Music Player</string>
+    <key>CFBundleDisplayName</key><string>Retro Music Player</string>
     <key>CFBundleExecutable</key><string>MIDIPlayer</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleSignature</key><string>????</string>
@@ -228,6 +228,6 @@ rm -rf "$STAGE" "$DMG"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications" || true
-hdiutil create -volname MIDIPlayer -srcfolder "$STAGE" -ov -format UDZO "$DMG" | tail -2
+hdiutil create -volname "Retro Music Player" -srcfolder "$STAGE" -ov -format UDZO "$DMG" | tail -2
 echo "==> done: $APP"
 echo "==> done: $DMG"
