@@ -50,8 +50,38 @@ struct NowPlayingStage: View {
         shell.transport.transpose == 0 ? "移調 ±0" : "移調 \(shell.transport.transpose > 0 ? "+" : "")\(shell.transport.transpose)"
     }
 
+    private func transposeMenuText(_ value: Int) -> String {
+        value == 0 ? "±0（原調）" : (value > 0 ? "+\(value)" : "\(value)")
+    }
+
+    /// Tight up/down pair for fine steps: the native stepper's arrows sit
+    /// far apart next to the small strip text; two stacked mini chevrons
+    /// (9pt each, no gap) keep the pair inside the strip's 20pt row.
+    private func miniStepper(
+        upLabel: String, downLabel: String,
+        onUp: @escaping () -> Void, onDown: @escaping () -> Void
+    ) -> some View {
+        VStack(spacing: 0) {
+            Button(action: onUp) {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 8, weight: .semibold))
+                    .frame(width: 14, height: 9)
+            }
+            .help(upLabel)
+            .accessibilityLabel(upLabel)
+            Button(action: onDown) {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .frame(width: 14, height: 9)
+            }
+            .help(downLabel)
+            .accessibilityLabel(downLabel)
+        }
+        .buttonStyle(.plain)
+    }
+
     /// Compact in-song controls wired to the existing VM methods.
-    /// Three separate groups (whitespace only, no divider lines): loop, tempo (icon, value, stepper) | transpose (icon, value, stepper).
+    /// Three separate groups (whitespace only, no divider lines): loop, tempo (icon, value menu, mini stepper) | transpose (icon, value menu, mini stepper).
     private var transportStrip: some View {
         HStack(spacing: 28) {
             Button {
@@ -67,6 +97,9 @@ struct NowPlayingStage: View {
             .buttonStyle(.plain)
             .foregroundStyle(shell.transport.loopMode != .off ? DesignTokens.accentAmber : Color.secondary)
             HStack(spacing: DesignTokens.space8) {
+                stripIcon("gauge.with.dots.needle.33percent")
+                // Quick menu on the value text (same presets the icon used
+                // to open); the mini stepper beside it handles fine steps.
                 Menu {
                     ForEach(DesignTokens.tempoPresets, id: \.self) { preset in
                         Button {
@@ -87,26 +120,25 @@ struct NowPlayingStage: View {
                     }
                     .disabled(!shell.transport.tempoIsCustom)
                 } label: {
-                    stripIcon("gauge.with.dots.needle.33percent")
+                    Text("速度 \(DesignTokens.Copy.tempoText(shell.transport.tempoScale))")
+                        .font(DesignTokens.auxFont)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .frame(width: 76, alignment: .leading)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
-                .fixedSize()
-                .help("速度：點圖示快速選擇（0.5× 到 2×）")
-                Stepper {
-                    Text("速度 \(DesignTokens.Copy.tempoText(shell.transport.tempoScale))")
-                        .monospacedDigit()
-                        .frame(width: 76, alignment: .leading)
-                        .foregroundStyle(
-                            shell.transport.tempoIsCustom ? DesignTokens.accentAmber : Color.secondary
-                        )
-                        .help(shell.transport.tempoIsCustom ? DesignTokens.Copy.tempoRememberedTip : "速度")
-                } onIncrement: {
-                    shell.transport.stepTempo(by: DesignTokens.tempoStep)
-                } onDecrement: {
-                    shell.transport.stepTempo(by: -DesignTokens.tempoStep)
-                }
                 .font(DesignTokens.auxFont)
+                .foregroundStyle(
+                    shell.transport.tempoIsCustom ? DesignTokens.accentAmber : Color.secondary)
+                .help(shell.transport.tempoIsCustom
+                    ? DesignTokens.Copy.tempoRememberedTip
+                    : "速度：點文字快速選擇（0.5× 到 2×）")
+                miniStepper(
+                    upLabel: "速度調高",
+                    downLabel: "速度調低",
+                    onUp: { shell.transport.stepTempo(by: DesignTokens.tempoStep) },
+                    onDown: { shell.transport.stepTempo(by: -DesignTokens.tempoStep) })
             }
             HStack(spacing: DesignTokens.space8) {
                 stripIcon("pianokeys")
@@ -150,20 +182,40 @@ struct NowPlayingStage: View {
             HStack(spacing: DesignTokens.space8) {
                 stripIcon("arrow.up.arrow.down.circle")
                     .help(DesignTokens.Copy.transposeTip)
-                Stepper {
+                // Quick menu on the value text: every semitone in range.
+                Menu {
+                    ForEach(
+                        DesignTokens.transposeMin...DesignTokens.transposeMax, id: \.self
+                    ) { value in
+                        Button {
+                            Task { await shell.transport.setTranspose(value) }
+                        } label: {
+                            if shell.transport.transpose == value {
+                                Label(
+                                    transposeMenuText(value), systemImage: "checkmark")
+                            } else {
+                                Text(transposeMenuText(value))
+                            }
+                        }
+                    }
+                } label: {
                     Text(transposeText)
+                        .font(DesignTokens.auxFont)
                         .monospacedDigit()
+                        .lineLimit(1)
                         .frame(width: 64, alignment: .leading)
-                        .foregroundStyle(
-                            shell.transport.transpose == 0 ? Color.secondary : DesignTokens.accentAmber
-                        )
-                        .help(DesignTokens.Copy.transposeTip)
-                } onIncrement: {
-                    shell.transport.stepTranspose(by: 1)
-                } onDecrement: {
-                    shell.transport.stepTranspose(by: -1)
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .font(DesignTokens.auxFont)
+                .foregroundStyle(
+                    shell.transport.transpose == 0 ? Color.secondary : DesignTokens.accentAmber)
+                .help(DesignTokens.Copy.transposeTip)
+                miniStepper(
+                    upLabel: "移調調高",
+                    downLabel: "移調調低",
+                    onUp: { shell.transport.stepTranspose(by: 1) },
+                    onDown: { shell.transport.stepTranspose(by: -1) })
             }
             soundStageButton
             Spacer(minLength: 0)
