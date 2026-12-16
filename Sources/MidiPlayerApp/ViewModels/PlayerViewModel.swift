@@ -39,6 +39,19 @@ public func interpolatedSeconds(
     return max(advanced, 0)
 }
 
+/// One displayTick correction of the playhead toward a fresh engine poll.
+/// Small errors slew: only 35% of the remaining error is applied this frame
+/// (repeated per frame, the residual decays by ×0.65 and converges without
+/// a visible jump). Errors past the threshold are not poll jitter — seek,
+/// loop, segment change — and snap to the target at once.
+public func blendedPosition(predicted: Double, target: Double) -> (value: Double, blended: Bool) {
+    let error = target - predicted
+    if abs(error) <= 0.25 {
+        return (predicted + error * 0.35, true)
+    }
+    return (target, false)
+}
+
 /// Merges a telemetry table, reporting whether anything actually changed
 /// (the VM skips assignment — and thus redraws — when nothing did).
 public func mergedTelemetry(
@@ -1212,29 +1225,32 @@ public final class PlayerViewModel {
     }
 
     /// One frame: coalesced stream values, then the interpolated playhead.
+    /// All times are the frame's presentation time (the display link's
+    /// targetTimestamp via DisplayClock), so the playhead shows the song
+    /// position when this frame reaches the screen; direct calls outside a
+    /// clock tick (stopDisplayClock) fall back to the wall clock.
     private func displayTick() {
+        let frameDate = DisplayClock.shared.currentFrameDate ?? Date()
         if let position = pendingPosition {
             pendingPosition = nil
             var blended = false
             if transport.playbackState == .playing, position.segment == positionSegment {
-                let now = Date()
                 let predicted = interpolatedSeconds(
-                    base: pollBaseSeconds, baseDate: pollBaseDate, now: now,
+                    base: pollBaseSeconds, baseDate: pollBaseDate, now: frameDate,
                     tempoScale: transport.tempoScale, duration: durationSeconds)
                 let target =
                     position.songSeconds
-                    + now.timeIntervalSince(pendingPositionArrival) * transport.tempoScale
-                let error = target - predicted
-                if abs(error) <= 0.25 {
+                    + frameDate.timeIntervalSince(pendingPositionArrival) * transport.tempoScale
+                let correction = blendedPosition(predicted: predicted, target: target)
+                if correction.blended {
                     // Slew part of the remaining error this frame and
                     // re-anchor the base at the corrected value: over a
                     // few frames the playhead converges on the poll
                     // instead of jumping by its step/lag jitter at once.
                     // Large errors (seek, loop) fall through to the snap.
-                    let value = predicted + error * 0.35
-                    pollBaseSeconds = value
-                    pollBaseDate = now
-                    displaySeconds = value
+                    pollBaseSeconds = correction.value
+                    pollBaseDate = frameDate
+                    displaySeconds = correction.value
                     syncPositionMirrors(position)
                     blended = true
                 }
@@ -1249,7 +1265,7 @@ public final class PlayerViewModel {
         if transport.playbackState == .playing {
             displaySeconds = interpolatedSeconds(
                 base: pollBaseSeconds, baseDate: pollBaseDate,
-                now: Date(), tempoScale: transport.tempoScale,
+                now: frameDate, tempoScale: transport.tempoScale,
                 duration: durationSeconds
             )
         }

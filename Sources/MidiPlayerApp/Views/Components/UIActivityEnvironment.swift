@@ -46,12 +46,19 @@ struct WindowVisibilityReporter: NSViewRepresentable {
             let center = NotificationCenter.default
             if let old = observed {
                 center.removeObserver(self, name: nil, object: old)
+                // AppKit calls this on the main thread.
+                MainActor.assumeIsolated { DisplayClock.shared.detach(window: old) }
             }
             observed = window
             guard let window else {
                 onChange?(false)
                 return
             }
+            // Offer the window as the display clock's vsync source so its
+            // ticks follow the screen this window currently sits on. Done
+            // before the first visibility report, so the clock never
+            // starts against the wrong screen at launch.
+            MainActor.assumeIsolated { DisplayClock.shared.attach(window: window) }
             center.addObserver(
                 self, selector: #selector(stateChanged),
                 name: NSWindow.didChangeOcclusionStateNotification, object: window)
@@ -67,6 +74,9 @@ struct WindowVisibilityReporter: NSViewRepresentable {
         }
 
         @objc private func willClose() {
+            if let window = observed {
+                MainActor.assumeIsolated { DisplayClock.shared.detach(window: window) }
+            }
             onChange?(false)
         }
     }

@@ -200,6 +200,49 @@ private func makeSnap(
             ) == 9)  // wall-clock wobble self-corrects on the next poll
     }
 
+    @Test func blendSlewsWithinThresholdAndSnapsBeyond() {
+        // Within ±0.25 s: only 35% of the error is corrected this frame.
+        var c = blendedPosition(predicted: 10, target: 10.2)
+        #expect(c.blended && c.value == 10 + 0.2 * 0.35)
+        c = blendedPosition(predicted: 10, target: 9.8)
+        #expect(c.blended && c.value == 10 - 0.2 * 0.35)
+        // The boundary itself still blends.
+        c = blendedPosition(predicted: 10, target: 10.25)
+        #expect(c.blended && c.value == 10 + 0.25 * 0.35)
+        // Beyond the threshold (seek/loop-scale): snap to the target.
+        c = blendedPosition(predicted: 10, target: 10.2501)
+        #expect(!c.blended && c.value == 10.2501)
+        c = blendedPosition(predicted: 10, target: 4)
+        #expect(!c.blended && c.value == 4)
+    }
+
+    @Test func blendConvergesAndTracksRampWithoutSnap() {
+        // Fixed target inside the threshold: residual decays by ×0.65/frame.
+        var value = 4.9
+        for _ in 0..<10 {
+            let c = blendedPosition(predicted: value, target: 5)
+            #expect(c.blended)
+            value = c.value
+        }
+        #expect(abs(5 - value) < 0.002)
+        // Ramp with a per-frame poll step: the predicted value advances by
+        // the frame interval each tick and the poll lands one step ahead;
+        // the blend must hold a bounded steady-state lag and never snap.
+        value = 0
+        var target = 0.0
+        let frameDt = 1.0 / 30
+        let step = 0.010
+        for _ in 0..<300 {
+            target += frameDt + step
+            let predicted = value + frameDt
+            let c = blendedPosition(predicted: predicted, target: target)
+            #expect(c.blended)
+            value = c.value
+        }
+        let lag = target - value
+        #expect(lag > 0 && lag < 0.025)  // steady state ≈ step × 0.65 / 0.35
+    }
+
     @Test func telemetryDiffMerge() {
         let a0 = makeSnap(channel: 0, program: 0)
         let b0 = makeSnap(channel: 1, program: 5)
