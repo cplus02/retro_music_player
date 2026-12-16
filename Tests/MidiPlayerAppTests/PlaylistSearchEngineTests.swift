@@ -74,4 +74,18 @@ struct PlaylistSearchEngineTests {
         let result = PlaylistSearchEngine.search(query: "zzz", in: [doc("A", ["Alpha"])])
         #expect(result.isEmpty)
     }
+
+    /// Regression: search rows read only the item's stored durationSec,
+    /// which saved-list items usually lack — durations must fall back
+    /// to the library scan, like the playlist detail rows do.
+    @Test @MainActor func searchRowDurationFallsBackToLibraryScan() {
+        var stored = item("Stored")
+        stored.durationSec = 95
+        let unstored = item("Unstored")  // durationSec == nil
+
+        #expect(PlaylistSearchResultsView.durationText(for: stored, scannedDuration: 12) == "01:35")
+        #expect(PlaylistSearchResultsView.durationText(for: unstored, scannedDuration: 65) == "01:05")
+        #expect(PlaylistSearchResultsView.durationText(for: unstored, scannedDuration: nil) == "--:--")
+        #expect(PlaylistSearchResultsView.durationText(for: unstored, scannedDuration: 0) == "--:--")
+    }
 }

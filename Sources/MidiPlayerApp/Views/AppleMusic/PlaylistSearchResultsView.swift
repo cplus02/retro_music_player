@@ -8,8 +8,19 @@ struct PlaylistSearchResultsView: View {
     let query: String
     let documents: [PlaylistDocument]
     let categoryOf: (PlaylistItem) -> SynthCategory
+    /// Library-scan duration lookup (same fallback the playlist detail
+    /// and queue rows use; stored items often carry no durationSec).
+    let durationOf: (PlaylistItem) -> Double?
     let onSelectPlaylist: (UUID) -> Void
     let onSelectTrack: (UUID, UUID) -> Void
+
+    /// Item's own duration first, then the library scan's; "--:--" when
+    /// neither is known (same rule as the playlist detail rows).
+    static func durationText(for item: PlaylistItem, scannedDuration: Double?) -> String {
+        (item.durationSec ?? scannedDuration).flatMap {
+            $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil
+        } ?? "--:--"
+    }
 
     var body: some View {
         let result = PlaylistSearchEngine.search(query: query, in: documents)
@@ -83,9 +94,9 @@ struct PlaylistSearchResultsView: View {
                                             .foregroundStyle(Color.secondary)
                                             .help(category.detail)
                                         Text(
-                                            match.item.durationSec.flatMap {
-                                                $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil
-                                            } ?? "--:--"
+                                            Self.durationText(
+                                                for: match.item,
+                                                scannedDuration: durationOf(match.item))
                                         )
                                         .font(DesignTokens.auxFont)
                                         .monospacedDigit()
