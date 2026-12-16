@@ -262,11 +262,14 @@ public struct AppleMusicWindow: View {
                         beginCreate()
                     } label: {
                         Image(systemName: "plus")
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .help("新增播放清單")
                     .accessibilityLabel("新增播放清單")
                 }
+                .padding(.trailing, 6)
             }
         }
         .listStyle(.sidebar)
