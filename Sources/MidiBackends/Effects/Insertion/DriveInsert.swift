@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import Accelerate
 import Foundation
 import MidiAudio
 import MidiCompat
@@ -10,14 +11,70 @@ final class DriveInsert: StereoInsert {
     private var low = BiquadCoefficients.identity
     private var mid = BiquadCoefficients.identity
     private var cutoff = BiquadCoefficients.identity
-    private var aa1 = BiquadCoefficients.identity
-    private var aa2 = BiquadCoefficients.identity
     private var lowMemory = FilterMemory()
     private var midMemory = FilterMemory()
     private var cutoffMemory = FilterMemory()
-    private var first = FilterMemory()
-    private var second = FilterMemory()
+    // Symmetric 161-tap Kaiser FIR at 4x. The two passes delay wet audio
+    // by 40 frames plus ADAA's half oversample. Dry stays sample-exact.
+    private var rate = 0.0
+    private var up = [Double](repeating: 0, count: 4 * 41)
+    private var down = [Double](repeating: 0, count: 161)
+    private var input = [Double](repeating: 0, count: 82)
+    private var shaped = [Double](repeating: 0, count: 322)
+    private var head = 0
+    private var cursor = 0
     private var previous = 0.0
+    private var blocker = BiquadCoefficients.identity
+    private var blocker2 = BiquadCoefficients.identity
+    private var dc2 = FilterMemory()
+    private var dc = FilterMemory()
+
+    private func prepare(_ sampleRate: Double) {
+        rate = sampleRate
+        // Butterworth pole pairs, -3 dB combined at 30 Hz.
+        blocker = Biquad.highpass(frequency: 30, q: 0.541196100146197, sampleRate: rate)
+        blocker2 = Biquad.highpass(frequency: 30, q: 1.306562964876377, sampleRate: rate)
+        let fc = min(21000, rate * 0.4375) / (4 * rate)
+        var sum = 0.0
+        for i in 0...160 {
+            let x = Double(i - 80)
+            let sinc = x == 0 ? 2 * fc : sin(2 * .pi * fc * x) / (.pi * x)
+            // I0(beta * sqrt(1 - r²)), beta = 8. Normalize below.
+            let z = 16 * (1 - x * x / 6400)
+            var window = 1.0, term = 1.0
+            for k in 1...22 {
+                term *= z / Double(k * k)
+                window += term
+            }
+            down[i] = sinc * window
+            sum += down[i]
+        }
+        for i in 0...160 {
+            down[i] /= sum
+            up[(i % 4) * 41 + i / 4] = 4 * down[i]
+        }
+    }
+
+    @inline(__always)
+    private func primitive(_ x: Double) -> Double {
+        let a = abs(x)
+        let hard = a <= 1 ? x * x * 0.5 : a - 0.5
+        return (1 - edge) * sqrt(1 + x * x) + edge * hard
+    }
+
+    @inline(__always)
+    private func antialiased(_ sample: Double) -> Double {
+        // Keep the previous sample unscaled: use the same instantaneous
+        // pre-gain on both endpoints even while a controller is moving.
+        let a = previous * drive, b = sample * drive
+        previous = sample
+        if abs(b - a) < 1e-7 {
+            let x = (a + b) * 0.5
+            return (1 - edge) * x / sqrt(1 + x * x) + edge * min(1, max(-1, x))
+        }
+        return (primitive(b) - primitive(a)) / (b - a)
+    }
+
     private var drive = 1.0
     private var driveRamp = LinearSmoothedGain(sampleRate: 48_000)
     private var driveTarget: Double?
@@ -31,14 +88,20 @@ final class DriveInsert: StereoInsert {
         lowMemory = FilterMemory()
         midMemory = FilterMemory()
         cutoffMemory = FilterMemory()
-        first = FilterMemory()
-        second = FilterMemory()
+        dc = FilterMemory()
+        dc2 = FilterMemory()
+        input.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+        shaped.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+        head = 0
+        cursor = 0
         previous = 0
         driveTarget = nil
         wasModulated = false
     }
 
     func configure(_ state: InsertionState, sampleRate: Double) {
+        if state.snapDrive || rate != sampleRate { reset() }
+        if rate != sampleRate { prepare(sampleRate) }
         let p = state.parameters
         // Ramp P1 in its native units (linear in dB), including the return
         // to the base value. Direct, unmodulated SysEx retains its old timing.
@@ -71,12 +134,24 @@ final class DriveInsert: StereoInsert {
         let sharpness = Double(min(127, p[10])) / 127
         // Over Drive retains a softer knee than Distortion even at maximum Edge.
         edge = state.type == 0x4A00 ? 0.4 * sharpness : 0.4 + 0.6 * sharpness
-        // Two sections of a fourth-order Butterworth at 4x the output rate.
-        aa1 = Biquad.lowpass(frequency: 0.41 * sampleRate, q: 0.5411961, sampleRate: 4 * sampleRate)
-        aa2 = Biquad.lowpass(frequency: 0.41 * sampleRate, q: 1.306563, sampleRate: 4 * sampleRate)
     }
 
     func process(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>, count: Int) {
+        up.withUnsafeBufferPointer { phases in
+            down.withUnsafeBufferPointer { fir in
+                input.withUnsafeMutableBufferPointer { ring in
+                    shaped.withUnsafeMutableBufferPointer { output in
+                        run(left, right, count, phases.baseAddress!, fir.baseAddress!,
+                            ring.baseAddress!, output.baseAddress!)
+                    }
+                }
+            }
+        }
+    }
+
+    private func run(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
+                     _ count: Int, _ taps: UnsafePointer<Double>, _ decimator: UnsafePointer<Double>,
+                     _ src: UnsafeMutablePointer<Double>, _ history: UnsafeMutablePointer<Double>) {
         for i in 0..<count {
             if !driveRamp.isSettled {
                 let value = Double(driveRamp.next())
@@ -88,18 +163,23 @@ final class DriveInsert: StereoInsert {
             }
             let l = Double(left[i]), r = Double(right[i])
             let mono = (l + r) * 0.5
-            let step = (mono - previous) * 0.25
+            // Mirrored rings give contiguous dot products across wraparound.
+            head = head == 0 ? 40 : head - 1
+            src[head] = mono
+            src[head + 41] = mono
             var filtered = 0.0
-            // Interpolate before the nonlinearity, then filter before decimating.
-            for phase in 1...4 {
-                let x = drive * (previous + Double(phase) * step)
-                let soft = x / sqrt(1 + x * x)
-                let hard = min(1, max(-1, x))
-                let shaped = soft + edge * (hard - soft)
-                filtered = second.tick(first.tick(shaped, aa1), aa2)
+            for phase in 0..<4 {
+                var u = 0.0
+                vDSP_dotprD(src + head, 1, taps + phase * 41, 1, &u, 41)
+                let y = antialiased(u)
+                cursor = cursor == 0 ? 160 : cursor - 1
+                history[cursor] = y
+                history[cursor + 161] = y
+                if phase == 0 {
+                    vDSP_dotprD(history + cursor, 1, decimator, 1, &filtered, 161)
+                }
             }
-            previous = mono
-            let bandLimited = cutoffMemory.tick(filtered, cutoff)
+            let bandLimited = cutoffMemory.tick(dc2.tick(dc.tick(filtered, blocker), blocker2), cutoff)
             let wet = wetGain * midMemory.tick(lowMemory.tick(bandLimited, low), mid)
             left[i] = Float(dryGain * l + wet)
             right[i] = Float(dryGain * r + wet)

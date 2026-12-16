@@ -70,6 +70,9 @@ private func distortionPercent(_ samples: [Float]) -> Double {
 @Test func insertionCC16SweepIncreasesDistortion() {
     let fixture = DistortionFixture(depth: 127)
     let sine = (0..<2400).map { Float(0.05 * sin(Double($0 % 48) * .pi / 24)) }
+    // Settle the slow 30 Hz poles before measuring the first tiny harmonic.
+    fixture.cc16(0)
+    for _ in 0..<4 { _ = fixture.process(sine) }
     var previous = 0.0
     for cc: UInt8 in 0...127 {
         fixture.cc16(cc)
@@ -83,16 +86,18 @@ private func distortionPercent(_ samples: [Float]) -> Double {
 }
 
 @Test func insertionCC16SmoothStepAndZeroDepthBitExact() {
-    // Constant input separates the controller step from the audio waveform.
-    let signal = [Float](repeating: 0.1, count: 4800)
+    // The DC blocker rejects constant input. Subtract a phase-matched
+    // 100 Hz reference to isolate the control step from the waveform.
+    let signal = (0..<4800).map { Float(0.05 * cos(Double($0) * .pi / 240)) }
     let fixture = DistortionFixture(depth: 127)
-    let before = fixture.process(signal).last!
+    let before = fixture.process(signal)
     fixture.cc16(64)
     let after = fixture.process(signal)
-    let change = abs(after.last! - before)
+    let delta = after.indices.map { after[$0] - before[4320 + $0 % 480] }
+    let change = delta.suffix(480).map { abs($0) }.max()!
     #expect(change > 0.01)
-    #expect(abs(after.first! - before) < 0.05 * change)
-    let largestStep = zip(after, after.dropFirst()).map { abs($0 - $1) }.max()!
+    #expect(abs(delta.first!) < 0.05 * change)
+    let largestStep = zip(delta, delta.dropFirst()).map { abs($0 - $1) }.max()!
     #expect(largestStep < 0.1 * change)
 
     let noDepth = DistortionFixture(depth: 64)
@@ -101,5 +106,63 @@ private func distortionPercent(_ samples: [Float]) -> Double {
         noDepth.cc16(value)
         let a = noDepth.process(signal), b = reference.process(signal)
         #expect(a.elementsEqual(b) { $0.bitPattern == $1.bitPattern })
+    }
+}
+
+@Test func insertionDriveRejectsFoldbackAndDC() {
+    for model: UInt8 in [0x49, 0x4A] {
+        let drive = DriveInsert()
+        var state = InsertionState()
+        state.apply(address: 0, value: model, variation: false)
+        state.parameters[0] = 127
+        drive.configure(state, sampleRate: 48000)
+        func render(_ signal: [Float]) -> [Float] {
+            var l = signal, r = signal
+            drive.process(&l, &r, count: signal.count)
+            return l
+        }
+        // 4400 Hz = exactly 11 cycles in 120 frames. Integrate bins
+        // below 20 kHz after settling, excluding whole harmonics.
+        let tone = (0..<12000).map { Float(0.05 * sin(Double($0 % 120) * .pi * 11 / 60)) }
+        let first = render(tone)
+        var total = 0.0, noise = 0.0
+        for bin in 1..<50 {
+            var re = 0.0, im = 0.0
+            for (i, sample) in first.suffix(120).enumerated() {
+                let phase = Double(bin * i) * .pi / 60
+                re += Double(sample) * cos(phase)
+                im += Double(sample) * sin(phase)
+            }
+            let power = re * re + im * im
+            total += power
+            if bin % 11 != 0 { noise += power }
+        }
+        #expect(total > 0 && noise / total < (model == 0x49 ? 1e-8 : 1e-9))
+        let dc = render([Float](repeating: 0.05, count: 12000))
+        #expect(dc.suffix(480).allSatisfy { abs($0) < 1e-7 })
+        state.snapDrive = true
+        drive.configure(state, sampleRate: 48000)
+        #expect(render(tone) == first)
+        drive.reset()
+        drive.configure(state, sampleRate: 48000)
+        #expect(render([Float](repeating: 0, count: 512)).allSatisfy { $0 == 0 })
+    }
+}
+
+@Test func insertionDriveNearDCAndStepsStayBounded() {
+    for model: UInt8 in [0x49, 0x4A] {
+        let drive = DriveInsert()
+        var state = InsertionState()
+        state.apply(address: 0, value: model, variation: false)
+        state.parameters[0] = 127
+        drive.configure(state, sampleRate: 48000)
+        // One-ULP changes exercise the midpoint fallback between large steps.
+        for level: Float in [0.0001, 0.05, -0.05, 0] {
+            var l = (0..<24000).map { $0.isMultiple(of: 2) ? level : level.nextUp }
+            var r = l
+            drive.process(&l, &r, count: l.count)
+            #expect(l == r && l.allSatisfy { $0.isFinite && abs($0) < 0.5 })
+            #expect(l.suffix(480).allSatisfy { abs($0) < 1e-7 })
+        }
     }
 }
