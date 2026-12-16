@@ -13,7 +13,7 @@ import MidiCompat
 import MidiEngineCore
 import MidiSequencer
 
-// MARK: - Backend selection (Phase 1: 4 software backends; CoreMIDI is P2)
+// MARK: - Backend selection (software backends; CoreMIDI is P2)
 
 /// Backend identity (stable raw values for UI/CLI).
 public enum BackendID: String, Sendable, Equatable, Hashable, CaseIterable {
