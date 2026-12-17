@@ -82,6 +82,11 @@ private func meanBrightness(_ image: CGImage) -> Double {
         let dir = try makeDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         var settings = VideoExportSettings()
+        // Word overlays default off; this case composites them on purpose.
+        settings.showTitle = true
+        settings.showStandardBadge = true
+        settings.showSynthSource = true
+        settings.showProgressBar = true
         settings.customSubtitle = "作者"
         settings.customFooter = "footer"
         let info = VideoSongInfo(
@@ -148,6 +153,7 @@ private func meanBrightness(_ image: CGImage) -> Double {
 
     @Test func hidingTitleRemovesTitleAndSubtitlePixels() throws {
         var s = VideoExportSettings()
+        s.showTitle = true  // words default off; opt in to compare shown vs hidden
         s.showStandardBadge = false
         s.showSynthSource = false
         s.showSpectrum = false
@@ -169,6 +175,77 @@ private func meanBrightness(_ image: CGImage) -> Double {
 
     private func pixelBytes(_ image: CGImage) -> Data {
         image.dataProvider?.data as Data? ?? Data()
+    }
+
+    /// Mean of the (premultiplied BGRA) channels at one pixel, 0...1.
+    private func pixelLuminance(_ image: CGImage, x: Int, yFromTop: Int) -> Double {
+        guard let data = image.dataProvider?.data as Data? else { return 0 }
+        let offset = yFromTop * image.bytesPerRow + x * 4
+        guard offset + 2 < data.count else { return 0 }
+        return data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            return (Double(bytes[offset]) + Double(bytes[offset + 1]) + Double(bytes[offset + 2]))
+                / 3 / 255
+        }
+    }
+
+    @Test func exportDefaultsKeepWordsOffSpectrumOn() {
+        let s = VideoExportSettings()
+        #expect(s.showTitle == false)
+        #expect(s.showStandardBadge == false)
+        #expect(s.showSynthSource == false)
+        #expect(s.showProgressBar == false)
+        #expect(s.showSpectrum == true)
+        #expect(s.customTitle.isEmpty && s.customSubtitle.isEmpty && s.customFooter.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func bottomGradientFollowsProgressBarToggle(showSpectrum: Bool) throws {
+        // Sample above and below the spectrum on a solid background.
+        // Keep the spectrum identical when comparing manual text overlays.
+        let bgCtx = try #require(VideoFrameRenderer.makeContext(width: 64, height: 64))
+        bgCtx.setFillColor(CGColor(srgbRed: 0.78, green: 0.78, blue: 0.78, alpha: 1))
+        bgCtx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        let bg = try #require(bgCtx.makeImage())
+        let size = CGSize(width: 640, height: 360)
+        let info = VideoSongInfo(title: "Song", durationSeconds: 120)
+
+        func render(progress: Bool) throws -> CGImage {
+            var s = VideoExportSettings()
+            s.backgroundDimOpacity = 0
+            s.showSpectrum = showSpectrum
+            s.showProgressBar = progress
+            let renderer = VideoFrameRenderer(
+                settings: s, info: info, size: size, background: bg)
+            let ctx = try #require(VideoFrameRenderer.makeContext(width: 640, height: 360))
+            renderer.draw(into: ctx, spectrum: .silent, position: 0)
+            return try #require(ctx.makeImage())
+        }
+        let off = try render(progress: false)
+        let on = try render(progress: true)
+        let x = 320
+        let topY = 60  // above the gradient's 42% start
+        let bottomY = 345  // below track, footer line and time text
+        let offTop = pixelLuminance(off, x: x, yFromTop: topY)
+        let offBottom = pixelLuminance(off, x: x, yFromTop: bottomY)
+        let onTop = pixelLuminance(on, x: x, yFromTop: topY)
+        let onBottom = pixelLuminance(on, x: x, yFromTop: bottomY)
+        #expect(abs(offBottom - offTop) < 0.02, "off top \(offTop) bottom \(offBottom)")
+        #expect(abs(onTop - offTop) < 0.02, "on-top \(onTop) vs off-top \(offTop)")
+        #expect(onBottom < offBottom - 0.15, "off \(offBottom) on \(onBottom)")
+
+        // Turning words back on by hand still changes the picture.
+        var manual = VideoExportSettings()
+        manual.backgroundDimOpacity = 0
+        manual.showSpectrum = showSpectrum
+        manual.showTitle = true
+        manual.customFooter = "footer"
+        let manualRenderer = VideoFrameRenderer(
+            settings: manual, info: info, size: size, background: bg)
+        let mctx = try #require(VideoFrameRenderer.makeContext(width: 640, height: 360))
+        manualRenderer.draw(into: mctx, spectrum: .silent, position: 0)
+        let manualImage = try #require(mctx.makeImage())
+        #expect(pixelBytes(manualImage) != pixelBytes(off))
     }
 
     @Test func settingsNormalizeAndResolveTitle() {
@@ -193,6 +270,11 @@ private func meanBrightness(_ image: CGImage) -> Double {
         let wav = try makeWAV(in: dir, seconds: 1.5)
         var settings = VideoExportSettings()
         settings.resolution = .hd720
+        // Words default off; enable them by hand to exercise the text path.
+        settings.showTitle = true
+        settings.showStandardBadge = true
+        settings.showSynthSource = true
+        settings.showProgressBar = true
         settings.customTitle = "自訂標題 Custom"
         settings.customSubtitle = "Subtitle"
         settings.customFooter = "Footer"

@@ -193,13 +193,18 @@ public final class VideoFrameRenderer: @unchecked Sendable {
 
         drawBackground(ctx, picture: picture, full: full)
 
-        // Soft bottom gradient so the spectrum / time stay legible.
-        let space = CGColorSpace(name: CGColorSpace.sRGB)!
-        let colors = [Self.cg(0x000000, 0), Self.cg(0x000000, 0.58)] as CFArray
-        if let gradient = CGGradient(colorsSpace: space, colors: colors, locations: [0, 1]) {
-            ctx.drawLinearGradient(
-                gradient, start: CGPoint(x: 0, y: size.height * 0.42),
-                end: CGPoint(x: 0, y: size.height), options: [.drawsAfterEndLocation])
+        // Soft bottom gradient so the time text stays legible. Only drawn
+        // with the progress bar: without it nothing needs the darkening,
+        // even when the spectrum is on. (The full-frame dim above and any
+        // background's own gradient are unaffected.)
+        if settings.showProgressBar {
+            let space = CGColorSpace(name: CGColorSpace.sRGB)!
+            let colors = [Self.cg(0x000000, 0), Self.cg(0x000000, 0.58)] as CFArray
+            if let gradient = CGGradient(colorsSpace: space, colors: colors, locations: [0, 1]) {
+                ctx.drawLinearGradient(
+                    gradient, start: CGPoint(x: 0, y: size.height * 0.42),
+                    end: CGPoint(x: 0, y: size.height), options: [.drawsAfterEndLocation])
+            }
         }
 
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)

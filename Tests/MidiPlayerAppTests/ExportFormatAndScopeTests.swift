@@ -331,6 +331,7 @@ private final class Harness {
         let p = h.player
         var video = VideoExportSettings()
         video.resolution = .hd720
+        video.showTitle = true  // subtitle only draws with the title on
         video.customSubtitle = "Test"
         // Single file.
         let one = try h.song("one.mid")

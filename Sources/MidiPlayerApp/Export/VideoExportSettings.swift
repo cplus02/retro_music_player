@@ -73,11 +73,13 @@ public struct VideoExportSettings: Equatable, Hashable, Sendable {
     public var customSubtitle: String = ""
     public var customFooter: String = ""
     /// false = draw no title and no subtitle at all (the title field is ignored).
-    public var showTitle = true
-    public var showStandardBadge = true
-    public var showSynthSource = true
+    /// Every element that puts words on the picture defaults to off; the
+    /// spectrum (no words) stays on. Users opt in per export.
+    public var showTitle = false
+    public var showStandardBadge = false
+    public var showSynthSource = false
     public var showSpectrum = true
-    public var showProgressBar = true
+    public var showProgressBar = false
     public var accentTheme: VideoAccentTheme = .lcdGreen
 
     public static let maxDim = 0.80
