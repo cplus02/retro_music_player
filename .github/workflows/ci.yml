@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  checks:
+    name: Architecture, i18n & OPL3 Rust Tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Architecture guard
+        run: bash Scripts/check-architecture.sh
+
+      - name: Localization catalog audit
+        run: python3 Scripts/check-i18n.py
+
+      - name: OPL3 Rust unit & timbre tests
+        run: |
+          cargo test --manifest-path Engines/opl3/Cargo.toml --offline --release -- --skip soak_ten_minutes
+
+  swift-build-and-test:
+    name: Swift Build & Test
+    runs-on: macos-15
+    needs: checks
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch native dependencies
+        run: bash Scripts/fetch-deps.sh
+
+      - name: Build YMFM xcframework
+        run: bash Scripts/build-ymfm.sh
+
+      - name: Build Swift packages (Debug)
+        run: swift build
+
+      - name: Run Swift test suites
+        run: swift test
