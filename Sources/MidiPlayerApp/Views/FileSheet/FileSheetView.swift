@@ -17,7 +17,13 @@ public struct FileSheetView: View {
     @Environment(PlayerViewModel.self) private var player
     @State private var tab: FileSheetTab = .open
     @State private var dropTargeted = false
-    public init() {}
+    /// After a successful add-to-queue click: the owner dismisses the
+    /// sheet and jumps to Now Playing.
+    private let onAppendToQueue: () -> Void
+
+    public init(onAppendToQueue: @escaping () -> Void = {}) {
+        self.onAppendToQueue = onAppendToQueue
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.space12) {
@@ -80,7 +86,7 @@ public struct FileSheetView: View {
                 Spacer(minLength: 0)
             } else {
                 List(player.recentFiles, id: \.self) { url in
-                    RecentFileRow(url: url)
+                    RecentFileRow(url: url, onAppendToQueue: onAppendToQueue)
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -258,6 +264,7 @@ public struct FileSheetView: View {
 /// Recent file: name + folder; ▶ plays now, ＋ adds to the queue.
 private struct RecentFileRow: View {
     let url: URL
+    var onAppendToQueue: () -> Void = {}
     @Environment(PlayerViewModel.self) private var player
 
     var body: some View {
@@ -287,8 +294,12 @@ private struct RecentFileRow: View {
                 icon: "text.badge.plus", label: DesignTokens.Copy.addToQueue,
                 tip: DesignTokens.Copy.addToQueue, disabled: !exists
             ) {
+                let before = player.queueCoordinator.queue.queue.count
                 player.queueCoordinator.appendToQueue(urls: [url])
                 player.toasts.enqueue(DesignTokens.Copy.addedToQueue(1))
+                if player.queueCoordinator.queue.queue.count != before {
+                    onAppendToQueue()
+                }
             }
         }
         .padding(.vertical, 2)

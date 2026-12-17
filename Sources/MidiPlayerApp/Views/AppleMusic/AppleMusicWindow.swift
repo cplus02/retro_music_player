@@ -174,7 +174,13 @@ public struct AppleMusicWindow: View {
             ),
             presenting: pendingTrackPlay
         ) { request in
-            Button(L10n.tr("ui.4548fcc14c")) { shell.queueCoordinator.appendPlaylistTrackToQueue(request.item) }
+            Button(L10n.tr("ui.4548fcc14c")) {
+                let before = shell.queueCoordinator.queue.queue.count
+                shell.queueCoordinator.appendPlaylistTrackToQueue(request.item)
+                if shell.queueCoordinator.queue.queue.count != before {
+                    selection = .nowPlaying
+                }
+            }
             Button(L10n.tr("ui.c524ab5102"), role: .destructive) {
                 Task { await shell.queueCoordinator.replaceQueueAndPlay(request.doc, at: request.index) }
             }
@@ -204,8 +210,11 @@ public struct AppleMusicWindow: View {
             .padding(DesignTokens.panelInset)
         }
         .sheet(isPresented: fileSheetBinding) {
-            FileSheetView()
-                .frame(width: DesignTokens.fileSheetWidth, height: DesignTokens.fileSheetHeight)
+            FileSheetView(onAppendToQueue: {
+                selection = .nowPlaying
+                shell.fileSheetShown = false
+            })
+            .frame(width: DesignTokens.fileSheetWidth, height: DesignTokens.fileSheetHeight)
         }
         .overlay(alignment: .top) {
             ToastHost(center: shell.toasts)
@@ -343,7 +352,8 @@ public struct AppleMusicWindow: View {
             SynthCategoryView(
                 category: category, query: query, selectedIDs: $selectedIDs,
                 onExportItems: { prepareExport(items: $0) },
-                onBeginCreate: { beginCreate(items: $0) })
+                onBeginCreate: { beginCreate(items: $0) },
+                onAppendToQueue: { selection = .nowPlaying })
         case .playlist(let id):
             PlaylistDetailView(
                 id: id, query: query, selectedIDs: $selectedIDs,
@@ -351,6 +361,7 @@ public struct AppleMusicWindow: View {
                 onDropFiles: { handlePlaylistDrop($0, listID: id) },
                 onBeginRename: { beginRename($0) },
                 onPlayPlaylist: { playPlaylistAndShowNowPlaying(id: $0) },
+                onAppendToQueue: { selection = .nowPlaying },
                 onPendingTrackPlay: { doc, index, item in
                     pendingTrackPlay = PendingTrackPlay(doc: doc, index: index, item: item)
                 },
@@ -632,7 +643,13 @@ extension AppleMusicWindow {
                 }
                 .contextMenu {
                     Button(L10n.tr("ui.cc2b62a5a6")) { playPlaylistAndShowNowPlaying(id: summary.id) }
-                    Button(L10n.tr("ui.4548fcc14c")) { shell.queueCoordinator.appendListToQueue(id: summary.id) }
+                    Button(L10n.tr("ui.4548fcc14c")) {
+                        let before = shell.queueCoordinator.queue.queue.count
+                        shell.queueCoordinator.appendListToQueue(id: summary.id)
+                        if shell.queueCoordinator.queue.queue.count != before {
+                            selection = .nowPlaying
+                        }
+                    }
                     Divider()
                     playlistManageItems(id: summary.id, name: summary.name)
                 }

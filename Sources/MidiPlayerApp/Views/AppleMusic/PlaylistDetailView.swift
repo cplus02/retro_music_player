@@ -16,6 +16,8 @@ struct PlaylistDetailView<ManageItems: View>: View {
     let onDropFiles: ([NSItemProvider]) -> Bool
     let onBeginRename: (UUID) -> Void
     let onPlayPlaylist: (UUID) -> Void
+    /// After a successful append-to-queue click: the owner jumps to Now Playing.
+    let onAppendToQueue: () -> Void
     let onPendingTrackPlay: (PlaylistDocument, Int, PlaylistItem) -> Void
     let onExportItems: ([PlaylistItem]) -> Void
     let onBeginCreate: ([PlaylistItem]) -> Void
@@ -170,7 +172,7 @@ struct PlaylistDetailView<ManageItems: View>: View {
             .help(L10n.tr("ui.cc2b62a5a6"))
             .accessibilityLabel(L10n.tr("copy.play"))
             Button {
-                shell.queueCoordinator.appendListToQueue(id: doc.id)
+                appendToQueue { shell.queueCoordinator.appendListToQueue(id: doc.id) }
             } label: {
                 Image(systemName: "text.badge.plus")
             }
@@ -209,6 +211,14 @@ struct PlaylistDetailView<ManageItems: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// Runs an append, then jumps to Now Playing when anything was
+    /// actually added (all-missing appends stay put).
+    private func appendToQueue(_ action: () -> Void) {
+        let before = shell.queueCoordinator.queue.queue.count
+        action()
+        if shell.queueCoordinator.queue.queue.count != before { onAppendToQueue() }
+    }
+
     /// Right-click menu on playlist songs (blank area → 新增曲目…). Removing
     /// only edits the list; MIDI files on disk stay.
     @ViewBuilder
@@ -231,7 +241,9 @@ struct PlaylistDetailView<ManageItems: View>: View {
             StandardOverrideMenu(
                 values: picked.map { shell.standardOverride(for: $0) },
                 onSelect: { shell.setStandardOverride($0, for: picked) })
-            Button(L10n.tr("ui.4548fcc14c")) { shell.queueCoordinator.appendItemsToQueue(picked) }
+            Button(L10n.tr("ui.4548fcc14c")) {
+                appendToQueue { shell.queueCoordinator.appendItemsToQueue(picked) }
+            }
             AddToPlaylistMenu(
                 items: picked, excluding: doc.id, title: L10n.tr("ui.5bca94837e"),
                 targets: shell.playlistStore.summaries,

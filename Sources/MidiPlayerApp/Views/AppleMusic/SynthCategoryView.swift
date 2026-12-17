@@ -12,6 +12,8 @@ struct SynthCategoryView: View {
     @Binding var selectedIDs: Set<UUID>
     let onExportItems: ([PlaylistItem]) -> Void
     let onBeginCreate: ([PlaylistItem]) -> Void
+    /// After a successful append-to-queue click: the owner jumps to Now Playing.
+    let onAppendToQueue: () -> Void
 
     private func filteredSynth(_ entries: [SynthTrackEntry]) -> [SynthTrackEntry] {
         guard !query.isEmpty else { return entries }
@@ -43,7 +45,9 @@ struct SynthCategoryView: View {
                     .foregroundStyle(Color.secondary)
             }
             if !entries.isEmpty {
-                Button(L10n.tr("ui.ba05657fe8")) { shell.appendSynthEntriesToQueue(entries) }
+                Button(L10n.tr("ui.ba05657fe8")) {
+                    appendToQueue { shell.appendSynthEntriesToQueue(entries) }
+                }
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.accentColor)
                     .controlSize(.small)
@@ -121,6 +125,14 @@ struct SynthCategoryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// Runs an append, then jumps to Now Playing when anything was
+    /// actually added (all-missing appends stay put).
+    private func appendToQueue(_ action: () -> Void) {
+        let before = shell.queueCoordinator.queue.queue.count
+        action()
+        if shell.queueCoordinator.queue.queue.count != before { onAppendToQueue() }
+    }
+
     /// Category right-click menu: play, queue, export (never deletes files).
     @ViewBuilder
     private func synthMenu(ids: Set<UUID>, in entries: [SynthTrackEntry]) -> some View {
@@ -136,8 +148,10 @@ struct SynthCategoryView: View {
         StandardOverrideMenu(
             values: picked.map { shell.standardOverride(for: $0.item) },
             onSelect: { shell.setStandardOverride($0, for: picked.map(\.item)) })
-        Button(L10n.tr("ui.4548fcc14c")) { shell.appendSynthEntriesToQueue(picked) }
-            .disabled(picked.isEmpty)
+        Button(L10n.tr("ui.4548fcc14c")) {
+            appendToQueue { shell.appendSynthEntriesToQueue(picked) }
+        }
+        .disabled(picked.isEmpty)
         AddToPlaylistMenu(
             items: picked.map(\.item), targets: shell.playlistStore.summaries,
             onAdd: { shell.queueCoordinator.addItemsToPlaylist($0, listID: $1) },
