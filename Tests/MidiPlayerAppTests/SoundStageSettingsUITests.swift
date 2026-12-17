@@ -149,7 +149,9 @@ struct SoundStagePersistenceTests {
         value.setSongReverbMode(.manual)
         value.setSongReverbPercent(80)
         value.loudnessMatch = true
+        value.headphoneCrossfeed = true
         store.soundStage = value
+        #expect(SettingsStore(defaults: defaults).soundStage.headphoneCrossfeed)
         #expect(SettingsStore(defaults: defaults).soundStage == value)  // "restart"
 
         var custom = SoundStageSettings(enabled: true)
@@ -202,10 +204,12 @@ struct SoundStagePersistenceTests {
             $0.enabled = true
             $0.selectSpace(.cathedral)
             $0.spaceAmount = 0.9
+            $0.headphoneCrossfeed = true
         }
         first.updateSoundStage { $0.seat = .front }
         first.updateSoundStage { $0.setSimpleEQ(low: 3, mid: 0, high: -2) }
         let expected = first.soundStage
+        #expect(expected.headphoneCrossfeed)
         #expect(SettingsStore(defaults: defaults).soundStage == expected)
         try await waitFor { await firstEngine.soundStageSettings == expected }
 
@@ -274,4 +278,23 @@ private func waitFor(
             }
         }
     }
+}
+
+@Test @MainActor func crossfeedTextIsTranslatedAndPlain() throws {
+    let resources = try #require(Bundle.module.resourceURL)
+    var titles = Set<String>()
+    for language in ["zh-Hant", "en", "ja"] {
+        let bundle = try #require(Bundle(url: resources.appendingPathComponent(language + ".lproj")))
+        L10n.$bundle.withValue(bundle) {
+            let title = L10n.tr("ui.efc43fb86b")
+            let note = L10n.tr("ui.b7dea87a97")
+            #expect(!title.hasPrefix("ui.") && !note.hasPrefix("ui."), "\(language)")
+            titles.insert(title)
+            // 介面不出現演算法或引擎名稱。
+            for banned in ["BS2B", "Bauer", "Linkwitz", "Meier", "Chu Moy", "FluidSynth"] {
+                #expect(!title.contains(banned) && !note.contains(banned), "\(language)")
+            }
+        }
+    }
+    #expect(titles.count == 3)  // three different texts, not one fallback
 }

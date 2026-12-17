@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// P2-06b: master effect chain (EQ → space → stereo width) inserted in the
+// P2-06b: master effect chain (EQ → space → stereo width → crossfeed) inserted in the
 // render sub-block callback after the backend mix and before master gain,
 // limiter and tap.
 //
 // Signal flow (per sub-block, in place):
 //   x  = EQ10(in)                       (Auto-Headroom folded into EQ)
 //   wet = Σ slotGain_k · Bank_k(x)       (≤ 2 Banks: crossfade / hard fade)
-//   y  = (dry · x + wet · tailFade) → M/S width → trim
+//   y  = (dry · x + wet · tailFade) → M/S width → headphone crossfeed → trim
+//        (crossfeed is the last stereo stage: it sees the final left/right
+//        image and the limiter after the chain sees its output)
 //   out = (1 − w)·in + w·y               (w: 50 ms equal-gain engage/disengage)
 //
 // Bypass: when `w == 0` and nothing is engaged the chain returns without
@@ -41,6 +43,7 @@ public final class MasterFXChain: @unchecked Sendable {
     private enum CrossfadeKind { case equalPower, linearOut }
 
     private let eq: EQ10
+    private let crossfeed: HeadphoneCrossfeed
     private let banks: [SoundStageBank]
     private var active = 0  // slot receiving the current content
     private var outgoing: Int?  // slot fading out
@@ -82,6 +85,7 @@ public final class MasterFXChain: @unchecked Sendable {
         self.sampleRate = sampleRate
         self.maxBlockFrames = maxBlockFrames
         eq = EQ10(sampleRate: sampleRate)
+        crossfeed = HeadphoneCrossfeed(sampleRate: sampleRate)
         banks = [SoundStageBank(sampleRate: sampleRate), SoundStageBank(sampleRate: sampleRate)]
         engageFrames = max(1, Int((Self.engageSeconds * sampleRate).rounded()))
         crossfadeFrames = max(1, Int((Self.crossfadeSeconds * sampleRate).rounded()))
@@ -126,12 +130,14 @@ public final class MasterFXChain: @unchecked Sendable {
                 clearBanks()
                 eq.setTarget(gainsDB: rt.eqGainsDB, headroomDB: rt.eqHeadroomDB)
                 eq.reset()
+                crossfeed.snap(enabled: rt.headphoneCrossfeed)
                 installActive(target)
                 dry.snapTo(rt.dryGain)
                 width.snapTo(rt.stereoWidth)
                 trim.snapTo(Self.linear(rt.outputTrimDB))
             } else {
                 eq.setTarget(gainsDB: rt.eqGainsDB, headroomDB: rt.eqHeadroomDB)
+                crossfeed.setEnabled(rt.headphoneCrossfeed)
                 dry.setTarget(rt.dryGain)
                 width.setTarget(rt.stereoWidth)
                 trim.setTarget(Self.linear(rt.outputTrimDB))
@@ -223,6 +229,7 @@ public final class MasterFXChain: @unchecked Sendable {
         wRem = 0
         wStep = 0
         if wTarget == 0 { finishDisengage() }
+        crossfeed.snap(enabled: latest.headphoneCrossfeed && wTarget != 0)
         dry.snapTo(latest.dryGain)
         width.snapTo(latest.stereoWidth)
         trim.snapTo(Self.linear(latest.outputTrimDB))
@@ -270,6 +277,7 @@ public final class MasterFXChain: @unchecked Sendable {
             if wTarget == 0 { finishDisengage() }
         }
         eq.reset()
+        crossfeed.snap(enabled: latest.headphoneCrossfeed && wTarget != 0)
         dry.snapTo(latest.dryGain)
         width.snapTo(latest.stereoWidth)
         trim.snapTo(Self.linear(latest.outputTrimDB))
@@ -278,6 +286,7 @@ public final class MasterFXChain: @unchecked Sendable {
     private func finishDisengage() {
         clearBanks()
         eq.reset()
+        crossfeed.snap(enabled: false)
         current = SlotTarget(config: nil, amount: 0)
         desired = current
         wantActive = false
@@ -418,6 +427,7 @@ public final class MasterFXChain: @unchecked Sendable {
                 r[i] = m - s
             }
         }
+        crossfeed.process(left: l, right: r, count: n)
         if !trim.isSettled || trim.current != 1 {
             for i in 0..<n {
                 let g = trim.next()

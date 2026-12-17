@@ -17,10 +17,22 @@ public struct ActiveNoteTracker: Sendable {
     public struct Slot: Sendable, Equatable {
         public var sentPitch: Int8
         public var released: Bool
+        /// Note-on velocity (1...127) for notes that may be re-struck when
+        /// playback resumes from pause; `0` marks a one-shot (percussion)
+        /// that must never be chased.
+        public var velocity: UInt8
+        /// Cut by a pause (Off already sent, `released` also set) and owed a
+        /// re-strike on resume. Cleared by anything that kills the note for
+        /// good (mute, seek, transpose, clear).
+        public var paused: Bool
 
-        public init(sentPitch: Int8, released: Bool) {
+        public init(
+            sentPitch: Int8, released: Bool, velocity: UInt8 = 0, paused: Bool = false
+        ) {
             self.sentPitch = sentPitch
             self.released = released
+            self.velocity = velocity
+            self.paused = paused
         }
     }
 
@@ -50,6 +62,8 @@ public struct ActiveNoteTracker: Sendable {
     // Retire displaced hits without removing their matching Off records.
     private var drumBase: [UInt32: Int] = [:]
     private var drumSlots: [Int] = []
+    /// Velocity of the record popped by the latest `.send` Off (0 = one-shot).
+    public private(set) var lastOffVelocity: UInt8 = 0
 
     private init(index: [UInt32: Int], fifos: [FIFO], slots: [Slot]) {
         self.index = index
@@ -123,8 +137,8 @@ public struct ActiveNoteTracker: Sendable {
                 FIFO(packed: packed, start: total, capacity: depths[packed]!, head: 0, count: 0))
             total += depths[packed]!
         }
-        // Slots (2 bytes each) + FIFO headers + dictionary internals (generous).
-        try budget.reserve(total * 2 + fifos.count * 96, context: "ActiveNoteTracker.scan")
+        // Slots (4 bytes each) + FIFO headers + dictionary internals (generous).
+        try budget.reserve(total * MemoryLayout<Slot>.stride + fifos.count * 96, context: "ActiveNoteTracker.scan")
         let channels = Set(depths.keys.map { prefix($0) }).count
         try budget.reserve(channels * (128 * MemoryLayout<Int>.stride + 96), context: "drum keys")
         return ActiveNoteTracker(
@@ -141,7 +155,9 @@ public struct ActiveNoteTracker: Sendable {
 
     /// Pushes a sent (`0...127`) or skipped (`-1`) record. Keys unseen at
     /// load and over-capacity pushes are E19 recompute bugs: fail fast.
-    public mutating func noteOn(packed: UInt32, sentPitch: Int8, mappedDrum: Bool = false) {
+    public mutating func noteOn(
+        packed: UInt32, sentPitch: Int8, mappedDrum: Bool = false, velocity: UInt8 = 0
+    ) {
         guard let at = index[packed] else {
             preconditionFailure("note key unseen at load (route changed without recompute?)")
         }
@@ -156,7 +172,7 @@ public struct ActiveNoteTracker: Sendable {
             drumSlots[key] = position
         }
         slots[position] = Slot(
-            sentPitch: sentPitch, released: false
+            sentPitch: sentPitch, released: false, velocity: velocity
         )
         fifo.count += 1
         fifos[at] = fifo
@@ -175,6 +191,7 @@ public struct ActiveNoteTracker: Sendable {
         fifos[at].head = (fifos[at].head + 1) % fifos[at].capacity
         fifos[at].count -= 1
         if slot.sentPitch >= 0, !slot.released {
+            lastOffVelocity = slot.velocity
             return .send(pitch: UInt8(slot.sentPitch))
         }
         return .consume
@@ -200,7 +217,40 @@ public struct ActiveNoteTracker: Sendable {
     public mutating func markReleased(prefix: UInt32, mask: UInt32) {
         for f in fifos.indices where fifos[f].packed & mask == prefix {
             for offset in 0..<fifos[f].count {
-                slots[fifos[f].start + (fifos[f].head + offset) % fifos[f].capacity].released = true
+                let at = fifos[f].start + (fifos[f].head + offset) % fifos[f].capacity
+                slots[at].released = true
+                slots[at].paused = false
+            }
+        }
+    }
+
+    /// Pause: emits an Off for every sounding record and marks it released,
+    /// remembering (`paused`) the re-strikable ones (velocity > 0) so
+    /// `resumePaused` can bring them back. Already-paused records are left
+    /// as they are, so repeated pauses (stop = pause + seek) are idempotent.
+    public mutating func pauseSounding(emit: (UInt32, UInt8) -> Void) {
+        for f in fifos.indices {
+            for offset in 0..<fifos[f].count {
+                let at = fifos[f].start + (fifos[f].head + offset) % fifos[f].capacity
+                let slot = slots[at]
+                guard slot.sentPitch >= 0, !slot.released else { continue }
+                emit(fifos[f].packed, UInt8(slot.sentPitch))
+                slots[at].released = true
+                slots[at].paused = slot.velocity > 0
+            }
+        }
+    }
+
+    /// Resume: un-releases every paused record (so its real Off sends again)
+    /// and emits it as (packed, pitch, velocity) for a re-strike.
+    public mutating func resumePaused(emit: (UInt32, UInt8, UInt8) -> Void) {
+        for f in fifos.indices {
+            for offset in 0..<fifos[f].count {
+                let at = fifos[f].start + (fifos[f].head + offset) % fifos[f].capacity
+                guard slots[at].paused else { continue }
+                slots[at].paused = false
+                slots[at].released = false
+                emit(fifos[f].packed, UInt8(slots[at].sentPitch), slots[at].velocity)
             }
         }
     }

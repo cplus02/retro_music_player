@@ -173,7 +173,7 @@ public enum SoundStageTuning {
             erTapCount: s.erTapCount, erMinSeconds: s.erMinMs / 1000,
             erMaxSeconds: s.erMaxMs / 1000,
             erGain: Float(AudioMath.linearGain(fromDB: s.erLevelDB + seatT.erDB)),
-            lateGain: Float(AudioMath.linearGain(fromDB: s.lateLevelDB + seatT.erDB)),
+            lateGain: Float(AudioMath.linearGain(fromDB: s.lateLevelDB + seatT.lateDB)),
             wetHPFHz: s.wetHPFHz, wetLPFHz: s.wetLPFHz * seatT.wetLPFScale,
             wetShelfDB: s.wetShelfDB, diffusion: defaultDiffusion
         )

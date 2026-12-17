@@ -249,6 +249,19 @@ public struct SoundStageSettingsView: View {
                     get: { Double(stage.stereoWidth) },
                     set: { v in player.updateSoundStage { $0.stereoWidth = Float(v) } }),
                 range: 0...1.5, step: 0.01)
+            VStack(alignment: .leading, spacing: DesignTokens.space4) {
+                Toggle(
+                    L10n.tr("ui.efc43fb86b"),
+                    isOn: Binding(
+                        get: { stage.headphoneCrossfeed },
+                        set: { value in player.updateSoundStage { $0.headphoneCrossfeed = value } })
+                )
+                // 說明文字固定顯示（不只放在提示框裡），並允許換行。
+                Text(L10n.tr("ui.b7dea87a97"))
+                    .font(DesignTokens.auxFont)
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Toggle(
                 L10n.tr("ui.bee968737c"),
                 isOn: Binding(

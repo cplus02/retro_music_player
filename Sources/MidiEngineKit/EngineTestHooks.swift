@@ -23,6 +23,12 @@ import Foundation
         engine.pumpRender(frames: frames)
     }
 
+    /// Like `pump`, but returns the rendered block.
+    @discardableResult
+    public func pumpCapturing(frames: Int = 512) -> (left: [Float], right: [Float]) {
+        engine.pumpRenderCapturing(frames: frames)
+    }
+
     /// Posts pause commands the way AudioEngine's notification threads do.
     public func postOrphanCommands(count: Int) {
         engine.postOrphanCommands(count: count)

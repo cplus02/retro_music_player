@@ -587,6 +587,9 @@ public final class EngineRenderCore: @unchecked Sendable {
         while let cmd = commands.tryReceive() {
             switch cmd.payload {
             case .play:
+                // Pause cut the sounding notes; bring back the ones still
+                // held at the pause point (no-op unless a pause snapshot exists).
+                sequencer.resumePlayback()
                 playing = true
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .pause:

@@ -1857,6 +1857,13 @@ public actor MIDIPlayerEngine {
     /// the render callback — same `EngineRenderCore.render` either way).
     /// Nonisolated on purpose (see `unsafeCore`).
     nonisolated func pumpRender(frames: Int = 512) {
+        _ = pumpRenderCapturing(frames: frames)
+    }
+
+    /// Same as `pumpRender`, but hands the rendered block back (test
+    /// measurements: energy before pause vs after resume).
+    @discardableResult
+    nonisolated func pumpRenderCapturing(frames: Int = 512) -> (left: [Float], right: [Float]) {
         // Serialized: the MT-32 gate also pumps (ready/no-callback seeks,
         // headless folds) and two concurrent renders race the synth.
         pumpLock.withLock {
@@ -1870,6 +1877,7 @@ public actor MIDIPlayerEngine {
                     )
                 }
             }
+            return (left, right)
         }
     }
     func setPrepareGate(_ gate: (@Sendable () async -> Void)?) {

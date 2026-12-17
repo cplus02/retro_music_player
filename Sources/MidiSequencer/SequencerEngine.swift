@@ -404,6 +404,11 @@ public final class SequencerEngine: @unchecked Sendable {
         /// False for MT-32 native sustain (Note Off already went out so munt
         /// transitions POLY_Playing → POLY_Held; kept here for telemetry only).
         var sendOffOnRelease: Bool
+        /// Original note-on velocity (0 = one-shot, never re-struck on resume).
+        var velocity: UInt8 = 0
+        /// Cut by a pause (Off already sent / synth pedal parked); re-struck
+        /// by `resumePlayback`, dropped by anything that cancels held notes.
+        var suspended: Bool = false
     }
 
     private var heldBuf = InlineArray<256, HeldNote>(
@@ -411,6 +416,8 @@ public final class SequencerEngine: @unchecked Sendable {
             packed: 0, pitch: 0, bySustain: false, bySost: false, sendOffOnRelease: true
         )
     )
+    /// True between `pausePlayback` and `resumePlayback` (or any cancel).
+    private var pausedSnapshot = false
     private var heldCount = 0
     private var sostBuf = InlineArray<256, UInt32>(repeating: 0)
     private var sostCount = 0
@@ -470,6 +477,7 @@ public final class SequencerEngine: @unchecked Sendable {
         pendingFold = false
         heldCount = 0
         sostCount = 0
+        pausedSnapshot = false
         framesSinceTelemetry = 0
         cacheSegment()
     }
@@ -521,6 +529,7 @@ public final class SequencerEngine: @unchecked Sendable {
         pendingFold = false
         heldCount = 0
         sostCount = 0
+        pausedSnapshot = false
         framesSinceTelemetry = 0
         cacheSegment()
     }
@@ -787,10 +796,12 @@ public final class SequencerEngine: @unchecked Sendable {
         fading = false
     }
 
-    /// Pause entry (E17-RT, §7.4): parks pedals + Offs sounding + flushes held
-    /// (mute semantics without touching mute bits). Tracker records persist
-    /// (marked released) so post-resume Offs consume silently. Does NOT stop
+    /// Pause entry (E17-RT, §7.4): parks pedals and cuts everything sounding
+    /// (the backends keep rendering so release tails ring), but REMEMBERS the
+    /// cut notes — sounding records (`paused`) and pedal-held entries
+    /// (`suspended`) — so `resumePlayback` can re-strike them. Does NOT stop
     /// advancing (E17 stops calling advance; tails ring via direct renders).
+    /// Repeated calls (stop = pause + seek, unload) are idempotent.
     public func pausePlayback() {
         for b in 0..<min(backends.count, engines.count) {
             for p in 0..<engines[b].portCount {
@@ -799,16 +810,47 @@ public final class SequencerEngine: @unchecked Sendable {
                 }
             }
         }
-        drainTracker(prefix: 0, mask: 0)
-        flushHeldAll()
-        sostCount = 0
+        tracker?.pauseSounding { [self] packed, pitch in
+            appendOff(packed: packed, pitch: pitch)
+        }
+        for i in 0..<heldCount where !heldBuf[i].suspended {
+            let entry = heldBuf[i]
+            if entry.sendOffOnRelease { appendOff(packed: entry.packed, pitch: entry.pitch) }
+            heldBuf[i].suspended = true
+        }
+        // sostBuf survives: its membership is packed-key FIFO state and the
+        // snapshot is still valid when the pedal is restored on resume.
+        pausedSnapshot = true
         flushApplySends()
     }
 
-    /// Pause exit (E17-RT, §7.4): restores E09's logical pedal values
-    /// (unmute semantics). Paused notes stay dead (their records were marked;
-    /// Offs consume) — only future notes sound. Correct: pause cuts.
+    /// Pause exit (E17-RT, §7.4): re-strikes the notes the pause cut (still
+    /// held keys, then pedal-held tails), then restores E09's logical pedal
+    /// values. Chasing means chords, pitch bend and CC state are untouched —
+    /// only the cut notes' note-ons are re-sent, at their original velocity.
+    /// No-op unless a pause snapshot exists (seek, mute, transpose, song
+    /// swap and loop clear it, so nothing stale is ever chased).
     public func resumePlayback() {
+        guard pausedSnapshot else { return }
+        pausedSnapshot = false
+        tracker?.resumePaused { [self] packed, pitch, velocity in
+            appendOn(packed: packed, pitch: pitch, velocity: velocity)
+        }
+        var i = 0
+        while i < heldCount {
+            guard heldBuf[i].suspended else { i += 1; continue }
+            if heldBuf[i].velocity == 0 {
+                // One-shot (percussion): nothing to bring back.
+                heldCount -= 1
+                heldBuf[i] = heldBuf[heldCount]
+                continue
+            }
+            heldBuf[i].suspended = false
+            appendOn(
+                packed: heldBuf[i].packed, pitch: heldBuf[i].pitch,
+                velocity: heldBuf[i].velocity)
+            i += 1
+        }
         for b in 0..<min(backends.count, engines.count) {
             for p in 0..<engines[b].portCount {
                 for c in 0..<16 {
@@ -816,8 +858,39 @@ public final class SequencerEngine: @unchecked Sendable {
                 }
             }
         }
+        // Native-pedal synths (MT-32): the Off went out before the pause and
+        // the synth's own pedal held the tail. Pedal is back, so re-strike
+        // and release in that order to rebuild the held voice.
+        for i in 0..<heldCount where !heldBuf[i].sendOffOnRelease {
+            appendOff(packed: heldBuf[i].packed, pitch: heldBuf[i].pitch)
+        }
         flushApplySends()
     }
+
+    private func appendOn(packed: UInt32, pitch: UInt8, velocity: UInt8) {
+        let b = Int(packed >> 24)
+        guard b < sendBuffers.count, b < backends.count else { return }
+        sendBuffers[b].append(
+            TimedBackendEvent(
+                sampleOffset: 0, port: UInt8((packed >> 16) & 0xFF),
+                channel: UInt8((packed >> 8) & 0xFF),
+                event: .noteOn(note: pitch, velocity: velocity)
+            )
+        )
+    }
+
+    private func appendOff(packed: UInt32, pitch: UInt8) {
+        let b = Int(packed >> 24)
+        guard b < sendBuffers.count, b < backends.count else { return }
+        sendBuffers[b].append(
+            TimedBackendEvent(
+                sampleOffset: 0, port: UInt8((packed >> 16) & 0xFF),
+                channel: UInt8((packed >> 8) & 0xFF),
+                event: .noteOff(note: pitch, velocity: 64)
+            )
+        )
+    }
+
     /// Performs the fold deferred by a pacing freeze (E19-RT, pre-advance).
     /// Stale resumes (after a seek cleared the freeze, or carrying an older
     /// `expectedFreezeID` after a newer fold began) are safe no-ops.
@@ -1440,7 +1513,10 @@ public final class SequencerEngine: @unchecked Sendable {
             tracker?.noteOn(packed: packed, sentPitch: -1)
             return
         }
-        tracker?.noteOn(packed: packed, sentPitch: Int8(pitched), mappedDrum: mapped != nil)
+        // Percussion is one-shot (velocity 0 = never re-struck after a pause).
+        tracker?.noteOn(
+            packed: packed, sentPitch: Int8(pitched), mappedDrum: mapped != nil,
+            velocity: drum ? 0 : velocity)
         sendBuffers[b].append(
             TimedBackendEvent(
                 sampleOffset: 0, port: destPort, channel: destChannel,
@@ -1483,6 +1559,7 @@ public final class SequencerEngine: @unchecked Sendable {
         }
         switch tracker?.noteOff(packed: packed) ?? .orphan {
         case .send(let pitch):
+            let offVelocity = tracker?.lastOffVelocity ?? 0
             // Offs fire at the recorded (transposed-at-On) pitch — never
             // re-transposed (acceptance: drum-key stability across flips).
             let state = engines[b].channelState(port: destPort, channel: destChannel)
@@ -1500,7 +1577,8 @@ public final class SequencerEngine: @unchecked Sendable {
                 if sustainDown {
                     heldAppend(
                         packed: packed, pitch: pitch,
-                        bySustain: true, bySost: false, sendOffOnRelease: false
+                        bySustain: true, bySost: false, sendOffOnRelease: false,
+                        velocity: offVelocity
                     )
                 }
                 return
@@ -1510,7 +1588,8 @@ public final class SequencerEngine: @unchecked Sendable {
             if sustainDown || member {
                 heldAppend(
                     packed: packed, pitch: pitch,
-                    bySustain: sustainDown, bySost: member, sendOffOnRelease: true
+                    bySustain: sustainDown, bySost: member, sendOffOnRelease: true,
+                    velocity: offVelocity
                 )
             } else {
                 sendBuffers[b].append(
@@ -1624,6 +1703,7 @@ public final class SequencerEngine: @unchecked Sendable {
         drainTracker(prefix: 0, mask: 0)
         flushHeldAll()
         sostCount = 0
+        pausedSnapshot = false
         tracker?.clear()
     }
 
@@ -1701,7 +1781,7 @@ public final class SequencerEngine: @unchecked Sendable {
 
     private func heldAppend(
         packed: UInt32, pitch: UInt8, bySustain: Bool, bySost: Bool,
-        sendOffOnRelease: Bool
+        sendOffOnRelease: Bool, velocity: UInt8 = 0
     ) {
         guard heldCount < Self.heldCapacity else {
             // Fail open (sends through; backends steal past polyphony anyway).
@@ -1721,7 +1801,7 @@ public final class SequencerEngine: @unchecked Sendable {
         }
         heldBuf[heldCount] = HeldNote(
             packed: packed, pitch: pitch, bySustain: bySustain, bySost: bySost,
-            sendOffOnRelease: sendOffOnRelease
+            sendOffOnRelease: sendOffOnRelease, velocity: velocity
         )
         heldCount += 1
     }
@@ -2030,7 +2110,7 @@ public final class SequencerEngine: @unchecked Sendable {
                 pitch: drum ? Int(sent) : Int(sent) - Int(transpose)
             )
         }
-        for i in 0..<heldCount {
+        for i in 0..<heldCount where !heldBuf[i].suspended {
             let packed = heldBuf[i].packed
             addPitch(
                 backend: Int(packed >> 24),

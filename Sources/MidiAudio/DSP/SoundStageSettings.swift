@@ -145,7 +145,8 @@ public struct SoundStageSettings: Codable, Equatable, Sendable {
     public var songReverbScale: Float?
     public var eq: EQSettings
     public var stereoWidth: Float
-    /// Reserved (not implemented in P2-06).
+    /// Headphone crossfeed (last stereo stage of the chain; follows the master
+    /// switch like EQ and width: 原音 is the untouched signal).
     public var headphoneCrossfeed: Bool
     /// Real-time-only A/B loudness match (processed path only; export ignores).
     public var loudnessMatch: Bool
@@ -275,7 +276,8 @@ public struct SoundStageSettings: Codable, Equatable, Sendable {
             dryGain: Float(AudioMath.linearGain(fromDB: dryDB)), stereoWidth: width,
             eqGainsDB: gainVec,
             eqHeadroomDB: headroom, outputTrimDB: min(0, max(trimDB, -24)),
-            songReverbScale: songScale, generation: generation)
+            songReverbScale: songScale, generation: generation,
+            headphoneCrossfeed: headphoneCrossfeed)
     }
 }
 
@@ -297,12 +299,15 @@ public struct SoundStageRT: Sendable, Equatable {
     public var outputTrimDB: Float
     public var songReverbScale: Float
     public var generation: UInt32
+    /// Headphone crossfeed on (final stereo stage).
+    public var headphoneCrossfeed: Bool
 
     public init(
         enabled: Bool = false, bank: SoundStageBankConfig? = nil, spaceAmount: Float = 0,
         dryGain: Float = 1, stereoWidth: Float = 1,
         eqGainsDB: SIMD16<Float> = SIMD16<Float>(repeating: 0), eqHeadroomDB: Float = 0,
-        outputTrimDB: Float = 0, songReverbScale: Float = 1, generation: UInt32 = 0
+        outputTrimDB: Float = 0, songReverbScale: Float = 1, generation: UInt32 = 0,
+        headphoneCrossfeed: Bool = false
     ) {
         self.enabled = enabled
         self.bank = bank
@@ -314,6 +319,7 @@ public struct SoundStageRT: Sendable, Equatable {
         self.outputTrimDB = outputTrimDB
         self.songReverbScale = songReverbScale
         self.generation = generation
+        self.headphoneCrossfeed = headphoneCrossfeed
     }
 
     /// EQ is flat (all ten bands 0 dB, no headroom compensation).
@@ -322,8 +328,9 @@ public struct SoundStageRT: Sendable, Equatable {
         return eqHeadroomDB == 0
     }
 
-    /// True when nothing would change the signal (bank-less, flat, unit width).
+    /// True when nothing would change the signal (bank-less, flat, unit width,
+    /// no crossfeed).
     public var isEffectIdentity: Bool {
-        bank == nil && stereoWidth == 1 && eqIsFlat
+        bank == nil && stereoWidth == 1 && eqIsFlat && !headphoneCrossfeed
     }
 }

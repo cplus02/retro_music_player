@@ -12509,6 +12509,30 @@
         }
       }
     },
+    "ui.b7dea87a97": {
+      "comment": "Views/Settings/SoundStageSettingsView.swift:254",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "戴耳機時，讓左右聲道稍微互相混合，聽起來更像用喇叭聽，比較不會覺得聲音卡在腦中。用喇叭聽請保持關閉。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "For headphones. Blends a little of each side into the other ear, so hard-panned music sounds more like speakers and less like it’s inside your head. Leave this off when listening on speakers."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヘッドホン用です。左右の音を少しだけ反対の耳にも回し、スピーカーで聴くような自然な広がりにします。スピーカーで聴くときはオフのままにしてください。"
+          }
+        }
+      }
+    },
     "ui.b83a51294c": {
       "comment": "Views/Settings/SafariSettingsView.swift:215",
       "extractionState": "manual",
@@ -15037,6 +15061,30 @@
           "stringUnit": {
             "state": "translated",
             "value": "オーディオが空です"
+          }
+        }
+      }
+    },
+    "ui.efc43fb86b": {
+      "comment": "Views/Settings/SoundStageSettingsView.swift:254",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "耳機交叉混音"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Headphone Crossfeed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヘッドホン・クロスフィード"
           }
         }
       }
