@@ -7,19 +7,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請選擇 dump 資料夾的上一層。播放器會檢查韌體和 4 個波形檔，確認無誤才儲存路徑。"
+            "value": "選擇資料夾、ZIP 或 7z，會一併搜尋子資料夾。原廠更新包只含韌體，可分次補齊波形檔。標準目錄直接使用，其他來源會複製到音源庫。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose the parent folder of dump. The player checks the firmware and four wave files before saving the path."
+            "value": "Choose a folder, ZIP or 7z. Subfolders are included. The updater supplies firmware only. Add waves separately. Standard folders are used in place. Other sets are copied to the library."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "dump の親フォルダを選択してください。ファームウェアと波形ファイル 4 個を確認してからパスを保存します。"
+            "value": "フォルダ、ZIP、7z の中とサブフォルダを検索します。更新用ファイルには波形が含まれません。標準フォルダは直接使用し、それ以外はライブラリにコピーします。"
           }
         }
       }
@@ -30,19 +30,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "選擇 ROM 資料夾，確認預覽後才會複製可辨識的檔案到音源庫。Control 和 PCM ROM 可分次匯入，配對完整後才能播放。"
+            "value": "選擇資料夾、ZIP 或 7z，會一併搜尋子資料夾。確認預覽後才複製到音源庫。Control 和 PCM 可分次匯入。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose a folder and confirm the preview to copy recognized ROMs into the library. You can import Control and PCM ROMs separately. Playback requires a matching pair."
+            "value": "Choose a folder, ZIP or 7z. Subfolders are included. Confirm the preview to copy ROMs. Control and PCM can be imported separately."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "フォルダを選び、プレビューで確定すると認識された ROM がライブラリにコピーされます。Control と PCM は別々に読み込めます。再生には対応するペアが必要です。"
+            "value": "フォルダ、ZIP、7z の中とサブフォルダを検索します。プレビューを確認するとコピーします。Control と PCM は個別に追加できます。"
           }
         }
       }
@@ -53,19 +53,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "找不到可辨識的 ROM，請選擇直接包含 Control 或 PCM ROM 的資料夾。"
+            "value": "找不到可辨識的 Control 或 PCM ROM。請檢查來源。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No ROMs recognized. Choose a folder directly containing Control or PCM ROMs."
+            "value": "No recognized Control or PCM ROMs. Check your source."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ROM が見つかりません。Control または PCM ROM が直下にあるフォルダを選択してください。"
+            "value": "認識できる Control または PCM ROM が見つかりません。"
           }
         }
       }
@@ -99,19 +99,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "尚未選擇資料夾"
+            "value": "尚未選擇來源"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No folder selected"
+            "value": "No source selected"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "フォルダ未選択"
+            "value": "未選択"
           }
         }
       }
@@ -168,19 +168,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "選擇資料夾…"
+            "value": "選擇資料夾或壓縮檔…"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose Folder…"
+            "value": "Choose Folder or Archive…"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "フォルダを選択…"
+            "value": "フォルダまたはアーカイブを選択…"
           }
         }
       }
@@ -237,19 +237,42 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請選擇包含 mu2000_flash.bin 和 dump/ 波形 ROM 的資料夾。App 未附 ROM。"
+            "value": "需自備 MU-2000 韌體與 4 個波形 ROM。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose a folder containing mu2000_flash.bin and the wave ROMs in dump/. ROMs are not included."
+            "value": "Supply MU-2000 firmware and four wave ROMs."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "mu2000_flash.bin と波形 ROM を収めた dump/ があるフォルダを選択してください。ROM は付属しません。"
+            "value": "MU-2000 のファームウェアと波形 ROM 4 個が必要です。"
+          }
+        }
+      }
+    },
+    "rom.partial": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保留辨識出的 ROM。請再選擇來源，補齊韌體和 4 個波形 ROM 後才會切換。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recognized ROMs saved. Add missing firmware or wave ROMs to activate the set."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認識した ROM を保存しました。不足するファームウェアまたは波形 ROM を追加すると切り替わります。"
           }
         }
       }

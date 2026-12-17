@@ -28,13 +28,13 @@ final class MU2000Backend: SongClockBackend, @unchecked Sendable {
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Retro Music Player/MU2000/rom")
     }
-    static func valid(_ root: URL) -> Bool {
-        let files = [
+    static let files = [
             ("mu2000_flash.bin", "0f6b76fbdddc2acf82368d3e9da9bd45d9df895b80c058e0ba5eba3193fe55ae"),
             ("dump/xv364a0.ic49", "7869e25336cc9c6aa86e529be90fede25d8114e0363cf28bef4b75bd2e38f946"),
             ("dump/xv365a0.ic50", "f3a68e4daa19983489df5f93a65a02cd3fd28928f9a2611ab7847a4fac5b4b0c"),
             ("dump/xw848a0.ic53", "33da016c9974f771a5a8188c5fd509b037c15d572e3cc82aa230e64afd998d8d"),
             ("dump/xw849a0.ic54", "acca7f67b230ce03c81aedebc32aea49afa195add6326f380fb0ac63cf639af3")]
+    static func valid(_ root: URL) -> Bool {
         return files.allSatisfy { name, expected in
             let url = root.appendingPathComponent(name).resolvingSymlinksInPath()
             guard (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == (name.hasSuffix("bin") ? 4194304 : 8388608),

@@ -392,7 +392,7 @@ private final class PumpDriver: Sendable {
         let url = try writeTemp(SMF.file(tracks: [SMF.sysExTrack(packet: reset)]), name: "mu-auto")
         let song = try await MIDIPlayerEngine.prepare(
             url: url, options: LoadOptions(), selection: .automatic,
-            lockedStandard: nil, generation: 1, profile: SoundFontProfile(defaultStack: []),
+            lockedStandard: nil, generation: 1, profile: SoundFontProfile(defaultStack: [e19GUPath]),
             liveBackends: nil, liveIDs: nil, liveStacks: nil, liveCatalogs: nil, liveDLS: nil)
         let score = try #require(song.score.segments.first?.timeline)
         #expect(score.parts.count == 1)

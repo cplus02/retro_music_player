@@ -114,12 +114,13 @@ let package = Package(
                 "MidiAudio", "MidiBackends",
             ]
         ),
+        .systemLibrary(name: "CROMArchive"),
         // U01: macOS SwiftUI frontend (Milestone 5). UI logic lives in the
         // MidiPlayerAppKit library (test-importable); the executable holds
         // only the App entry + commands. Layout stays Sources/MidiPlayerApp/.
         .target(
             name: "MidiPlayerAppKit",
-            dependencies: ["MidiEngineKit", "MidiAudio"],
+            dependencies: ["MidiEngineKit", "MidiAudio", "CROMArchive"],
             path: "Sources/MidiPlayerApp",
             exclude: ["App"],
             resources: [.process("Resources")]

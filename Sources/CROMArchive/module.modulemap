@@ -1,0 +1,5 @@
+module CROMArchive [system] {
+    header "reader.h"
+    link "archive"
+    export *
+}

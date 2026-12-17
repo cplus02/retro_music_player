@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// ROM folder settings. MT-32 imports copies, MU-2000 reads in place.
+// ROM folder settings. MT-32 imports copies, MU-2000 also accepts validated in-place sets.
 
 import MidiEngineKit
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MT32ROMSettingsView: View {
     @Environment(PlayerViewModel.self) private var player
@@ -16,6 +17,8 @@ struct MT32ROMSettingsView: View {
     @State private var removal: ROMRemoval?
     @State private var checkingROM = false
     @State private var invalidROM = false
+    @State private var partialMU = false
+    @State private var source: ROMSource?
     @AppStorage("MU2000ROMDirectory") private var mu2000ROMDirectory = ""
     var body: some View {
         Form {
@@ -30,12 +33,14 @@ struct MT32ROMSettingsView: View {
                 .disabled(checkingROM)
                 if checkingROM {
                     ProgressView().controlSize(.small)
+                } else if partialMU {
+                    Text(L10n.tr("rom.partial")).font(.caption)
                 } else if invalidROM {
                     Label(L10n.tr("rom.invalid"), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.red).font(.caption)
                 }
                 if !mu2000ROMDirectory.isEmpty {
-                    Button(L10n.tr("rom.reset")) { mu2000ROMDirectory = ""; invalidROM = false }
+                    Button(L10n.tr("rom.reset")) { mu2000ROMDirectory = ""; invalidROM = false; partialMU = false }
                         .disabled(checkingROM)
                 }
             } header: {
@@ -106,7 +111,7 @@ struct MT32ROMSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .sheet(isPresented: $showingPreview, onDismiss: { player.romLibrary.discardPreview() }) {
+        .sheet(isPresented: $showingPreview, onDismiss: { player.romLibrary.discardPreview(); source = nil }) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(L10n.tr("ui.e538eb8b61")).font(.headline)
                 ScrollView {
@@ -169,13 +174,17 @@ struct MT32ROMSettingsView: View {
         defer { scanningMT = false }
         invalidMT = false
         await player.ensureROMLibraryReady()
-        await player.romLibrary.inspectSelection([folder])
+        guard let scan = await Task.detached(priority: .userInitiated, operation: {
+            try? ROMSource(folder, mu: false)
+        }).value else { invalidMT = true; return }
+        await player.romLibrary.inspectSelection(scan.files)
         guard let result = player.romLibrary.preview else { return }
         guard !result.identifiedFiles.isEmpty else {
             player.romLibrary.discardPreview()
             invalidMT = true
             return
         }
+        source = scan
         pendingSource = folder.path
         showingPreview = true
     }
@@ -233,11 +242,21 @@ struct MT32ROMSettingsView: View {
         checkingROM = true
         defer { checkingROM = false }
         invalidROM = false
-        guard await MIDIPlayerEngine.validateMU2000ROM(at: folder) else {
-            invalidROM = true
-            return
-        }
-        mu2000ROMDirectory = folder.path
+        partialMU = false
+        let root = AppPaths.applicationSupportDirectory.appendingPathComponent("Retro Music Player/MU2000/Imported")
+        do {
+            let result = try await Task.detached(priority: .userInitiated) {
+                if folder.hasDirectoryPath, await MIDIPlayerEngine.validateMU2000ROM(at: folder) {
+                    return Optional(folder)
+                }
+                let scan = try ROMSource(folder, mu: true)
+                return try withExtendedLifetime(scan) {
+                    try MIDIPlayerEngine.importMU2000ROM(files: scan.files, into: root)
+                }
+            }.value
+            if let result { mu2000ROMDirectory = result.path }
+            else { partialMU = true }
+        } catch { invalidROM = true }
     }
 }
 
@@ -258,7 +277,7 @@ private struct ROMFolderRow: View {
             }
             HStack(spacing: 12) {
                 Label(path.isEmpty ? L10n.tr("rom.none") : (path as NSString).abbreviatingWithTildeInPath,
-                      systemImage: "folder")
+                      systemImage: ROMSource.extensions.contains((path as NSString).pathExtension.lowercased()) ? "doc.zipper" : "folder")
                     .foregroundStyle(.secondary).font(.callout)
                     .lineLimit(1).truncationMode(.middle)
                     .help(path.isEmpty ? tip : (path as NSString).expandingTildeInPath)
@@ -266,8 +285,7 @@ private struct ROMFolderRow: View {
                 Button(L10n.tr("rom.choose")) {
                     guard let window = NSApp.keyWindow else { return }
                     let panel = NSOpenPanel()
-                    panel.canChooseDirectories = true
-                    panel.canChooseFiles = false
+                    panel.allowedContentTypes = [.folder, .zip] + [UTType(filenameExtension: "7z")].compactMap { $0 }
                     panel.allowsMultipleSelection = false
                     panel.canCreateDirectories = false
                     panel.prompt = L10n.tr("rom.select")
@@ -284,6 +302,7 @@ private struct ROMFolderRow: View {
         .dropDestination(for: URL.self) { urls, _ in
             guard urls.count == 1, let url = urls.first, url.isFileURL,
                 (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+                    || ROMSource.extensions.contains(url.pathExtension.lowercased())
             else { return false }
             Task { await select(url) }
             return true
