@@ -99,32 +99,6 @@ private func effectParams() -> EffectParameters {
     #expect(r.events.isEmpty)
 }
 
-@Test func xgAssignableControllerAddressesAndBounds() {
-    let ac1 = DecodedSysEx.xgAssignableController(channel: 15, second: false, controller: 0)
-    let ac2 = DecodedSysEx.xgAssignableController(channel: 15, second: true, controller: 95)
-    #expect(decoder.decode(xg([8, 15, 0x59], [0])).events == [ac1])
-    #expect(decoder.decode(xg([8, 15, 0x60], [95])).events == [ac2])
-    #expect(decoder.decode(xg([8, 15, 0x58], [7, 0, 1, 2, 3, 4, 5, 6, 95])).events == [ac1, ac2])
-    #expect(decoder.decode(xg([8, 15, 0x59], [96])).events.isEmpty)
-    #expect(decoder.decode(xg([8, 16, 0x60], [17])).events.isEmpty)
-}
-
-@Test func xgAssignableControllerResetsPreserveMappingOnlyOnCC121() {
-    var state = ChannelState()
-    state.ac1Controller = 7
-    state.ac2Controller = 20
-    state.ac1Value = 96
-    state.controllers[7] = 96
-    state.ac2Value = 127
-    state.channelPressure = 70
-    state.resetControllersRP015()
-    #expect(state.ac1Value == 0 && state.ac2Value == 0 && state.channelPressure == 0)
-    #expect(state.ac1Controller == 7 && state.ac2Controller == 20)
-    #expect(state.controllers[7] == 96)
-    state.systemReset(pbRangeSemitones: 2, isDrum: false)
-    #expect(state.ac1Controller == 16 && state.ac2Controller == 17)
-}
-
 @Test func xgPartMode() {
     var r = decoder.decode(xg([0x08, 0x05, 0x07], [0x01]))
     #expect(r.events == [.xgPartMode(channel: 5, mode: .drum)])
@@ -221,24 +195,6 @@ private func effectParams() -> EffectParameters {
     #expect(c.events == [.effect(.gsChorusMacro(2)), .effect(.gsChorusLevel(96))])
 }
 
-@Test func xgEffectPairsAndReturns() {
-    var r = decoder.decode(xg([0x02, 0x01, 0x00], [0x01, 0x01]))
-    #expect(r.events == [.effect(.xgReverbType(msb: 1, lsb: 1))])
-    r = decoder.decode(xg([0x02, 0x01, 0x00], [0x01]))
-    #expect(r.events == [.effect(.xgReverbType(msb: 1, lsb: nil))])
-    // A separate LSB write resolves against the active per-port MSB.
-    #expect(decoder.decode(xg([2, 1, 1], [2])).events == [.effect(.xgWrite(address: 1, value: 2))])
-    r = decoder.decode(xg([0x02, 0x01, 0x0C], [80]))
-    #expect(r.events == [.effect(.xgReverbReturn(80))])
-    r = decoder.decode(xg([0x02, 0x01, 0x40], [0x05, 0x00]))
-    #expect(r.events == [.effect(.xgVariationType(msb: 5, lsb: 0))])
-    // Variation connection (strict 0/1).
-    r = decoder.decode(xg([0x02, 0x01, 0x5A], [0x01]))
-    #expect(r.events == [.xgVariationConnection(system: true)])
-    r = decoder.decode(xg([0x02, 0x01, 0x5A], [0x00]))
-    #expect(r.events == [.xgVariationConnection(system: false)])
-    #expect(decoder.decode(xg([0x02, 0x01, 0x5A], [0x02])).events.isEmpty)
-}
 
 // MARK: - Effect macro mapping
 
@@ -265,37 +221,6 @@ private func effectParams() -> EffectParameters {
     #expect(next.chorusLevel == 0.5)
 }
 
-@Test func xgTypeMappingAndDegrade() {
-    let base = effectParams()
-    var (next, diag) = mapper.apply(.xgReverbType(msb: 1, lsb: nil), onto: base)
-    #expect(next.reverbType == .hall && diag == nil)
-    // Spec NO EFFECT range: silent off.
-    (next, diag) = mapper.apply(.xgReverbType(msb: 5, lsb: nil), onto: base)
-    #expect(next.reverbType == .off && diag == nil)
-    (next, _) = mapper.apply(.xgChorusType(msb: 65, lsb: 0), onto: base)
-    #expect(next.chorusRateHz == 0.9 && next.chorusDepthMs == 1.8)
-    // Phaser 1 has a dedicated XG processor.
-    (next, diag) = mapper.apply(.xgChorusType(msb: 72, lsb: 0), onto: base)
-    #expect(next.xg.chorus.type == 0x4800 && diag == nil)
-    // Variation System Delay family.
-    (next, diag) = mapper.apply(.xgVariationType(msb: 5, lsb: 0), onto: base)
-    #expect(next.delayTimeMs == 300 && diag == nil)
-    (next, diag) = mapper.apply(.xgVariationType(msb: 17, lsb: 0), onto: base)
-    #expect(next.delayLevel == 0 && diag == nil)
-    (next, diag) = mapper.apply(.xgVariationType(msb: 69, lsb: 0), onto: base)
-    #expect(next.delayLevel == 0 && diag == nil)
-    // Variation off / thru: silent bypass.
-    (next, diag) = mapper.apply(.xgVariationType(msb: 0, lsb: 0), onto: base)
-    #expect(next.delayLevel == 0 && diag == nil)
-    (next, diag) = mapper.apply(.xgVariationType(msb: 13, lsb: 0), onto: base)
-    #expect(next.delayLevel == 0 && diag == nil)
-    // System distortion has its own processor.
-    (next, diag) = mapper.apply(.xgVariationType(msb: 73, lsb: 0), onto: base)
-    #expect(next.delayLevel == 0 && diag == nil)
-    // Returns.
-    (next, _) = mapper.apply(.xgVariationReturn(64), onto: base)
-    #expect(next.delayLevel == 1.0)
-}
 
 // MARK: - GS/XG master & part tuning
 
@@ -557,58 +482,4 @@ private func effectParams() -> EffectParameters {
     let gs = decoder.decode(dt1(0x10, 0x42, [0x40, 0x01, 0x30], [0x03]))
     #expect(gs.events.count == 1)
     if case .mtsPassthrough = gs.events.first { Issue.record("GS must not pass raw") }
-}
-
-@Test func xgInsertionBatchAndExclusiveBanks() {
-    var state = InsertionState()
-    func write(_ address: UInt8, _ data: [UInt8]) {
-        for event in decoder.decode(xg([3, 1, address], data)).events {
-            guard case .insertion(let slot, let sub, let value) = event else {
-                Issue.record("Unexpected insertion event")
-                continue
-            }
-            #expect(slot == 1)
-            state.apply(address: sub, value: value, variation: false)
-        }
-    }
-    write(0, [0x4D, 0, 18, 76, 46, 52, 0, 0, 0, 0, 0, 0, 15, 0, 1, 2, 3, 4])
-    write(0x30, [1, 2])
-    #expect(state.parameters[0] == 18)
-    #expect(state.part == 15)
-    #expect(state.depths[4] == 4)
-    write(0, [5, 0])
-    write(0x30, [2, 3])
-    write(2, [77])
-    #expect(state.parameters[0] == 259)
-    write(0x42, [127, 127])
-    #expect(state.parameters[9] == 16383)
-    write(0x25, [86])
-    #expect(state.parameters[15] == 86)
-    write(12, [16])
-    #expect(state.part == 127)
-    write(12, [0])
-    #expect(state.part == 0)
-    write(12, [127])
-    #expect(state.part == 127)
-    #expect(decoder.decode(xg([3, 4, 0], [77, 0])).events.isEmpty)
-}
-
-@Test func xgVariationInsertionBytes() {
-    var state = InsertionState(variation: true)
-    for (address, data): (UInt8, [UInt8]) in [
-        (0x42, [1, 5]), (0x54, [2, 6]), (0x5B, [3, 1, 2, 3, 4, 5]), (0x75, [72]),
-    ] {
-        for event in decoder.decode(xg([2, 1, address], data)).events {
-            guard case .insertion(2, let sub, let value) = event else {
-                Issue.record("Unexpected variation event")
-                continue
-            }
-            state.apply(address: sub, value: value, variation: true)
-        }
-    }
-    #expect(state.parameters[0] == 133)
-    #expect(state.parameters[9] == 262)
-    #expect(state.part == 3)
-    #expect(state.depths[4] == 5)
-    #expect(state.parameters[15] == 72)
 }

@@ -215,16 +215,13 @@ enum InspectCommand {
         case .masterVolume: return "masterVolume"
         case .masterFineTuning: return "masterFineTuning"
         case .masterCoarseTuning: return "masterCoarseTuning"
-        case .insertion: return "xg.insertion"
         case .xgPartPan: return "xgPartPan"
-        case .xgAssignableController(_, let second, _): return second ? "xg.ac2" : "xg.ac1"
         case .partCoarseTuning: return "partCoarseTuning"
         case .effect: return "effect"
         case .mtsPassthrough: return "mts.passthrough"
         case .scaleTuning: return "scaleTuning"
         case .hardwareDisplay: return "display"
         case .mt32ChannelAssignment: return "mt32.chanAssign"
-        case .xgVariationConnection: return "xg.variationConnect"
         }
     }
 }

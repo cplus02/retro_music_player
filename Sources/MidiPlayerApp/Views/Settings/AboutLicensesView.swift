@@ -38,6 +38,9 @@ public enum LicenseTextLoader {
             name: "libmt32emu (munt)", version: "2.8.6", license: "LGPL-2.1-or-later",
             note: L10n.tr("ui.253376341b")),
         LicenseComponent(
+            name: "S-MU2000", license: "BSD-3-Clause",
+            note: "© 2026 tarboh · https://github.com/tarboh/S-MU2000"),
+        LicenseComponent(
             name: "ymfm", license: "BSD-3-Clause",
             note: L10n.tr("ui.4ff0202b37")),
         LicenseComponent(

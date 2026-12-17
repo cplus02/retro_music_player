@@ -48,27 +48,26 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | MT-32 音源 | 經典 Roland MT-32 | 自備 ROM |
 | PC-98 音源 | 日本 PC-98 的 OPNA | 無 |
 | 系統內建音源 | macOS 的備援音色 | 無 |
-| XG 音源 | Yamaha XG 風格的編曲 | 內建或自訂 SoundFont |
+| XG 音源 | Yamaha XG 音源模擬 | XG 自動使用 S-MU2000 核心；需自備 MU2000 ROM |
 
 支援的曲目格式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5、DK4）。
 
 ### XG 支援度
 
-XG 曲目可以辨識、手動指定與播放，但我們沒有 Yamaha 的 XG 音源引擎，實際聽感取決於載入的音色庫。
+XG 曲目可自動導流至 S-MU2000 模擬核心。核心採 BSD-3-Clause，著作權與第三方來源見 `THIRD_PARTY_LICENSES.md`。程式不含 Yamaha ROM；使用者須自行取得並設定。缺少 ROM 時會使用 FluidSynth 備援，聽感不等同 MU2000。
 
 | 項目 | 支援度 |
 |---|---|
 | 自動辨識、手動指定、介面顯示 | 完整 |
-| XG SysEx（主音量、調音、移調、效果器、LCD 文字等） | 大部分 |
+| XG SysEx（主音量、調音、移調、效果器、LCD 文字等） | S-MU2000 核心處理 |
 | 音色選擇（含鼓組、SFX） | 部分：變化音色（LSB）目前只有 LSB 0 有對照 |
 | 效果器（殘響、合唱、變化效果） | 近似：型號有對應，但不是 Yamaha 的原演算法 |
 | 鼓組 NRPN（音高、音量、聲像等） | 部分：每個鍵的濾波、包絡等尚未支援 |
 
-多數缺口正以替代方案處理或改寫中：
+目前支援狀況：
 
 - **音色**：先確認內建音色庫是否含 XG 音色組；沒有就改用授權允許的 XG 編排 SoundFont。
-- **變化音色對照、逐軌 Detune、鼓組 NRPN**：在現有架構內擴充。
-- **變化效果器**：補上更多 DSP 類型；逐軌插入效果則需要改寫效果器架構。
+- **XG 音源**：由 S-MU2000 核心模擬；ROM 缺失時退回 FluidSynth。
 - **外部 MIDI 裝置、XMI 容器**：分別新增後端與轉換器。
 - **MIDI 2.0、同時多音源發聲**：屬架構層級的大改，列為後續。
 
@@ -105,9 +104,13 @@ sh Scripts/bundle-app.sh
 
 ### 授權
 
-GPL-3.0-or-later。第三方元件與授權見 `THIRD_PARTY_LICENSES.md`，App 內的「關於與授權」也能直接查看。上方比較影片是他人作品的節錄，不在 GPL 授權範圍內，詳見上方的版權聲明。
+GPL-3.0-or-later。第三方元件與授權見 `THIRD_PARTY_LICENSES.md`，App 內的「關於與授權」也能直接查看。S-MU2000 採 BSD-3-Clause；本專案不散布 MU2000 ROM，ROM 不屬於本專案授權。上方比較影片是他人作品的節錄，不在 GPL 授權範圍內，詳見上方的版權聲明。
 
-本專案不隨附 Roland／Yamaha 的 ROM，尊重你手上的資源：MT-32 需要自備 ROM，在設定裡匯入即可；沒有 ROM 也能用其他音源聽。
+本專案不隨附 Roland／Yamaha 的 ROM。MT-32 及 S-MU2000 需自行提供 ROM；沒有 ROM 仍可使用其他音源。
+
+S-MU2000 是 BSD-3-Clause 授權的第三方模擬核心；本專案不散布 MU2000 ROM，ROM 不屬於本專案授權。
+
+S-MU2000 是依 BSD-3-Clause 授權散布的第三方模擬核心，來源及其包含的 MAME 元件聲明列於 `THIRD_PARTY_LICENSES.md`。本專案不散布 MU2000 ROM；ROM 的著作權及使用權不屬於本專案授權。
 
 **非官方聲明**：本專案是獨立的開源專案，與 Roland、Yamaha、Apple、elf、Sierra On-Line、Activision 及文中提到的任何遊戲或硬體廠商都沒有隸屬、贊助或背書關係。文中的產品與公司名稱僅用於說明相容性，商標與著作權屬各自所有人。
 
@@ -157,27 +160,23 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 | MT-32 音源 | 名機 Roland MT-32 | ROM を自分で用意 |
 | PC-98 音源 | 日本 PC-98 の OPNA | なし |
 | システム内蔵音源 | macOS のフォールバック音色 | なし |
-| XG 音源 | Yamaha XG 風のアレンジ | 内蔵またはカスタム SoundFont |
+| XG 音源 | Yamaha XG 音源のシミュレーション | S-MU2000 を自動選択。MU2000 ROM は別途必要 |
 
 対応する曲の形式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5、DK4）。
 
 ### XG 対応状況
 
-XG の曲は認識・手動指定・再生ができますが、Yamaha の XG 音源エンジンは搭載していません。実際の聞こえ方は読み込む音色ライブラリに依存します。
+XG 曲は S-MU2000 シミュレーションコアへ自動的に振り分けます。コアは BSD-3-Clause で、著作権と第三者ソフトウェアの情報は `THIRD_PARTY_LICENSES.md` を参照してください。Yamaha の ROM は同梱しません。利用者が適法に所有するハードウェアから取得し、設定する必要があります。ROM がない場合は FluidSynth に切り替わり、MU2000 と同じ音にはなりません。
 
 | 項目 | 対応状況 |
 |---|---|
 | 自動認識、手動指定、画面表示 | 完全 |
-| XG SysEx（マスター音量、チューニング、トランスポーズ、エフェクト、LCD テキストなど） | ほぼ対応 |
+| XG SysEx（マスター音量、チューニング、トランスポーズ、エフェクト、LCD テキストなど） | S-MU2000 コアで処理 |
 | 音色選択（ドラムキット、SFX を含む） | 一部：バリエーション音色（LSB）は現在 LSB 0 のみ対応 |
 | エフェクト（リバーブ、コーラス、バリエーションエフェクト） | 近似：機種には対応するが、Yamaha のオリジナルアルゴリズムではない |
 | ドラムの NRPN（ピッチ、音量、パンなど） | 一部：キーごとのフィルターやエンベロープは未対応 |
 
-多くの不足分は代替手段で処理するか、書き換えを進めています：
-
-- **音色**：内蔵音色ライブラリに XG の音色セットがあるか確認し、なければライセンス上許される XG 対応 SoundFont を使います。
-- **バリエーション音色の対応表、トラックごとの Detune、ドラム NRPN**：既存の設計内で拡張します。
-- **バリエーションエフェクト**：DSP の種類を増やします。トラックごとのインサートエフェクトにはエフェクト設計の書き換えが必要です。
+ROM がない場合の FluidSynth 再生は互換フォールバックであり、S-MU2000 の音色・効果を再現するものではありません。
 - **外部 MIDI 機器、XMI コンテナ**：バックエンドとコンバーターをそれぞれ追加します。
 - **MIDI 2.0、複数音源の同時発音**：設計レベルの大きな変更になるため、今後の課題とします。
 
@@ -323,9 +322,9 @@ Requires Xcode and Swift 6. Native dependency xcframeworks come from `Scripts/fe
 
 ### License
 
-GPL-3.0-or-later. Third-party components and licenses are in `THIRD_PARTY_LICENSES.md`, also viewable in the app under "About & Licenses". The comparison videos above are excerpts of others' work and are outside the GPL; see the copyright notice above.
+GPL-3.0-or-later. Third-party components and licenses are in `THIRD_PARTY_LICENSES.md`, also viewable in the app under "About & Licenses". The S-MU2000 core is licensed under BSD-3-Clause. This project does not distribute MU2000 ROMs, which are outside the project's license. The comparison videos above are excerpts of others' work and are outside the GPL; see the copyright notice above.
 
-This project does not bundle Roland or Yamaha ROMs and respects what you own: MT-32 needs your own ROM, imported in Settings; without a ROM you can still listen with other sound sources.
+This project does not bundle Roland or Yamaha ROMs. MT-32 and S-MU2000 require user-provided ROMs; other sound sources remain available without them. The S-MU2000 core is BSD-3-Clause licensed; MU2000 ROMs are not distributed and are outside this project license.
 
 **Unofficial statement**: This is an independent open-source project with no affiliation, sponsorship or endorsement by Roland, Yamaha, Apple, elf, Sierra On-Line, Activision, or any game or hardware vendor mentioned. Product and company names are used only to describe compatibility; trademarks and copyrights belong to their owners.
 

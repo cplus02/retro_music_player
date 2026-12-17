@@ -27,7 +27,7 @@ public struct SafariSettingsView: View {
             Tab(L10n.tr("ui.1c760e6a84"), systemImage: "music.note") {
                 SoundFontStackView()
             }
-            Tab("MT-32 ROM", systemImage: "cpu") {
+            Tab(L10n.tr("rom.tab"), systemImage: "externaldrive") {
                 MT32ROMSettingsView()
             }
             Tab(L10n.tr("ui.3b84e2053b"), systemImage: "waveform") {

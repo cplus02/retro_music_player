@@ -66,7 +66,7 @@ struct LiveBackendFactory: BackendFactory {
     func build(_ target: BackendID, context: BackendBuildContext) throws -> BuiltBackend {
         switch target {
         case .fluidsynth:
-            let backend = FluidSynthBackend()
+            let backend = FluidSynthBackend(dryXGFallback: true)
             // §5：App 一律走動態取樣載入（載歌時先 pin 歌用到的 preset）。
             // 環境變數僅供離線位元比對／診斷強制回靜態，預設為動態。
             let dynamic =
@@ -124,6 +124,9 @@ struct LiveBackendFactory: BackendFactory {
                 backend: made.backend, catalogs: [:], mt32ROMSet: nil,
                 resolvedID: made.fellBack ? .adlmidi : .opl3,
                 fmNotice: made.fellBack ? OPL3Backend.fallbackNotice : nil)
+        case .mu2000:
+            return BuiltBackend(backend: MU2000Backend(), catalogs: [:], mt32ROMSet: nil,
+                                resolvedID: .mu2000, fmNotice: nil)
         case .opna:
             let backend = OPNABackend()
             try backend.configure(sampleRate: 48_000)

@@ -36,13 +36,12 @@ public struct BackendCapabilities: OptionSet, Sendable {
     /// (sustain notes stay held in the synth) and ignores CC66.
     public static let nativeSustainPedal = BackendCapabilities(rawValue: 1 << 14)
 
-    public static let insertionEffects = BackendCapabilities(rawValue: 1 << 15)
 
     /// Every capability (test doubles; extend when adding flags).
     public static let all: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
         .octaveTuning, .mtsTuning, .voiceShaping, .rawSysEx, .sampleAccurate,
         .masterTuning, .drumKeyParameters, .adlParameterSemantics, .nativeSynthParameters,
-        .nativeSustainPedal, .insertionEffects,
+        .nativeSustainPedal,
     ]
 }

@@ -66,6 +66,11 @@ public struct BackendDescriptor: Sendable, Equatable {
                 id: id, nameKey: .mt32, hasMenuTitle: true, menuRowID: .mt32,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
                 usesROMSetTitle: true, isFMEngine: false, canLowerOwnReverb: false)
+        case .mu2000:
+            self.init(
+                id: id, nameKey: .mu2000, hasMenuTitle: true, menuRowID: .mu2000,
+                channelPeakKind: .mixedPeak, usesSoundFontStack: false,
+                usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
         case .opna:
             self.init(
                 id: id, nameKey: .pc98, hasMenuTitle: false, menuRowID: .opna,

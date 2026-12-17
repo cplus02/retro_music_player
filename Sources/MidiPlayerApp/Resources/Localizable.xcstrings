@@ -1,6 +1,282 @@
 {
   "sourceLanguage": "zh-Hant",
   "strings": {
+    "rom.tip": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請選擇 dump 資料夾的上一層。播放器會檢查韌體和 4 個波形檔，確認無誤才儲存路徑。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose the parent folder of dump. The player checks the firmware and four wave files before saving the path."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "dump の親フォルダを選択してください。ファームウェアと波形ファイル 4 個を確認してからパスを保存します。"
+          }
+        }
+      }
+    },
+    "rom.mtTip": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇 ROM 資料夾，確認預覽後才會複製可辨識的檔案到音源庫。Control 和 PCM ROM 可分次匯入，配對完整後才能播放。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a folder and confirm the preview to copy recognized ROMs into the library. You can import Control and PCM ROMs separately. Playback requires a matching pair."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フォルダを選び、プレビューで確定すると認識された ROM がライブラリにコピーされます。Control と PCM は別々に読み込めます。再生には対応するペアが必要です。"
+          }
+        }
+      }
+    },
+    "rom.mtEmpty": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到可辨識的 ROM，請選擇直接包含 Control 或 PCM ROM 的資料夾。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No ROMs recognized. Choose a folder directly containing Control or PCM ROMs."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROM が見つかりません。Control または PCM ROM が直下にあるフォルダを選択してください。"
+          }
+        }
+      }
+    },
+    "rom.source": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯入來源"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Source"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み込み元"
+          }
+        }
+      }
+    },
+    "rom.none": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未選擇資料夾"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No folder selected"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フォルダ未選択"
+          }
+        }
+      }
+    },
+    "rom.select": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択"
+          }
+        }
+      }
+    },
+    "rom.tab": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROM 載入"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load ROMs"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROM 読み込み"
+          }
+        }
+      }
+    },
+    "rom.choose": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇資料夾…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Folder…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フォルダを選択…"
+          }
+        }
+      }
+    },
+    "rom.folder": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROM 資料夾"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROM Folder"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROM フォルダ"
+          }
+        }
+      }
+    },
+    "rom.reset": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重設"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リセット"
+          }
+        }
+      }
+    },
+    "rom.required": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請選擇包含 mu2000_flash.bin 和 dump/ 波形 ROM 的資料夾。App 未附 ROM。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a folder containing mu2000_flash.bin and the wave ROMs in dump/. ROMs are not included."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mu2000_flash.bin と波形 ROM を収めた dump/ があるフォルダを選択してください。ROM は付属しません。"
+          }
+        }
+      }
+    },
+    "rom.invalid": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROM 不完整、無法讀取或版本不符，已保留原設定。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROMs are missing, unreadable or incompatible. Previous settings kept."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROM が不足しているか、読み込めないか、対応していません。設定は変更されていません。"
+          }
+        }
+      }
+    },
     "l10n.probe": {
       "extractionState": "manual",
       "localizations": {

@@ -208,8 +208,6 @@ public final class PortEffectsUnit: @unchecked Sendable {
     /// Largest |dry sample| seen since the last reset; the decay bound is
     /// relative to this peak (conservative: every effect input is bounded by
     /// the dry peak).
-    func setEffectBeat(_ seconds: Float) { xg?.setEffectBeat(seconds) }
-    private var xg: XGSystem?
     private var tailPeak: Float = 0
     /// Frames of silence after which every effect state is provably below
     /// `idleEpsilon`, recomputed from the current tail parameters.
@@ -238,7 +236,6 @@ public final class PortEffectsUnit: @unchecked Sendable {
         precondition(sampleRate > 0, "sampleRate must be positive")
         precondition(maxBlockFrames > 0, "maxBlockFrames must be positive")
         freeAll()
-        xg = XGSystem(sampleRate)
         sampleRateValue = sampleRate
         maxBlockValue = maxBlockFrames
         let scale = sampleRate / 44100.0
@@ -400,7 +397,6 @@ public final class PortEffectsUnit: @unchecked Sendable {
     /// bounds, System Reset). Levels/sends persist (only lines clear).
     /// RT-safe: memsets only, zero-alloc.
     public func reset() {
-        xg?.reset()
         for slab in slabs {
             slab.base.initialize(repeating: 0, count: slab.count)
         }
@@ -437,7 +433,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         }
     }
 
-    /// Port-level parameters (GS/XG macro translation). RT-safe: coefficient
+    /// Port-level parameters (GS macro translation). RT-safe: coefficient
     /// swaps + smoother retargets (snaps before the first render, 5 ms ramps
     /// after). `.off` fades the return; switching algorithms clears the old tail.
     public func updateParameters(_ params: EffectParameters) {
@@ -452,7 +448,6 @@ public final class PortEffectsUnit: @unchecked Sendable {
     }
 
     private func setParameters(_ params: EffectParameters, snap: Bool) {
-        xg?.update(params.xg)
         let useEcho = params.reverbType == .delay
         if useEcho != usesReverbEcho {
             // A different reverb algorithm replaces, rather than resumes, the
@@ -657,7 +652,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
                 return
             }
             if quietFrames == 0 { recomputeIdleHoldFrames() }
-            if quietFrames >= idleHoldFrames && (xg?.active != true || quietFrames >= Int(rate * 90)) {
+            if quietFrames >= idleHoldFrames {
                 // The decay bound proves every recursive state is below the
                 // -156 dBFS epsilon after this much silence. Drop the
                 // inaudible residual (exact zero state) and stop processing.
@@ -677,16 +672,6 @@ public final class PortEffectsUnit: @unchecked Sendable {
             dlyR.initialize(repeating: 0, count: count)
         } else {
             quietFrames = 0
-        }
-        if let xg, xg.active {
-            for i in 0..<count {
-                let y = xg.mix(XGFrame(dryL[i], dryR[i]), revIn[i], XGFrame(choL[i], choR[i]),
-                               XGFrame(dlyL[i], dlyR[i]), reverbReturn.next())
-                outL[i] = y.x
-                outR[i] = y.y
-            }
-            hasRendered = true
-            return
         }
         let echoOffset = usesReverbEcho ? max(2, reverbDelayTimeMs * rate / 1000) : 0
         for i in 0..<count {
@@ -739,13 +724,6 @@ public final class PortEffectsUnit: @unchecked Sendable {
                 dlyR[i], offset: offset, feedback: dFb, damping: delayDamping)
             outL[i] = dryL[i] + revL * wetR + choOutL * wetC + dlyOutL * wetD
             outR[i] = dryR[i] + revR * wetR + choOutR * wetC + dlyOutR * wetD
-        }
-        if let xg, xg.hasEQ {
-            for i in 0..<count {
-                let y = xg.equalize(XGFrame(outL[i], outR[i]))
-                outL[i] = y.x
-                outR[i] = y.y
-            }
         }
         hasRendered = true
     }

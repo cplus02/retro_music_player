@@ -362,6 +362,83 @@ private final class PumpDriver: Sendable {
 @Suite(.serialized) struct FacadeStateMachineTests {
     // MARK: - Illegal transitions (§2.3 matrix)
 
+    @Test func mu2000ScorePlaybackFixture() async throws {
+        guard let path = ProcessInfo.processInfo.environment["RMP_XG_SCORE_FIXTURE"],
+              MU2000Backend.available else { return }
+        let song = try await MIDIPlayerEngine.prepare(
+            url: URL(fileURLWithPath: path), options: LoadOptions(), selection: .automatic,
+            lockedStandard: nil, generation: 1, profile: SoundFontProfile(defaultStack: []),
+            liveBackends: nil, liveIDs: nil, liveStacks: nil, liveCatalogs: nil, liveDLS: nil)
+        let mu = try #require(song.backends.first as? MU2000Backend)
+        let score = try #require(song.score.segments.first?.timeline)
+        let notes = score.notesByMeasure.flatMap { $0 }
+        print("XG score", score.parts.count, notes.count)
+        #expect(score.parts.count > 1)
+        #expect(notes.contains { $0.isDrum && $0.pitch == 49 })
+        var left = [Float](repeating: 0, count: 4096)
+        var right = left
+        for mark in [10.0, 40.0, 15.0] {
+            let note = try #require(notes.first { !$0.isDrum && $0.startSeconds >= mark && $0.endSeconds > $0.startSeconds })
+            let now = (note.startSeconds + note.endSeconds) / 2
+            #expect(note.startSeconds <= now && now < note.endSeconds)
+            mu.synchronize(seconds: now, secondsPerFrame: 1 / 48000.0)
+            mu.render(left: &left, right: &right, frameCount: 4096)
+            #expect(left.contains { abs($0) > 0.00001 })
+        }
+    }
+
+    @Test func mu2000AutomaticRouting() async throws {
+        let reset: [UInt8] = [0xF0, 0x43, 0x10, 0x4C, 0, 0, 0x7E, 0, 0xF7]
+        let url = try writeTemp(SMF.file(tracks: [SMF.sysExTrack(packet: reset)]), name: "mu-auto")
+        let song = try await MIDIPlayerEngine.prepare(
+            url: url, options: LoadOptions(), selection: .automatic,
+            lockedStandard: nil, generation: 1, profile: SoundFontProfile(defaultStack: []),
+            liveBackends: nil, liveIDs: nil, liveStacks: nil, liveCatalogs: nil, liveDLS: nil)
+        let score = try #require(song.score.segments.first?.timeline)
+        #expect(score.parts.count == 1)
+        let note = try #require(score.notesByMeasure.first?.first)
+        #expect(note.pitch == 60 && note.startSeconds <= 0.15 && note.endSeconds > 0.15)
+        #expect(!MU2000Backend.valid(url))
+        if MU2000Backend.available {
+            #expect(song.backendIDs == [.mu2000])
+            let mu = try #require(song.backends.first as? MU2000Backend)
+            func read(_ seconds: Double) -> [Float] {
+                mu.synchronize(seconds: seconds, secondsPerFrame: 1 / 48000.0)
+                var left = [Float](repeating: 0, count: 4096)
+                var right = left
+                mu.render(left: &left, right: &right, frameCount: 4096)
+                return left + right
+            }
+            let first = read(0.15)
+            #expect(first.contains { abs($0) > 0.00001 })
+            #expect(note.endSeconds > 0.6)
+            #expect(read(0.6).contains { abs($0) > 0.00001 })
+            #expect(first == read(0.15))
+            mu.controls(muted: 1, transpose: 0)
+            let quiet = read(0.15)
+            #expect(quiet.map(abs).max()! < first.map(abs).max()! * 0.2)
+            mu.controls(muted: 0, transpose: 12)
+            let shifted = read(0.15)
+            #expect(shifted != first && shifted.contains { abs($0) > 0.00001 })
+            mu.controls(muted: 0, transpose: 0)
+            _ = read(0)
+            mu.startStreaming()
+            var live = [Float](repeating: 0, count: 512)
+            var right = live
+            var peak: Float = 0
+            for block in 0..<24 {
+                mu.synchronize(seconds: Double(block * 512) / 48000, secondsPerFrame: 1 / 48000.0)
+                mu.render(left: &live, right: &right, frameCount: 512)
+                peak = max(peak, live.map(abs).max()!)
+                try await Task.sleep(for: .milliseconds(11))
+            }
+            #expect(peak > 0.00001)
+        } else {
+            #expect(song.backendIDs == [.fluidsynth])
+            #expect(song.diagnostics.contains { $0.code == .mu2000ROMFallback })
+        }
+    }
+
     @Test func idleRejectsTransport() async throws {
         let engine = makeEngine()
         let pump = PumpDriver(engine)
@@ -1154,6 +1231,8 @@ private final class PumpDriver: Sendable {
             defer { await pump.stop() }
             var options = LoadOptions()
             options.loopMode = .infinite
+            // This test compares two GeneralUser presets with a faster-than-live pump.
+            try await engine.setBackend(.fixed(.fluidsynth))
             try await engine.load(url: songURL(), options: options)
             try await engine.play()
             try? await Task.sleep(nanoseconds: 700_000_000)
@@ -1209,7 +1288,7 @@ private final class PumpDriver: Sendable {
         let url = try writeTemp(SMF.file(tracks: [body]), name: "xgchase")
         func chaseSelections(locked: MIDIStandard?) async throws -> String {
             let song = try await MIDIPlayerEngine.prepare(
-                url: url, options: LoadOptions(), selection: .automatic,
+                url: url, options: LoadOptions(), selection: .fixed(.fluidsynth),
                 lockedStandard: locked, generation: 1,
                 profile: SoundFontProfile(defaultStack: [e19GUPath]),
                 liveBackends: nil, liveIDs: nil, liveStacks: nil,
@@ -1268,7 +1347,7 @@ private final class PumpDriver: Sendable {
                 return false
             }))
         #expect(
-            song.loopApplies[0][0].calls.contains(.clearDrumKeyParameters(port: 0)))
+            !song.loopApplies[0][0].calls.contains(.clearDrumKeyParameters(port: 0)))
     }
     @Test func loopFoldRewritesMTSTablesOnlyWhenLoopBodyHasMTS() async throws {
         // P2-4 (f)：Loop 內沒有 MTS 時折回前後調律表相同，不重寫（寫表在 FluidSynth 會配置）；

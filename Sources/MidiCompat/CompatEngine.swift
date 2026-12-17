@@ -47,7 +47,6 @@ public enum CompatBackendCall: Sendable, Equatable {
     case reset(port: UInt8, standard: MIDIStandard)
     case setMasterVolume(port: UInt8, gain: Float)
     case setMasterTuning(port: UInt8, coarseSemitones: Int8, fineCents: Float)
-    case setInsertion(port: UInt8, slot: UInt8, state: InsertionState)
     case setEffectParameters(port: UInt8, params: EffectParameters)
     case setOctaveTuning(port: UInt8, channel: UInt8, tuning: OctaveTuning)
     /// Seek/fold Chase: forget every per-key drum override the backend still
@@ -136,7 +135,6 @@ public struct CompatEngine: Sendable {
     private static let diagOctave: UInt8 = 0x08
     private static let diagMTS: UInt8 = 0x10
     private static let diagTuning: UInt8 = 0x20
-    private static let diagInsertion: UInt8 = 0x80
     private static let diagDrum: UInt8 = 0x40
 
     /// XG drum NRPN MSBs defined but out of Phase 1 scope (per-key
@@ -225,14 +223,12 @@ public struct CompatEngine: Sendable {
             processPC(port: port, channel: channel, program: event.data1, into: &output)
         case .channelPressure:
             ports[port].channels[channel].channelPressure = event.data1
-            refreshInserts(port: port, channel: channel, sources: 4, into: &output)
             output.appendEvent(
                 port: event.port, channel: event.channel, event: .channelPressure(event.data1)
             )
         case .pitchBend:
             let value = UInt16(event.data1) | UInt16(event.data2) << 7
             ports[port].channels[channel].pitchBend = value
-            refreshInserts(port: port, channel: channel, sources: 2, into: &output)
             output.appendEvent(
                 port: event.port, channel: event.channel, event: .pitchBend(value: value)
             )
@@ -295,21 +291,7 @@ public struct CompatEngine: Sendable {
     private mutating func processCC(
         port: Int, channel: Int, controller: UInt8, value: UInt8, into output: inout CompatOutput
     ) {
-        if controller == 94 && ports[port].activeStandard == .xg && !ports[port].variationSystem { return }
         ports[port].channels[channel].controllers[Int(controller)] = value
-        // AC assignments may overlap each other, MW or an ordinary voice CC.
-        var sources: UInt8 = controller == 1 ? 1 : 0
-        if controller == ports[port].channels[channel].ac1Controller {
-            ports[port].channels[channel].ac1Value = value
-            sources |= 8
-        }
-        if controller == ports[port].channels[channel].ac2Controller {
-            ports[port].channels[channel].ac2Value = value
-            sources |= 16
-        }
-        if sources != 0 {
-            refreshInserts(port: port, channel: channel, sources: sources, into: &output)
-        }
         let catalog = configs[port].caps.contains(.presetSelection)
         switch controller {
         case 0:
@@ -363,7 +345,6 @@ public struct CompatEngine: Sendable {
         // non-zero value (bitmask; no 128-event burst).
         emitPolyPressureZeroing(port: port, channel: channel, into: &output)
         ports[port].channels[channel].resetControllersRP015()
-        refreshInserts(port: port, channel: channel, sources: 31, into: &output)
         if configs[port].caps.contains(.adlParameterSemantics) {
             // Upstream CC121 resets bend range, vibrato and portamento but
             // not the shared parameter address or its mode.
@@ -943,21 +924,6 @@ public struct CompatEngine: Sendable {
             setDrum(
                 port: port, channel: Int(channel), isDrum: mode.isDrum, reselect: true,
                 into: &output)
-        case .xgAssignableController(let channel, let second, let controller):
-            let c = Int(channel)
-            guard c < 16, controller <= 95 else { return }
-            // A new assignment starts neutral until the new CC arrives. Keep
-            // the ordinary CC state (e.g. volume) independent from AC reset.
-            if second {
-                guard ports[port].channels[c].ac2Controller != controller else { return }
-                ports[port].channels[c].ac2Controller = controller
-                ports[port].channels[c].ac2Value = 0
-            } else {
-                guard ports[port].channels[c].ac1Controller != controller else { return }
-                ports[port].channels[c].ac1Controller = controller
-                ports[port].channels[c].ac1Value = 0
-            }
-            refreshInserts(port: port, channel: c, sources: second ? 16 : 8, into: &output)
         case .xgPartPan(let channel, let value):
             processCC(port: port, channel: Int(channel), controller: 10, value: value, into: &output)
         case .partCoarseTuning(let channel, let semitones):
@@ -980,28 +946,7 @@ public struct CompatEngine: Sendable {
         case .masterCoarseTuning(let semitones):
             ports[port].masterCoarseSemitones = semitones
             emitMasterTuning(port: port, into: &output)
-        case .insertion(let slot, let address, let value):
-            guard slot < 5 else { return }
-            ports[port].insertions[Int(slot)].apply(
-                address: address, value: value, variation: slot == 2)
-            if slot == 2 && (address < 0x56 || address >= 0x70) {
-                syncVariation(port: port, into: &output)
-            }
-            publishInsertion(port: port, slot: slot, into: &output)
         case .effect(let macro):
-            if case .xgVariationType(let msb, let lsb) = macro {
-                let id = UInt16(msb) << 8 | UInt16(lsb ?? 0)
-                if ports[port].insertions[2].type != id {
-                    ports[port].insertions[2].apply(address: 0x40, value: msb, variation: true)
-                    if let lsb {
-                        ports[port].insertions[2].apply(address: 0x41, value: lsb, variation: true)
-                    }
-                }
-                publishInsertion(port: port, slot: 2, into: &output)
-            } else if case .xgWrite(0x41, let lsb) = macro {
-                ports[port].insertions[2].apply(address: 0x41, value: lsb, variation: true)
-                publishInsertion(port: port, slot: 2, into: &output)
-            }
             processEffectMacro(port: port, macro: macro, into: &output)
         case .mtsPassthrough:
             if configs[port].caps.contains(.mtsTuning) {
@@ -1041,13 +986,6 @@ public struct CompatEngine: Sendable {
                     )
                 }
             }
-        case .xgVariationConnection(let system):
-            ports[port].variationSystem = system
-            ports[port].effectParams.xg.system = system
-            if system { ports[port].effectParams.xg.active = true }
-            syncVariation(port: port, force: true, into: &output)
-            ports[port].insertions[2].enabled = !system
-            publishInsertion(port: port, slot: 2, into: &output)
         }
     }
 
@@ -1096,42 +1034,6 @@ public struct CompatEngine: Sendable {
     }
 
     /// One call per affected slot at most, even when a CC drives multiple sources.
-    private mutating func refreshInserts(
-        port: Int, channel: Int, sources: UInt8, into output: inout CompatOutput
-    ) {
-        guard configs[port].caps.contains(.insertionEffects) else { return }
-        for slot in 0..<5 where slot != 2 {
-            let state = ports[port].insertions[slot]
-            guard state.part == channel, state.controlledParameterIndex != nil else { continue }
-            for i in 0..<5 where sources & (1 << i) != 0 && state.depths[i] != 64 {
-                publishInsertion(port: port, slot: UInt8(slot), into: &output)
-                break
-            }
-        }
-    }
-
-    private mutating func publishInsertion(
-        port: Int, slot: UInt8, into output: inout CompatOutput
-    ) {
-        let state = ports[port].insertionForDelivery(Int(slot))
-        let supported = configs[port].caps.contains(.insertionEffects)
-        // Always deliver OFF and unsupported changes to remove the previous DSP.
-        if supported {
-            output.appendCall(.setInsertion(port: UInt8(port), slot: slot, state: state))
-        }
-        let implemented = slot == 2 ? XGEffectTable.hasVariationDSP(state.type) : state.supportsDSP
-        if !supported || (state.enabled && state.part < 16 && !implemented) {
-            dedupEmit(port: port, bit: Self.diagInsertion, code: .unsupportedEffect, into: &output)
-        }
-    }
-
-    private mutating func syncVariation(port: Int, force: Bool = false, into output: inout CompatOutput) {
-        let state = ports[port].insertions[2]
-        for i in 0..<16 { ports[port].effectParams.xg.variation.values[i] = state.parameters[i] }
-        if (force || ports[port].variationSystem) && configs[port].caps.contains(.variationEffect) {
-            output.appendCall(.setEffectParameters(port: UInt8(port), params: ports[port].effectParams))
-        }
-    }
 
     private mutating func processEffectMacro(
         port: Int, macro: EffectMacroEvent, into output: inout CompatOutput
@@ -1148,33 +1050,12 @@ public struct CompatEngine: Sendable {
                 (m == 6 || m == 7) ? .variationEffect : .chorus
             case .gsChorusLevel:
                 .chorus
-            case .xgEQ: .reverb
-            case .xgWrite(let a, _): a < 32 ? .reverb : a < 64 ? .chorus : .variationEffect
-            case .xgReverbType, .xgReverbReturn, .gm2ReverbType, .gm2ReverbTime:
+            case .gm2ReverbType, .gm2ReverbTime:
                 .reverb
-            case .xgChorusType, .xgChorusReturn, .gm2ChorusType, .gm2ChorusModRate,
+            case .gm2ChorusType, .gm2ChorusModRate,
                 .gm2ChorusModDepth:
                 .chorus
-            case .xgVariationType, .xgVariationReturn:
-                .variationEffect
             }
-        // Keep the preset even when the connection byte follows the parameters.
-        if required == .variationEffect, macroNeedsSystem(macro),
-            !ports[port].variationSystem
-        {
-            let (pending, diagnostic) = fxMapper.apply(macro, onto: ports[port].effectParams)
-            // Keep incoming writes for the later system connection without
-            // enabling the legacy CC94 bus during insertion or chase.
-            ports[port].effectParams.xg = pending.xg
-            if diagnostic == .xgVariationNotImplemented {
-                reportPendingVariation(port, into: &output)
-                return
-            }
-            if !configs[port].caps.contains(.insertionEffects) {
-                dedupEmit(port: port, bit: Self.diagVariation, code: .unsupportedEffect, into: &output)
-            }
-            return
-        }
         guard configs[port].caps.contains(required) else {
             dedupEmit(
                 port: port, bit: diagBit(for: required), code: .unsupportedEffect, into: &output)
@@ -1183,25 +1064,8 @@ public struct CompatEngine: Sendable {
         let (params, code) = fxMapper.apply(macro, onto: ports[port].effectParams)
         ports[port].effectParams = params
         output.appendCall(.setEffectParameters(port: UInt8(port), params: params))
-        if code == .xgVariationNotImplemented {
-            reportPendingVariation(port, into: &output)
-        } else if let code {
+        if let code {
             dedupEmit(port: port, bit: diagBit(for: required), code: code, into: &output)
-        }
-    }
-
-    private mutating func reportPendingVariation(_ port: Int, into output: inout CompatOutput) {
-        if !ports[port].diagnosedPendingVariation {
-            ports[port].diagnosedPendingVariation = true
-            output.diagnostic = .xgVariationNotImplemented
-        }
-    }
-
-    private func macroNeedsSystem(_ macro: EffectMacroEvent) -> Bool {
-        switch macro {
-        case .xgWrite(let a, _): a >= 64
-        case .xgVariationType, .xgVariationReturn: true
-        default: false
         }
     }
 

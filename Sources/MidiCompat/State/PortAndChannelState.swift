@@ -97,11 +97,6 @@ public struct ChannelState: Sendable, Equatable {
     public var gsDrumMap: UInt8
     public var xgPartMode: XGPartMode
     public var channelPressure: UInt8 = 0
-    public var ac1Controller: UInt8 = 16
-    public var ac2Controller: UInt8 = 17
-    // CC121 clears the AC sources even when a mapped CC (e.g. volume) is preserved.
-    public var ac1Value: UInt8 = 0
-    public var ac2Value: UInt8 = 0
     /// Last received value of every CC (concrete; reset fills §5.5 defaults).
     public var controllers: InlineArray<128, UInt8>
     /// 0...16383, center 8192.
@@ -223,8 +218,6 @@ public struct ChannelState: Sendable, Equatable {
 
     /// RP-015 Reset All Controllers: narrow reset, broad preserve (§5.5).
     public mutating func resetControllersRP015() {
-        ac1Value = 0
-        ac2Value = 0
         channelPressure = 0
         controllers[1] = 0
         controllers[11] = 127
@@ -279,8 +272,6 @@ public struct ChannelState: Sendable, Equatable {
             lhs.unresolved == rhs.unresolved, lhs.isDrum == rhs.isDrum,
             lhs.xgKitBank == rhs.xgKitBank,
             lhs.gsDrumMap == rhs.gsDrumMap, lhs.xgPartMode == rhs.xgPartMode,
-            lhs.ac1Controller == rhs.ac1Controller, lhs.ac2Controller == rhs.ac2Controller,
-            lhs.ac1Value == rhs.ac1Value, lhs.ac2Value == rhs.ac2Value,
             lhs.channelPressure == rhs.channelPressure,
             lhs.pitchBend == rhs.pitchBend, lhs.selectorMode == rhs.selectorMode,
             lhs.rpnMSB == rhs.rpnMSB, lhs.rpnLSB == rhs.rpnLSB,
@@ -335,10 +326,7 @@ public struct PortState: Sendable, Equatable {
     public var masterFineCents: Float
     public var masterCoarseSemitones: Int8
     /// Slots 0/1 are dedicated inserts, 2 holds Variation for chase.
-    public var insertions: InlineArray<5, InsertionState>
     public var effectParams: EffectParameters
-    /// XG variation connection (false = insertion = Phase 1 degrade).
-    public var variationSystem: Bool
     public var mt32Assignment: MT32ChannelAssignment
     /// Inverted assignment: part 0-8 per channel, -1 = unassigned.
     public var mt32PartForChannel: InlineArray<16, Int8>
@@ -359,8 +347,6 @@ public struct PortState: Sendable, Equatable {
         masterFineCents = 0
         masterCoarseSemitones = 0
         effectParams = EffectParameters.powerOnDefault
-        insertions = [.init(), .init(), .init(variation: true), .init(), .init()]
-        variationSystem = false
         mt32Assignment = MT32FallbackMapper.factoryAssignment
         mt32PartForChannel = InlineArray(repeating: -1)
         diagnosedCaps = 0
@@ -375,8 +361,6 @@ public struct PortState: Sendable, Equatable {
         masterFineCents = 0
         masterCoarseSemitones = 0
         effectParams = EffectParameters.powerOnDefault
-        insertions = [.init(), .init(), .init(variation: true), .init(), .init()]
-        variationSystem = false
         if standard == .mt32 {
             mt32Assignment = MT32FallbackMapper.factoryAssignment
         }
@@ -400,13 +384,7 @@ public struct PortState: Sendable, Equatable {
             lhs.masterVolume == rhs.masterVolume,
             lhs.masterFineCents == rhs.masterFineCents,
             lhs.masterCoarseSemitones == rhs.masterCoarseSemitones,
-            lhs.insertions[0] == rhs.insertions[0],
-            lhs.insertions[1] == rhs.insertions[1],
-            lhs.insertions[2] == rhs.insertions[2],
-            lhs.insertions[3] == rhs.insertions[3],
-            lhs.insertions[4] == rhs.insertions[4],
             lhs.effectParams == rhs.effectParams,
-            lhs.variationSystem == rhs.variationSystem,
             lhs.mt32Assignment == rhs.mt32Assignment,
             lhs.diagnosedPendingVariation == rhs.diagnosedPendingVariation,
             lhs.diagnosedCaps == rhs.diagnosedCaps

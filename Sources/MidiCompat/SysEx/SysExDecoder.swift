@@ -51,9 +51,7 @@ public enum DecodedSysEx: Sendable, Equatable {
     case masterCoarseTuning(semitones: Int8)
     /// GS `40 1p 16` / XG `08 pp 08` Part Key Shift (semitones, ±24).
     case partCoarseTuning(channel: UInt8, semitones: Int8)
-    case insertion(slot: UInt8, address: UInt8, value: UInt8)
     case xgPartPan(channel: UInt8, value: UInt8)
-    case xgAssignableController(channel: UInt8, second: Bool, controller: UInt8)
     case effect(EffectMacroEvent)
     /// Full message bytes with Device ID rewritten to 0x7F (caller arenas it).
     case mtsPassthrough(data: [UInt8])
@@ -62,8 +60,6 @@ public enum DecodedSysEx: Sendable, Equatable {
     /// MT-32 part 1-8 + rhythm channel assignment.
     case mt32ChannelAssignment(MT32ChannelAssignment)
 
-    /// XG variation connection (`02 01 5A`); insertion degrades in Phase 1.
-    case xgVariationConnection(system: Bool)
 }
 
 public struct SysExDecodeResult: Sendable, Equatable {
@@ -406,37 +402,6 @@ public struct SysExDecoder: Sendable {
             }
             return SysExDecodeResult(events: events)
         }
-        // Preserve byte order. The active model is per port and may change mid-message.
-        if addr & 0xFFFC00 == 0x03_0000 {
-            // Internal slot 2 belongs to Variation, including old chase snapshots.
-            let physical = UInt8((addr >> 8) & 3)
-            let slot = physical < 2 ? physical : physical + 1
-            for (offset, value) in data.enumerated() {
-                let sub = (addr & 0xFF) + offset
-                if sub > 0x43 { break }
-                switch sub {
-                case 0...0x11, 0x20...0x25, 0x30...0x43:
-                    events.append(.insertion(slot: slot, address: UInt8(sub), value: value))
-                default: break
-                }
-            }
-            return SysExDecodeResult(events: events)
-        }
-        if addr & 0xFFFF00 == 0x02_4000 {
-            for (i, value) in data.enumerated() {
-                let sub = (addr & 255) + i
-                if sub > 20 { break }
-                if sub != 8 && sub != 12 && sub != 16 {
-                    events.append(.effect(.xgEQ(address: UInt8(sub), value: value)))
-                }
-            }
-            return SysExDecodeResult(events: events)
-        }
-        // Effect block (02 01 xx): walk sub-addresses.
-        if addr & 0xFFFF00 == 0x02_0100 {
-            decodeXGEffects(addr: addr, data: data, events: &events)
-            return SysExDecodeResult(events: events)
-        }
         // Part-indexed block (08 pp xx, pp < 16).
         if addr & 0xFF00FF == 0x08_0007, (addr >> 8) & 0xFF < 0x10, let first = data.first {
             let channel = UInt8((addr >> 8) & 0xFF)
@@ -464,76 +429,9 @@ public struct SysExDecoder: Sendable {
                     ))
             }
         }
-        // A multi-part write can start earlier and span both AC assignments.
-        if addr & 0xFFF000 == 0x08_0000 {
-            let channel = UInt8((addr >> 8) & 0x0F)
-            let first = addr & 0xFF
-            for index in 0..<2 {
-                let sub = index == 0 ? 0x59 : 0x60
-                let offset = sub - first
-                guard offset >= 0, offset < data.count else { continue }
-                let controller = data[data.startIndex + offset]
-                if controller <= 95 {
-                    events.append(.xgAssignableController(
-                        channel: channel, second: sub == 0x60, controller: controller))
-                }
-            }
-        }
         return SysExDecodeResult(events: events)
     }
 
-    private func decodeXGEffects(addr: Int, data: ArraySlice<UInt8>, events: inout [DecodedSysEx]) {
-        let bytes = Array(data)
-        var i = 0
-        while i < bytes.count {
-            let sub = (addr + i) & 0xFF
-            if sub > 0x7F { break }  // Malformed tail past the 7-bit range.
-            switch sub {
-            case 0x00:  // Reverb Type MSB (+LSB when paired in one message).
-                let lsb =
-                    (i + 1 < bytes.count && ((addr + i + 1) & 0xFF) == 0x01)
-                    ? bytes[i + 1] : nil
-                events.append(.effect(.xgReverbType(msb: bytes[i], lsb: lsb)))
-                i += lsb == nil ? 1 : 2
-            case 0x01...0x0A, 0x0D, 0x10...0x14, 0x21...0x2A, 0x2D...0x2E, 0x41, 0x57...0x59:
-                events.append(.effect(.xgWrite(address: UInt8(sub), value: bytes[i])))
-                i += 1
-            case 0x0C:
-                events.append(.effect(.xgReverbReturn(bytes[i])))
-                i += 1
-            case 0x20:
-                let lsb =
-                    (i + 1 < bytes.count && ((addr + i + 1) & 0xFF) == 0x21)
-                    ? bytes[i + 1] : nil
-                events.append(.effect(.xgChorusType(msb: bytes[i], lsb: lsb)))
-                i += lsb == nil ? 1 : 2
-            case 0x2C:
-                events.append(.effect(.xgChorusReturn(bytes[i])))
-                i += 1
-            case 0x40:
-                let lsb =
-                    (i + 1 < bytes.count && ((addr + i + 1) & 0xFF) == 0x41)
-                    ? bytes[i + 1] : nil
-                events.append(.effect(.xgVariationType(msb: bytes[i], lsb: lsb)))
-                i += lsb == nil ? 1 : 2
-            case 0x42...0x55, 0x5B...0x60, 0x70...0x75:
-                events.append(.insertion(slot: 2, address: UInt8(sub), value: bytes[i]))
-                i += 1
-            case 0x56:
-                events.append(.effect(.xgVariationReturn(bytes[i])))
-                i += 1
-            case 0x5A:
-                switch bytes[i] {
-                case 0: events.append(.xgVariationConnection(system: false))
-                case 1: events.append(.xgVariationConnection(system: true))
-                default: break
-                }
-                i += 1
-            default:
-                i += 1
-            }
-        }
-    }
 
     // MARK: - Helpers
 

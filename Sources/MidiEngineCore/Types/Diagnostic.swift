@@ -85,6 +85,7 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     case controlError
     /// An MT-32 song fell back to FluidSynth mapping because the selected
     /// ROM set is missing (v1.8 A4 bug 3; `.automatic` only).
+    case mu2000ROMFallback
     case mt32ROMFallback
     /// The in-house OPL3 engine failed to load, or panicked on the render
     /// thread. Playback falls back to libADLMIDI. Render after a panic is
@@ -116,7 +117,7 @@ public struct DiagnosticLocation: Sendable, Equatable {
 }
 
 public enum BackendNameKey: String, Sendable, Equatable {
-    case gmGS, fm, mt32, pc98, system, external
+    case gmGS, fm, mt32, mu2000, pc98, system, external
 }
 
 public enum EngineMessage: Sendable, Equatable {

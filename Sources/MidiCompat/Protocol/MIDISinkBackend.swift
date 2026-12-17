@@ -4,15 +4,7 @@
 
 import MidiEngineCore
 
-public protocol InsertionEffectSink: AnyObject {
-    func setInsertion(port: UInt8, slot: UInt8, state: InsertionState)
-}
-
-extension InsertionEffectSink {
-    public func setInsertion(port: UInt8, slot: UInt8, state: InsertionState) {}
-}
-
-public protocol MIDISinkBackend: InsertionEffectSink, Sendable {
+public protocol MIDISinkBackend: AnyObject, Sendable {
     /// Render-owned quarter-note duration in seconds.
     func setEffectBeat(_ seconds: Float)
     var id: String { get }

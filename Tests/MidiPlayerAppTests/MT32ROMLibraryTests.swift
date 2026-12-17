@@ -17,6 +17,42 @@ private actor ScanGate {
 }
 
 @Suite struct MT32ROMLibraryTests {
+    @Test @MainActor func importFolderIfROMsProvided() async throws {
+        guard let path = ProcessInfo.processInfo.environment["MIDI_PLAYER_MT32_ROM"] else { return }
+        let source = URL(fileURLWithPath: path, isDirectory: true)
+        let managed = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: managed) }
+        let library = MT32ROMLibrary(directory: managed)
+        await library.inspectSelection([source])
+        let preview = try #require(library.preview)
+        guard !preview.identifiedFiles.isEmpty else { return }
+        library.discardPreview()
+        #expect(!FileManager.default.fileExists(atPath: managed.path))
+        await library.inspectSelection([source])
+        try await library.importPreview()
+        #expect(library.preview == nil)
+        let reopened = MT32ROMLibrary(directory: managed)
+        await reopened.refresh()
+        #expect(Set(reopened.inspection.identifiedFiles.map(\.sha1)) == Set(preview.identifiedFiles.map(\.sha1)))
+        #expect(Set(reopened.inspection.complete.map(\.machineID)) == Set(preview.complete.map(\.machineID)))
+    }
+
+    @Test @MainActor func folderPreviewAndCancelLeaveLibraryUntouched() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("unknown.rom")
+        try Data("invalid".utf8).write(to: file)
+        let managed = folder.appendingPathComponent("managed")
+        let library = MT32ROMLibrary(directory: managed)
+        await library.inspectSelection([folder])
+        #expect(library.preview?.unrecognized.map(\.lastPathComponent) == ["unknown.rom"])
+        #expect(library.preview?.identifiedFiles.isEmpty == true)
+        library.discardPreview()
+        #expect(library.preview == nil)
+        #expect(!FileManager.default.fileExists(atPath: managed.path))
+    }
+
     @Test @MainActor func latestSelectionWins() async {
         let gate = ScanGate()
         let library = MT32ROMLibrary(scanner: { await gate.scan($0) })

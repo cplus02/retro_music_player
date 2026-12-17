@@ -262,12 +262,12 @@ private func e21Centroid(_ s: [Float], start: Double) -> Double {
             var song = E21SongBuilder()
             if afterReset {
                 // A previous section explicitly disabled Chorus. Reset must restore it.
-                song.addSysEx(tick: 0, port: 0, decoded: .effect(.xgChorusReturn(0)))
-                song.addSysEx(tick: e21Tick(0.025), port: 0, decoded: .reset(.xg))
+                song.addSysEx(tick: 0, port: 0, decoded: .effect(.gsChorusLevel(0)))
+                song.addSysEx(tick: e21Tick(0.025), port: 0, decoded: .reset(.gs))
             }
             let setup = e21Tick(0.05)
             if disableChorus {
-                song.addSysEx(tick: setup, port: 0, decoded: .effect(.xgChorusReturn(0)))
+                song.addSysEx(tick: setup, port: 0, decoded: .effect(.gsChorusLevel(0)))
             }
             song.addCC(tick: setup, channel: 0, controller: 91, value: 0)
             if let send {
@@ -279,7 +279,7 @@ private func e21Centroid(_ s: [Float], start: Double) -> Double {
                 lengthTicks: e21Tick(0.25))
             song.sortStreams()
             let payload = try song.buildPayload(
-                endTick: e21Tick(0.45), sourceStandards: [.xg], backend: backend, catalog: catalog)
+                endTick: e21Tick(0.45), sourceStandards: [.gs], backend: backend, catalog: catalog)
             return try e21Render(payload).l
         }
         func maxDifference(_ a: [Float], _ b: [Float]) -> Float {
@@ -531,48 +531,6 @@ private func e21Centroid(_ s: [Float], start: Double) -> Double {
     }
 
     // (e) §9.2: CC94 System Delay — only the sending channel echoes.
-    @Test func cc94DelayIsolated() throws {
-        let (backend, catalog) = try e21Fluid()
-        var song = E21SongBuilder()
-        song.addSysEx(tick: 0, port: 0, decoded: .reset(.xg))
-        // System connection first (insertion degrades by contract).
-        song.addSysEx(tick: 0, port: 0, decoded: .xgVariationConnection(system: true))
-        song.addSysEx(
-            tick: 0, port: 0, decoded: .effect(.xgVariationType(msb: 6, lsb: nil))
-        )  // Delay L,R, 280 ms
-        song.addSysEx(tick: 0, port: 0, decoded: .effect(.xgVariationReturn(64)))
-        song.addSysEx(tick: 0, port: 0, decoded: .effect(.xgReverbReturn(0)))  // dry lab
-        song.addCC(tick: 0, channel: 0, controller: 94, value: 100)  // sends
-        song.addCC(tick: 0, channel: 1, controller: 94, value: 0)  // dry
-        song.addPC(tick: 0, channel: 0, program: 0)
-        song.addPC(tick: 0, channel: 1, program: 0)
-        song.addNote(
-            tick: e21Tick(0.1), channel: 0, key: 60, velocity: 100,
-            lengthTicks: e21Tick(0.3)
-        )
-        song.addNote(
-            tick: e21Tick(2.0), channel: 1, key: 64, velocity: 100,
-            lengthTicks: e21Tick(0.3)
-        )
-        song.sortStreams()
-        let payload = try song.buildPayload(
-            endTick: e21Tick(4.0), sourceStandards: [.xg], backend: backend,
-            catalog: catalog
-        )
-        let out = try e21Render(payload)
-        let dry = e21WindowRMS(out.l, from: 0.15, to: 0.35)
-        let echo1 = e21WindowRMS(out.l, from: 0.68, to: 0.96)  // +280 ms repeat
-        let echo2 = e21WindowRMS(out.l, from: 1.24, to: 1.52)  // second repeat
-        let dry1 = e21WindowRMS(out.l, from: 2.05, to: 2.25)
-        let noEcho = e21WindowRMS(out.l, from: 2.58, to: 2.86)  // ch1: no delay
-        print(
-            "E21(e) dry=\(dry) echo1=\(echo1) echo2=\(echo2) dry1=\(dry1) noEcho=\(noEcho)"
-        )
-        #expect(dry > 0.005 && dry1 > 0.005)
-        #expect(echo1 > dry * 0.12)  // first repeat clearly audible
-        #expect(echo2 < echo1)  // feedback < 1: repeats decay
-        #expect(noEcho < dry1 * 0.06)  // non-sending channel stays dry
-    }
 
     // (f) §9.2: Master Volume fade — smooth decay to silence, no jumps.
     @Test func masterVolumeFade() throws {

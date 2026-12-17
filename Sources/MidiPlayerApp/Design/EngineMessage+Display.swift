@@ -7,6 +7,7 @@ extension BackendNameKey {
         case .gmGS: L10n.tr("EngineMessage+Display.gmGS")
         case .fm: L10n.tr("EngineMessage+Display.fm")
         case .mt32: L10n.tr("EngineMessage+Display.mt32")
+        case .mu2000: "S-MU2000"
         case .pc98: L10n.tr("EngineMessage+Display.pc98")
         case .system: L10n.tr("EngineMessage+Display.system")
         case .external: L10n.tr("EngineMessage+Display.external")

@@ -130,7 +130,7 @@ private func simpleTrack(withEOT: Bool = true) -> SMFBuilder.Track {
 // MARK: - stable surface pins (S04 types)
 
 @Test func stableTypeSurface() {
-    #expect(DiagnosticCode.allCases.count == 37)  // E07 adds .gsMapSelectNoted; E09 adds 3 cap codes; E23 adds .mt32SetupDeferred; R2 adds .soundFontMissing; R3 adds .audioSessionInterrupted; U04 adds .controlError; E27 adds .mt32ROMFallback; in-house OPL3 adds .oplEngineFailed; PLAY5 adds .play5Sequence; preset-service restore adds .presetServiceFailed; MT-32 .syx patch bank adds .mt32SyxPatchBank; XP-2a adds .xgVariationNotImplemented
+    #expect(DiagnosticCode.allCases.count == 38)  // E07 adds .gsMapSelectNoted; E09 adds 3 cap codes; E23 adds .mt32SetupDeferred; R2 adds .soundFontMissing; R3 adds .audioSessionInterrupted; U04 adds .controlError; E27 adds .mt32ROMFallback; in-house OPL3 adds .oplEngineFailed; PLAY5 adds .play5Sequence; preset-service restore adds .presetServiceFailed; MT-32 .syx patch bank adds .mt32SyxPatchBank; XP-2a adds .xgVariationNotImplemented; S-MU2000 adds .mu2000ROMFallback
     #expect(MIDIStandard.allCases.count == 5)
     let d = Diagnostic(severity: .warning, code: .missingEndOfTrack, message: "x")
     #expect(d.location == nil)

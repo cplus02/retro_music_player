@@ -609,7 +609,7 @@ private func minimalDLS() -> Data {
         #expect(maxDiff(poly, port1Mono) > 0.01 * maxAbs(poly))
     }
 
-    @Test func drumKeyOverridesAreLocalAndClearable() throws {
+    @Test func fluidFallbackDoesNotEmulateXGDrumOverrides() throws {
         func kick(overrides: Bool, key: UInt8 = 36, clear: Bool = false) throws -> [Float] {
             let backend = try makeBackend()
             let gu = try backend.loadSoundFontStack([guPath]).keys.first!
@@ -643,7 +643,7 @@ private func minimalDLS() -> Data {
         let plain = try kick(overrides: false)
         let withParams = try kick(overrides: true)
         #expect(rms(plain) > 0.001)
-        #expect(rms(withParams) < rms(plain) * 0.5)
+        #expect(maxDiff(plain, withParams) == 0)
         #expect(try maxDiff(plain, kick(overrides: true, key: 37)) == 0)
         #expect(try maxDiff(plain, kick(overrides: true, clear: true)) == 0)
     }

@@ -79,8 +79,6 @@ private func run(
             backend.setMasterVolume(port: port, gain)
         case .setMasterTuning(let port, let coarse, let fine):
             backend.setMasterTuning(port: port, coarseSemitones: coarse, fineCents: fine)
-        case .setInsertion(let port, let slot, let state):
-            backend.setInsertion(port: port, slot: slot, state: state)
         case .setEffectParameters(let port, let params):
             backend.setEffectParameters(port: port, params)
         case .setOctaveTuning(let port, let channel, let tuning):
@@ -1006,7 +1004,7 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
     #expect(output.eventCount == 0 && output.diagnostic == .mtsTuningUnsupported)
 }
 
-@Test func effectCapGatingAndInsertionDegrade() {
+@Test func effectCapGating() {
     var engine = makeEngine()
     var output = CompatOutput()
     var arena = PayloadArena()
@@ -1016,19 +1014,6 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
         &engine, sysEx(.effect(.gsReverbMacro(3)), arena: &arena), backend: backend, output: &output
     )
     #expect(output.callCount == 1 && output.diagnostic == nil)
-    // Variation defaults to insertion: degraded even with caps.
-    run(
-        &engine, sysEx(.effect(.xgVariationType(msb: 5, lsb: 0)), arena: &arena), backend: backend,
-        output: &output)
-    #expect(output.callCount == 0 && output.diagnostic == .unsupportedEffect)
-    // Switch to system: the same type now applies.
-    run(
-        &engine, sysEx(.xgVariationConnection(system: true), arena: &arena), backend: backend,
-        output: &output)
-    run(
-        &engine, sysEx(.effect(.xgVariationType(msb: 5, lsb: 0)), arena: &arena), backend: backend,
-        output: &output)
-    #expect(output.callCount == 1)
     // Missing reverb block: skipped + diagnosed.
     var caps = fullCaps
     caps.remove(.reverb)
@@ -1102,139 +1087,5 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
         #expect(note == 60)
     } else {
         Issue.record("expected noteOff")
-    }
-}
-
-@Test func insertionUnsupportedBackendDiagnosesOnceWithoutSendingCalls() {
-    var engine = makeEngine(standard: .xg, caps: [])
-    var arena = PayloadArena()
-    var output = CompatOutput()
-    for part: UInt8 in [3, 4] {
-        engine.process(
-            sysEx(.insertion(slot: 0, address: 12, value: part), arena: &arena), into: &output)
-        #expect(output.callCount == 0)
-        #expect(output.diagnostic == (part == 3 ? .unsupportedEffect : nil))
-        #expect(engine.portState(port: 0)?.insertions[0].part == part)
-    }
-}
-
-@Test func insertionControllerRoutingDepthAndReset() {
-    var engine = makeEngine(standard: .xg, caps: .insertionEffects)
-    var arena = PayloadArena()
-    var output = CompatOutput()
-    func send(_ input: CompatInput) { engine.process(input, into: &output) }
-    func write(_ address: UInt8, _ value: UInt8) {
-        send(sysEx(.insertion(slot: 0, address: address, value: value), arena: &arena))
-    }
-    func drive() -> Double? {
-        guard output.callCount == 1, case .setInsertion(0, 0, let state) = output.calls[0]
-        else { return nil }
-        return state.modulatedDrive
-    }
-    write(12, 3)
-    send(cc(3, 16, 20))
-    #expect(output.callCount == 0)
-    write(16, 127)
-    #expect(drive() == 60)
-    write(16, 0)
-    #expect(drive() == 20)
-    send(sysEx(.xgAssignableController(channel: 3, second: false, controller: 7), arena: &arena))
-    #expect(drive() == 40)
-    send(cc(3, 16, 70))
-    #expect(output.callCount == 0)
-    send(cc(2, 7, 20))
-    #expect(output.callCount == 0)
-    send(cc(3, 7, 30))
-    #expect(drive() == 10)
-    write(13, 127)
-    write(14, 127)
-    write(15, 127)
-    write(17, 127)
-    send(cc(3, 1, 12))
-    #expect(drive() == 22)
-    send(voice(.channelPressure, channel: 3, data1: 10))
-    #expect(drive() == 32)
-    send(cc(3, 17, 14))
-    #expect(drive() == 46)
-    send(voice(.pitchBend, channel: 3, data1: 0, data2: 0))
-    #expect(drive() == 0)
-    send(voice(.pitchBend, channel: 3, data1: 127, data2: 127))
-    #expect(drive() == 127)
-    send(cc(3, 121, 0))
-    #expect(drive() == 40)
-    #expect(engine.channelState(port: 0, channel: 3)?.controllers[7] == 30)
-    send(cc(3, 7, 20))
-    #expect(drive() == 20)
-    send(sysEx(.reset(.xg), arena: &arena))
-    #expect(engine.channelState(port: 0, channel: 3)?.ac1Controller == 16)
-}
-
-@Test func xgEffectAddressBatchesAndResets() {
-    var engine = makeEngine(standard: .xg, caps: fullCaps.union(.insertionEffects))
-    var arena = PayloadArena()
-    var output = CompatOutput()
-    let decoder = SysExDecoder()
-    func write(_ address: UInt8, _ bytes: [UInt8], group: UInt8 = 1) {
-        let message: [UInt8] = [240, 67, 16, 76, 2, group, address] + bytes + [247]
-        let events = decoder.decode(message[...]).events
-        for event in events { engine.process(sysEx(event, arena: &arena), into: &output) }
-    }
-    func state() -> XGEffectState { engine.portState(port: 0)!.effectParams.xg }
-    for base: UInt8 in [0, 32] {
-        write(base, [base == 0 ? 2 : 65, 1] + Array(2...21))
-        let b = base == 0 ? state().reverb : state().chorus
-        #expect(b.type == (base == 0 ? 0x0201 : 0x4101))
-        #expect(b.level == 12 && b.pan == 13)
-        let defaults = XGEffectTable.model(b.type)?.defaults
-        for i in 0..<16 {
-            if i == 9 || i == 15 || (base == 32 && i >= 10) {
-                #expect(b.values[i] == defaults?[i])
-            } else {
-                #expect(b.values[i] == UInt16(i < 10 ? i+2 : i+6))
-            }
-        }
-        write(base+1, [2])
-        let changed = base == 0 ? state().reverb : state().chorus
-        #expect(changed.values == XGEffectTable.model(changed.type)?.defaults)
-    }
-    #expect(state().chorusToReverb == 14)
-    write(90, [0, 8])
-    #expect(engine.portState(port: 0)!.insertions[2].part == 8)
-    let prior = engine.portState(port: 0)!.channels[8].controllers[94]
-    engine.process(cc(8, 94, 91), into: &output)
-    #expect(engine.portState(port: 0)!.channels[8].controllers[94] == prior)
-    write(90, [1])
-    #expect(!engine.portState(port: 0)!.insertions[2].enabled)
-    engine.process(cc(8, 94, 91), into: &output)
-    #expect(engine.portState(port: 0)!.channels[8].controllers[94] == 91)
-    write(90, [0])
-    #expect(engine.portState(port: 0)!.insertions[2].enabled)
-    write(64, [6, 0] + Array(1...20) + [41, 42, 43, 44, 1])
-    write(112, Array(50...55))
-    let x = state()
-    #expect(x.system && x.active && x.variation.type == 0x0600)
-    #expect(x.variation.level == 41 && x.variation.pan == 42)
-    #expect(x.variationToReverb == 43 && x.variationToChorus == 44)
-    for i in 0..<10 {
-        let value = (2*i+1)*128 + (2*i+2)
-        #expect(x.variation.values[i] == UInt16(value))
-    }
-    for i in 10..<16 { #expect(x.variation.values[i] == UInt16(40+i)) }
-    write(64, [69, 0])
-    #expect(output.diagnostic == nil)
-    write(64, [9, 1])
-    #expect(output.diagnostic == nil)
-    for type: UInt8 in 0...4 {
-        write(0, [type], group: 64)
-        #expect(state().eq == XGEffectTable.eq(type))
-    }
-    let bands: [UInt8] = [56, 32, 8, 1, 70, 26, 6, 0, 62, 34, 5, 0, 57, 40, 10, 0, 66, 47, 4, 1]
-    write(1, bands, group: 64)
-    for i in bands.indices { #expect(state().eq[i] == bands[i]) }
-    for reset: UInt8 in [126,127] {
-        write(0,[4,0])
-        let bytes: [UInt8] = [240,67,16,76,0,0,reset,0,247]
-        for e in decoder.decode(bytes[...]).events { engine.process(sysEx(e, arena: &arena), into: &output) }
-        #expect(state() == XGEffectState())
     }
 }

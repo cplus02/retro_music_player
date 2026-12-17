@@ -143,7 +143,16 @@ enum SongPreparer {
         let target: BackendID
         switch selection {
         case .automatic:
-            target = isPlay5 ? .opna : (automaticMT32 ? .mt32 : .fluidsynth)
+            let xg = lockedStandard == .xg || (lockedStandard == nil && usedStandards == [.xg])
+            if !isPlay5 && xg && MU2000Backend.available {
+                target = .mu2000
+            } else {
+                target = isPlay5 ? .opna : (automaticMT32 ? .mt32 : .fluidsynth)
+                if xg && !isPlay5 {
+                    diagnostics.append(Diagnostic(severity: .warning, code: .mu2000ROMFallback,
+                        message: "MU2000 ROM missing or invalid. Using FluidSynth."))
+                }
+            }
         case .fixed(let id):
             target = id
         }
@@ -247,6 +256,10 @@ enum SongPreparer {
             file: file, mode: options.sequenceMode, routing: routing, standards: standards,
             budget: &budget
         )
+        let originalSMF = file.format != .type2 && data.starts(with: "MThd".utf8) ? data : nil
+        if let mu = backends.first as? MU2000Backend {
+            try mu.prepare(prepared, file.arena, original: originalSMF, budget: &budget)
+        }
         for segment in prepared.segments {
             diagnostics += segment.loopDiagnostics
         }
@@ -412,7 +425,7 @@ enum SongPreparer {
             mt32SyxBankName: appliedSyxBankName
         )
         return ActiveSong(
-            generation: generation, url: url, prepared: prepared, streams: streams,
+            generation: generation, url: url, originalSMF: originalSMF, prepared: prepared, streams: streams,
             baseEngines: baseEngines, perSegmentStandards: perSegmentStandards,
             perSegmentSource: perSegmentSource,
             tracker: tracker, routing: routing, keyframes: keyframes,
@@ -880,7 +893,14 @@ enum SongPreparer {
                 case .sysEx:
                     guard let slice = event.payloadSlice else { continue }
                     let handle = SysExHandle(slice: slice)
-                    let decoded = decoder.decode(arena[slice]).events
+                    // Keep score percussion and LCD metadata. Audio parameters go to firmware.
+                    let isXG = ResetMarker.isXGSysEx(arena[slice])
+                    let decoded = decoder.decode(arena[slice]).events.filter { item in
+                        switch item {
+                        case .reset, .hardwareDisplay, .xgPartMode: return true
+                        default: return !isXG
+                        }
+                    }
                     if decoded.isEmpty {
                         stream.append(
                             ScheduledEvent(

@@ -23,6 +23,7 @@ public enum BackendID: String, Sendable, Equatable, Hashable, CaseIterable {
     /// this id is the second FM engine behind that row.
     case opl3
     case mt32
+    case mu2000
     /// PLAY5 (.M) songs on an emulated YM2203. Chosen by the format under
     /// `.automatic`; never listed as a sound-source row.
     case opna

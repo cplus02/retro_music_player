@@ -6,6 +6,12 @@
 // reports per-channel dry peaks; single-output backends (ADLMIDI, AU)
 // report the mix peak gated by channel activity.
 
+/// Streaming audio follows the transport across seeks and loops.
+public protocol SongClockBackend: AudioSynthBackend {
+    func controls(muted: UInt64, transpose: Int8)
+    func synchronize(seconds: Double, secondsPerFrame: Double)
+}
+
 /// Synth backends that can report per-destination-channel peaks for the
 /// telemetry pipeline (E17 reads these on the render thread, post-render).
 public protocol PeakReportingBackend: AudioSynthBackend {

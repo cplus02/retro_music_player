@@ -22,6 +22,7 @@ let package = Package(
         .executable(name: "MidiPlayerApp", targets: ["MidiPlayerApp"]),
     ],
     targets: [
+        .target(name: "CMU", exclude: ["LICENSE", "NOTICE.txt"], cxxSettings: [.headerSearchPath("src"), .headerSearchPath("src/compat"), .unsafeFlags(["-std=c++20", "-O3"])]),
         // S01 vendored dynamic libraries.
         .binaryTarget(
             name: "FluidSynth",
@@ -101,7 +102,7 @@ let package = Package(
         .target(
             name: "MidiEngineKit",
             dependencies: [
-                "MidiEngineCore", "MidiCompat", "MidiSequencer", "MidiBackends",
+                "CMU", "MidiEngineCore", "MidiCompat", "MidiSequencer", "MidiBackends",
                 "MidiAudio",
             ],
             swiftSettings: releaseExclusivity

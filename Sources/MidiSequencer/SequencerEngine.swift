@@ -934,6 +934,10 @@ public final class SequencerEngine: @unchecked Sendable {
             let timing = segment.tempoMap.effectTiming(
                 at: songNow - segment.startSeconds + spf * 0.999999, scale: scale)
             for b in 0..<backends.count { backends[b].setEffectBeat(timing.beat) }
+            if !tailActive, backends.count > 0, let clock = backends[0] as? SongClockBackend {
+                clock.controls(muted: soloCount > 0 ? ~soloBits[0] : muteBits[0], transpose: transpose)
+                clock.synchronize(seconds: songNow, secondsPerFrame: spf)
+            }
             let rms = renderBlock(frames, gain(at: w0 + Int64(from)), gain(at: w0 + Int64(to)))
             if !awaitingPacing {
                 songNow = min(songNow + Double(frames) * spf, totalSeconds)
@@ -1843,8 +1847,6 @@ public final class SequencerEngine: @unchecked Sendable {
             backends[b].setMasterVolume(port: port, gain)
         case .setMasterTuning(let port, let coarse, let fine):
             backends[b].setMasterTuning(port: port, coarseSemitones: coarse, fineCents: fine)
-        case .setInsertion(let port, let slot, let state):
-            backends[b].setInsertion(port: port, slot: slot, state: state)
         case .setEffectParameters(let port, let params):
             backends[b].setEffectParameters(port: port, params)
         case .setOctaveTuning(let port, let channel, let tuning):

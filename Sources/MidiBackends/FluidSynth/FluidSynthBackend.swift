@@ -63,75 +63,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     /// 與 `.rawSysEx`（只收轉譯後事件+MTS 透傳）。
     public let capabilities: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
-        .mtsTuning, .voiceShaping, .sampleAccurate, .masterTuning, .drumKeyParameters,
-        .nativeSynthParameters, .insertionEffects,
+        .mtsTuning, .voiceShaping, .sampleAccurate, .masterTuning,
+        .nativeSynthParameters,
     ]
 
     private var synth: OpaquePointer?
-    private struct Drum {
-        var values: InlineArray<8, UInt8> = .init(repeating: 64)
-        var active = false
-        init() { values[Int(DrumKeyParameter.level.rawValue)] = 127 }
-        subscript(_ p: DrumKeyParameter) -> UInt8 {
-            get { values[Int(p.rawValue)] }
-            set { values[Int(p.rawValue)] = newValue; active = true }
-        }
-    }
-    private var drums = Array(repeating: Drum(), count: 64 * 128)
-    private var voices = [OpaquePointer?](repeating: nil, count: FluidSynthBackend.polyphony)
-    private var drumMode = [Bool](repeating: false, count: 64)
-    private var kitBank = [Bool](repeating: false, count: 64)
-
-    public func clearDrumKeyParameters(port: UInt8) {
-        guard port < Self.portCount else { return }
-        let start = Int(port) * 16 * 128
-        for i in start..<(start + 16 * 128) { drums[i] = Drum() }
-    }
-
-    // The backend owns the synth exclusively. Update all new sample layers
-    // before the next render, leaving released voices and SF2 offsets intact.
-    private func strike(_ synth: OpaquePointer, _ ch: Int32, _ key: Int32,
-                        _ velocity: Int32, _ d: Drum) {
-        guard d[.level] > 0 else { return }
-        // A rapid retrigger can leave a previous layer on during minimum note length.
-        // IDs advance once per strike and are shared by all layers of that strike.
-        var previous: UInt32?
-        fluid_synth_get_voicelist(synth, &voices, Int32(Self.polyphony), -1)
-        for entry in voices {
-            guard let v = entry else { break }
-            guard fluid_voice_get_channel(v) == ch, fluid_voice_get_key(v) == key else { continue }
-            let id = fluid_voice_get_id(v)
-            if let previous, Int32(bitPattern: id &- previous) <= 0 { continue }
-            previous = id
-        }
-        guard fluid_synth_noteon(synth, ch, key, velocity) == 0 else { return }
-        fluid_synth_get_voicelist(synth, &voices, Int32(Self.polyphony), -1)
-        for entry in voices {
-            guard let v = entry else { break }
-            guard fluid_voice_get_channel(v) == ch, fluid_voice_get_key(v) == key,
-                fluid_voice_is_on(v) != 0 else { continue }
-            if let previous, Int32(bitPattern: fluid_voice_get_id(v) &- previous) <= 0 { continue }
-            func offset(_ gen: UInt32, _ amount: Float) {
-                guard amount != 0 else { return }
-                fluid_voice_gen_incr(v, Int32(gen), amount)
-                fluid_voice_update_param(v, Int32(gen))
-            }
-            func centered(_ p: DrumKeyParameter) -> Float { Float(d[p]) - 64 }
-            offset(GEN_COARSETUNE.rawValue, centered(.pitchCoarse))
-            offset(GEN_FINETUNE.rawValue, centered(.pitchFine))
-            offset(GEN_PAN.rawValue, centered(.pan) * (500 / 63))
-            offset(GEN_ATTENUATION.rawValue, -200 * log10f(Float(d[.level]) / 127))
-            // Approximate the XG envelope/filter offsets in SF2 units.
-            offset(GEN_FILTERFC.rawValue, centered(.cutoff) * 60)
-            offset(GEN_FILTERQ.rawValue, centered(.resonance) * 3)
-            offset(GEN_VOLENVATTACK.rawValue, centered(.attack) * 56)
-            offset(GEN_VOLENVDECAY.rawValue, centered(.decay) * 56)
-        }
-        // Direct voice edits only queue events. A read-only synth API exit
-        // flushes them before audio starts, even if the next MIDI event is far away.
-        var ignored: Int32 = 0
-        _ = fluid_synth_get_cc(synth, ch, 7, &ignored)
-    }
     private var settings: OpaquePointer?
     private var currentSampleRate: Double = 48_000
 
@@ -139,8 +75,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private var dryBufs: [UnsafeMutablePointer<Float>] = []
     private var outTable: [UnsafeMutablePointer<Float>?] = []
     private var portBufs: [UnsafeMutablePointer<Float>] = []  // 4 × (L, R)
-    private var variationSlots: [VariationInsert] = []
-    private var inserts: [InsertionSlot] = []
     private var units: [PortEffectsUnit] = []
     private var masterVols: [LinearSmoothedGain] = []
     private var peaks: [(l: Float, r: Float)] = []
@@ -184,7 +118,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     /// program_select 實際呼叫次數（測試用；證明 RT 未命中時沒碰磁碟）。
     private let programSelectCalls = Atomic<Int>(0)
 
-    public init() {
+    private var dryXG = [Bool](repeating: false, count: 4)
+    private let dryXGFallback: Bool
+
+    public init(dryXGFallback: Bool = false) {
+        self.dryXGFallback = dryXGFallback
         dryBufs = (0..<128).map { _ in
             let p = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxBlockFrames)
             p.initialize(repeating: 0, count: Self.maxBlockFrames)
@@ -259,9 +197,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public func configure(sampleRate: Double, dynamicSampleLoading: Bool) throws {
         teardownSynth()
         clearTuningCache()
-        inserts = (0..<(Self.portCount * 4)).map { _ in InsertionSlot(rate: sampleRate) }
-        effectBeat = 0
-        variationSlots = (0..<Self.portCount).map { _ in VariationInsert(sampleRate) }
         currentSampleRate = sampleRate
         dynamicLoading = dynamicSampleLoading
         pinnedKeys = []
@@ -493,11 +428,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     /// Program/Bank 保留（E09 不重送，§5.5 表未列）。
     public func reset(port: UInt8, standard: MIDIStandard) {
         guard let synth, port < Self.portCount else { return }
-        clearDrumKeyParameters(port: port)
-        for c in 0..<16 {
-            drumMode[Int(port) * 16 + c] = c == 9
-            kitBank[Int(port) * 16 + c] = false
-        }
+        dryXG[Int(port)] = dryXGFallback && standard == .xg
         let pbs: Int32 = standard == .mt32 ? 12 : 2
         // Back to Omni On / Poly for this port's group only (the group stays
         // 16 channels wide; never fluid_synth_system_reset, which re-merges all 64).
@@ -547,8 +478,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         masterFine[Int(port)] = 0
         masterCoarse[Int(port)] = 0
         masterVols[Int(port)].snapTo(1.0)
-        variationSlots[Int(port)].reset()
-        for i in 0..<4 { inserts[Int(port) * 4 + i].reset() }
         units[Int(port)].reset()
         units[Int(port)].snapParameters(.powerOnDefault)
         clearTuningCache()
@@ -564,11 +493,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             switch timed.event {
             case .noteOn(let note, let velocity):
                 guard note < 128 else { continue }
-                let i = Int(fchan)
                 if velocity == 0 {
                     _ = fluid_synth_noteoff(synth, fchan, Int32(note))
-                } else if (drumMode[i] || kitBank[i]), drums[i * 128 + Int(note)].active {
-                    strike(synth, fchan, Int32(note), Int32(velocity), drums[i * 128 + Int(note)])
                 } else {
                     _ = fluid_synth_noteon(synth, fchan, Int32(note), Int32(velocity))
                 }
@@ -621,9 +547,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                 _ = fluid_synth_program_select(
                     synth, fchan, sfid, Int32(bank), Int32(program)
                 )
-                kitBank[Int(fchan)] = bank == 127 || bank == 126 || bank == 128
             case .setDrumChannel(let isDrum):
-                drumMode[Int(fchan)] = isDrum
                 _ = fluid_synth_set_channel_type(
                     synth, fchan,
                     Int32(
@@ -689,9 +613,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     cc(fchan, 121, 0)
                     clearNativeOffsets(Int(fchan))
                 }
-            case .drumKeyParameter(let key, let parameter, let value):
-                guard key < 128, value < 128 else { continue }
-                drums[Int(fchan) * 128 + Int(key)][parameter] = value
+            case .drumKeyParameter: continue
             case .voiceShaping:
                 // 事件型別保留（宣告不變），此處一律吃掉：CC71–75 在 controlChange
                 // 分支換成 generator；顫音 NRPN 走 CC76–78。
@@ -735,23 +657,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         }
     }
 
-    private var effectBeat: Float = 0
-    public func setEffectBeat(_ seconds: Float) {
-        guard seconds != effectBeat else { return }
-        effectBeat = seconds
-        for unit in units { unit.setEffectBeat(seconds) }
-        for slot in inserts { slot.setEffectBeat(seconds) }
-        for slot in variationSlots { slot.setEffectBeat(seconds) }
-    }
-
-    public func setInsertion(port: UInt8, slot: UInt8, state: InsertionState) {
-        guard Int(port) < variationSlots.count, slot <= 4 else { return }
-        if slot == 2 {
-            variationSlots[Int(port)].update(state)
-            return
-        }
-        inserts[Int(port) * 4 + Int(slot > 2 ? slot - 1 : slot)].update(state, sampleRate: currentSampleRate)
-    }
 
     public func setEffectParameters(port: UInt8, _ params: EffectParameters) {
         guard port < Self.portCount else { return }
@@ -887,12 +792,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         for fchan in 0..<Self.fluidChannels {
             let l = dryBufs[fchan * 2]
             let r = dryBufs[fchan * 2 + 1]
-            let base = (fchan / 16) * 4
-            let channel = UInt8(fchan % 16)
-            for offset in 0..<4 {
-                inserts[base + offset].render(channel: channel, left: l, right: r, count: frameCount)
-            }
-            variationSlots[fchan / 16].render(channel: channel, left: l, right: r, count: frameCount)
             var peakL: Float = 0
             var peakR: Float = 0
             for i in 0..<frameCount {
@@ -904,6 +803,18 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         left.initialize(repeating: 0, count: frameCount)
         right.initialize(repeating: 0, count: frameCount)
         for port in 0..<Self.portCount {
+            // XG without the emulator: keep the dry mix and master ramp only.
+            if dryXG[port] {
+                for i in 0..<frameCount {
+                    let gain = masterVols[port].next()
+                    for c in 0..<Self.channelsPerPort {
+                        let k = (port * 16 + c) * 2
+                        left[i] += dryBufs[k][i] * gain
+                        right[i] += dryBufs[k + 1][i] * gain
+                    }
+                }
+                continue
+            }
             for c in 0..<Self.channelsPerPort {
                 let fchan = port * 16 + c
                 // Fully silent channels add nothing to the dry sum or sends;

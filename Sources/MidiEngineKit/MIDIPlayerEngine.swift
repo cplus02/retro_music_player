@@ -35,6 +35,7 @@ import Synchronization
 struct ActiveSong: Sendable {
     var generation: UInt64
     var url: URL
+    var originalSMF: Data? = nil
     var prepared: PreparedSong
     var streams: [[ScheduledEvent]]
     /// Per-segment base engines (E11b): chase computation replays from the
@@ -505,6 +506,7 @@ public actor MIDIPlayerEngine {
     }
 
     private func commit(_ song: ActiveSong) async throws {
+        for case let mu as MU2000Backend in song.backends { mu.startStreaming() }
         // Land stopped (§2.3: every load ends in ready, never auto-playing —
         // pause BEFORE the swap so not one block of the new song sounds).
         // (E17's RT commit itself swaps-and-continues by contract; the stop
@@ -1278,6 +1280,11 @@ public actor MIDIPlayerEngine {
                 oplChips: savedOplChips, oplSmart: savedOplSmart,
                 oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem)
         )
+        if let mu = built.backend as? MU2000Backend {
+            var budget = MemoryBudget()
+            try mu.prepare(song.prepared, song.arena, original: song.originalSMF, budget: &budget)
+            mu.startStreaming()
+        }
         let resolvedID = built.resolvedID
         if resolvedID != target {
             if persistSelection { savedSelection = .fixed(resolvedID) }
@@ -2226,6 +2233,8 @@ extension MIDIPlayerEngine {
         switch selection {
         case .automatic:
             if isPLAY5 { return .opna }
+            if (manualStandard == .xg || (manualStandard == nil && !standards.isEmpty &&
+                standards.allSatisfy { $0 == .xg })) && MU2000Backend.available { return .mu2000 }
             // A manual standard overrides the detected one; only MT-32 asks
             // for the emulator.
             let wantsMT32: Bool
