@@ -6,7 +6,7 @@ import MidiCompat
 import MidiEngineCore
 import MidiSequencer
 
-final class MU2000Backend: SongClockBackend, @unchecked Sendable {
+final class MU2000Backend: SongClockBackend, PeakReportingBackend, @unchecked Sendable {
     let id = "mu2000"
     let displayName = "S-MU2000"
     let supportedPortCount = 4
@@ -83,6 +83,13 @@ final class MU2000Backend: SongClockBackend, @unchecked Sendable {
     }
     func render(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frameCount: Int) {
         if let chip { rmp_mu_read(chip, left, right, Int32(frameCount), sampleRate) }
+    }
+    func peak(port: UInt8, channel: UInt8) -> (l: Float, r: Float) {
+        guard let chip, port < 4, channel < 16 else { return (0, 0) }
+        let part = Int(port) * 16 + Int(channel)
+        guard mask & (1 << part) == 0 else { return (0, 0) }
+        let level = rmp_mu_peak(chip, Int32(part))
+        return (level, level)
     }
     func configure(sampleRate: Double) throws { self.sampleRate = sampleRate }
     func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) {}

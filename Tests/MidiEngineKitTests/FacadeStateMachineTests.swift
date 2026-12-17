@@ -388,6 +388,17 @@ private final class PumpDriver: Sendable {
     }
 
     @Test func mu2000AutomaticRouting() async throws {
+        let defaults = UserDefaults.standard
+        let args = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        let testROM = ProcessInfo.processInfo.environment["RMP_TEST_MU_ROM"]
+        if let rom = testROM {
+            defaults.setVolatileDomain(args.merging(["MU2000ROMDirectory": rom]) { _, new in new },
+                                       forName: UserDefaults.argumentDomain)
+            #expect(MU2000Backend.available)
+        }
+        defer {
+            if testROM != nil { defaults.setVolatileDomain(args, forName: UserDefaults.argumentDomain) }
+        }
         let reset: [UInt8] = [0xF0, 0x43, 0x10, 0x4C, 0, 0, 0x7E, 0, 0xF7]
         let url = try writeTemp(SMF.file(tracks: [SMF.sysExTrack(packet: reset)]), name: "mu-auto")
         let song = try await MIDIPlayerEngine.prepare(
@@ -423,16 +434,55 @@ private final class PumpDriver: Sendable {
             mu.controls(muted: 0, transpose: 0)
             _ = read(0)
             mu.startStreaming()
-            var live = [Float](repeating: 0, count: 512)
-            var right = live
+            let core = EngineRenderCore()
+            core.loadSongStopped(
+                SequencerSong(prepared: song.prepared, streams: song.streams,
+                              loopApplies: song.loopApplies, loopNeedsPacing: song.loopNeedsPacing,
+                              lyrics: song.lyrics),
+                backends: [mu], engines: song.baseEngines.first ?? [],
+                tracker: song.tracker, router: song.routing)
+            var left = [Float](repeating: 0, count: 512)
+            var right = left
+            var levels = [PeakEntry](repeating: PeakEntry(), count: 4 * 16 * 16)
+            func pull(_ command: AudioCommand? = nil) -> Float {
+                if let command { _ = core.commands.post(command, generation: 0, timeout: 1) }
+                core.render(intoLeft: &left, intoRight: &right, frameCount: 512)
+                if command != nil { #expect(core.commands.receiveCompletion(timeout: 1)?.payload == .done) }
+                levels.withUnsafeMutableBufferPointer { core.readPeaks(into: $0) }
+                return max(left.map(abs).max()!, right.map(abs).max()!)
+            }
+            #expect(pull() == 0)
             var peak: Float = 0
+            var meter: Float = 0
             for block in 0..<24 {
-                mu.synchronize(seconds: Double(block * 512) / 48000, secondsPerFrame: 1 / 48000.0)
-                mu.render(left: &live, right: &right, frameCount: 512)
-                peak = max(peak, live.map(abs).max()!)
+                peak = max(peak, pull(block == 0 ? .play : nil))
+                meter = max(meter, levels[0].peakL)
+                #expect(levels[1].peakL == 0)
                 try await Task.sleep(for: .milliseconds(11))
             }
-            #expect(peak > 0.00001)
+            print("XG stream", peak, "staff", meter)
+            #expect(peak > 0.00001 && meter > 0.002 && meter < 1)
+            let position = core.currentTransportUpdate().position.songSeconds
+            _ = pull(.pause)
+            for _ in 0..<12 {
+                #expect(pull() == 0)
+                #expect(levels[0].peakL == 0)
+                #expect(core.currentTransportUpdate().position.songSeconds == position)
+            }
+            #expect(pull(.play) > 0)
+            _ = pull(.pause)
+            let rewind = SeekPackage(engines: song.baseEngines.first ?? [],
+                                     applies: [(events: [], calls: [])],
+                                     segment: 0, eventIndex: 0, songSeconds: 0, tick: 0)
+            _ = pull(.seek(package: rewind, expectPacing: false))
+            #expect(core.currentTransportUpdate().position.songSeconds == 0)
+            #expect(pull() == 0)
+            var replay: Float = 0
+            for block in 0..<24 {
+                replay = max(replay, pull(block == 0 ? .play : nil))
+                try await Task.sleep(for: .milliseconds(11))
+            }
+            #expect(replay > 0.00001)
         } else {
             #expect(song.backendIDs == [.fluidsynth])
             #expect(song.diagnostics.contains { $0.code == .mu2000ROMFallback })

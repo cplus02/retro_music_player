@@ -13,7 +13,7 @@ struct RMPMU {
     static constexpr int N = 128, capacity = 32;
     struct Block {
         uint64_t generation, start;
-        float left[N], right[N];
+        float left[N], right[N], peaks[64];
     } blocks[capacity];
     std::atomic<uint64_t> head{0}, tail{0}, generation{0}, mute{0};
     std::atomic<double> target{0}, speed{1};
@@ -21,6 +21,7 @@ struct RMPMU {
     std::atomic<bool> stop{false};
     std::thread worker;
     ~RMPMU() { stop = true; if (worker.joinable()) worker.join(); }
+    float consumedPeaks[64]{};
     uint64_t consumed = 0;
     double expected = 0, frame = 0, phase = 0, tempo = 1;
     int transpose = 0;
@@ -192,6 +193,7 @@ void rmp_mu_start(RMPMU *p,double rate) {
     if (p->worker.joinable()) return;
     p->worker=std::thread([p,rate] {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
+        p->chip.set_part_scopes(true);
         uint64_t gen=0, produced=0;
         while (!p->stop) {
             auto h=p->head.load();
@@ -209,6 +211,19 @@ void rmp_mu_start(RMPMU *p,double rate) {
             block.generation=gen;
             block.start=produced;
             render(*p,block.left,block.right,RMPMU::N,rate);
+            // Publish mono dry levels alongside PCM, never from the lookahead
+            // position on the device thread. The scope uses the native 44.1 kHz clock.
+            float samples[mu2000::PSCOPE_N];
+            const int count=std::clamp(int(std::ceil(RMPMU::N*44100./rate)),1,int(mu2000::PSCOPE_N));
+            for (int part=0;part<64;++part) {
+                float peak=0;
+                if (part<(p->usb?64:32) && !(p->chip.part_mute() & (uint64_t(1)<<part))) {
+                    p->chip.part_scope_read(part,samples,count);
+                    for (int i=0;i<count;++i) peak=std::max(peak,std::abs(samples[i]));
+                }
+                // SWP30 voices are signed 24-bit samples before the DAC mixer.
+                block.peaks[part]=peak/float(1<<23);
+            }
             produced+=RMPMU::N;
             p->head.store(h+1);
         }
@@ -234,6 +249,7 @@ void rmp_mu_sync(RMPMU *p,double seconds,double speed,uint64_t mute,int transpos
 }
 
 void rmp_mu_read(RMPMU *p,float *l,float *r,int n,double rate) {
+    std::fill_n(p->consumedPeaks,64,0.f);
     p->expected+=n*p->speed.load()/rate;
     if (!p->worker.joinable()) {
         render(*p,l,r,n,rate);
@@ -251,10 +267,16 @@ void rmp_mu_read(RMPMU *p,float *l,float *r,int n,double rate) {
         int take=std::min(n,RMPMU::N-offset);
         std::copy_n(block.left+offset,take,l);
         std::copy_n(block.right+offset,take,r);
+        for (int part=0;part<64;++part)
+            p->consumedPeaks[part]=std::max(p->consumedPeaks[part],block.peaks[part]);
         l+=take; r+=take; n-=take; p->consumed+=take;
         if (offset+take==RMPMU::N) p->tail.store(t+1);
     }
     std::fill_n(l,n,0);
     std::fill_n(r,n,0);
     p->consumed+=n;
+}
+
+float rmp_mu_peak(const RMPMU *p,int part) {
+    return part>=0 && part<64 ? p->consumedPeaks[part] : 0.f;
 }

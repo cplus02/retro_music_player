@@ -528,15 +528,18 @@ public final class EngineRenderCore: @unchecked Sendable {
     /// Bit i is set when slots[i] conforms to PeakReportingBackend
     /// (same adoption-time caching as `parameterSlotMask` above).
     private var peakSlotMask: UInt8 = 0
+    private var clockSlotMask: UInt8 = 0
 
     private func refreshSlotCasts() {
         var parameterMask: UInt8 = 0
         var failureMask: UInt8 = 0
+        clockSlotMask = 0
         var peakMask: UInt8 = 0
         for i in 0..<adoptedCount {
             guard let slot = slots[i] else { continue }
             if slot is any BackendParameterConfigurable { parameterMask |= UInt8(1) << i }
             if slot is any RuntimeFailureReportingBackend { failureMask |= UInt8(1) << i }
+            if slot is any SongClockBackend { clockSlotMask |= UInt8(1) << i }
             if slot is any PeakReportingBackend { peakMask |= UInt8(1) << i }
         }
         parameterSlotMask = parameterMask
@@ -922,6 +925,12 @@ public final class EngineRenderCore: @unchecked Sendable {
     ) {
         for b in 0..<adoptedCount {
             guard !released[b], let backend = slots[b] else { continue }
+            // A song stream contains future music, not just synth release tails.
+            // Leave its read cursor parked even while the device keeps pulling.
+            if clockSlotMask & (UInt8(1) << b) != 0 {
+                if pendingRelease?.index == b { releaseFades[b].snapTo(0) }
+                continue
+            }
             let tempL = backendTemps[b * 2]
             let tempR = backendTemps[b * 2 + 1]
             backend.render(left: tempL, right: tempR, frameCount: frames)
@@ -997,6 +1006,8 @@ public final class EngineRenderCore: @unchecked Sendable {
                 {
                     // Peak-reporting backends fill per-destination-channel
                     // peaks; the rest leave zeros.
+                    let parked = clockSlotMask & (UInt8(1) << b) != 0
+                        && (!playing || !songLoaded || seekMuted)
                     for p in 0..<reporter.supportedPortCount {
                         for c in 0..<16 {
                             guard
@@ -1004,7 +1015,8 @@ public final class EngineRenderCore: @unchecked Sendable {
                                     backend: b, port: UInt8(p), channel: UInt8(c)
                                 )
                             else { continue }
-                            let peak = reporter.peak(port: UInt8(p), channel: UInt8(c))
+                            let peak = parked ? (l: Float.zero, r: Float.zero)
+                                : reporter.peak(port: UInt8(p), channel: UInt8(c))
                             back[index] = PeakEntry(peakL: peak.l, peakR: peak.r)
                         }
                     }
