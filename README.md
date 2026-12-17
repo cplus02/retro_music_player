@@ -30,7 +30,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 特色
 
-1. **四種音源，一個 App。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）可手動指定，也能在 MT-32 與 GM/GS 之間自動選擇。
+1. **多種復古音源，一個 App。** GM/GS、FM（OPL3）、MT-32、XG（MU-2000）、PC-98（OPNA）可手動指定，也能依曲目自動選擇。
 2. **支援自訂音色。** MT-32 曲目可以搭配自訂音色（`.syx` patch bank），套用時總譜與 LCD 會標示「自訂音色」。
 3. **PC-98 原生支援。** 直接播放 PLAY5 與 DK4（`.m`）曲目，走 OPNA 音源。
 4. **真正的即時總譜。** 五線譜、播放頭、正在發聲的音符會發亮，捲動對齊螢幕刷新（vsync），不是慢半拍的預覽圖。
@@ -49,27 +49,22 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | MT-32 音源 | 經典 Roland MT-32 | 自備 ROM |
 | PC-98 音源 | 日本 PC-98 的 OPNA | 無 |
 | 系統內建音源 | macOS 的備援音色 | 無 |
-| XG 音源 | Yamaha XG 音源模擬 | XG 自動使用 S-MU2000 核心；需自備 MU2000 ROM |
+| XG 音源（MU-2000） | Yamaha XG 音源模擬 | XG 自動使用 S-MU2000 核心；需自備 MU-2000 ROM |
 
 支援的曲目格式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5、DK4）。
 
 ### XG 支援度
 
-XG 曲目可自動導流至 S-MU2000 模擬核心。核心採 BSD-3-Clause，著作權與第三方來源見 `THIRD_PARTY_LICENSES.md`。程式不含 Yamaha ROM；使用者須自行取得並設定。缺少 ROM 時會使用 FluidSynth 備援，聽感不等同 MU2000。
+XG 曲目在備妥 MU-2000 ROM 時會自動導流至 S-MU2000 模擬核心（BSD-3-Clause，著作權與第三方來源見 `THIRD_PARTY_LICENSES.md`）。程式不含 Yamaha ROM；使用者須自行合法取得並於「設定 → ROM」匯入。缺少 ROM 時會跳出提示並提供前往設定的入口，同時改以相容 SoundFont 備援播放（不含 XG 原廠效果層，聽感不等同 MU-2000）。
 
 | 項目 | 支援度 |
 |---|---|
 | 自動辨識、手動指定、介面顯示 | 完整 |
-| XG SysEx（主音量、調音、移調、效果器、LCD 文字等） | S-MU2000 核心處理 |
-| 音色選擇（含鼓組、SFX） | 部分：變化音色（LSB）目前只有 LSB 0 有對照 |
-| 效果器（殘響、合唱、變化效果） | 近似：已支援 46 種 Variation 型號，但非原廠演算法 |
-| 鼓組 NRPN（音高、音量、聲像等） | 部分：每個鍵的濾波、包絡等尚未支援 |
+| XG SysEx、音色與鼓組（含變化音色／SFX）、效果器（殘響／合唱／Variation／插入效果）與逐鍵鼓組參數 | 備妥 MU-2000 ROM 時由 S-MU2000 核心完整處理 |
+| 缺少 MU-2000 ROM 時的備援播放 | 以 GM/GS 相容 SoundFont 備援播放，並提示使用者前往設定匯入 ROM |
 
-目前支援狀況：
+後續規劃：
 
-- **音色**：先確認內建音色庫是否含 XG 音色組；沒有就改用授權允許的 XG 編排 SoundFont。
-- **XG 音源**：由 S-MU2000 核心模擬；ROM 缺失時退回 FluidSynth。
-- **外部 MIDI 裝置、XMI 容器**：分別新增後端與轉換器。
 - **MIDI 2.0、同時多音源發聲**：屬架構層級的大改，列為後續。
 
 ### 聽聽看：MT-32 自訂音色的差別
@@ -101,7 +96,7 @@ swift run MidiPlayerApp
 sh Scripts/bundle-app.sh
 ```
 
-需要 Xcode 與 Swift 6。原生相依的 xcframework 由 `Scripts/fetch-deps.sh` 取得（版本鎖在 `Scripts/deps.lock`）；自製的 OPL3 FM 引擎則以預先編譯好的 binary 放在 `Binaries/OPL3.xcframework`（`Scripts/build-opl3.sh` 可在有引擎原始碼時重新產生），一般建置不需要 Rust。
+需要 Xcode 與 Swift 6。原生相依的 xcframework 由 `Scripts/fetch-deps.sh` 取得（版本鎖在 `Scripts/deps.lock`）；自製 OPL3 FM 引擎的完整 Rust 原始碼位於 `Engines/opl3/`，預先編譯的二進位放在 `Binaries/OPL3.xcframework`（可用 `Scripts/build-opl3.sh` 從原始碼重現建置），一般建置不需要 Rust。PLAY5／DK4 解析與驅動位於 `Sources/`，格式規格與獨立工具位於 `Tools/play5/`，YM2203 核心由 `Scripts/build-ymfm.sh` 建置。
 
 ### 授權
 
@@ -139,7 +134,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### 特徴
 
-1. **4つの音源を1つの App で。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）を手動で指定でき、MT-32 と GM/GS の自動選択も行えます。
+1. **複数のレトロ音源を1つの App で。** GM/GS、FM（OPL3）、MT-32、XG（MU-2000）、PC-98（OPNA）を手動で指定でき、曲に応じた自動選択も行えます。
 2. **カスタム音色に対応。** MT-32 の曲にはカスタム音色（`.syx` パッチバンク）を組み合わせられます。適用すると楽譜と LCD に「カスタム音色」と表示されます。
 3. **PC-98 をネイティブにサポート。** PLAY5 と DK4（`.m`）の曲を OPNA 音源でそのまま再生します。
 4. **本物のリアルタイム楽譜。** 五線譜、再生ヘッド、発音中の音符が光り、画面のリフレッシュ（vsync）に合わせてスクロールします。遅れて表示されるプレビュー画像ではありません。
@@ -158,24 +153,22 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 | MT-32 音源 | 名機 Roland MT-32 | ROM を自分で用意 |
 | PC-98 音源 | 日本 PC-98 の OPNA | なし |
 | システム内蔵音源 | macOS のフォールバック音色 | なし |
-| XG 音源 | Yamaha XG 音源のシミュレーション | S-MU2000 を自動選択。MU2000 ROM は別途必要 |
+| XG 音源（MU-2000） | Yamaha XG 音源のシミュレーション | S-MU2000 を自動選択。MU-2000 ROM は別途必要 |
 
 対応する曲の形式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5、DK4）。
 
 ### XG 対応状況
 
-XG 曲は S-MU2000 シミュレーションコアへ自動的に振り分けます。コアは BSD-3-Clause で、著作権と第三者ソフトウェアの情報は `THIRD_PARTY_LICENSES.md` を参照してください。Yamaha の ROM は同梱しません。利用者が適法に所有するハードウェアから取得し、設定する必要があります。ROM がない場合は FluidSynth に切り替わり、MU2000 と同じ音にはなりません。
+MU-2000 ROM が設定されている場合、XG 曲は S-MU2000 シミュレーションコアへ自動的に振り分けます（BSD-3-Clause、著作権と第三者ソフトウェアの情報は `THIRD_PARTY_LICENSES.md` を参照）。Yamaha の ROM は同梱しません。利用者が適法に所有するハードウェアから取得し、「設定 → ROM」から読み込んでください。ROM がない場合は設定画面への案内付きで通知を表示し、互換 SoundFont によるフォールバック再生に切り替わります（MU-2000 と同じ音・エフェクトにはなりません）。
 
 | 項目 | 対応状況 |
 |---|---|
 | 自動認識、手動指定、画面表示 | 完全 |
-| XG SysEx（マスター音量、チューニング、トランスポーズ、エフェクト、LCD テキストなど） | S-MU2000 コアで処理 |
-| 音色選択（ドラムキット、SFX を含む） | 一部：バリエーション音色（LSB）は現在 LSB 0 のみ対応 |
-| エフェクト（リバーブ、コーラス、バリエーションエフェクト） | 近似：Variation は 46 種類に対応するが、Yamaha のオリジナルアルゴリズムではない |
-| ドラムの NRPN（ピッチ、音量、パンなど） | 一部：キーごとのフィルターやエンベロープは未対応 |
+| XG SysEx、音色・ドラムキット（バリエーション／SFX を含む）、エフェクト（リバーブ／コーラス／バリエーション／インサーション）、キーごとのドラム制御 | MU-2000 ROM 導入時に S-MU2000 コアで処理 |
+| MU-2000 ROM 未導入時のフォールバック再生 | GM/GS 互換 SoundFont で再生し、ROM 設定への案内を表示 |
 
-ROM がない場合の FluidSynth 再生は互換フォールバックであり、S-MU2000 の音色・効果を再現するものではありません。
-- **外部 MIDI 機器、XMI コンテナ**：バックエンドとコンバーターをそれぞれ追加します。
+今後の予定：
+
 - **MIDI 2.0、複数音源の同時発音**：設計レベルの大きな変更になるため、今後の課題とします。
 
 ### 聴き比べ：MT-32 カスタム音色の違い
@@ -207,7 +200,7 @@ swift run MidiPlayerApp
 sh Scripts/bundle-app.sh
 ```
 
-Xcode と Swift 6 が必要です。ネイティブ依存の xcframework は `Scripts/fetch-deps.sh` が取得します（バージョンは `Scripts/deps.lock` で固定）。自作の OPL3 FM エンジンは事前ビルド済みバイナリとして `Binaries/OPL3.xcframework` に置いています（エンジンのソースがある場合は `Scripts/build-opl3.sh` で再生成可能）。通常のビルドに Rust は不要です。
+Xcode と Swift 6 が必要です。ネイティブ依存の xcframework は `Scripts/fetch-deps.sh` が取得します（バージョンは `Scripts/deps.lock` で固定）。自作 OPL3 FM エンジンの Rust ソースは本リポジトリの `Engines/opl3/` に含まれており、事前ビルド済みバイナリは `Binaries/OPL3.xcframework` に置いています（`Scripts/build-opl3.sh` で再現ビルド可能、通常のビルドに Rust は不要）。PLAY5／DK4 のパーサーとドライバーは `Sources/`、仕様と補助ツールは `Tools/play5/` にあり、YM2203 コアは `Scripts/build-ymfm.sh` でビルドします。
 
 ### ライセンス
 
@@ -245,7 +238,7 @@ From the playlist and live scores for two sound sources to settings, everything 
 
 ### Features
 
-1. **Four sound sources, one app.** Choose GM/GS, FM (OPL3), MT-32 or PC-98 (OPNA) by hand, or let it pick automatically between MT-32 and GM/GS.
+1. **Multiple retro sound sources, one app.** Choose GM/GS, FM (OPL3), MT-32, XG (MU-2000) or PC-98 (OPNA) by hand, or let the player pick automatically per song.
 2. **Custom timbres.** MT-32 songs can use custom timbres (`.syx` patch banks); when applied, the score and LCD show "Custom Timbre".
 3. **Native PC-98 support.** Plays PLAY5 and DK4 (`.m`) songs directly through OPNA.
 4. **A real live score.** The staff, playhead and sounding notes light up, and scrolling is synced to the display refresh (vsync) instead of being a preview image half a beat behind.
@@ -264,28 +257,22 @@ From the playlist and live scores for two sound sources to settings, everything 
 | MT-32 Sound Source | The classic Roland MT-32 | Your own ROM |
 | PC-98 Sound Source | The OPNA of Japanese PC-98 | Nothing |
 | System Built-in Sound Source | macOS fallback timbres | Nothing |
-| XG Sound Source | Yamaha XG-style arrangements | Built-in or custom SoundFont |
+| XG Sound Source (MU-2000) | Yamaha XG module emulation | Auto-selects S-MU2000 core; requires your own MU-2000 ROM |
 
 Supported song formats: `.mid`, `.midi`, `.smf`, `.rmi`, `.kar`, `.m` (PLAY5, DK4).
 
 ### XG Support
 
-XG songs can be detected, selected by hand and played, but we don't have Yamaha's XG sound engine, so what you hear depends on the timbre library you load.
+When MU-2000 ROMs are configured, XG songs are routed automatically to the S-MU2000 emulation core (BSD-3-Clause; see `THIRD_PARTY_LICENSES.md` for copyright and upstream attribution). This project does not bundle Yamaha ROMs; obtain them legally from your own hardware and import them under **Settings → ROM**. When MU-2000 ROMs are missing, the app shows a prompt with a link to Settings and falls back to compatible SoundFont playback (without XG's original effect engine, so it does not sound identical to an MU-2000).
 
 | Item | Support |
 |---|---|
 | Auto-detection, manual selection, UI display | Full |
-| XG SysEx (master volume, tuning, transpose, effects, LCD text, etc.) | Most |
-| Timbre selection (including drum kits and SFX) | Partial: for variation timbres (LSB), only LSB 0 is mapped |
-| Effects (reverb, chorus, variation effects) | Approximate: 46 variation effect models are supported, but they are not Yamaha's original algorithms |
-| Drum NRPN (pitch, volume, pan, etc.) | Partial: per-key filter and envelope are not supported yet |
+| XG SysEx, voices & drum kits (including variations/SFX), effects (reverb/chorus/variation/insertion), per-key drum control | Handled by the S-MU2000 core when MU-2000 ROMs are supplied |
+| Fallback when MU-2000 ROMs are missing | Compatible GM/GS SoundFont playback with a Settings prompt to import ROMs |
 
-Most gaps are being handled with alternatives or are being rewritten:
+Planned for later:
 
-- **Timbres**: first check whether the built-in library has XG tone sets; if not, use a license-compatible XG-arranged SoundFont.
-- **Variation timbre mapping, per-track detune, drum NRPN**: extend within the existing architecture.
-- **Variation effects**: 46 models are in; more DSP types and per-track insert effects still need an effect-architecture rewrite.
-- **External MIDI devices, XMI containers**: add a backend and a converter respectively.
 - **MIDI 2.0, simultaneous multi-source playback**: architecture-level changes, listed for later.
 
 ### Listen: MT-32 Custom Timbre Difference
@@ -317,7 +304,7 @@ swift run MidiPlayerApp
 sh Scripts/bundle-app.sh
 ```
 
-Requires Xcode and Swift 6. Native dependency xcframeworks come from `Scripts/fetch-deps.sh` (versions pinned in `Scripts/deps.lock`); the in-house OPL3 FM engine ships as a prebuilt binary in `Binaries/OPL3.xcframework` (`Scripts/build-opl3.sh` can regenerate it when the engine sources are available). A normal build does not need Rust.
+Requires Xcode and Swift 6. Native dependency xcframeworks come from `Scripts/fetch-deps.sh` (versions pinned in `Scripts/deps.lock`). The in-house OPL3 FM engine's full Rust source lives in `Engines/opl3/` alongside the prebuilt `Binaries/OPL3.xcframework` (`Scripts/build-opl3.sh` rebuilds it reproducibly; normal Swift builds do not need Rust). PLAY5/DK4 parsers and drivers live in `Sources/`, with format specs and standalone tools in `Tools/play5/` and the YM2203 core built by `Scripts/build-ymfm.sh`.
 
 ### License
 

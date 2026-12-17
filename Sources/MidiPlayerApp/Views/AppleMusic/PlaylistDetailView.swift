@@ -18,6 +18,9 @@ struct PlaylistDetailView<ManageItems: View>: View {
     let onPlayPlaylist: (UUID) -> Void
     /// After a successful append-to-queue click: the owner jumps to Now Playing.
     let onAppendToQueue: () -> Void
+    /// A track started playing right away (empty-queue double-click / this
+    /// menu's Play): the owner jumps to Now Playing.
+    let onShowNowPlaying: () -> Void
     let onPendingTrackPlay: (PlaylistDocument, Int, PlaylistItem) -> Void
     let onExportItems: ([PlaylistItem]) -> Void
     let onBeginCreate: ([PlaylistItem]) -> Void
@@ -75,6 +78,8 @@ struct PlaylistDetailView<ManageItems: View>: View {
                                             doc, at: offset)
                                         {
                                             onPendingTrackPlay(doc, offset, item)
+                                        } else {
+                                            onShowNowPlaying()
                                         }
                                     }
                                 )
@@ -231,6 +236,7 @@ struct PlaylistDetailView<ManageItems: View>: View {
                 let index = doc.items.firstIndex(where: { $0.id == item.id })
             {
                 Button(L10n.tr("copy.play")) {
+                    onShowNowPlaying()
                     shell.queueCoordinator.openList(doc, force: true)
                     Task {
                         await shell.queueCoordinator.playQueueItem(

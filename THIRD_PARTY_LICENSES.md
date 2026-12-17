@@ -132,19 +132,19 @@ Thank you!
 
 ## In-house OPL3 (MIT) — optional second FM engine
 
-- Engine code: MIT, written for this project, no third-party code. Linked as a
-  static library from the **prebuilt binary committed in this repository**
-  (`Binaries/OPL3.xcframework`, arm64). The engine's source tree is not part of
-  this repository yet; `Scripts/build-opl3.sh` can regenerate the binary from it
-  (`OPL3_ENGINE_DIR=<engine source>`; rustc 1.97.1, `cargo build --offline
-  --release`, opt-level 3, panic = unwind, no LTO). Normal builds do not need
-  Rust or the engine source. Publishing the engine source is planned.
+- Engine code: MIT (`Engines/opl3/LICENSE`), written for this project, zero
+  third-party crate dependencies. Full Rust source lives in this repository at
+  `Engines/opl3/`. Linked as a static library from `Binaries/OPL3.xcframework`
+  (arm64); `Scripts/build-opl3.sh` rebuilds it reproducibly from `Engines/opl3/`
+  (rustc 1.97.1, `cargo build --offline --release`, opt-level 3, panic = unwind,
+  no LTO; normal Swift builds do not require Rust unless regenerating the
+  framework).
 - The bundled timbre file `fatman.wopl` is the AIL Fat Man bank already
   embedded in libADLMIDI (GPL-3.0-or-later). It is not part of the MIT
   engine. Shipping it does not change the app's GPL-3.0-or-later license.
 - Default FM engine remains libADLMIDI. The in-house engine is opt-in.
 
-## ymfm (BSD-3-Clause) — OPNA backend for PLAY5
+## ymfm (BSD-3-Clause) — OPNA backend for PLAY5 / DK4
 
 - Aaron Giles' Yamaha FM/SSG emulation (https://github.com/aaronsgiles/ymfm),
   the MAME chip cores. Only the YM2203 (3 FM + 3 SSG) is linked, through the
@@ -152,8 +152,10 @@ Thank you!
 - Pinned by commit and SHA-256 in `Scripts/build-ymfm.sh`; built as a static
   archive into `Vendor/Frameworks/YMFM.xcframework`. No ROMs, no tables
   beyond ymfm's own BSD-licensed source.
-- It plays elf's PLAY5 `.M` sequences, whose voice parameters travel inside
-  each song file. Nothing from the original games ships with the app.
+- Runtime parsers and chip drivers live in `Sources/MidiEngineCore/Parser/{Play5,DK4}.swift`
+  and `Sources/MidiBackends/OPNA/`; standalone PLAY5/DK4 specs and tooling live
+  in `Tools/play5/` (GPL-3.0-or-later, this project). Nothing from the original
+  games ships with the app.
 
 ymfm license text (BSD 3-Clause), reproduced as its terms require:
 

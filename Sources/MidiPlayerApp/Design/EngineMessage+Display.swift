@@ -7,7 +7,7 @@ extension BackendNameKey {
         case .gmGS: L10n.tr("EngineMessage+Display.gmGS")
         case .fm: L10n.tr("EngineMessage+Display.fm")
         case .mt32: L10n.tr("EngineMessage+Display.mt32")
-        case .mu2000: "S-MU2000"
+        case .mu2000: L10n.tr("EngineMessage+Display.mu2000")
         case .pc98: L10n.tr("EngineMessage+Display.pc98")
         case .system: L10n.tr("EngineMessage+Display.system")
         case .external: L10n.tr("EngineMessage+Display.external")
@@ -36,6 +36,8 @@ extension EngineMessage {
                 + L10n.tr("EngineMessage.play5Using", "\(name.displayName)")
         case .missingROM:
             L10n.tr("ui.b4a3d3fb1e")
+        case .missingMU2000ROM:
+            L10n.tr("EngineMessage+Display.missingMU2000ROM")
         case .embeddedUnsupported(let name):
             L10n.tr("ui.4c6a753ab2", "\(name.displayName)")
         case .bankEmbedded(let bankName):

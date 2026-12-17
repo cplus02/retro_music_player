@@ -14,6 +14,8 @@ public enum EngineError: Error, Sendable, Equatable {
     case noSoundFont
     /// `.fixed(.mt32)` (or MT-32 selection) without usable ROMs.
     case romUnavailable
+    /// `.fixed(.mu2000)` without a complete MU-2000 ROM set.
+    case mu2000ROMUnavailable
     /// A queued/background candidate was revoked by a newer load/unload.
     case cancelled
     /// Type 2 segment index out of range.

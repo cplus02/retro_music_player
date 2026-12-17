@@ -39,6 +39,7 @@ public func userFacingMessage(for error: EngineError) -> String {
     case .limitExceeded: L10n.tr("PlayerViewModel.limitExceeded")
     case .noSoundFont: L10n.tr("PlayerViewModel.noSoundFont")
     case .romUnavailable: L10n.tr("PlayerViewModel.romUnavailable")
+    case .mu2000ROMUnavailable: L10n.tr("PlayerViewModel.mu2000ROMUnavailable")
     case .cancelled: L10n.tr("PlayerViewModel.cancelled")
     case .invalidSequenceIndex: L10n.tr("PlayerViewModel.invalidSequenceIndex")
     case .invalidStateTransition: L10n.tr("PlayerViewModel.invalidStateTransition")
@@ -705,6 +706,7 @@ public final class PlayerViewModel {
             durationSeconds = songMetadata?.durationSeconds
             refreshEngineLine()
             await noteFMFallback()
+            await noteLoadDiagnostics()
             noteBackendMismatch()
         } catch {
             report(error)
@@ -974,6 +976,9 @@ public final class PlayerViewModel {
         if let engineError = error as? EngineError, engineError == .romUnavailable {
             settingsScrollTarget = "mt32"
             toasts.enqueue(message, action: .openMT32)
+        } else if let engineError = error as? EngineError, engineError == .mu2000ROMUnavailable {
+            settingsScrollTarget = "rom"
+            toasts.enqueue(message, action: .openROMSettings)
         } else if let engineError = error as? EngineError, engineError == .noSoundFont {
             settingsPinned = true
             settingsScrollTarget = "soundfonts"
@@ -1206,6 +1211,20 @@ public final class PlayerViewModel {
         }
         // Voices counted live; no sample-rate readout on the panel.
         lcdStatus = "\(standardText) · \(voices)"
+    }
+
+    private func noteLoadDiagnostics() async {
+        let summary = await engine.diagnosticsSummary()
+        for diag in summary.diagnostics where !diagnostics.contains(diag) {
+            diagnostics.append(diag)
+        }
+        if diagnostics.count > 200 {
+            diagnostics.removeFirst(diagnostics.count - 200)
+        }
+        refreshWarningCount()
+        if let muFallback = summary.diagnostics.first(where: { $0.code == .mu2000ROMFallback }) {
+            toasts.enqueue(muFallback.displayMessage, action: .openROMSettings)
+        }
     }
 
     private func refreshWarningCount() {

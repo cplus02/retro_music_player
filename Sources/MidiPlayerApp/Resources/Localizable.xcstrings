@@ -2769,6 +2769,54 @@
         }
       }
     },
+    "EngineMessage+Display.missingMU2000ROM": {
+      "comment": "Design/EngineMessage+Display.swift:41",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到 MU-2000 ROM，已改用相容音源播放"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MU-2000 ROM not found. Playing with a compatible fallback sound source."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MU-2000 ROM が見つからないため、互換音源で再生しています"
+          }
+        }
+      }
+    },
+    "EngineMessage+Display.mu2000": {
+      "comment": "Design/EngineMessage+Display.swift:10",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "XG 音源（MU-2000）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "XG Sound Source (MU-2000)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "XG 音源（MU-2000）"
+          }
+        }
+      }
+    },
     "EngineMessage+Display.pc98": {
       "comment": "Design/EngineMessage+Display.swift:10",
       "extractionState": "manual",
@@ -3341,6 +3389,30 @@
           "stringUnit": {
             "state": "translated",
             "value": "使用できるSoundFontが読み込まれていません。設定でSoundFontを確認してください"
+          }
+        }
+      }
+    },
+    "PlayerViewModel.mu2000ROMUnavailable": {
+      "comment": "ViewModels/PlayerViewModel.swift:42",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未匯入 MU-2000 ROM，請在設定中匯入"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No MU-2000 ROM imported. Import one in Settings."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MU-2000 ROM がまだ読み込まれていません。設定で読み込んでください"
           }
         }
       }
@@ -17678,19 +17750,19 @@
       "zh-Hant": {
         "stringUnit": {
           "state": "translated",
-          "value": "非 FluidSynth GS 播放"
+          "value": "非 GS 音源播放"
         }
       },
       "en": {
         "stringUnit": {
           "state": "translated",
-          "value": "Not FluidSynth GS playback"
+          "value": "Not GS sound source playback"
         }
       },
       "ja": {
         "stringUnit": {
           "state": "translated",
-          "value": "FluidSynth GS再生ではありません"
+          "value": "GS音源再生ではありません"
         }
       }
     }
@@ -17701,19 +17773,19 @@
       "zh-Hant": {
         "stringUnit": {
           "state": "translated",
-          "value": "非 FluidSynth GM／GM2 播放"
+          "value": "非 GM／GM2 音源播放"
         }
       },
       "en": {
         "stringUnit": {
           "state": "translated",
-          "value": "Not FluidSynth GM/GM2 playback"
+          "value": "Not GM/GM2 sound source playback"
         }
       },
       "ja": {
         "stringUnit": {
           "state": "translated",
-          "value": "FluidSynth GM/GM2再生ではありません"
+          "value": "GM/GM2音源再生ではありません"
         }
       }
     }
@@ -17724,19 +17796,19 @@
       "zh-Hant": {
         "stringUnit": {
           "state": "translated",
-          "value": "非 FluidSynth XG 播放"
+          "value": "非 XG 相容音源播放"
         }
       },
       "en": {
         "stringUnit": {
           "state": "translated",
-          "value": "Not FluidSynth XG playback"
+          "value": "Not XG compatible sound source playback"
         }
       },
       "ja": {
         "stringUnit": {
           "state": "translated",
-          "value": "FluidSynth XG再生ではありません"
+          "value": "XG互換音源再生ではありません"
         }
       }
     }
@@ -17839,19 +17911,19 @@
       "zh-Hant": {
         "stringUnit": {
           "state": "translated",
-          "value": "S-MU2000 詳細"
+          "value": "XG（MU-2000）詳細"
         }
       },
       "en": {
         "stringUnit": {
           "state": "translated",
-          "value": "S-MU2000 details"
+          "value": "XG (MU-2000) details"
         }
       },
       "ja": {
         "stringUnit": {
           "state": "translated",
-          "value": "S-MU2000 詳細"
+          "value": "XG（MU-2000）詳細"
         }
       }
     }
@@ -17977,19 +18049,19 @@
       "zh-Hant": {
         "stringUnit": {
           "state": "translated",
-          "value": "內建 OPL3"
+          "value": "進階調音模式"
         }
       },
       "en": {
         "stringUnit": {
           "state": "translated",
-          "value": "Built-in OPL3"
+          "value": "Advanced tuning mode"
         }
       },
       "ja": {
         "stringUnit": {
           "state": "translated",
-          "value": "内蔵OPL3"
+          "value": "詳細チューニングモード"
         }
       }
     }
@@ -18000,19 +18072,19 @@
       "zh-Hant": {
         "stringUnit": {
           "state": "translated",
-          "value": "libADLMIDI"
+          "value": "標準模式"
         }
       },
       "en": {
         "stringUnit": {
           "state": "translated",
-          "value": "libADLMIDI"
+          "value": "Standard mode"
         }
       },
       "ja": {
         "stringUnit": {
           "state": "translated",
-          "value": "libADLMIDI"
+          "value": "標準モード"
         }
       }
     }
@@ -18138,19 +18210,19 @@
       "zh-Hant": {
         "stringUnit": {
           "state": "translated",
-          "value": "FluidSynth 映射播放中"
+          "value": "相容音源映射播放中"
         }
       },
       "en": {
         "stringUnit": {
           "state": "translated",
-          "value": "Playing via FluidSynth mapping"
+          "value": "Playing via compatible fallback mapping"
         }
       },
       "ja": {
         "stringUnit": {
           "state": "translated",
-          "value": "FluidSynthマッピング再生中"
+          "value": "互換音源マッピング再生中"
         }
       }
     }
@@ -18897,19 +18969,19 @@
       "zh-Hant": {
         "stringUnit": {
           "state": "translated",
-          "value": "OPNA／PC-98 詳細"
+          "value": "PC-98 音源詳細"
         }
       },
       "en": {
         "stringUnit": {
           "state": "translated",
-          "value": "OPNA / PC-98 details"
+          "value": "PC-98 sound source details"
         }
       },
       "ja": {
         "stringUnit": {
           "state": "translated",
-          "value": "OPNA／PC-98詳細"
+          "value": "PC-98音源詳細"
         }
       }
     }
@@ -19449,19 +19521,19 @@
       "zh-Hant": {
         "stringUnit": {
           "state": "translated",
-          "value": "OPNA 聲部以轉換通道與曲目音色表驅動，沒有 MIDI Bank/Program 或控制語意，快照值為合成佔位"
+          "value": "PC-98 聲部以轉換通道與曲目音色表驅動，沒有 MIDI Bank/Program 或控制語意，快照值為合成佔位"
         }
       },
       "en": {
         "stringUnit": {
           "state": "translated",
-          "value": "OPNA voices are driven by converted channels and the song voice table, with no MIDI Bank/Program or control semantics; snapshot values are synthesized placeholders"
+          "value": "PC-98 voices are driven by converted channels and the song voice table, with no MIDI Bank/Program or control semantics; snapshot values are synthesized placeholders"
         }
       },
       "ja": {
         "stringUnit": {
           "state": "translated",
-          "value": "OPNAボイスは変換チャンネルと曲の音色テーブルで駆動され、MIDIバンク/プログラムやコントロールの意味はなく、スナップショット値は合成プレースホルダーです"
+          "value": "PC-98ボイスは変換チャンネルと曲の音色テーブルで駆動され、MIDIバンク/プログラムやコントロールの意味はなく、スナップショット値は合成プレースホルダーです"
         }
       }
     }
@@ -19472,19 +19544,19 @@
       "zh-Hant": {
         "stringUnit": {
           "state": "translated",
-          "value": "快照與引擎未回報 OPNA 聲部音色定義"
+          "value": "快照與引擎未回報 PC-98 聲部音色定義"
         }
       },
       "en": {
         "stringUnit": {
           "state": "translated",
-          "value": "Neither the snapshot nor the engine reports the OPNA voice definition"
+          "value": "Neither the snapshot nor the engine reports the PC-98 voice definition"
         }
       },
       "ja": {
         "stringUnit": {
           "state": "translated",
-          "value": "スナップショットもエンジンもOPNAボイス定義を報告していません"
+          "value": "スナップショットもエンジンもPC-98ボイス定義を報告していません"
         }
       }
     }
@@ -19495,19 +19567,19 @@
       "zh-Hant": {
         "stringUnit": {
           "state": "translated",
-          "value": "此聲道在 OPNA 後端沒有對應晶片聲部"
+          "value": "此聲道在 PC-98 音源沒有對應晶片聲部"
         }
       },
       "en": {
         "stringUnit": {
           "state": "translated",
-          "value": "This channel has no corresponding chip voice in the OPNA backend"
+          "value": "This channel has no corresponding chip voice in the PC-98 sound source"
         }
       },
       "ja": {
         "stringUnit": {
           "state": "translated",
-          "value": "このチャンネルに対応するOPNAチップボイスはありません"
+          "value": "このチャンネルに対応するPC-98チップボイスはありません"
         }
       }
     }

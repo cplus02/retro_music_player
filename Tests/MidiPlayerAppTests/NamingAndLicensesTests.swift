@@ -13,7 +13,7 @@ import Testing
 @Suite(TraditionalChinese()) struct BackendNamingGuardTests {
     private let banned = [
         "FluidSynth", "ADLMIDI", "mt32emu", "munt", "ymfm", "Audio Unit",
-        "CoreMIDI", "OPNA", "自製", "FLUIDSYNTH",
+        "CoreMIDI", "OPNA", "S-MU2000", "libADLMIDI", "自製", "FLUIDSYNTH",
     ]
 
     @Test func descriptorNamesArePlainLanguage() {
@@ -35,6 +35,7 @@ import Testing
         #expect(BackendID.adlmidi.descriptor.displayName == "FM 音源（OPL3）")
         #expect(BackendID.opl3.descriptor.displayName == "FM 音源（OPL3）")
         #expect(BackendID.mt32.descriptor.displayName == "MT-32 音源")
+        #expect(BackendID.mu2000.descriptor.displayName == "XG 音源（MU-2000）")
         #expect(BackendID.opna.descriptor.displayName == "PC-98 音源")
         #expect(BackendID.audiounit.descriptor.displayName == "系統內建音源")
         #expect(BackendID.audiounit.descriptor.menuTitle == "系統內建音源（備援）")
@@ -57,6 +58,7 @@ import Testing
             (.limitExceeded("budget"), "檔案過大或超出處理上限"),
             (.noSoundFont, "尚未載入可用音色庫，請在設定中檢查音色庫"),
             (.romUnavailable, "尚未匯入 MT-32 ROM，請在設定中匯入"),
+            (.mu2000ROMUnavailable, "尚未匯入 MU-2000 ROM，請在設定中匯入"),
             (.cancelled, "操作已取消"),
             (.invalidSequenceIndex(9), "曲目段落索引無效"),
             (.invalidStateTransition(from: "mt32emu", action: "play"), "目前狀態無法執行此操作"),
@@ -176,5 +178,20 @@ import Testing
     #expect(EngineMessage.fmPanic.displayMessage == "進階 FM 模式發生錯誤，已自動切回標準模式。")
     #expect(EngineMessage.bankApplied("A.SYX", count: 2).displayMessage == "已套用 MT-32 音色設定：A.SYX（2 則）")
     #expect(EngineMessage.embeddedUnsupported(.fm).displayMessage == "目前音源（FM 音源（OPL3））不支援曲目內嵌音色，已略過")
+    #expect(EngineMessage.missingMU2000ROM.displayMessage == "找不到 MU-2000 ROM，已改用相容音源播放")
+    #expect(!EngineMessage.missingMU2000ROM.displayMessage.localizedCaseInsensitiveContains("FluidSynth"))
+    #expect(!EngineMessage.missingMU2000ROM.displayMessage.localizedCaseInsensitiveContains("S-MU2000"))
+    let inspectorKeys: [StaticString] = [
+        "insp.fm.engineLib", "insp.fm.engineBuiltIn", "insp.mt.fallbackMapping",
+        "insp.notGM", "insp.notGS", "insp.notXG", "insp.section.mu2000",
+        "insp.section.opna", "insp.reason.noOPNAMidi", "insp.reason.noOPNAReadback",
+        "insp.reason.noOPNAVoice",
+    ]
+    for key in inspectorKeys {
+        let val = L10n.tr(key)
+        for banned in ["FluidSynth", "libADLMIDI", "S-MU2000", "OPNA"] {
+            #expect(!val.localizedCaseInsensitiveContains(banned), "\(key) leaked \(banned): \(val)")
+        }
+    }
     #expect(L10n.tr("l10n.missing") == "l10n.missing")
 }

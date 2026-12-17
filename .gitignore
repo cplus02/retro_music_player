@@ -13,3 +13,7 @@
 
 # 打包產物（App、DMG）：由 Release 提供，不進 git。可由 Scripts/bundle-app.sh 重建
 /dist/
+
+# In-repo OPL3 Rust build artifacts & Python caches
+/Engines/opl3/target/
+__pycache__/

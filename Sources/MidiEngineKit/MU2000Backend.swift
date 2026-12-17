@@ -46,7 +46,7 @@ final class MU2000Backend: SongClockBackend, PeakReportingBackend, @unchecked Se
 
     func prepare(_ song: PreparedSong, _ arena: PayloadArena, original: Data?, budget: inout MemoryBudget) throws {
         let root = Self.directory
-        guard Self.valid(root) else { throw CocoaError(.fileReadCorruptFile) }
+        guard Self.valid(root) else { throw EngineError.mu2000ROMUnavailable }
         try Task.checkCancellation()
         let usb = song.segments.contains { $0.events.contains { $0.event.port >= 2 } }
         guard let handle = rmp_mu_open(root.path, usb ? 1 : 0) else {

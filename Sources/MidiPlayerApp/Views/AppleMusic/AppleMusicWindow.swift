@@ -182,6 +182,7 @@ public struct AppleMusicWindow: View {
                 }
             }
             Button(L10n.tr("ui.c524ab5102"), role: .destructive) {
+                selection = .nowPlaying
                 Task { await shell.queueCoordinator.replaceQueueAndPlay(request.doc, at: request.index) }
             }
             Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) {}
@@ -282,7 +283,7 @@ public struct AppleMusicWindow: View {
             }
         }
         .listStyle(.sidebar)
-        .navigationTitle("MIDI Player")
+        .navigationTitle("Retro Music Player")
     }
 
     private func synthSidebarRow(_ category: SynthCategory) -> some View {
@@ -362,6 +363,7 @@ public struct AppleMusicWindow: View {
                 onBeginRename: { beginRename($0) },
                 onPlayPlaylist: { playPlaylistAndShowNowPlaying(id: $0) },
                 onAppendToQueue: { selection = .nowPlaying },
+                onShowNowPlaying: { selection = .nowPlaying },
                 onPendingTrackPlay: { doc, index, item in
                     pendingTrackPlay = PendingTrackPlay(doc: doc, index: index, item: item)
                 },
@@ -462,6 +464,8 @@ public struct AppleMusicWindow: View {
             if shell.queueCoordinator.requestPlayPlaylistTrack(doc, at: index) {
                 pendingTrackPlay = PendingTrackPlay(
                     doc: doc, index: index, item: doc.items[index])
+            } else {
+                selection = .nowPlaying
             }
             return true
         }

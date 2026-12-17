@@ -123,6 +123,7 @@ public enum BackendNameKey: String, Sendable, Equatable {
 public enum EngineMessage: Sendable, Equatable {
     case play5Converted(BackendNameKey)
     case missingROM
+    case missingMU2000ROM
     case embeddedUnsupported(BackendNameKey)
     case bankEmbedded(String)
     case bankUnreadable(String)

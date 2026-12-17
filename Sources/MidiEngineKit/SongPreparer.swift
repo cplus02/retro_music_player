@@ -149,8 +149,11 @@ enum SongPreparer {
             } else {
                 target = isPlay5 ? .opna : (automaticMT32 ? .mt32 : .fluidsynth)
                 if xg && !isPlay5 {
-                    diagnostics.append(Diagnostic(severity: .warning, code: .mu2000ROMFallback,
-                        message: "MU2000 ROM missing or invalid. Using FluidSynth."))
+                    diagnostics.append(
+                        Diagnostic(
+                            severity: .warning, code: .mu2000ROMFallback,
+                            engineMessage: .missingMU2000ROM
+                        ))
                 }
             }
         case .fixed(let id):

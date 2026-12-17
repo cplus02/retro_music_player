@@ -93,7 +93,7 @@ struct MidiPlayerApp: App {
     }
 
     var body: some Scene {
-        Window("MIDIPlayer", id: Self.mainWindowID) {
+        Window("Retro Music Player", id: Self.mainWindowID) {
             AppleMusicWindow()
                 .focusedSceneValue(\.playerViewModel, viewModel)
                 .environment(viewModel)

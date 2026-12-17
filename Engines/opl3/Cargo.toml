@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/opl3"]
+resolver = "2"
+
+# The app's static library uses this profile: release, opt-level 3,
+# panic = unwind (catch_unwind must stay able to catch). Do not set abort.
+[profile.release]
+opt-level = 3
+panic = "unwind"

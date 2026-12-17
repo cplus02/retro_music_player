@@ -24,7 +24,7 @@ public struct ToastMessage: Sendable, Equatable, Identifiable {
 }
 
 public enum ToastAction: Sendable, Hashable {
-    case switchMT32, switchAutomatic, muteBackendHint, applyMT32, openMT32, openSoundFont,
+    case switchMT32, switchAutomatic, muteBackendHint, applyMT32, openMT32, openROMSettings, openSoundFont,
         undoDeleteList, undoQueue
     var title: String {
         switch self {
@@ -33,7 +33,7 @@ public enum ToastAction: Sendable, Hashable {
         case .switchAutomatic: L10n.tr("Toast.switchAutomatic")
         case .muteBackendHint: L10n.tr("Toast.muteBackendHint")
         case .applyMT32: L10n.tr("Toast.applyMT32")
-        case .openMT32, .openSoundFont: L10n.tr("ui.d212a02d2b")
+        case .openMT32, .openROMSettings, .openSoundFont: L10n.tr("ui.d212a02d2b")
         }
     }
 }
@@ -73,6 +73,7 @@ public final class ToastCenter {
 public struct ToastHost: View {
     @Bindable private var center: ToastCenter
     @Environment(PlayerViewModel.self) private var player
+    @Environment(\.openSettings) private var openSettings
 
     public init(center: ToastCenter) {
         self.center = center
@@ -96,9 +97,15 @@ public struct ToastHost: View {
                             case .openMT32:
                                 player.settingsScrollTarget = "mt32"
                                 player.settingsPinned = true
+                                openSettings()
+                            case .openROMSettings:
+                                player.settingsScrollTarget = "rom"
+                                player.settingsPinned = true
+                                openSettings()
                             case .openSoundFont:
                                 player.settingsScrollTarget = "soundfonts"
                                 player.settingsPinned = true
+                                openSettings()
                             case .undoDeleteList: player.queueCoordinator.restoreDeletedList()
                             case .undoQueue: player.queueCoordinator.undoQueueRemove()
                             }

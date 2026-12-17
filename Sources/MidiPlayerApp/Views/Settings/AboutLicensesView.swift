@@ -126,7 +126,7 @@ public struct AboutLicensesView: View {
     public var body: some View {
         Form {
             Section {
-                LabeledContent(L10n.tr("ui.f701045959"), value: "MIDIPlayer")
+                LabeledContent(L10n.tr("ui.f701045959"), value: "Retro Music Player")
                 LabeledContent(
                     L10n.tr("ui.989d1affa0"),
                     value: LicenseTextLoader.appVersion() ?? L10n.tr("ui.ecafabf7ee"))

@@ -6,17 +6,24 @@ import MidiEngineKit
 import SwiftUI
 
 public struct SafariSettingsView: View {
+    private enum SettingsTab: Hashable {
+        case general, source, soundStage, soundFonts, rom, fm, appearance, about
+    }
+
+    @Environment(PlayerViewModel.self) private var player
+    @State private var selectedTab: SettingsTab = .general
+
     public init() {}
 
     public var body: some View {
-        TabView {
-            Tab(L10n.tr("ui.f0aaccbc0d"), systemImage: "gearshape") {
+        TabView(selection: $selectedTab) {
+            Tab(L10n.tr("ui.f0aaccbc0d"), systemImage: "gearshape", value: SettingsTab.general) {
                 GeneralSettingsPage()
             }
-            Tab(L10n.tr("ui.32590f2e04"), systemImage: "cable.connector") {
+            Tab(L10n.tr("ui.32590f2e04"), systemImage: "cable.connector", value: SettingsTab.source) {
                 SourceSettingsPage()
             }
-            Tab(L10n.tr("ui.ef2a6e9a83"), systemImage: "slider.horizontal.3") {
+            Tab(L10n.tr("ui.ef2a6e9a83"), systemImage: "slider.horizontal.3", value: SettingsTab.soundStage) {
                 Form {
                     Section {
                         SoundStageSettingsView()
@@ -24,23 +31,38 @@ public struct SafariSettingsView: View {
                 }
                 .formStyle(.grouped)
             }
-            Tab(L10n.tr("ui.1c760e6a84"), systemImage: "music.note") {
+            Tab(L10n.tr("ui.1c760e6a84"), systemImage: "music.note", value: SettingsTab.soundFonts) {
                 SoundFontStackView()
             }
-            Tab(L10n.tr("rom.tab"), systemImage: "externaldrive") {
+            Tab(L10n.tr("rom.tab"), systemImage: "externaldrive", value: SettingsTab.rom) {
                 MT32ROMSettingsView()
             }
-            Tab(L10n.tr("ui.3b84e2053b"), systemImage: "waveform") {
+            Tab(L10n.tr("ui.3b84e2053b"), systemImage: "waveform", value: SettingsTab.fm) {
                 FMSettingsPage()
             }
-            Tab(L10n.tr("ui.3231c51541"), systemImage: "paintbrush") {
+            Tab(L10n.tr("ui.3231c51541"), systemImage: "paintbrush", value: SettingsTab.appearance) {
                 AppearanceSettingsPage()
             }
-            Tab(L10n.tr("ui.9c419c9559"), systemImage: "info.circle") {
+            Tab(L10n.tr("ui.9c419c9559"), systemImage: "info.circle", value: SettingsTab.about) {
                 AboutLicensesView()
             }
         }
         .frame(width: 720, height: 520)
+        .onAppear { applyScrollTarget(player.settingsScrollTarget) }
+        .onChange(of: player.settingsScrollTarget) { _, target in
+            applyScrollTarget(target)
+        }
+    }
+
+    private func applyScrollTarget(_ target: String?) {
+        guard let target else { return }
+        switch target {
+        case "mt32", "rom": selectedTab = .rom
+        case "soundfonts": selectedTab = .soundFonts
+        case "source": selectedTab = .source
+        default: break
+        }
+        player.settingsScrollTarget = nil
     }
 }
 
