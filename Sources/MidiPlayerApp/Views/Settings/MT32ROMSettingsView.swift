@@ -245,17 +245,9 @@ struct MT32ROMSettingsView: View {
         partialMU = false
         let root = AppPaths.applicationSupportDirectory.appendingPathComponent("Retro Music Player/MU2000/Imported")
         do {
-            let result = try await Task.detached(priority: .userInitiated) {
-                if folder.hasDirectoryPath, await MIDIPlayerEngine.validateMU2000ROM(at: folder) {
-                    return Optional(folder)
-                }
-                let scan = try ROMSource(folder, mu: true)
-                return try withExtendedLifetime(scan) {
-                    try MIDIPlayerEngine.importMU2000ROM(files: scan.files, into: root)
-                }
-            }.value
-            if let result { mu2000ROMDirectory = result.path }
-            else { partialMU = true }
+            if let result = try await player.resolveMU2000ROM(at: folder, into: root) {
+                mu2000ROMDirectory = result.path
+            } else { partialMU = true }
         } catch { invalidROM = true }
     }
 }

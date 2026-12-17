@@ -754,6 +754,22 @@ public final class PlayerViewModel {
         try await MIDIPlayerEngine.inspectSoundFont(at: url)
     }
 
+    /// MU-2000 ROM selection, forwarded to the engine statics so views
+    /// never reach the engine directly. A validated in-place folder wins;
+    /// otherwise the scanned files are imported into `root`. Returns nil
+    /// when only a partial set was written.
+    public func resolveMU2000ROM(at folder: URL, into root: URL) async throws -> URL? {
+        try await Task.detached(priority: .userInitiated) {
+            if folder.hasDirectoryPath, await MIDIPlayerEngine.validateMU2000ROM(at: folder) {
+                return Optional(folder)
+            }
+            let scan = try ROMSource(folder, mu: true)
+            return try withExtendedLifetime(scan) {
+                try MIDIPlayerEngine.importMU2000ROM(files: scan.files, into: root)
+            }
+        }.value
+    }
+
     public func applyMT32Selection() async {
         guard !backendChanging else { return }
         await soundFontEditor.waitForSoundFontEdits()

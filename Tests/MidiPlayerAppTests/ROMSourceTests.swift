@@ -51,6 +51,31 @@ import Testing
         #expect(Set(reopened.inspection.complete.map(\.machineID)) == Set(preview.complete.map(\.machineID)))
     }
 
+    /// The view-model forwarder owns the MU-2000 resolve path now (views
+    /// must not call the engine directly): an empty folder is neither a
+    /// validated in-place set nor importable, so it throws.
+    @Test @MainActor func resolveMU2000ROMRejectsEmptyFolder() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root.appendingPathComponent("empty"), withIntermediateDirectories: true)
+        let suite = "midi-mu2000-resolve-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let player = PlayerViewModel(
+            engine: engine, settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
+            romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
+        await #expect(throws: Error.self) {
+            _ = try await player.resolveMU2000ROM(
+                at: root.appendingPathComponent("empty"),
+                into: root.appendingPathComponent("Imported"))
+        }
+    }
+
     @Test func yamahaSources() async throws {
         guard let input = ProcessInfo.processInfo.environment["RMP_MU_FIXTURES"] else { return }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
