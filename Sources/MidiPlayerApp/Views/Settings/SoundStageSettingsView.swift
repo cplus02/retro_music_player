@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// P2-06c: 「音色與音場」 inspector section (EQ + space + in-song reverb).
+// 「音色與音場」 inspector section (EQ + space + in-song reverb).
 //
 // Layout rules (AGENTS.md): every row has a fixed-width title slot on the left
 // and a fixed-width, monospaced-digit value slot on the right; pickers have a

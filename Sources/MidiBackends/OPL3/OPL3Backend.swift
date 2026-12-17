@@ -260,7 +260,7 @@ public final class OPL3Backend: PeakReportingBackend, BackendParameterConfigurab
                 opl_key_pressure(device, ch, note, pressure)
             case .setDrumChannel, .selectPreset, .pitchBendRange,
                 .channelFineTuning, .channelCoarseTuning, .modDepthRange,
-                .voiceShaping, .drumKeyParameter, .sysEx,
+                .drumKeyParameter, .sysEx,
                 .tuningSelect, .sf2Generator, .awe32Parameter, .nativeParametersClear:
                 break
             }

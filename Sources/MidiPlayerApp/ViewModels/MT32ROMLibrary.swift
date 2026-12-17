@@ -10,7 +10,9 @@ public final class MT32ROMLibrary {
     public let directory: URL
     public private(set) var inspection = MT32ROMInspection()
     public private(set) var preview: MT32ROMInspection?
-    public private(set) var generation: UInt64 = 0
+    private var refreshGeneration: UInt64 = 0
+    private var previewGeneration: UInt64 = 0
+    public var generation: UInt64 { refreshGeneration &+ previewGeneration }
     private let scan: Scanner
 
     public init(
@@ -31,19 +33,19 @@ public final class MT32ROMLibrary {
     }
 
     public func refresh() async {
-        generation &+= 1
-        let current = generation
+        refreshGeneration &+= 1
+        let current = refreshGeneration
         let result = await scan([directory])
-        guard current == generation else { return }
+        guard current == refreshGeneration else { return }
         inspection = result
     }
 
     public func inspectSelection(_ urls: [URL]) async {
-        generation &+= 1
-        let current = generation
+        previewGeneration &+= 1
+        let current = previewGeneration
         preview = nil
         let result = await scan(urls)
-        guard current == generation else { return }
+        guard current == previewGeneration else { return }
         preview = result
     }
 
@@ -82,7 +84,7 @@ public final class MT32ROMLibrary {
     }
 
     public func discardPreview() {
-        generation &+= 1
+        previewGeneration &+= 1
         preview = nil
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// P2-06c: pure UI-side rules for the 「音色與音場」 inspector section.
+// pure UI-side rules for the 「音色與音場」 inspector section.
 // Everything here is value logic (no engine, no SwiftUI) so it is unit-tested
 // without a window. Validation of the final numbers stays in the engine
 // (`SoundStageSettings.resolved`); these helpers only keep the UI consistent.

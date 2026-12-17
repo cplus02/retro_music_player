@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E20: play — realtime playback with terminal status + graceful Ctrl-C.
+// play — realtime playback with terminal status + graceful Ctrl-C.
 // Status: 1 Hz position/duration/state line + LCD messages + diagnostic count.
 
 import Foundation

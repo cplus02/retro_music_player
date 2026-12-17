@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E11: load-time song assembly — segments, tempo, loop, score (ENGINE_SPEC
-// §3.1 Type 2, §2.3 positions). E19 feeds this plus routing/tracker/compat
+// load-time song assembly — segments, tempo, loop, score (ENGINE_SPEC
+// §3.1 Type 2, §2.3 positions). MIDIPlayerEngine feeds this plus routing/tracker/compat
 // state into the render loop and UI snapshots.
 
 import MidiEngineCore
@@ -130,7 +130,7 @@ public struct PreparedSong: Sendable, Equatable {
     }
 
     /// 1.0x seconds for a (segment file index, tick). The segment must exist
-    /// (E19 validates seeks to `invalidSequenceIndex` first).
+    /// (MIDIPlayerEngine validates seeks to `invalidSequenceIndex` first).
     public func songSeconds(segment: Int, tick: UInt32) -> Double {
         guard let found = segments.first(where: { $0.index == segment }) else {
             preconditionFailure("unknown segment \(segment)")

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E08: GS/XG effect macro events + mapping into EffectParameters (§5.2 item 4).
+// GS/XG effect macro events + mapping into EffectParameters (§5.2 item 4).
 
 import MidiEngineCore
 
@@ -24,7 +24,7 @@ public enum EffectMacroEvent: Sendable, Equatable {
 ///
 /// Type selections set character (type/time/rate/depth); return/level events
 /// set levels; explicit off (or an unsupported type) bypasses the block.
-/// Curves and presets are documented E08 approximations: real devices expose
+/// Curves and presets are documented TempoMap approximations: real devices expose
 /// dozens of per-type parameters, while `EffectParameters` carries the
 /// Phase 1 renderable subset.
 public struct EffectMacroMapper: Sendable {
@@ -32,7 +32,7 @@ public struct EffectMacroMapper: Sendable {
 
     /// Applies one event to port effect state. The code is set only when a
     /// defined-but-unrenderable type is bypassed (`.unsupportedEffect`).
-    /// Returns codes, not `Diagnostic` (E09 calls this on the render loop;
+    /// Returns codes, not `Diagnostic` (CompatEngine calls this on the render loop;
     /// control side formats messages with location).
     public func apply(_ event: EffectMacroEvent, onto current: EffectParameters)
         -> (EffectParameters, DiagnosticCode?)

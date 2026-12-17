@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U09: Playlist persistence schema (design package p.10, exact JSON field
+// Playlist persistence schema (design package p.10, exact JSON field
 // names; no invented keys). Queue items copy list items; edits set dirty.
 
 import MidiEngineKit

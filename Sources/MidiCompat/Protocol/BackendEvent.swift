@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E06: audio-thread event + parameter model (ENGINE_SPEC §7.1, verbatim).
+// audio-thread event + parameter model (ENGINE_SPEC §7.1, verbatim).
 // Equatable is required (not just Sendable): RecordingBackend assertions
 // compare whole event sequences.
 
@@ -27,8 +27,6 @@ public enum BackendEvent: Sendable, Equatable {
     case channelCoarseTuning(semitones: Int8)
     /// RPN 00 05（Catalog 後端高階事件）
     case modDepthRange(semitones: UInt8, cents: UInt8)
-    /// NRPN / CC71–78 轉譯結果（正規化 -1.0...+1.0）
-    case voiceShaping(VoiceShapingParameter, value: Float)
     case drumKeyParameter(key: UInt8, parameter: DrumKeyParameter, value: UInt8)
     /// RPN 00 03/00 04 (MIDI tuning program/bank): activate that tuning on the
     /// channel (`nativeSynthParameters` backends only).
@@ -71,19 +69,6 @@ public struct PresetSourceID: Sendable, Equatable, Hashable {
     }
 }
 
-/// Voice-shaping targets (§5.5 conversion table). Values arrive normalized
-/// (`norm = Float(raw - 64) / 64.0`); last writer wins; only System Reset clears.
-public enum VoiceShapingParameter: UInt8, Sendable, Equatable, CaseIterable {
-    case filterResonance  // CC71 / NRPN 01 21
-    case releaseTime  // CC72 / NRPN 01 66
-    case attackTime  // CC73 / NRPN 01 63
-    case filterCutoff  // CC74 / NRPN 01 20
-    case decayTime  // CC75 / NRPN 01 64
-    case vibratoRate  // CC76 / NRPN 01 08
-    case vibratoDepth  // CC77 / NRPN 01 09
-    case vibratoDelay  // CC78 / NRPN 01 0A
-}
-
 /// Per-drum-key NRPN targets (data-entry MSB raw 7-bit value passthrough).
 public enum DrumKeyParameter: UInt8, Sendable, Equatable, CaseIterable {
     /// 18h: semitones, 64 center.
@@ -97,7 +82,7 @@ public enum DrumKeyParameter: UInt8, Sendable, Equatable, CaseIterable {
     case cutoff, resonance, attack, decay
 }
 
-/// Normalized port effect state (E08 maps GS/XG macros into this; E15 renders it).
+/// Normalized port effect state (TempoMap maps GS/XG macros into this; PresetResolver renders it).
 public struct EffectParameters: Sendable, Equatable {
     public enum ReverbType: UInt8, Sendable, Equatable, CaseIterable {
         case off

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E23: MT-32 backend — libmt32emu (BYOR) behind the MT32Emulator seam with
-// sample-count SysEx pacing (E14) and shadow-diff state restore (§6.3/§6.4).
+// MT-32 backend — libmt32emu (BYOR) behind the MT32Emulator seam with
+// sample-count SysEx pacing and shadow-diff state restore (§6.3/§6.4).
 //
 // Design notes (all verified against the vendored munt sources):
 // - Short messages go straight to play_msg (never play_msg_now, which loses
@@ -348,10 +348,10 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
     /// 11/64/98-101/121/123-127): keep honored-and-constructive, drop the
     /// ignored — plus three judgment calls: 121/123-127 dropped despite
     /// honored (they would wipe chased state / kill notes the chase must
-    /// not touch), bend-RPN DataEntry dropped at value 12 (the E09 default;
+    /// not touch), bend-RPN DataEntry dropped at value 12 (the CompatEngine default;
     /// timbre-owned ranges win — explicit-12 RPN is the documented edge),
     /// DataEntry with no RPN selected dropped (would misroute on stale
-    /// selection). Selectors (98-101) always kept (device must track E09).
+    /// selection). Selectors (98-101) always kept (device must track CompatEngine).
     private func fillChase(_ shorts: [MT32ChaseShort]) {
         chaseShorts.removeAll(keepingCapacity: true)
         chaseIndex = 0
@@ -427,7 +427,7 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
                 clearVoices(resetSustain: true)
             }
         }
-        masterVol.snapTo(1.0)  // mirrors E09's tracked masterVolume = 1.0
+        masterVol.snapTo(1.0)  // mirrors CompatEngine's tracked masterVolume = 1.0
         publishPacingState()
     }
 
@@ -469,7 +469,7 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
             case .setDrumChannel:
                 break  // Rhythm routing lives in the device's channel map.
             case .selectPreset, .pitchBendRange, .channelFineTuning,
-                .channelCoarseTuning, .modDepthRange, .voiceShaping,
+                .channelCoarseTuning, .modDepthRange,
                 .drumKeyParameter, .tuningSelect, .sf2Generator, .awe32Parameter,
                 .nativeParametersClear:
                 break  // Unreachable: caps exclude catalog/MTS paths.

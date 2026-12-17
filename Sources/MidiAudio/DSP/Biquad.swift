@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// P2-06a: RBJ biquad coefficient design (Double precision), TDF-II friendly.
+// RBJ biquad coefficient design (Double precision), TDF-II friendly.
 // Reference: W3C Audio EQ Cookbook (https://www.w3.org/TR/audio-eq-cookbook/).
 //
 // Coefficients are normalized by a0 and stored as Double; the runtime filters

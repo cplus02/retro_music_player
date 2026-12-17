@@ -13,7 +13,7 @@ public protocol SongClockBackend: AudioSynthBackend {
 }
 
 /// Synth backends that can report per-destination-channel peaks for the
-/// telemetry pipeline (E17 reads these on the render thread, post-render).
+/// telemetry pipeline (AudioEngine reads these on the render thread, post-render).
 public protocol PeakReportingBackend: AudioSynthBackend {
     /// Peak of the most recent render for one destination channel.
     func peak(port: UInt8, channel: UInt8) -> (l: Float, r: Float)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E06: recording fake backend for Compat/Sequencer tests. Lives in the
+// recording fake backend for Compat/Sequencer tests. Lives in the
 // shipped module (not a test target) so every test bundle can import it.
 
 import MidiEngineCore

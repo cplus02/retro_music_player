@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U01: SegmentedGlass — glass capsule segmented control (mode switch
+// SegmentedGlass — glass capsule segmented control (mode switch
 // 專業/欣賞 and future segmented pickers). One option always selected.
 
 import SwiftUI

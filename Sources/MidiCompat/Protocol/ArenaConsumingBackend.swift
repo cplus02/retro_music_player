@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E23: SysEx payload-arena handoff. E13 sends `.sysEx(handle)` events whose
+// SysEx payload-arena handoff. SequencerEngine sends `.sysEx(handle)` events whose
 // bytes live in the song's PayloadArena; backends that consume raw SysEx
-// (FluidSynth MTS, MT-32) resolve handles through the arena E19 sets per
+// (FluidSynth MTS, MT-32) resolve handles through the arena MIDIPlayerEngine sets per
 // song (nil clears on unload). Control-side only.
 
 import MidiEngineCore

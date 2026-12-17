@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E13: offline export clock (zero latency, same window contract).
+// offline export clock (zero latency, same window contract).
 
 import MidiCompat
 import Synchronization

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U09: Bookmark resolution (cross-file A5). Ad-hoc non-Sandbox uses plain
+// Bookmark resolution (cross-file A5). Ad-hoc non-Sandbox uses plain
 // bookmark data; Sandbox uses security scope. Falls back to fallbackPath.
 
 import Foundation

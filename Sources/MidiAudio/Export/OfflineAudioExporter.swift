@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E18: offline WAV exporter — same SequencerEngine + backends + limiter as
+// offline WAV exporter — same SequencerEngine + backends + limiter as
 // real-time play, driven by fixed windows on a background task (§7.3).
 //
 // Stateless namespace (one fresh `EngineRenderCore` per export — never the
-// live one; E19 builds a separate export stack so playback is undisturbed).
+// live one; MIDIPlayerEngine builds a separate export stack so playback is undisturbed).
 // All refusals happen BEFORE any file is created; temp files die on cancel,
 // write error, or 4 GiB breach — existing targets stay byte-identical.
 
@@ -12,9 +12,9 @@ import MidiCompat
 import MidiEngineCore
 import MidiSequencer
 
-/// Export options (E19 maps UI/CLI flags into this; rounds fold into
-/// `loopMode` upstream — E18 only enforces infinite-needs-maxSeconds).
-/// E28 adds the live performance state (tempo/transpose/mute/solo), applied
+/// Export options (MIDIPlayerEngine maps UI/CLI flags into this; rounds fold into
+/// `loopMode` upstream — PlaybackClock only enforces infinite-needs-maxSeconds).
+/// OfflineExporter adds the live performance state (tempo/transpose/mute/solo), applied
 /// to the independent export core after load, before the first render.
 public struct ExportOptions: Sendable {
     public var format: WAVFormat
@@ -32,14 +32,14 @@ public struct ExportOptions: Sendable {
     public var mutedSources: Set<UInt16>
     /// Soloed source channels, same packing (any entry solos its channel).
     public var soloedSources: Set<UInt16>
-    /// P2-06b: run the EQ / space / width chain on the export (default on).
+    /// run the EQ / space / width chain on the export (default on).
     /// Takes effect only with a `soundStage` snapshot that is `enabled`.
     public var applySoundStage: Bool
     /// Settings snapshot taken at export start (nil = Phase 1 output).
     /// A/B loudness match is real-time only and ignored here.
     public var soundStage: SoundStageSettings?
     /// Progress 0...1 on the export thread (exact fraction when capped,
-    /// song-time fraction otherwise; E19 hops to Main).
+    /// song-time fraction otherwise; MIDIPlayerEngine hops to Main).
     public var progress: (@Sendable (Double) -> Void)?
 
     public init(
@@ -90,7 +90,7 @@ public enum OfflineAudioExporter {
         )
     }
 
-    /// Renders `payload` to `url` (WAV). Blocking sync loop — E19 calls from
+    /// Renders `payload` to `url` (WAV). Blocking sync loop — MIDIPlayerEngine calls from
     /// a background Task. Throws `CancellationError` (cancelled),
     /// `EngineError.exportFailed` (refused/write/4 GiB/overwrite).
     public static func export(
@@ -139,7 +139,7 @@ public enum OfflineAudioExporter {
             core.setSoundStageStopped(stage.resolved(sampleRate: sampleRate))
         }
         _ = core.commands.post(.loopMode(options.loopMode), generation: 0, timeout: 5)
-        // E28 live-state application (independent core, same command
+        // OfflineExporter live-state application (independent core, same command
         // vocabulary as the live path; everything drains at the first render
         // block, before .play — the live engine is never touched).
         if options.tempoScale != 1.0 {

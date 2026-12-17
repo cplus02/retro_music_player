@@ -39,9 +39,7 @@ private struct EphemeralDefaults {
         #expect(store.perStandardStacks.isEmpty)
         #expect(store.mt32ROMDirectory == nil)
         #expect(store.mt32MachineID == nil)
-        #expect(store.polyphony == 512)
         #expect(store.trimLeadingSilence)
-        #expect(store.lcdModel == .mt32)
         #expect(store.lcdTintRaw == "green")
         #expect(!store.showEmptyChannels)
         #expect(store.encodingRegion == "auto")
@@ -56,9 +54,7 @@ private struct EphemeralDefaults {
         store.perStandardStacks = ["gs": ["/gs.sf2"]]
         store.mt32ROMDirectory = URL(fileURLWithPath: "/roms")
         store.mt32MachineID = "cm32l_1_02"
-        store.polyphony = 1024
         store.trimLeadingSilence = false
-        store.lcdModel = .mu100
         store.lcdTintRaw = "amber"
         store.showEmptyChannels = true
         store.encodingRegion = "Big5"
@@ -68,9 +64,7 @@ private struct EphemeralDefaults {
         #expect(reloaded.perStandardStacks == ["gs": ["/gs.sf2"]])
         #expect(reloaded.mt32ROMDirectory?.path == "/roms")
         #expect(reloaded.mt32MachineID == "cm32l_1_02")
-        #expect(reloaded.polyphony == 1024)
         #expect(!reloaded.trimLeadingSilence)
-        #expect(reloaded.lcdModel == .mu100)
         #expect(reloaded.lcdTintRaw == "amber")
         #expect(reloaded.showEmptyChannels)
         #expect(reloaded.encodingRegion == "Big5")
@@ -202,7 +196,6 @@ private struct EphemeralDefaults {
         fired("masterGainDB", \.masterGainDB) { $0.masterGainDB = -6 }
         fired("encodingRegion", \.encodingRegion) { $0.encodingRegion = "Big5" }
         fired("backendRaw", \.backendRaw) { $0.backendRaw = "mt32" }
-        fired("polyphony", \.polyphony) { $0.polyphony = 256 }
         fired("recentFilePaths", \.recentFilePaths) { $0.recentFilePaths = ["/a.mid"] }
         fired("standardRaw", \.standardRaw) { $0.standardRaw = "gs" }
         fired("mt32ROMDirectory", \.mt32ROMDirectory) {

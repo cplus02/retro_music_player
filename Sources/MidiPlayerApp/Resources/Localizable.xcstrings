@@ -4480,7 +4480,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fallback Mapping"
+            "value": "Fallback"
           }
         },
         "ja": {
@@ -16181,3546 +16181,3546 @@
       }
     },
     "insp.state.live": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "即時"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Live"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "リアルタイム"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "即時"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リアルタイム"
+          }
         }
       }
-    }
     },
     "insp.state.paused": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已暫停 · 保留最後值"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Paused · last values kept"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "一時停止中 · 最終値を保持"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暫停 · 保留最後值"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused · last values kept"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一時停止中 · 最終値を保持"
+          }
         }
       }
-    }
     },
     "insp.state.stopped": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已停止 · 非即時"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Stopped · not live"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "停止中 · リアルタイムではありません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停止 · 非即時"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stopped · not live"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止中 · リアルタイムではありません"
+          }
         }
       }
-    }
     },
     "insp.tab.overview": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "概覽"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Overview"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "概要"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "概覽"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overview"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "概要"
+          }
         }
       }
-    }
     },
     "insp.tab.performance": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "演奏"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Performance"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "演奏"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "演奏"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Performance"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "演奏"
+          }
         }
       }
-    }
     },
     "insp.tab.effects": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "效果器"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Effects"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "エフェクト"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "效果器"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Effects"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エフェクト"
+          }
         }
       }
-    }
     },
     "insp.tab.source": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音源"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Source"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音源"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音源"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音源"
+          }
         }
       }
-    }
     },
     "insp.status.requested": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "曲目要求"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Requested"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "曲の要求"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲目要求"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requested"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲の要求"
+          }
         }
       }
-    }
     },
     "insp.status.applied": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已套用"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Applied"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "適用済み"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已套用"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applied"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "適用済み"
+          }
         }
       }
-    }
     },
     "insp.status.approximate": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "近似"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Approximate"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "近似"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "近似"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approximate"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "近似"
+          }
         }
       }
-    }
     },
     "insp.status.unsupported": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "不支援"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Unsupported"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "未対応"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支援"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未対応"
+          }
         }
       }
-    }
     },
     "insp.status.unreported": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "未回報"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Not reported"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "未報告"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未回報"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not reported"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未報告"
+          }
         }
       }
-    }
     },
     "insp.status.notApplicable": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "不適用"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "N/A"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "対象外"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不適用"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "N/A"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "対象外"
+          }
         }
       }
-    }
     },
     "insp.row.sources": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "來源聲道"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Source channels"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ソースチャンネル"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "來源聲道"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source channels"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ソースチャンネル"
+          }
         }
       }
-    }
     },
     "insp.row.backend": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音源"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Sound source"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音源"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音源"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sound source"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音源"
+          }
         }
       }
-    }
     },
     "insp.row.soundfont": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音色庫"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Sound bank"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音色バンク"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音色庫"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sound bank"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音色バンク"
+          }
         }
       }
-    }
     },
     "insp.row.requested": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "要求"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Requested"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "要求"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要求"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requested"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要求"
+          }
         }
       }
-    }
     },
     "insp.row.applied": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "實際套用"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Applied"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "実際に適用"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "實際套用"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applied"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実際に適用"
+          }
         }
       }
-    }
     },
     "insp.row.name": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "名稱"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Name"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "名前"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名稱"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Name"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名前"
+          }
         }
       }
-    }
     },
     "insp.row.drum": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "鼓組"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Drums"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ドラム"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼓組"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drums"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラム"
+          }
         }
       }
-    }
     },
     "insp.row.downgrade": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "降級"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Fallback"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "代替"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "降級"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fallback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代替"
+          }
         }
       }
-    }
     },
     "insp.value.none": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "無"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "None"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "なし"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "なし"
+          }
         }
       }
-    }
     },
     "insp.value.drumKit": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "鼓組"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Drum kit"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ドラムキット"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼓組"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drum kit"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラムキット"
+          }
         }
       }
-    }
     },
     "insp.value.melodic": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "旋律"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Melodic"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "メロディー"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旋律"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Melodic"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メロディー"
+          }
         }
       }
-    }
     },
     "insp.value.yes": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "是"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Yes"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "はい"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "是"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "はい"
+          }
         }
       }
-    }
     },
     "insp.value.no": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "否"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "No"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "いいえ"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "否"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "いいえ"
+          }
         }
       }
-    }
     },
     "insp.fb.variationToCapital": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "變奏音色不支援，已退回主音色"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Variation tone unavailable; capital tone used"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "バリエーション音色がなく基本音色を使用"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "變奏音色不支援，已退回主音色"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variation tone unavailable; capital tone used"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バリエーション音色がなく基本音色を使用"
+          }
         }
       }
-    }
     },
     "insp.fb.staticTableRemap": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已依對照表改選音色"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Remapped via the variation table"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "対応表により音色を変更"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已依對照表改選音色"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remapped via the variation table"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "対応表により音色を変更"
+          }
         }
       }
-    }
     },
     "insp.fb.approxMapping": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "近似對應"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Approximate mapping"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "近似マッピング"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "近似對應"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approximate mapping"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "近似マッピング"
+          }
         }
       }
-    }
     },
     "insp.fb.kitToStandard": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "鼓組已退回標準鼓組"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Drum kit fell back to the standard kit"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ドラムキットは標準キットに代替"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼓組已退回標準鼓組"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drum kit fell back to the standard kit"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラムキットは標準キットに代替"
+          }
         }
       }
-    }
     },
     "insp.fb.bankIgnored": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Bank 選擇被忽略"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Bank selection ignored"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "バンク選択は無視されました"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bank 選擇被忽略"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bank selection ignored"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バンク選択は無視されました"
+          }
         }
       }
-    }
     },
     "insp.row.volume": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音量 (CC7)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Volume (CC7)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音量 (CC7)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音量 (CC7)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volume (CC7)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音量 (CC7)"
+          }
         }
       }
-    }
     },
     "insp.row.pan": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "聲像 (CC10)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Pan (CC10)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "パン (CC10)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聲像 (CC10)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pan (CC10)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パン (CC10)"
+          }
         }
       }
-    }
     },
     "insp.row.expression": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "表情 (CC11)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Expression (CC11)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "エクスプレッション (CC11)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表情 (CC11)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expression (CC11)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エクスプレッション (CC11)"
+          }
         }
       }
-    }
     },
     "insp.row.modulation": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "調變 (CC1)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Modulation (CC1)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "モジュレーション (CC1)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "調變 (CC1)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modulation (CC1)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モジュレーション (CC1)"
+          }
         }
       }
-    }
     },
     "insp.row.sustain": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "延音踏板 (CC64)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Sustain pedal (CC64)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "サステインペダル (CC64)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "延音踏板 (CC64)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sustain pedal (CC64)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サステインペダル (CC64)"
+          }
         }
       }
-    }
     },
     "insp.row.bend": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "彎音"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Pitch bend"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ピッチベンド"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "彎音"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pitch bend"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ピッチベンド"
+          }
         }
       }
-    }
     },
     "insp.row.bendRange": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "彎音範圍"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Bend range"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ベンドレンジ"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "彎音範圍"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bend range"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ベンドレンジ"
+          }
         }
       }
-    }
     },
     "insp.row.tuning": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "調音"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Tuning"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "チューニング"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "調音"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tuning"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チューニング"
+          }
         }
       }
-    }
     },
     "insp.row.reverbSend": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "殘響發送 (CC91)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Reverb send (CC91)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "リバーブ送信 (CC91)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "殘響發送 (CC91)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reverb send (CC91)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リバーブ送信 (CC91)"
+          }
         }
       }
-    }
     },
     "insp.row.chorusSend": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "合聲發送 (CC93)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Chorus send (CC93)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "コーラス送信 (CC93)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合聲發送 (CC93)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chorus send (CC93)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コーラス送信 (CC93)"
+          }
         }
       }
-    }
     },
     "insp.row.delaySend": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "延遲發送 (CC94)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Delay send (CC94)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ディレイ送信 (CC94)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "延遲發送 (CC94)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delay send (CC94)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ディレイ送信 (CC94)"
+          }
         }
       }
-    }
     },
     "insp.section.portEffects": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "埠共用設定"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Per-port settings"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ポート共通設定"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "埠共用設定"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-port settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ポート共通設定"
+          }
         }
       }
-    }
     },
     "insp.row.reverbType": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "殘響類型"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Reverb type"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "リバーブタイプ"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "殘響類型"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reverb type"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リバーブタイプ"
+          }
         }
       }
-    }
     },
     "insp.row.reverbLevel": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "殘響強度"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Reverb level"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "リバーブレベル"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "殘響強度"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reverb level"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リバーブレベル"
+          }
         }
       }
-    }
     },
     "insp.row.reverbTime": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "殘響時間"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Reverb time"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "リバーブ時間"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "殘響時間"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reverb time"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リバーブ時間"
+          }
         }
       }
-    }
     },
     "insp.row.reverbEcho": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "殘響 Echo（時間／回授）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Reverb echo (time/feedback)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "リバーブエコー（時間／フィードバック）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "殘響 Echo（時間／回授）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reverb echo (time/feedback)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リバーブエコー（時間／フィードバック）"
+          }
         }
       }
-    }
     },
     "insp.row.chorusLevel": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "合聲強度"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Chorus level"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "コーラスレベル"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合聲強度"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chorus level"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コーラスレベル"
+          }
         }
       }
-    }
     },
     "insp.row.chorusRate": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "合聲速率"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Chorus rate"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "コーラスレート"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合聲速率"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chorus rate"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コーラスレート"
+          }
         }
       }
-    }
     },
     "insp.row.chorusDepth": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "合聲深度"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Chorus depth"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "コーラス深度"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合聲深度"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chorus depth"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コーラス深度"
+          }
         }
       }
-    }
     },
     "insp.row.delayLevel": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "延遲強度"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Delay level"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ディレイレベル"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "延遲強度"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delay level"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ディレイレベル"
+          }
         }
       }
-    }
     },
     "insp.row.delayTime": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "延遲時間"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Delay time"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ディレイ時間"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "延遲時間"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delay time"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ディレイ時間"
+          }
         }
       }
-    }
     },
     "insp.row.delayFeedback": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "延遲回授"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Delay feedback"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ディレイフィードバック"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "延遲回授"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delay feedback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ディレイフィードバック"
+          }
         }
       }
-    }
     },
     "insp.row.globalField": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "全域音場"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Global sound field"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "グローバルサウンドフィールド"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全域音場"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Global sound field"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グローバルサウンドフィールド"
+          }
         }
       }
-    }
     },
     "insp.value.globalOn": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "已啟用（App 設定）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "On (app setting)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "オン（アプリ設定）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已啟用（App 設定）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On (app setting)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オン（アプリ設定）"
+          }
         }
       }
-    }
     },
     "insp.value.globalOff": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "未啟用（原音）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Off (original sound)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "オフ（原音）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未啟用（原音）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off (original sound)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフ（原音）"
+          }
         }
       }
-    }
     },
     "insp.section.gs": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "GS 詳細"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "GS details"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "GS の詳細"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GS 詳細"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GS details"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GS の詳細"
+          }
         }
       }
-    }
     },
     "insp.row.variation": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "變奏降級"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Variation fallback"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "バリエーション代替"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "變奏降級"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variation fallback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バリエーション代替"
+          }
         }
       }
-    }
     },
     "insp.row.rhythmPart": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "鼓組聲部"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Rhythm part"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "リズムパート"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼓組聲部"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rhythm part"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リズムパート"
+          }
         }
       }
-    }
     },
     "insp.row.drumMap": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "GS 鼓組對應"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "GS drum map"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "GSドラムマップ"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GS 鼓組對應"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GS drum map"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GSドラムマップ"
+          }
         }
       }
-    }
     },
     "insp.row.cutoff": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "濾波截止 (CC74)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Filter cutoff (CC74)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "フィルターカットオフ (CC74)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "濾波截止 (CC74)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter cutoff (CC74)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フィルターカットオフ (CC74)"
+          }
         }
       }
-    }
     },
     "insp.row.resonance": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "共鳴 (CC71)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Resonance (CC71)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "レゾナンス (CC71)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共鳴 (CC71)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resonance (CC71)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レゾナンス (CC71)"
+          }
         }
       }
-    }
     },
     "insp.row.envAttack": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "包絡攻擊 (CC72)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Envelope attack (CC72)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "エンベロープアタック (CC72)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包絡攻擊 (CC72)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Envelope attack (CC72)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エンベロープアタック (CC72)"
+          }
         }
       }
-    }
     },
     "insp.row.envDecay": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "包絡衰減 (CC73)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Envelope decay (CC73)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "エンベロープディケイ (CC73)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包絡衰減 (CC73)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Envelope decay (CC73)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エンベロープディケイ (CC73)"
+          }
         }
       }
-    }
     },
     "insp.row.envRelease": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "包絡釋放 (CC75)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Envelope release (CC75)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "エンベロープリリース (CC75)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包絡釋放 (CC75)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Envelope release (CC75)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エンベロープリリース (CC75)"
+          }
         }
       }
-    }
     },
     "insp.row.vibrato": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "顫音 (CC76–78)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Vibrato (CC76–78)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ビブラート (CC76–78)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顫音 (CC76–78)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vibrato (CC76–78)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビブラート (CC76–78)"
+          }
         }
       }
-    }
     },
     "insp.row.perDrum": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "逐鼓設定"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Per-drum settings"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ドラム個別設定"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "逐鼓設定"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-drum settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラム個別設定"
+          }
         }
       }
-    }
     },
     "insp.row.dest": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "目的地"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Destination"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "出力先"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目的地"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destination"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出力先"
+          }
         }
       }
-    }
     },
     "insp.notGS": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "非 GS 音源播放"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Not GS sound source playback"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "GS音源再生ではありません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非 GS 音源播放"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not GS sound source playback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GS音源再生ではありません"
+          }
         }
       }
-    }
     },
     "insp.notGM": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "非 GM／GM2 音源播放"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Not GM/GM2 sound source playback"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "GM/GM2音源再生ではありません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非 GM／GM2 音源播放"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not GM/GM2 sound source playback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GM/GM2音源再生ではありません"
+          }
         }
       }
-    }
     },
     "insp.notXG": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "非 XG 相容音源播放"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Not XG compatible sound source playback"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "XG互換音源再生ではありません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非 XG 相容音源播放"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not XG compatible sound source playback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "XG互換音源再生ではありません"
+          }
         }
       }
-    }
     },
     "insp.reason.noChipReadback": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "快照未回報晶片內部狀態"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Snapshot does not report the chip's internal state"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "スナップショットはチップ内部の状態を報告していません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快照未回報晶片內部狀態"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snapshot does not report the chip's internal state"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スナップショットはチップ内部の状態を報告していません"
+          }
         }
       }
-    }
     },
     "insp.row.muChorusType": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "合聲類型"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Chorus type"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "コーラス種別"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合聲類型"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chorus type"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コーラス種別"
+          }
         }
       }
-    }
     },
     "insp.row.muEQ": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "EQ 設定"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "EQ settings"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "EQ設定"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "EQ 設定"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "EQ settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "EQ設定"
+          }
         }
       }
-    }
     },
     "insp.row.muInsertion": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Insertion 效果器"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Insertion effect"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "インサーションエフェクト"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insertion 效果器"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insertion effect"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インサーションエフェクト"
+          }
         }
       }
-    }
     },
     "insp.section.mu2000": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "XG（MU-2000）詳細"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "XG (MU-2000) details"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "XG（MU-2000）詳細"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "XG（MU-2000）詳細"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "XG (MU-2000) details"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "XG（MU-2000）詳細"
+          }
         }
       }
-    }
     },
     "insp.au.dlsDevice": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "DLSMusicDevice（系統預設）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "DLSMusicDevice (system default)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "DLSMusicDevice（システム既定）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DLSMusicDevice（系統預設）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DLSMusicDevice (system default)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DLSMusicDevice（システム既定）"
+          }
         }
       }
-    }
     },
     "insp.au.readbackNote": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "僅顯示曲目要求值，音源不回報實際套用"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Shows requested values only; the unit reports no applied readback"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "要求値のみ表示し、ユニットは適用値を報告しません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅顯示曲目要求值，音源不回報實際套用"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shows requested values only; the unit reports no applied readback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要求値のみ表示し、ユニットは適用値を報告しません"
+          }
         }
       }
-    }
     },
     "insp.au.settingAuto": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "自動"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Automatic"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "自動"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動"
+          }
         }
       }
-    }
     },
     "insp.au.settingFixed": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "系統音源（固定選擇）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "System source (fixed)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "システム音源（固定選択）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統音源（固定選擇）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System source (fixed)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "システム音源（固定選択）"
+          }
         }
       }
-    }
     },
     "insp.fm.bankFatMan": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Fat Man（fatman.wopl）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Fat Man (fatman.wopl)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Fat Man（fatman.wopl）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fat Man（fatman.wopl）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fat Man (fatman.wopl)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fat Man（fatman.wopl）"
+          }
         }
       }
-    }
     },
     "insp.fm.engineBuiltIn": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "進階調音模式"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Advanced tuning mode"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "詳細チューニングモード"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "進階調音模式"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced tuning mode"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "詳細チューニングモード"
+          }
         }
       }
-    }
     },
     "insp.fm.engineLib": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "標準模式"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Standard mode"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "標準モード"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "標準模式"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard mode"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "標準モード"
+          }
         }
       }
-    }
     },
     "insp.opna.dk4": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "DK4（.M）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "DK4 (.M)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "DK4（.M）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DK4（.M）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DK4 (.M)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DK4（.M）"
+          }
         }
       }
-    }
     },
     "insp.opna.fm": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM"
+          }
         }
       }
-    }
     },
     "insp.opna.play5": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "PLAY5（.M）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "PLAY5 (.M)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "PLAY5（.M）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PLAY5（.M）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PLAY5 (.M)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PLAY5（.M）"
+          }
         }
       }
-    }
     },
     "insp.opna.ssg": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "SSG"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "SSG"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "SSG"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSG"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSG"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSG"
+          }
         }
       }
-    }
     },
     "insp.mt.embeddedDT1": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "內嵌 DT1 音色資料"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Embedded DT1 timbre data"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "埋め込みDT1音色データ"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "內嵌 DT1 音色資料"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Embedded DT1 timbre data"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "埋め込みDT1音色データ"
+          }
         }
       }
-    }
     },
     "insp.mt.fallbackMapping": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "相容音源映射播放中"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Playing via compatible fallback mapping"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "互換音源マッピング再生中"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "相容音源映射播放中"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Playing via compatible fallback mapping"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "互換音源マッピング再生中"
+          }
         }
       }
-    }
     },
     "insp.row.auBank": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音色庫"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Sound bank"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "サウンドバンク"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音色庫"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sound bank"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サウンドバンク"
+          }
         }
       }
-    }
     },
     "insp.row.auDevice": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "MusicDevice"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "MusicDevice"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "MusicDevice"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MusicDevice"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MusicDevice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MusicDevice"
+          }
         }
       }
-    }
     },
     "insp.row.auReadback": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "回讀能力"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Readback capability"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "読み戻し機能"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回讀能力"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Readback capability"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み戻し機能"
+          }
         }
       }
-    }
     },
     "insp.row.auSetting": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音源選擇（設定）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Source selection (setting)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音源選択（設定）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音源選擇（設定）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source selection (setting)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音源選択（設定）"
+          }
         }
       }
-    }
     },
     "insp.row.auVoice": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音色名稱"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Instrument"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音色名"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音色名稱"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instrument"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音色名"
+          }
         }
       }
-    }
     },
     "insp.row.fmAlgorithm": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "演算法"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Algorithm"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "アルゴリズム"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "演算法"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Algorithm"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アルゴリズム"
+          }
         }
       }
-    }
     },
     "insp.row.fmBank": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM 音色庫"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM bank"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FMバンク"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM 音色庫"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM bank"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FMバンク"
+          }
         }
       }
-    }
     },
     "insp.row.fmEngine": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM 引擎（設定）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM engine (setting)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FMエンジン（設定）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM 引擎（設定）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM engine (setting)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FMエンジン（設定）"
+          }
         }
       }
-    }
     },
     "insp.row.fmFeedback": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "回授"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Feedback"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "フィードバック"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回授"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feedback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フィードバック"
+          }
         }
       }
-    }
     },
     "insp.row.fmOperators": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Operator"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Operators"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "オペレーター"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Operator"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Operators"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オペレーター"
+          }
         }
       }
-    }
     },
     "insp.row.fmTremolo": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "振幅調變"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Tremolo"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "トレモロ"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "振幅調變"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tremolo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "トレモロ"
+          }
         }
       }
-    }
     },
     "insp.row.fmVibrato": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "顫音"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Vibrato"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ビブラート"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顫音"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vibrato"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビブラート"
+          }
         }
       }
-    }
     },
     "insp.row.fmVoice": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM 音色名稱"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM instrument"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM音色名"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM 音色名稱"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM instrument"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM音色名"
+          }
         }
       }
-    }
     },
     "insp.row.oplHonky": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Honky 修剪（設定）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Honky trim (setting)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ホンキートリム（設定）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Honky 修剪（設定）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Honky trim (setting)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホンキートリム（設定）"
+          }
         }
       }
-    }
     },
     "insp.row.oplModTrem": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "調變顫音修剪（設定）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Mod/tremolo trim (setting)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "モッド/トレモロトリム（設定）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "調變顫音修剪（設定）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mod/tremolo trim (setting)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モッド/トレモロトリム（設定）"
+          }
         }
       }
-    }
     },
     "insp.row.oplSmart": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "智慧清晰度（設定）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Smart clarity (setting)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "スマートクラリティ（設定）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智慧清晰度（設定）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smart clarity (setting)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スマートクラリティ（設定）"
+          }
         }
       }
-    }
     },
     "insp.row.opnaEnvelope": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "包絡"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Envelope"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "エンベロープ"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包絡"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Envelope"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エンベロープ"
+          }
         }
       }
-    }
     },
     "insp.row.opnaFormat": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "格式"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Format"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "フォーマット"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "格式"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Format"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フォーマット"
+          }
         }
       }
-    }
     },
     "insp.row.opnaLFO": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "LFO（調變）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "LFO (modulation)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "LFO（変調）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LFO（調變）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LFO (modulation)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LFO（変調）"
+          }
         }
       }
-    }
     },
     "insp.row.opnaVoice": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音色名稱"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Instrument"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音色名"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音色名稱"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instrument"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音色名"
+          }
         }
       }
-    }
     },
     "insp.row.opnaVoiceKind": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "聲部種類"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Voice type"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ボイスタイプ"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聲部種類"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice type"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ボイスタイプ"
+          }
         }
       }
-    }
     },
     "insp.row.mtPart": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Part 指派"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Part assignment"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "パート割り当て"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Part 指派"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Part assignment"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パート割り当て"
+          }
         }
       }
-    }
     },
     "insp.row.mtPartial": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Partial"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Partials"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "パーシャル"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partial"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partials"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パーシャル"
+          }
         }
       }
-    }
     },
     "insp.row.mtPatch": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Patch"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Patch"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "パッチ"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Patch"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Patch"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パッチ"
+          }
         }
       }
-    }
     },
     "insp.row.mtROM": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ROM 組"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ROM set"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ROMセット"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROM 組"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROM set"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROMセット"
+          }
         }
       }
-    }
     },
     "insp.row.mtReverbLevel": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "殘響強度 (Mode/Time/Level)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Reverb level (Mode/Time/Level)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "リバーブレベル (Mode/Time/Level)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "殘響強度 (Mode/Time/Level)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reverb level (Mode/Time/Level)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リバーブレベル (Mode/Time/Level)"
+          }
         }
       }
-    }
     },
     "insp.row.mtReverbMode": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "殘響模式 (Mode/Time/Level)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Reverb mode (Mode/Time/Level)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "リバーブモード (Mode/Time/Level)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "殘響模式 (Mode/Time/Level)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reverb mode (Mode/Time/Level)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リバーブモード (Mode/Time/Level)"
+          }
         }
       }
-    }
     },
     "insp.row.mtReverbTime": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "殘響時間 (Mode/Time/Level)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Reverb time (Mode/Time/Level)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "リバーブ時間 (Mode/Time/Level)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "殘響時間 (Mode/Time/Level)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reverb time (Mode/Time/Level)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リバーブ時間 (Mode/Time/Level)"
+          }
         }
       }
-    }
     },
     "insp.row.mtSongBank": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "曲目音色庫／內嵌 DT1"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Song timbre bank / embedded DT1"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "曲の音色バンク／埋め込みDT1"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲目音色庫／內嵌 DT1"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Song timbre bank / embedded DT1"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲の音色バンク／埋め込みDT1"
+          }
         }
       }
-    }
     },
     "insp.row.mtTimbre": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Timbre（所選聲部）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Timbre (selected part)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ティンバー（選択パート）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timbre（所選聲部）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timbre (selected part)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ティンバー（選択パート）"
+          }
         }
       }
-    }
     },
     "insp.section.au": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "系統音源詳細"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "System sound source details"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "システム音源詳細"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統音源詳細"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System sound source details"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "システム音源詳細"
+          }
         }
       }
-    }
     },
     "insp.section.fm": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM 詳細"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM details"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "FM詳細"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM 詳細"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM details"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM詳細"
+          }
         }
       }
-    }
     },
     "insp.section.opna": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "PC-98 音源詳細"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "PC-98 sound source details"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "PC-98音源詳細"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC-98 音源詳細"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC-98 sound source details"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC-98音源詳細"
+          }
         }
       }
-    }
     },
     "insp.section.mt32": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "MT-32 詳細"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "MT-32 details"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "MT-32 詳細"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MT-32 詳細"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MT-32 details"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MT-32 詳細"
+          }
         }
       }
-    }
     },
     "insp.row.xgKind": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音色種類"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Voice type"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音色の種類"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音色種類"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice type"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音色の種類"
+          }
         }
       }
-    }
     },
     "insp.row.xgVarConnection": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Variation 連接模式"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Variation connection"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "バリエーション接続モード"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variation 連接模式"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variation connection"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バリエーション接続モード"
+          }
         }
       }
-    }
     },
     "insp.row.xgVarSend": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Variation 送量"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Variation send"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "バリエーション・センド"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variation 送量"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variation send"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バリエーション・センド"
+          }
         }
       }
-    }
     },
     "insp.row.xgVariationType": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Variation 效果類型"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Variation effect type"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "バリエーションエフェクト種別"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variation 效果類型"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variation effect type"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バリエーションエフェクト種別"
+          }
         }
       }
-    }
     },
     "insp.section.xg": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "XG 詳細"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "XG details"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "XG 詳細"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "XG 詳細"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "XG details"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "XG 詳細"
+          }
         }
       }
-    }
     },
     "insp.xg.drumKit": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "鼓組 (Bank 127)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Drum kit (Bank 127)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ドラムキット (Bank 127)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼓組 (Bank 127)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drum kit (Bank 127)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラムキット (Bank 127)"
+          }
         }
       }
-    }
     },
     "insp.xg.melodic": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "旋律音色"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Melodic voice"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "メロディ音色"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旋律音色"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Melodic voice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メロディ音色"
+          }
         }
       }
-    }
     },
     "insp.xg.melodicVariation": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "旋律變奏"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Melodic variation"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "メロディバリエーション"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旋律變奏"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Melodic variation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メロディバリエーション"
+          }
         }
       }
-    }
     },
     "insp.xg.sfxKit": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "SFX Kit (Bank 126)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "SFX Kit (Bank 126)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "SFXキット (Bank 126)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFX Kit (Bank 126)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFX Kit (Bank 126)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFXキット (Bank 126)"
+          }
         }
       }
-    }
     },
     "insp.xg.sfxVoice": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "SFX 音色"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "SFX voice"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "SFX音色"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFX 音色"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFX voice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFX音色"
+          }
         }
       }
-    }
     },
     "insp.reason.noAppliedEvidence": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "快照未回報音源實際套用的 Bank／Program，顯示的 Bank 可能是待套用值"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Snapshot does not report the applied Bank/Program; the Bank shown may still be pending"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "スナップショットは実際に適用されたバンク／プログラムを報告していません。表示中のバンクは保留中の可能性があります"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快照未回報音源實際套用的 Bank／Program，顯示的 Bank 可能是待套用值"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snapshot does not report the applied Bank/Program; the Bank shown may still be pending"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スナップショットは実際に適用されたバンク／プログラムを報告していません。表示中のバンクは保留中の可能性があります"
+          }
         }
       }
-    }
     },
     "insp.reason.noStandardReport": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音源未回報此埠的實際標準，曲目資料也沒有"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "The backend does not report this port's standard and the song metadata has none"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "音源はこのポートの標準を報告しておらず、曲情報にもありません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音源未回報此埠的實際標準，曲目資料也沒有"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The backend does not report this port's standard and the song metadata has none"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音源はこのポートの標準を報告しておらず、曲情報にもありません"
+          }
         }
       }
-    }
     },
     "insp.row.gmReset": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "系統重置 (GM Reset / CC121)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "System Reset (GM Reset / CC121)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "システムリセット (GM Reset / CC121)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統重置 (GM Reset / CC121)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System Reset (GM Reset / CC121)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "システムリセット (GM Reset / CC121)"
+          }
         }
       }
-    }
     },
     "insp.row.modDepthRange": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "調變深度範圍 (RPN 0,5)"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Modulation depth range (RPN 0,5)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "モジュレーション深度範囲 (RPN 0,5)"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "調變深度範圍 (RPN 0,5)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modulation depth range (RPN 0,5)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モジュレーション深度範囲 (RPN 0,5)"
+          }
         }
       }
-    }
     },
     "insp.row.standard": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "實際標準"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Actual standard"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "実際の標準"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "實際標準"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actual standard"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実際の標準"
+          }
         }
       }
-    }
     },
     "insp.section.gm": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "GM / GM2"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "GM / GM2"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "GM / GM2"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GM / GM2"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GM / GM2"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GM / GM2"
+          }
         }
       }
-    }
     },
     "insp.otherSourceNote": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "此音源的專屬欄位將於後續工單接入；上方概覽為實際資料。"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "This source's dedicated fields arrive in later tickets; the overview above uses live data."
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "この音源の専用項目は後続チケットで対応します。概要は実際のデータです。"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此音源的專屬欄位將於後續工單接入；上方概覽為實際資料。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This source's dedicated fields arrive in later tickets; the overview above uses live data."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この音源の専用項目は後続チケットで対応します。概要は実際のデータです。"
+          }
         }
       }
-    }
     },
     "insp.reason.snapshotField": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "遙測快照未包含此欄位"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Not included in the telemetry snapshot"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "テレメトリスナップショットに含まれていません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遙測快照未包含此欄位"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not included in the telemetry snapshot"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テレメトリスナップショットに含まれていません"
+          }
         }
       }
-    }
     },
     "insp.reason.portFx": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "快照未包含埠效果參數"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Per-port effect parameters are not in the snapshot"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ポートエフェクトパラメータはスナップショットに含まれていません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快照未包含埠效果參數"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-port effect parameters are not in the snapshot"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ポートエフェクトパラメータはスナップショットに含まれていません"
+          }
         }
       }
-    }
     },
     "insp.reason.noAUReport": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "引擎未回報此音源的載入與回讀資訊"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "The engine reports no loaded-bank or readback information for this source"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "エンジンはこの音源の読み込み/読み戻し情報を報告していません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "引擎未回報此音源的載入與回讀資訊"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The engine reports no loaded-bank or readback information for this source"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エンジンはこの音源の読み込み/読み戻し情報を報告していません"
+          }
         }
       }
-    }
     },
     "insp.reason.noFMReadback": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "快照與引擎未回報 FM 音色定義與載入音色庫"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Neither the snapshot nor the engine reports the FM instrument definition or loaded bank"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "スナップショットもエンジンもFM音色定義と読み込み済みバンクを報告していません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快照與引擎未回報 FM 音色定義與載入音色庫"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neither the snapshot nor the engine reports the FM instrument definition or loaded bank"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スナップショットもエンジンもFM音色定義と読み込み済みバンクを報告していません"
+          }
         }
       }
-    }
     },
     "insp.reason.noOPNAFormat": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "此曲目不是 PLAY5／DK4 格式"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "This song is not in PLAY5/DK4 format"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "この曲はPLAY5／DK4形式ではありません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此曲目不是 PLAY5／DK4 格式"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This song is not in PLAY5/DK4 format"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この曲はPLAY5／DK4形式ではありません"
+          }
         }
       }
-    }
     },
     "insp.reason.noOPNAMidi": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "PC-98 聲部以轉換通道與曲目音色表驅動，沒有 MIDI Bank/Program 或控制語意，快照值為合成佔位"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "PC-98 voices are driven by converted channels and the song voice table, with no MIDI Bank/Program or control semantics; snapshot values are synthesized placeholders"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "PC-98ボイスは変換チャンネルと曲の音色テーブルで駆動され、MIDIバンク/プログラムやコントロールの意味はなく、スナップショット値は合成プレースホルダーです"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC-98 聲部以轉換通道與曲目音色表驅動，沒有 MIDI Bank/Program 或控制語意，快照值為合成佔位"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC-98 voices are driven by converted channels and the song voice table, with no MIDI Bank/Program or control semantics; snapshot values are synthesized placeholders"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC-98ボイスは変換チャンネルと曲の音色テーブルで駆動され、MIDIバンク/プログラムやコントロールの意味はなく、スナップショット値は合成プレースホルダーです"
+          }
         }
       }
-    }
     },
     "insp.reason.noOPNAReadback": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "快照與引擎未回報 PC-98 聲部音色定義"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Neither the snapshot nor the engine reports the PC-98 voice definition"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "スナップショットもエンジンもPC-98ボイス定義を報告していません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快照與引擎未回報 PC-98 聲部音色定義"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neither the snapshot nor the engine reports the PC-98 voice definition"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スナップショットもエンジンもPC-98ボイス定義を報告していません"
+          }
         }
       }
-    }
     },
     "insp.reason.noOPNAVoice": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "此聲道在 PC-98 音源沒有對應晶片聲部"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "This channel has no corresponding chip voice in the PC-98 sound source"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "このチャンネルに対応するPC-98チップボイスはありません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此聲道在 PC-98 音源沒有對應晶片聲部"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This channel has no corresponding chip voice in the PC-98 sound source"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このチャンネルに対応するPC-98チップボイスはありません"
+          }
         }
       }
-    }
     },
     "insp.reason.noPartReadback": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "目的埠／聲道不是 MT-32 Part；指派存於晶片影子記憶且可由 SysEx 重新指派，快照未回報"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Destination port/channel is not the MT-32 Part; assignment is kept in chip shadow memory, can be reassigned by SysEx, and is not reported in the snapshot"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "変換先ポート/チャンネルはMT-32パートではありません。割り当てはチップのシャドウメモリに保持されSysExで変更でき、スナップショットには含まれません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目的埠／聲道不是 MT-32 Part；指派存於晶片影子記憶且可由 SysEx 重新指派，快照未回報"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destination port/channel is not the MT-32 Part; assignment is kept in chip shadow memory, can be reassigned by SysEx, and is not reported in the snapshot"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "変換先ポート/チャンネルはMT-32パートではありません。割り当てはチップのシャドウメモリに保持されSysExで変更でき、スナップショットには含まれません"
+          }
         }
       }
-    }
     },
     "insp.reason.noSongInfo": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "尚無曲目資訊"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "No song information available yet"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "曲情報がまだありません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚無曲目資訊"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No song information available yet"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲情報がまだありません"
+          }
         }
       }
-    }
     },
     "insp.reason.noSnapshot": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "尚無此聲部遙測資料"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "No telemetry for this part yet"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "このパートのテレメトリはまだありません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚無此聲部遙測資料"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No telemetry for this part yet"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このパートのテレメトリはまだありません"
+          }
         }
       }
-    }
     },
     "insp.reason.noVoiceTimbre": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "曲目命名資料與快照都未回報此聲部 Timbre 名稱（快照 presetName 為依要求 Bank/Program 查得的型錄名稱，不理會同 Program 的 DT1 改名）"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Neither song naming data nor the snapshot reports this part's timbre name (the snapshot presetName is a catalog lookup by requested Bank/Program and ignores same-Program DT1 renames)"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "曲のネーミングデータもスナップショットもこのパートのティンバー名を報告していません（スナップショットのpresetNameは要求されたバンク/プログラムで検索したカタログ名であり、同一プログラムのDT1改名を反映しません）"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲目命名資料與快照都未回報此聲部 Timbre 名稱（快照 presetName 為依要求 Bank/Program 查得的型錄名稱，不理會同 Program 的 DT1 改名）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neither song naming data nor the snapshot reports this part's timbre name (the snapshot presetName is a catalog lookup by requested Bank/Program and ignores same-Program DT1 renames)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲のネーミングデータもスナップショットもこのパートのティンバー名を報告していません（スナップショットのpresetNameは要求されたバンク/プログラムで検索したカタログ名であり、同一プログラムのDT1改名を反映しません）"
+          }
         }
       }
-    }
     },
     "insp.reason.perDrum": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "快照未包含逐鼓 NRPN 狀態"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "Per-drum NRPN state is not in the snapshot"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "ドラム個別NRPN状態はスナップショットに含まれていません"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快照未包含逐鼓 NRPN 狀態"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-drum NRPN state is not in the snapshot"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラム個別NRPN状態はスナップショットに含まれていません"
+          }
         }
       }
-    }
     },
     "insp.value.unknown": {
-    "extractionState": "manual",
-    "localizations": {
-      "zh-Hant": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "—"
-        }
-      },
-      "en": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "—"
-        }
-      },
-      "ja": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "—"
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "—"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "—"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "—"
+          }
         }
       }
-    }
     },
     "insp.reason.noSoundfont": {
       "extractionState": "manual",

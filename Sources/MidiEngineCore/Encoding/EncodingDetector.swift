@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E04: whole-file text encoding detection (ENGINE_SPEC §4.1 item 7).
+// whole-file text encoding detection (ENGINE_SPEC §4.1 item 7).
 //
 // One decision per file: gather every text event (FF 01/02/03/05/06) plus
 // RIFF INFO, keep texts containing non-ASCII bytes IN FULL (filtering to
@@ -205,7 +205,7 @@ public struct EncodingDetector: Sendable {
         order.first(where: { String(bytes: sample, encoding: $0) != nil })
     }
 
-    /// Read a text event's bytes via either payload mode (E02 stores texts
+    /// Read a text event's bytes via either payload mode (MIDI core model stores texts
     /// in the arena; inline is handled defensively for other producers).
     func textBytes(_ event: RawMIDIEvent, in file: ParsedMIDIFile) -> [UInt8] {
         if let slice = event.payloadSlice {
@@ -220,7 +220,7 @@ public struct EncodingDetector: Sendable {
         return []
     }
 
-    /// Display name for an encoding (E19 metadata + CLI share it).
+    /// Display name for an encoding (MIDIPlayerEngine metadata + CLI share it).
     public static func encodingName(_ encoding: String.Encoding) -> String {
         if encoding == .utf8 { return "UTF-8" }
         if encoding == EncodingDetector.cjkBig5 { return "Big5" }

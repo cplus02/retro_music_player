@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E14: single-producer/single-consumer lock-free ring (§7.4 infrastructure).
+// single-producer/single-consumer lock-free ring (§7.4 infrastructure).
 //
 // Roles are fixed per instance: one producer thread owns the write index, one
 // consumer thread owns the read index. Cross-thread visibility uses
 // acquire/release pairing only (no locks, no CAS loops, no allocation after
 // `init`). Payloads crossing threads should be `Sendable` values; heap-backed
-// payloads add handoff-only ARC traffic (accepted for E19's command channel).
+// payloads add handoff-only ARC traffic (accepted for MIDIPlayerEngine's command channel).
 
 import Synchronization
 

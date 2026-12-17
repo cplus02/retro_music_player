@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E01: compact immutable MIDI event (≤ 16 bytes, layout frozen).
+// compact immutable MIDI event (≤ 16 bytes, layout frozen).
 //
 // Layout (16 bytes, alignment 4):
 //   tick: UInt32             ticks since segment start (see note below)

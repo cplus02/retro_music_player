@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U10: queue vs saved-list coordination. Loading a list copies into the
+// queue vs saved-list coordination. Loading a list copies into the
 // queue; queue edits set dirty (●) until ⌘S writes back. Shuffle uses a
 // no-repeat bag; Repeat is independent from in-song Loop.
 
@@ -29,6 +29,7 @@ public final class PlaybackQueueCoordinator {
     public private(set) var sourceListName: String?
 
     private var bag: [Int] = []
+    private var shuffleBagInitialized = false
     private var undoStack: [(item: PlaylistItem, index: Int)] = []
     private var clearBackup:
         (
@@ -55,6 +56,7 @@ public final class PlaybackQueueCoordinator {
         sourceListID = session.sourceListID
         isDirty = false
         bag = []
+        shuffleBagInitialized = false
     }
 
     public func snapshot(sourceListID: UUID? = nil) -> QueueSession {
@@ -80,6 +82,7 @@ public final class PlaybackQueueCoordinator {
         sourceListName = doc.name
         isDirty = false
         bag = []
+        shuffleBagInitialized = false
     }
 
     public func loadSingle(_ item: PlaylistItem) {
@@ -89,14 +92,23 @@ public final class PlaybackQueueCoordinator {
         sourceListName = nil
         isDirty = false
         bag = []
+        shuffleBagInitialized = false
     }
 
     // MARK: - Editing (all set dirty)
 
     public func appendItems(_ items: [PlaylistItem]) {
+        let oldCount = queue.count
         queue.append(contentsOf: items)
         if currentIndex == nil, !queue.isEmpty { currentIndex = 0 }
-        if !items.isEmpty { isDirty = true }
+        if !items.isEmpty {
+            isDirty = true
+            if shuffleEnabled && shuffleBagInitialized {
+                let newIndices = (oldCount..<queue.count).filter { $0 != currentIndex }
+                bag.append(contentsOf: newIndices)
+                bag.shuffle()
+            }
+        }
     }
 
     public func remove(at offsets: IndexSet) {
@@ -111,9 +123,12 @@ public final class PlaybackQueueCoordinator {
                     currentIndex = cur - 1
                 }
             }
+            bag = bag.compactMap { idx in
+                if idx == i { return nil }
+                return idx > i ? idx - 1 : idx
+            }
         }
         if !sorted.isEmpty { isDirty = true }
-        bag = bag.filter { queue.indices.contains($0) }
     }
 
     public func removeMissing(resolver: (PlaylistItem) -> Bool) {
@@ -121,12 +136,15 @@ public final class PlaybackQueueCoordinator {
         for i in condemned.reversed() {
             undoStack.append((queue[i], i))
             queue.remove(at: i)
+            bag = bag.compactMap { idx in
+                if idx == i { return nil }
+                return idx > i ? idx - 1 : idx
+            }
         }
         if !condemned.isEmpty { isDirty = true }
         if let cur = currentIndex {
             currentIndex = queue.isEmpty ? nil : min(cur, queue.count - 1)
         }
-        bag = []
     }
 
     public func undoRemove() {
@@ -140,6 +158,7 @@ public final class PlaybackQueueCoordinator {
             sourceListID = backup.sourceID
             sourceListName = backup.sourceName
             bag = []
+            shuffleBagInitialized = false
             return
         }
         guard let last = undoStack.popLast() else { return }
@@ -147,6 +166,11 @@ public final class PlaybackQueueCoordinator {
         queue.insert(last.item, at: idx)
         if let cur = currentIndex, idx <= cur { currentIndex = cur + 1 }
         if currentIndex == nil { currentIndex = idx }
+        bag = bag.map { $0 >= idx ? $0 + 1 : $0 }
+        if shuffleEnabled && shuffleBagInitialized && idx != currentIndex {
+            bag.append(idx)
+            bag.shuffle()
+        }
         isDirty = true
     }
 
@@ -165,6 +189,7 @@ public final class PlaybackQueueCoordinator {
         currentIndex = nil
         shuffleEnabled = false
         bag = []
+        shuffleBagInitialized = false
         sourceListID = nil
         sourceListName = nil
         isDirty = true
@@ -192,6 +217,7 @@ public final class PlaybackQueueCoordinator {
         }
         if !moving.isEmpty { isDirty = true }
         bag = []
+        shuffleBagInitialized = false
     }
 
     /// Reorders the whole queue by title. Natural, case/width/diacritic-
@@ -219,6 +245,7 @@ public final class PlaybackQueueCoordinator {
         }
         isDirty = true
         bag = []
+        shuffleBagInitialized = false
     }
 
     private static func compare(_ a: PlaylistItem, _ b: PlaylistItem, key: QueueSortKey)
@@ -288,6 +315,7 @@ public final class PlaybackQueueCoordinator {
     public func setShuffle(_ on: Bool) {
         shuffleEnabled = on
         bag = []
+        shuffleBagInitialized = false
     }
 
     public func cycleRepeat() {
@@ -305,14 +333,15 @@ public final class PlaybackQueueCoordinator {
         guard !queue.isEmpty else { return nil }
         if repeatMode == .one, auto, let cur = currentIndex { return cur }
         if shuffleEnabled {
-            if bag.isEmpty {
+            if !shuffleBagInitialized {
                 var pool = queue.indices.filter({ $0 != currentIndex })
                 if pool.isEmpty, repeatMode == .all { pool = Array(queue.indices) }
-                guard !pool.isEmpty else {
-                    // Single-item queue with shuffle: repeat-one semantics
-                    // only when repeat is on.
-                    return repeatMode == .all ? currentIndex : nil
-                }
+                shuffleBagInitialized = true
+                bag = pool.shuffled()
+            } else if bag.isEmpty {
+                guard repeatMode == .all else { return nil }
+                var pool = queue.indices.filter({ $0 != currentIndex })
+                if pool.isEmpty { pool = Array(queue.indices) }
                 bag = pool.shuffled()
             }
             return bag.popLast()

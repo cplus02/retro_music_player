@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E11: score timeline for ScoreView (contract A3: design package p.5).
+// score timeline for ScoreView (contract A3: design package p.5).
 
 import MidiCompat
 import MidiEngineCore
@@ -100,7 +100,7 @@ public struct ScorePart: Sendable, Equatable {
     public var program: UInt8
     public var bankMSB: UInt8?
     public var bankLSB: UInt8?
-    /// Standard-table preset name (SF2-name override is E19/UI business).
+    /// Standard-table preset name (SF2-name override is MIDIPlayerEngine/UI business).
     public var presetName: String
     /// MT-32 only: song-aware name per program this part selected (the
     /// song's own patch/timbre-memory SysEx applied); empty for other
@@ -167,7 +167,7 @@ public struct ScoreTimeline: Sendable, Equatable {
 }
 
 /// Builds the score index from merged events. Drum-ness is simulated with
-/// E09 parity (resets + rhythm/part-mode flips + MT-32 assignment gated on
+/// CompatEngine parity (resets + rhythm/part-mode flips + MT-32 assignment gated on
 /// the port standard); pairing ignores sustain (notation shows written
 /// durations) and pairs unclosed notes at the last event tick (§6.2.1).
 public enum ScoreTimelineBuilder {

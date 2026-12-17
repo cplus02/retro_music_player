@@ -31,10 +31,10 @@ struct SoundStageZeroAllocTests {
     ) -> UInt64 {
         l.withUnsafeMutableBufferPointer { lp in
             r.withUnsafeMutableBufferPointer { rp in
-                RTAllocHookGate.begin()
+                RTAllocHook_begin()
                 _ = core.render(
                     intoLeft: lp.baseAddress!, intoRight: rp.baseAddress!, frameCount: frames)
-                return RTAllocHookGate.end()
+                return RTAllocHook_end()
             }
         }
     }

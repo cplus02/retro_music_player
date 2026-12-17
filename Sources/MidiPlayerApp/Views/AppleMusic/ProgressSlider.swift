@@ -153,7 +153,7 @@ struct ProgressSlider: View {
             Text(DesignTokens.Copy.formatClock(previewSeconds(fraction)))
                 .font(DesignTokens.timeFont)
                 .monospacedDigit()
-            // Bar readout needs the engine meter map (U04); time is exact now.
+            // Bar readout needs the engine meter map; time is exact now.
             Text(
                 DesignTokens.Copy.measureLine(bar: shell.bar, meter: shell.meter)
             )

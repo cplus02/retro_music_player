@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E19: public configuration + state + snapshot types (ENGINE_SPEC §2.3).
+// public configuration + state + snapshot types (ENGINE_SPEC §2.3).
 //
-// This file is E19's types home: selections, options, profiles, player state,
+// This file is MIDIPlayerEngine's types home: selections, options, profiles, player state,
 // metadata, timelines, summaries, and the A3/A4 UI snapshots. The actor
 // (`MIDIPlayerEngine`) and publisher (`TelemetryPublisher`) consume these;
 // UI/CLI import only this file's vocabulary plus the actor.
@@ -28,7 +28,7 @@ public enum BackendID: String, Sendable, Equatable, Hashable, CaseIterable {
     /// `.automatic`; never listed as a sound-source row.
     case opna
     case audiounit
-    /// Phase 2 (A1): selectable nowhere in Phase 1; E19 errors honestly.
+    /// Phase 2 (A1): selectable nowhere in Phase 1; MIDIPlayerEngine errors honestly.
     case coremidi
 }
 
@@ -55,17 +55,17 @@ public struct LoadOptions: Sendable, Equatable {
     public var useEmbeddedDLS: Bool
     /// SoundFont stack override (nil = profile default).
     public var soundFonts: [String]?
-    /// Audio Unit selection (E24; used only when the target is audiounit).
+    /// Audio Unit selection (ADLMIDIBackend; used only when the target is audiounit).
     public var auUnit: AudioUnitSelection
-    /// MT-32 ROM directory override (E23 BYOR; nil = saved value, then
+    /// MT-32 ROM directory override (MT-32 BYOR; nil = saved value, then
     /// MIDI_PLAYER_MT32_ROM). Used only when the target is mt32.
     public var mt32ROMDirectory: URL?
-    /// MT-32 machine override (E23 manual set selection; nil = priority
+    /// MT-32 machine override (MT-32 manual set selection; nil = priority
     /// best (CM-32L > MT-32 New > MT-32 Old)).
     public var mt32MachineID: String?
     /// Leading-silence trim (default false — no surprise skips).
     public var trimLeadingSilence: Bool
-    /// Forced lyric/text encoding (nil = auto-detect; E04).
+    /// Forced lyric/text encoding (nil = auto-detect).
     public var forcedEncoding: String.Encoding?
 
     public init(
@@ -103,7 +103,7 @@ public struct LoadOptions: Sendable, Equatable {
 
 // MARK: - SoundFont profiles (per-standard stacks + default)
 
-/// SoundFont stacks (E19 loads each distinct stack once per candidate).
+/// SoundFont stacks (MIDIPlayerEngine loads each distinct stack once per candidate).
 public struct SoundFontProfile: Sendable, Equatable {
     /// Default stack (used unless a standard overrides it).
     public var defaultStack: [String]
@@ -119,7 +119,7 @@ public struct SoundFontProfile: Sendable, Equatable {
         perStandard[standard] ?? defaultStack
     }
 
-    /// Distinct stacks in first-use order (E19 loads each once).
+    /// Distinct stacks in first-use order (MIDIPlayerEngine loads each once).
     public var distinctStacks: [[String]] {
         var seen: [[String]] = []
         for stack in [defaultStack] + perStandard.values {
@@ -131,7 +131,7 @@ public struct SoundFontProfile: Sendable, Equatable {
     }
 }
 
-// MARK: - SoundFont inspection + runtime reports (E26 / v1.7 A2)
+// MARK: - SoundFont inspection + runtime reports (SoundFont hot-swap / v1.7 A2)
 
 /// RIFF header summary (never decodes samples).
 public struct SoundFontInfo: Sendable, Equatable {
@@ -204,7 +204,7 @@ public enum SoundFontApplyResult: Sendable, Equatable {
     case cancelledBySongChange
 }
 
-// MARK: - MT-32 ROM DTOs (E27 / v1.8 A3; App never imports MidiBackends)
+// MARK: - MT-32 ROM DTOs (MT-32 ROM / v1.8 A3; App never imports MidiBackends)
 
 /// ROM family priority (CM-32L > MT-32 New > MT-32 Old).
 public enum MT32ROMFamily: String, Sendable, Equatable, CaseIterable {
@@ -324,7 +324,7 @@ public enum MIDIPlayerState: Sendable, Equatable {
     case failed(EngineError)
 }
 
-// MARK: - Song metadata + timelines (E19 builds at load)
+// MARK: - Song metadata + timelines (MIDIPlayerEngine builds at load)
 
 public struct SongMetadata: Sendable, Equatable {
     public var title: String
@@ -339,7 +339,7 @@ public struct SongMetadata: Sendable, Equatable {
     public var segmentCount: Int
     public var trackCount: Int
     /// Effective detected standard per source port (selected segments merged;
-    /// unused ports read .gm1 — the same array E19 routes with).
+    /// unused ports read .gm1 — the same array MIDIPlayerEngine routes with).
     public var standards: [MIDIStandard]
     /// True when every selected segment's every port reads MT-32 — the same
     /// strict rule the automatic engine uses to ask for the MT-32 emulator.
@@ -376,7 +376,7 @@ public struct SongMetadata: Sendable, Equatable {
     }
 }
 
-/// One lyric line in song time (E19 converts ticks via the segment map).
+/// One lyric line in song time (MIDIPlayerEngine converts ticks via the segment map).
 public struct LyricLine: Sendable, Equatable {
     public var songSeconds: Double
     public var text: String
@@ -387,7 +387,7 @@ public struct LyricLine: Sendable, Equatable {
     }
 }
 
-/// Full lyric timeline (UI scrolls/highlights; E19 also streams lines live).
+/// Full lyric timeline (UI scrolls/highlights; MIDIPlayerEngine also streams lines live).
 public struct LyricsTimeline: Sendable, Equatable {
     public var lines: [LyricLine]
 
@@ -452,7 +452,7 @@ public struct ScoreTimelineSnapshot: Sendable, Equatable {
 
 // MARK: - A4 enriched channel telemetry (float-bar fields included)
 
-/// Destination key (E19 maps E13's backend index to BackendID).
+/// Destination key (MIDIPlayerEngine maps SequencerEngine's backend index to BackendID).
 public struct DestinationKey: Sendable, Equatable, Hashable {
     public var backend: BackendID
     public var destPort: UInt8
@@ -465,7 +465,7 @@ public struct DestinationKey: Sendable, Equatable, Hashable {
     }
 }
 
-/// A4: one destination channel's full UI state (E13 live fields + E19
+/// A4: one destination channel's full UI state (SequencerEngine live fields + MIDIPlayerEngine
 /// enrichment: peaks merged, preset name from catalogs, source fan-in).
 public struct ChannelTelemetrySnapshot: Sendable, Equatable {
     public var key: DestinationKey
@@ -531,7 +531,7 @@ public struct ChannelTelemetrySnapshot: Sendable, Equatable {
 
 // MARK: - Stream envelopes (§2.3: every item carries generation + sequence)
 
-/// One sequenced notification (bounded streams; E19 assigns both counters).
+/// One sequenced notification (bounded streams; MIDIPlayerEngine assigns both counters).
 public struct SequencedUpdate<Payload: Sendable>: Sendable {
     public var generation: UInt64
     public var sequence: UInt64
@@ -546,9 +546,9 @@ public struct SequencedUpdate<Payload: Sendable>: Sendable {
 
 extension SequencedUpdate: Equatable where Payload: Equatable {}
 
-// MARK: - MT-32 pacing gate (E22 conforms; default resumes immediately)
+// MARK: - MT-32 pacing gate (MT32Backend conforms; default resumes immediately)
 
-/// E14 SysEx-pacing drain gate (Phase 1D implements for MT32Backend; all other
+/// command channel SysEx-pacing drain gate (Phase 1D implements for MT32Backend; all other
 /// backends need no pacing, so the default is a no-op — correct, not a stub).
 public protocol PacingGate: Sendable {
     /// Waits until the backend's pacing queue drains (or throws on error).

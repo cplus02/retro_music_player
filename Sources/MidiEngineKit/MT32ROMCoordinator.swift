@@ -136,7 +136,7 @@ enum MT32ROMCoordinator {
     /// Splits an MT-32 chase application: shorts pack for the pacer (the
     /// backend releases them strictly after its diff); everything else
     /// (drum flags + defensive others) stays immediate. Ports collapse:
-    /// MT32Backend is single-port and E19 only ever emits port 0 for it.
+    /// MT32Backend is single-port and MIDIPlayerEngine only ever emits port 0 for it.
     /// Channels (as `channel << 8 | controller`) for which the song itself
     /// sent CC7 or CC10 before `tick`. On MT-32 those two controllers write
     /// the part's patch-temp output level / panpot, so the chase must not

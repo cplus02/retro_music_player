@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E10: (sourcePort, sourceChannel) -> destination routing (ENGINE_SPEC §7.1.1).
+// (sourcePort, sourceChannel) -> destination routing (ENGINE_SPEC §7.1.1).
 
 import MidiEngineCore
 
@@ -47,7 +47,7 @@ public struct DestPortStandard: Sendable, Equatable {
 
 /// Dense per-(port, channel) routing table (128 x 16, direct-indexed).
 /// Phase 1 policies fill it port-uniformly; the table shape already supports
-/// per-channel splits (one source port fanning out), which E13 delivers by
+/// per-channel splits (one source port fanning out), which SequencerEngine delivers by
 /// repeating port-level events per distinct destination (§7.1.1).
 public struct PortRouting: Sendable, Equatable {
     public static let maxSourcePorts = 128
@@ -59,7 +59,7 @@ public struct PortRouting: Sendable, Equatable {
     }
 
     /// Destination initial standards (folded ports take the smallest source
-    /// port's detected standard); E19 builds CompatEngine profiles from this.
+    /// port's detected standard); MIDIPlayerEngine builds CompatEngine profiles from this.
     public var initialStandards: [DestPortStandard]
     /// Load-side routing diagnostics (portFolded/portDropped).
     public var diagnostics: [Diagnostic]
@@ -73,7 +73,7 @@ public struct PortRouting: Sendable, Equatable {
     }
 
     /// Builds the table. `sourceStandards` has one entry per source port
-    /// (E05 verdicts). `backends[i]` is backend i's `supportedPortCount`;
+    /// (SMFParser verdicts). `backends[i]` is backend i's `supportedPortCount`;
     /// index 0 is the primary backend.
     public static func build(
         sourcePortCount: Int,

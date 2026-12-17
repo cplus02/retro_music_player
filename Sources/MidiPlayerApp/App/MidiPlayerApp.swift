@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U02/U04/U12: app entry — window sizing (1180x760 default, 960x620 min,
+// app entry — window sizing (1180x760 default, 960x620 min,
 // fullscreen), view-model environment + focused-value bridge.
-// U12: single-window system open handling (.onOpenURL + AppDelegate
+// single-window system open handling (.onOpenURL + AppDelegate
 // application(_:open:)) reuses the one main window + same PlayerViewModel /
 // MIDIPlayerEngine; dev-run loads the freshly rendered AppIcon for preview.
 // The main window is a single `Window` scene: a WindowGroup opened (and
@@ -20,10 +20,18 @@ import SwiftUI
 final class OpenBridge: NSObject, NSApplicationDelegate {
     @MainActor static var pendingURLs: [URL] = []
     @MainActor static var deliver: (([URL]) -> Void)?
+    @MainActor static var onFlushSession: (() -> Void)?
     @MainActor static var coalesceTask: Task<Void, Never>?
 
+    func applicationWillResignActive(_ notification: Notification) {
+        MainActor.assumeIsolated { Self.onFlushSession?() }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        Task { @MainActor in KeyboardShortcutMonitor.uninstall() }
+        MainActor.assumeIsolated {
+            Self.onFlushSession?()
+            KeyboardShortcutMonitor.uninstall()
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -107,6 +115,7 @@ struct MidiPlayerApp: App {
                 .onAppear {
                     KeyboardShortcutMonitor.install(
                         viewModel: viewModel, actions: commandActions)
+                    OpenBridge.onFlushSession = { viewModel.queueCoordinator.flushSessionNow() }
                     Task { @MainActor in
                         installDevIconIfNeeded()
                         applyAcceptanceShow()

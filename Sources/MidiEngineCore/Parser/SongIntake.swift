@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// P2-03 shared intake: one place decides what a song file is and hands back
+// SongIntake shared intake: one place decides what a song file is and hands back
 // a ParsedMIDIFile. Loading, library inspect and midi-cli inspect all come
 // through here so their answers agree.
 

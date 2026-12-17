@@ -89,7 +89,7 @@ struct ScoreLayoutModel {
             let key = keys[id]
             let live = key.flatMap { channels[$0] }
             let drum = p?.isDrum ?? live?.isDrum ?? (id.channel == 9)
-            // E11 selects clef from the mean pitch of all notes, not the extrema.
+            // ActiveNoteTracker selects clef from the mean pitch of all notes, not the extrema.
             return Row(
                 id: id, key: key, part: p,
                 family: drum

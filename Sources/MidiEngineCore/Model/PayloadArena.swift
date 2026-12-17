@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E01: single contiguous store for SysEx + text payload bytes.
+// single contiguous store for SysEx + text payload bytes.
 //
 // Contract: the arena is appendable during load (parser, compat prepare)
 // and frozen before handoff. Events and SysExHandles reference it by plain

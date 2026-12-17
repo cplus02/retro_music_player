@@ -53,7 +53,7 @@ public final class QueueCoordinator {
         self.toasts = toasts
     }
 
-    // MARK: - Queue / playlist coordination (U09–U10)
+    // MARK: - Queue / playlist coordination
 
     /// Items already handed to the library's background duration scan
     /// (by item id): each queue item is indexed exactly once per session.
@@ -73,6 +73,11 @@ public final class QueueCoordinator {
         }
         indexQueueFilesForDurationScan()
         playlistStore.saveSession(queue.snapshot())
+    }
+
+    /// Flushes any debounced queue session write immediately (e.g. on app quit).
+    public func flushSessionNow() {
+        playlistStore.saveSessionNow(queue.snapshot())
     }
 
     /// Every queue item's file enters the library's background scan
@@ -189,7 +194,7 @@ public final class QueueCoordinator {
         // 清空後加歌的情境由 transport.play() 的 fallback（awaited）負責載入目前曲目。
     }
 
-    // MARK: - Library index playback (E29)
+    // MARK: - Library index playback
 
     /// Opens the file/folder picker from a library page; picked songs join
     /// the queue (single file plays now) and are indexed automatically.
@@ -410,8 +415,12 @@ public final class QueueCoordinator {
                 continue
             }
             await loadSongAction(url)
-            // Only auto-transport.play when the load actually produced a song.
-            if hasSongProvider() { await playAction() }
+            let expected = url.standardizedFileURL
+            guard hasSongProvider(), currentSongURLProvider()?.standardizedFileURL == expected else {
+                skipped += 1
+                continue
+            }
+            await playAction()
             if skipped > 0 {
                 toasts.enqueue(L10n.tr("ui.2c0b4ea9bd", Int64(skipped)))
             }

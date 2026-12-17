@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U01: Tip (D7 flyover) + the icon-button every toolbar/control icon uses
+// Tip (D7 flyover) + the icon-button every toolbar/control icon uses
 // (each carries a tip and a VoiceOver label, enforced by construction).
 
 import SwiftUI

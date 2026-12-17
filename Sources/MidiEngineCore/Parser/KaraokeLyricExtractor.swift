@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E03: karaoke lyric source selection (ENGINE_SPEC §4.1 item 7).
+// karaoke lyric source selection (ENGINE_SPEC §4.1 item 7).
 // File-wide @K detection picks exactly one lyric stream; the two never mix.
-// Texts stay raw bytes (slices); E04 decodes.
+// Texts stay raw bytes (slices); RIFFMIDIParser decodes.
 
 public struct KaraokeLyricExtractor: Sendable {
     public init() {}
@@ -71,7 +71,7 @@ public struct KaraokeLyricExtractor: Sendable {
                 else {
                     continue
                 }
-                // Invariant: E02 stores every text-family meta in the arena,
+                // Invariant: MIDI core model stores every text-family meta in the arena,
                 // so text events always carry slices. Anything else is our bug.
                 let bytes = file.arena[slice]
                 if karMode, let first = bytes.first, first == 0x40 {

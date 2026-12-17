@@ -449,13 +449,8 @@ private func livePorts(
             .selectPreset(
                 source: PresetSourceID(rawValue: 1), bank: 128, program: 0
             )))
-    // CC74 replays as a raw CC on the catalog path; no voiceShaping is emitted.
+    // CC74 replays as a raw CC on the catalog path.
     #expect(kinds.contains(.controlChange(controller: 74, value: 100)))
-    #expect(
-        !kinds.contains(where: {
-            if case .voiceShaping = $0 { return true }
-            return false
-        }))
     // RPN 00 05 default = 0 semitones + LSB 64 (50 cents; upstream default).
     #expect(kinds.contains(.modDepthRange(semitones: 0, cents: 64)))
     #expect(kinds.contains(.drumKeyParameter(key: 60, parameter: .pitchCoarse, value: 70)))

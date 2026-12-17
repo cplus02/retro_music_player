@@ -258,6 +258,7 @@ private struct ROMFolderRow: View {
     let tip: String
     let select: @MainActor (URL) async -> Void
     @State private var showingHelp = false
+    @State private var panelOpen = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -275,7 +276,8 @@ private struct ROMFolderRow: View {
                     .help(path.isEmpty ? tip : (path as NSString).expandingTildeInPath)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(L10n.tr("rom.choose")) {
-                    guard let window = NSApp.keyWindow else { return }
+                    guard !panelOpen, let window = NSApp.keyWindow else { return }
+                    panelOpen = true
                     let panel = NSOpenPanel()
                     panel.allowedContentTypes = [.folder, .zip] + [UTType(filenameExtension: "7z")].compactMap { $0 }
                     panel.allowsMultipleSelection = false
@@ -283,16 +285,18 @@ private struct ROMFolderRow: View {
                     panel.prompt = L10n.tr("rom.select")
                     panel.message = tip
                     panel.beginSheetModal(for: window) { result in
+                        panelOpen = false
                         guard result == .OK, let url = panel.url else { return }
                         Task { await select(url) }
                     }
                 }
+                .disabled(panelOpen)
                 .fixedSize()
             }
         }
         .contentShape(Rectangle())
         .dropDestination(for: URL.self) { urls, _ in
-            guard urls.count == 1, let url = urls.first, url.isFileURL,
+            guard !panelOpen, urls.count == 1, let url = urls.first, url.isFileURL,
                 (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
                     || ROMSource.extensions.contains(url.pathExtension.lowercased())
             else { return false }

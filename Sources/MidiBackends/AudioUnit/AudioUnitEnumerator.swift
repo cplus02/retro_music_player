@@ -1,6 +1,6 @@
 import AVFAudio
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E24: Audio Unit component discovery (kAudioUnitType_MusicDevice).
+// Audio Unit component discovery (kAudioUnitType_MusicDevice).
 //
 // Control-side only (enumerates via AVAudioUnitComponentManager). The
 // backend resolves an AudioUnitSelection to a concrete component at

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E06: backend capability flags (ENGINE_SPEC §7.1, verbatim).
+// backend capability flags (ENGINE_SPEC §7.1, verbatim).
 
 /// What a backend can do. `CompatEngine` consults these to pick delivery
 /// paths or degrade, never assuming full support.
@@ -20,8 +20,6 @@ public struct BackendCapabilities: OptionSet, Sendable {
     /// GS/XG Scale Tuning
     public static let octaveTuning = BackendCapabilities(rawValue: 1 << 5)
     public static let mtsTuning = BackendCapabilities(rawValue: 1 << 6)
-    /// 濾波 / 包絡 / 顫音 (CC71–78, NRPN)
-    public static let voiceShaping = BackendCapabilities(rawValue: 1 << 7)
     /// 原生理解 SysEx（如 MT-32）
     public static let rawSysEx = BackendCapabilities(rawValue: 1 << 8)
     public static let sampleAccurate = BackendCapabilities(rawValue: 1 << 9)
@@ -40,7 +38,7 @@ public struct BackendCapabilities: OptionSet, Sendable {
     /// Every capability (test doubles; extend when adding flags).
     public static let all: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
-        .octaveTuning, .mtsTuning, .voiceShaping, .rawSysEx, .sampleAccurate,
+        .octaveTuning, .mtsTuning, .rawSysEx, .sampleAccurate,
         .masterTuning, .drumKeyParameters, .adlParameterSemantics, .nativeSynthParameters,
         .nativeSustainPedal,
     ]

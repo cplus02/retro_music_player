@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E01: monotonic load-time memory budget (ENGINE_SPEC §4.1 item 8).
+// monotonic load-time memory budget (ENGINE_SPEC §4.1 item 8).
 //
 // Covers Swift-side live bytes only (input buffers incl. embedded DLS,
 // events + payload, sort scratch, indices, snapshots, note-tracking

@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E19: MIDIPlayerEngine facade actor — state machine, latest-wins loads,
+// MIDIPlayerEngine facade actor — state machine, latest-wins loads,
 // candidate isolation, transport/mixer, queries, streams (§2.3, §7.4).
 //
-// E19 is control-side only: it prepares everything (parse → prescan → route →
-// engines → keyframes → backends) and drives E17's RT core exclusively through
+// MIDIPlayerEngine is control-side only: it prepares everything (parse → prescan → route →
+// engines → keyframes → backends) and drives AudioEngine's RT core exclusively through
 // AudioCommands (results return via completions). Actor methods suspend (never
 // block), so background loads interleave with live transport (§2.3 latest-wins
 // requires exactly this: controls act on the current generation mid-load).
 //
-// Key contracts (see E13–E18 worklogs for rationale):
-// - Payload retention: E19 holds current + previous payloads; the previous
+// Key contracts (see SequencerEngine–PlaybackClock worklogs for rationale):
+// - Payload retention: MIDIPlayerEngine holds current + previous payloads; the previous
 //   drops only after its retirement completion (nothing deallocs on RT).
 // - Synthetic resets: every song's streams get per-port reset inputs prepended
-//   (unless the file sets up within 480 ticks) — establishes E16 drums and
+//   (unless the file sets up within 480 ticks) — establishes FluidSynthBackend drums and
 //   default selections, and cleans narrow-gate-reused backends. Without this,
 //   setup-less files would play drums as piano.
-// - Transport survives commits (E13 preserves); mutes/solos clear (E19
+// - Transport survives commits (SequencerEngine preserves); mutes/solos clear (MIDIPlayerEngine
 //   explicitly unmutes the previous set post-commit).
-// - Pacing: seeks/folds needing MT-32 digest go through the E14 gate (E22
+// - Pacing: seeks/folds needing MT-32 digest go through the command channel gate (MT32Backend
 //   implements; Phase 1 backends never pace — the default gate resumes
 //   immediately, which is correct, not a stub).
 
@@ -38,13 +38,13 @@ struct ActiveSong: Sendable {
     var originalSMF: Data? = nil
     var prepared: PreparedSong
     var streams: [[ScheduledEvent]]
-    /// Per-segment base engines (E11b): chase computation replays from the
+    /// Per-segment base engines: chase computation replays from the
     /// target segment's own standards. Position-aligned with prepared.
     var baseEngines: [[CompatEngine]]
-    /// Per-segment destination initial standards (E11b): E13 re-profiles
+    /// Per-segment destination initial standards: SequencerEngine re-profiles
     /// at each Type 2 boundary.
     var perSegmentStandards: [[DestPortStandard]]
-    /// Per-segment source standards (E11b backend/route rebuilds).
+    /// Per-segment source standards (ActiveNoteTracker backend/route rebuilds).
     var perSegmentSource: [[MIDIStandard]]
     var tracker: ActiveNoteTracker
     var routing: PortRouting
@@ -69,7 +69,7 @@ struct ActiveSong: Sendable {
     var loopApplies: [[LoopApply]]
     var loopNeedsPacing: [Bool]
     var catalogs: [PresetSourceID: PresetCatalog]
-    // E26 (v1.7): per-standard stacks actually in force, their file
+    // SoundFont hot-swap (v1.7): per-standard stacks actually in force, their file
     // identities, and the honest per-destination-port report.
     var soundFontProfileUsed: SoundFontProfile
     var explicitSoundFontPaths: [String]?
@@ -77,7 +77,7 @@ struct ActiveSong: Sendable {
     var missingStacks: [MIDIStandard: [String]]
     var stackIdentities: [String: SoundFontFileIdentity]
     var soundFontReport: ActiveSoundFontReport?
-    // E27 (v1.8): only the per-song explicit LoadOptions override is stored;
+    // MT-32 ROM (v1.8): only the per-song explicit LoadOptions override is stored;
     // nil means setBackend/apply read the latest saved settings.
     var mt32ROMOverrideDirectory: URL?
     var mt32ROMOverrideMachineID: String?
@@ -133,7 +133,7 @@ public actor MIDIPlayerEngine {
     private let startAudio: Bool
     /// Serializes manual pumps (tests + the MT32PacingGate share it).
     private nonisolated let pumpLock = NSLock()
-    /// Render core alias for the nonisolated test pump (E17's core is
+    /// Render core alias for the nonisolated test pump (AudioEngine's core is
     /// Sendable; the pump must not serialize behind actor work — completions
     /// flow from render, so an isolated pump deadlocks `load` headless).
     private nonisolated let unsafeCore: EngineRenderCore
@@ -189,14 +189,14 @@ public actor MIDIPlayerEngine {
     /// Keyed by monotonic ID (not a boolean rising edge) so consecutive fast
     /// folds that complete and re-freeze between telemetry polls never deadlock.
     private var handledPacingFreezeID: UInt64 = 0
-    /// Render callbacks unavailable (sleep/device loss; E17): commands fail
+    /// Render callbacks unavailable (sleep/device loss): commands fail
     /// fast with audioDeviceUnavailable instead of stalling on timeouts.
     /// Cleared by wake, unload, or a successful audio start.
     private var deviceDown = false
     /// Master gain set while the render shell was not running (applied by
     /// `ensureAudio` once it starts; see `setMasterGainDB`).
     private var pendingMasterGain: Float?
-    /// P2-06b: latest committed sound-stage settings (song loads and exports
+    /// latest committed sound-stage settings (song loads and exports
     /// use these) and the RT snapshot waiting for the render shell to start.
     private var latestSoundStage = SoundStageSettings()
     private var pendingSoundStage: SoundStageRT?
@@ -205,9 +205,10 @@ public actor MIDIPlayerEngine {
     private var staleCompletionsDiscarded = 0
     /// Channel mute/solo state (value on the actor; see `Mixer.swift`).
     private var mixer = Mixer()
-    /// E26/E27 hot-swap coordination (latest-wins + serialized handoff).
+    /// SoundFont hot-swap/MT-32 ROM/setBackend hot-swap coordination (latest-wins + serialized handoff).
     private var soundFontEditGeneration: UInt64 = 0
     private var mt32EditGeneration: UInt64 = 0
+    private var backendEditGeneration: UInt64 = 0
     /// §5 dynamic SoundFont fallback: one control-side pin/apply at a time.
     private var servicingPendingPresets = false
     /// Slot-0 synth a failed preset service left released while the device
@@ -216,14 +217,13 @@ public actor MIDIPlayerEngine {
     /// Test seam: fails the preset service right after the synth was
     /// released, so the diagnostic + re-acquire path is testable.
     private var presetServiceFailure = false
-    private let soundFontSwapLock = SoundFontSwapLock()
-    private let mt32SwapLock = SoundFontSwapLock()
+    private let hotSwapLock = SoundFontSwapLock()
     private var soundFontSwapGate: (@Sendable () async -> Void)?
     private var mt32SwapGate: (@Sendable () async -> Void)?
     private var soundFontSwapBudgetLimit: Int?
     private var mt32HandoffFailure = false
     /// Backend construction (live by default; tests inject a factory
-    /// carrying a fake MT-32 emulator — ROM-free E23 integration tests).
+    /// carrying a fake MT-32 emulator — ROM-free MT-32 integration tests).
     private let backendFactory: any BackendFactory
 
     /// - Parameter startAudio: false keeps AVAudioEngine untouched (headless
@@ -365,21 +365,31 @@ public actor MIDIPlayerEngine {
         // saved profile, then commit.
         if options.soundFonts == nil, song.backendIDs.first == .fluidsynth {
             var reattempts = 0
-            while song.soundFontProfileUsed != soundFontProfile, reattempts < 2 {
-                let latest = soundFontProfile
-                song = try await Self.prepare(
-                    url: url, options: options, selection: selection, lockedStandard: locked,
-                    generation: myGeneration, profile: latest, liveBackends: liveBackends,
-                    liveIDs: liveIDs, liveStacks: liveStacks, liveCatalogs: liveCatalogs,
-                    liveDLS: liveDLS, gate: nil,
-                    mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
-                    mt32ExplicitROMOverride: mt32ExplicitROMOverride,
-                    backendFactory: backendFactory,
-                    oplChips: oplChips, oplSmart: oplSmart,
-                    oplHonkyTrim: oplHonky, oplModTremoloTrim: oplTrem
-                )
-                song.generation = myGeneration
-                reattempts += 1
+            do {
+                while song.soundFontProfileUsed != soundFontProfile, reattempts < 2 {
+                    let latest = soundFontProfile
+                    song = try await Self.prepare(
+                        url: url, options: options, selection: selection, lockedStandard: locked,
+                        generation: myGeneration, profile: latest, liveBackends: liveBackends,
+                        liveIDs: liveIDs, liveStacks: liveStacks, liveCatalogs: liveCatalogs,
+                        liveDLS: liveDLS, gate: nil,
+                        mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
+                        mt32ExplicitROMOverride: mt32ExplicitROMOverride,
+                        backendFactory: backendFactory,
+                        oplChips: oplChips, oplSmart: oplSmart,
+                        oplHonkyTrim: oplHonky, oplModTremoloTrim: oplTrem
+                    )
+                    song.generation = myGeneration
+                    reattempts += 1
+                }
+            } catch {
+                if myGeneration == generation, current == nil {
+                    transition(to: .idle)
+                }
+                if error is CancellationError {
+                    throw EngineError.cancelled
+                }
+                throw error
             }
         }
         guard myGeneration == generation else {
@@ -413,7 +423,7 @@ public actor MIDIPlayerEngine {
         }
     }
 
-    /// Cancels everything and returns to idle (E17 clears + flatlines p.8).
+    /// Cancels everything and returns to idle (AudioEngine clears + flatlines p.8).
     public func unload() async {
         generation += 1
         candidateTask?.cancel()
@@ -437,10 +447,10 @@ public actor MIDIPlayerEngine {
         transition(to: .idle)
     }
 
-    /// Offline WAV render (E20): builds a fresh candidate with an independent
+    /// Offline WAV render: builds a fresh candidate with an independent
     /// backend stack (never the live synth — export must not disturb playback)
-    /// and renders it through E18's exporter. The blocking render loop runs
-    /// in a detached background task (E28); the actor only prepares.
+    /// and renders it through PlaybackClock's exporter. The blocking render loop runs
+    /// in a detached background task; the actor only prepares.
     /// Generation 0: export never commits.
     public func renderOffline(
         url: URL, loadOptions: LoadOptions, to outputURL: URL,
@@ -487,7 +497,7 @@ public actor MIDIPlayerEngine {
         for backend in song.backends {
             (backend as? ArenaConsumingBackend)?.setActiveArena(song.arena)
         }
-        // E28: run the blocking loop off-actor so the facade stays
+        // run the blocking loop off-actor so the facade stays
         // responsive (pause/seek/load act immediately mid-export). The
         // detached job neither inherits the caller's cancellation nor wakes
         // a waiter when cancelled, so cancellation is forwarded explicitly:
@@ -509,8 +519,8 @@ public actor MIDIPlayerEngine {
         for case let mu as MU2000Backend in song.backends { mu.startStreaming() }
         // Land stopped (§2.3: every load ends in ready, never auto-playing —
         // pause BEFORE the swap so not one block of the new song sounds).
-        // (E17's RT commit itself swaps-and-continues by contract; the stop
-        // is E19's Facade-level decision, not the render core's.)
+        // (AudioEngine's RT commit itself swaps-and-continues by contract; the stop
+        // is MIDIPlayerEngine's Facade-level decision, not the render core's.)
         try runCommand(.pause, timeout: 5)
         let payload = CommitSongPayload(
             song: SequencerSong(
@@ -525,8 +535,8 @@ public actor MIDIPlayerEngine {
             router: song.routing
         )
         if current == nil {
-            // First song: stopped-side prime (E13's buffers presize off-RT;
-            // the RT commit then skips its adopt — E17 contract).
+            // First song: stopped-side prime (SequencerEngine's buffers presize off-RT;
+            // the RT commit then skips its adopt — AudioEngine contract).
             audio.core.primeStoppedSong(payload)
         }
         if let stage = pendingSoundStage {
@@ -537,7 +547,7 @@ public actor MIDIPlayerEngine {
         await publisher.adoptSong(
             generation: song.generation, enrichment: enrichment(for: song)
         )
-        // Retained transport re-applied (idempotent: E13 preserves across
+        // Retained transport re-applied (idempotent: SequencerEngine preserves across
         // adopts, so this only matters for the first song — uniform anyway).
         try runCommand(.transpose(savedTranspose))
         try runCommand(.tempoScale(savedTempoScale))
@@ -579,7 +589,7 @@ public actor MIDIPlayerEngine {
         )
     }
 
-    /// §7.4 handoff shared by E26/E27/setBackend: release → acquire → optional
+    /// §7.4 handoff shared by SoundFont hot-swap/MT-32 ROM/setBackend: release → acquire → optional
     /// routing/tracker submit → adoptLoopData → Chase. `candidate` is a
     /// provisional ActiveSong carrying the new backend + rebuilt tables.
     /// Any failure rolls the released old instance back in and re-chases it;
@@ -741,7 +751,7 @@ public actor MIDIPlayerEngine {
         }
     }
 
-    /// Posts one command and awaits its sequenced completion (E14 1:1).
+    /// Posts one command and awaits its sequenced completion (command channel 1:1).
     /// Device-down and timed-out commands throw audioDeviceUnavailable —
     /// never silently stall or desync the return protocol.
     /// The wait blocks this actor's dedicated thread (never a cooperative-
@@ -855,7 +865,7 @@ public actor MIDIPlayerEngine {
     }
 
     /// RT halt first (pause freezes dispatch + tap), then rewind to zero.
-    /// Pause-before-seek keeps the E14 1:1 completion order trivially safe
+    /// Pause-before-seek keeps the command channel 1:1 completion order trivially safe
     /// (the reverse would interleave a deferred pacing completion).
     private func stopCurrent() async throws {
         try runCommand(.pause)
@@ -929,7 +939,7 @@ public actor MIDIPlayerEngine {
             keyframes: song.keyframes[position], segments: song.prepared.segments,
             segmentIndex: position, backendCount: song.backends.count
         )
-        // Chase replays from the TARGET segment's own base engines (E11b).
+        // Chase replays from the TARGET segment's own base engines.
         let segBases = song.baseEngines[position]
         for (backendIndex, base) in segBases.enumerated() {
             let target = StateChaser.computeTargetState(
@@ -956,7 +966,7 @@ public actor MIDIPlayerEngine {
             var immediate = apply
             if song.backendIDs[backendIndex] == .mt32 {
                 needsPacing = true
-                // MT-32 DT1 target rides in the package (E14 diffs on render —
+                // MT-32 DT1 target rides in the package (command channel diffs on render —
                 // ordered, raceless, devices preserved).
                 writes =
                     setupUnion[backendIndex]
@@ -1003,7 +1013,7 @@ public actor MIDIPlayerEngine {
             // resume lands in the same block: sound starts before the MT-32
             // timbres/programs were restored.
             try await awaitSeekApplied(sequence: seekSequence)
-            // §6.3 + §7.4: E17 holds the cursor muted until the gate drains.
+            // §6.3 + §7.4: AudioEngine holds the cursor muted until the gate drains.
             // Pump-mode budget overrun (ready/no-callback, pathological):
             // unfreeze ungated rather than hang — the diff restarts empty
             // on resume and converges live.
@@ -1026,7 +1036,7 @@ public actor MIDIPlayerEngine {
                 // stalls the full 10 s (and the freeze never lifts).
                 pumpRender()
             }
-            // E14 1:1 protocol: the seek's completion lands first (full await
+            // command channel 1:1 protocol: the seek's completion lands first (full await
             // semantics), the resume's own right after — consume both so the
             // return reservation is released.
             guard awaitCompletion(sequence: seekSequence, timeout: 10) else {
@@ -1194,7 +1204,7 @@ public actor MIDIPlayerEngine {
         )
         live.loopApplies = loopData.applies
         live.loopNeedsPacing = loopData.needsPacing
-        // Submit the rebuilt loop-start chase (E12c): folds must chase with
+        // Submit the rebuilt loop-start chase: folds must chase with
         // the override, not the stale pre-override snapshot. Backends are
         // untouched, so the device keeps whatever setup it holds.
         try runCommand(
@@ -1217,8 +1227,14 @@ public actor MIDIPlayerEngine {
         _ selection: BackendSelection, force: Bool = false,
         persistSelection: Bool = true
     ) async throws {
+        backendEditGeneration &+= 1
+        let myEdit = backendEditGeneration
         if persistSelection { savedSelection = selection }
-        guard let song = current else { return }  // idle/loading: saved for next load
+        guard current != nil else { return }  // idle/loading: saved for next load
+        await hotSwapLock.acquire()
+        defer { hotSwapLock.release() }
+        guard myEdit == backendEditGeneration else { throw EngineError.cancelled }
+        guard let song = current else { return }
         // Bug 2 (v1.8): explicit per-song LoadOptions override wins; otherwise
         // always read the latest saved ROM directory + machine.
         let romDirectory = song.mt32ROMOverrideDirectory ?? savedMT32ROMDirectory
@@ -1292,7 +1308,7 @@ public actor MIDIPlayerEngine {
         } else if resolvedID == .opl3 {
             fmFallbackNoticeStored = nil
         }
-        // Re-route for the new port capacity (E10a): fresh routing + tracker
+        // Re-route for the new port capacity: fresh routing + tracker
         // rescan + per-segment engines/keyframes/chase. Source standards come
         // from the song's per-segment tables (seg0 shapes the shared mapping).
         let newRouting = PortRouting.build(
@@ -1380,7 +1396,10 @@ public actor MIDIPlayerEngine {
         )
         live.loopApplies = loopData.applies
         live.loopNeedsPacing = loopData.needsPacing
-        // §7.4 handoff + E10a/E12c submits + Chase, with rollback.
+        guard myEdit == backendEditGeneration, current?.generation == song.generation else {
+            throw EngineError.cancelled
+        }
+        // §7.4 handoff + PortRouting/loop chase submits + Chase, with rollback.
         let handoff = try await handoffBackend(
             from: song, to: &live, pacingIsMT32: target == .mt32,
             newRouting: newRouting, newTracker: newTracker
@@ -1392,7 +1411,7 @@ public actor MIDIPlayerEngine {
         )
     }
 
-    // MARK: - E26 SoundFont runtime API (v1.7)
+    // MARK: - SoundFont hot-swap SoundFont runtime API (v1.7)
 
     /// Updates the SoundFont profile. Live FluidSynth songs hot-swap through
     /// a background candidate; failures roll back sound + saved profile.
@@ -1428,8 +1447,8 @@ public actor MIDIPlayerEngine {
             return .unchanged
         }
 
-        await soundFontSwapLock.acquire()
-        defer { soundFontSwapLock.release() }
+        await hotSwapLock.acquire()
+        defer { hotSwapLock.release() }
         guard myEdit == soundFontEditGeneration else {
             throw EngineError.cancelled
         }
@@ -1529,7 +1548,7 @@ public actor MIDIPlayerEngine {
         }.value
     }
 
-    /// E29: lightweight song preflight for the library index. Parses,
+    /// lightweight song preflight for the library index. Parses,
     /// prescans and builds timelines exactly like a load (same verdicts,
     /// same duration math), but creates no synth, touches no audio, and
     /// never changes engine state. Mirrors a default load
@@ -1544,7 +1563,7 @@ public actor MIDIPlayerEngine {
     }
 
     public func setMasterGainDB(_ db: Float) throws {
-        // dB → linear; E17 applies it as a 5 ms smoothed gain (no zipper).
+        // dB → linear; AudioEngine applies it as a 5 ms smoothed gain (no zipper).
         let linear = AudioMath.linearGain(fromDB: db)
         if startAudio, !audio.isRunning {
             // No render callback yet (launch: the volume slider restores its
@@ -1600,7 +1619,7 @@ public actor MIDIPlayerEngine {
     /// Latest committed sound-stage settings (as given; not re-validated).
     public var soundStageSettings: SoundStageSettings { latestSoundStage }
 
-    /// P2-06b: EQ / space / width. Valid in idle / playing / paused and
+    /// EQ / space / width. Valid in idle / playing / paused and
     /// independent of `load()` (parameters only). Everything is validated
     /// here (finite, in range) before the fixed-size snapshot reaches RT.
     public func setSoundStage(_ settings: SoundStageSettings) async throws {
@@ -1631,7 +1650,7 @@ public actor MIDIPlayerEngine {
         savedMT32MachineID = machineID
     }
 
-    /// Atomically saves the managed directory + machine. E27: pure settings —
+    /// Atomically saves the managed directory + machine. MT-32 ROM: pure settings —
     /// never rebuilds or switches the live backend (v1.8 A3/A4).
     public func setMT32ROM(directory: URL?, machineID: String?) {
         savedMT32ROMDirectory = directory
@@ -1654,7 +1673,7 @@ public actor MIDIPlayerEngine {
         )
     }
 
-    /// E27: the only explicit hot-swap entry for a live MT-32 backend.
+    /// the only explicit hot-swap entry for a live MT-32 backend.
     public func applyMT32ROMSelection() async throws -> MT32ROMApplyResult {
         mt32EditGeneration &+= 1
         let myEdit = mt32EditGeneration
@@ -1683,8 +1702,8 @@ public actor MIDIPlayerEngine {
             return .unchanged(MT32ROMCoordinator.mt32SetInfo(wantedSet))
         }
 
-        await mt32SwapLock.acquire()
-        defer { mt32SwapLock.release() }
+        await hotSwapLock.acquire()
+        defer { hotSwapLock.release() }
         guard myEdit == mt32EditGeneration else {
             throw EngineError.cancelled
         }
@@ -1853,7 +1872,7 @@ public actor MIDIPlayerEngine {
     }
     // MARK: - Test seam (deterministic pump, no hardware)
 
-    /// Renders without AVAudioEngine (E19 tests drive this; production uses
+    /// Renders without AVAudioEngine (MIDIPlayerEngine tests drive this; production uses
     /// the render callback — same `EngineRenderCore.render` either way).
     /// Nonisolated on purpose (see `unsafeCore`).
     nonisolated func pumpRender(frames: Int = 512) {
@@ -1884,7 +1903,7 @@ public actor MIDIPlayerEngine {
         prepareGate = gate
     }
 
-    /// E26/E27 test seams: gates hold a hot-swap candidate before handoff.
+    /// SoundFont hot-swap/MT-32 ROM test seams: gates hold a hot-swap candidate before handoff.
     func setSoundFontSwapGate(
         _ gate: (@Sendable () async -> Void)?
     ) {
@@ -1895,13 +1914,13 @@ public actor MIDIPlayerEngine {
         mt32SwapGate = gate
     }
 
-    /// Caps the E26 candidate's SoundFont memory accounting (limitExceeded
+    /// Caps the SoundFont hot-swap candidate's SoundFont memory accounting (limitExceeded
     /// rollback test; production leaves nil = 1 GiB).
     func setSoundFontSwapBudgetLimit(_ limit: Int?) {
         soundFontSwapBudgetLimit = limit
     }
 
-    /// Forces the E27 handoff to fail after the candidate was acquired, so
+    /// Forces the MT-32 ROM handoff to fail after the candidate was acquired, so
     /// rollback (old instance re-attached + re-chased) is testable.
     func setMT32HandoffFailure(_ enabled: Bool) {
         mt32HandoffFailure = enabled
@@ -1930,7 +1949,7 @@ public actor MIDIPlayerEngine {
 
     func staleCompletionsDiscardedCount() -> Int { staleCompletionsDiscarded }
 
-    /// Simulates a successful device-change rebuild (E17 notification).
+    /// Simulates a successful device-change rebuild (AudioEngine notification).
     func simulateConfigurationChange() {
         noteDeviceEvent(.configurationChanged)
     }
@@ -1943,7 +1962,7 @@ public actor MIDIPlayerEngine {
         }
     }
 
-    /// Simulates system sleep (E17 would already have paused RT).
+    /// Simulates system sleep (AudioEngine would already have paused RT).
     func simulateSleep() {
         noteDeviceEvent(.willSleep)
     }
@@ -1978,7 +1997,7 @@ public actor MIDIPlayerEngine {
                 transition(to: .failed(.audioDeviceUnavailable))
             }
         case .willSleep:
-            // Render callbacks stop: E17 already paused RT; mirror to paused
+            // Render callbacks stop: AudioEngine already paused RT; mirror to paused
             // (never show playing with no sound) and record the interrupt.
             deviceDown = true
             if state == .playing {
@@ -2003,7 +2022,7 @@ public actor MIDIPlayerEngine {
                 fireFoldResume(freezeID: latest.pacingFreezeID)
             }
         case .configurationChanged:
-            // E17 paused/rebuilt/resumed gaplessly; E19 holds state. A rebuild
+            // AudioEngine paused/rebuilt/resumed gaplessly; MIDIPlayerEngine holds state. A rebuild
             // that succeeds after an earlier failure is the device coming
             // back: reconnect by itself (stays paused — never auto-sounds).
             deviceDown = false
@@ -2164,7 +2183,7 @@ public actor MIDIPlayerEngine {
             let sequence = audio.core.commands.post(
                 .resumeFoldPacing(freezeID: freezeID), generation: generation, timeout: 5)
         else { return }
-        // E14 1:1 protocol: consume the resume's own completion (applies next
+        // command channel 1:1 protocol: consume the resume's own completion (applies next
         // render; stale resumes complete too) so its return slot releases.
         _ = awaitCompletion(sequence: sequence, timeout: 5)
     }
@@ -2203,7 +2222,7 @@ public actor MIDIPlayerEngine {
     }
 
     /// Merges per-source catalogs top-down (first writer wins per slot —
-    /// matches the SF2 stack order E16 loads). Embedded DLS source 1000 is
+    /// matches the SF2 stack order FluidSynthBackend loads). Embedded DLS source 1000 is
     /// appended first when requested so it stays above the file stack.
     private static func mergedCatalog(
         _ catalogs: [PresetSourceID: PresetCatalog], dlsOnTop: Bool = false
@@ -2223,7 +2242,7 @@ public actor MIDIPlayerEngine {
     }
 }
 
-// MARK: - Load pipeline (pure control-side build; E19's Task runs it)
+// MARK: - Load pipeline (pure control-side build; MIDIPlayerEngine's Task runs it)
 
 extension MIDIPlayerEngine {
     /// Resolves a selection to one backend (Phase 1: single-backend songs).
@@ -2231,7 +2250,7 @@ extension MIDIPlayerEngine {
     /// mirroring the load path, where the container wins over any
     /// standard read — MT-32 only when every selected port reads MT-32
     /// AND a ROM set resolves for the effective directory + machine
-    /// (E23/E27); otherwise FluidSynth + §5.6 fallback.
+    ///; otherwise FluidSynth + §5.6 fallback.
     fileprivate func resolveBackend(
         _ selection: BackendSelection, standards: [MIDIStandard],
         manualStandard: MIDIStandard? = nil, isPLAY5: Bool = false,

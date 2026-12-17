@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// SoundFont stack (grouped Form; keeps E26 bookmark / hot-swap / drag / guard).
+// SoundFont stack (grouped Form; keeps SoundFont hot-swap bookmark / hot-swap / drag / guard).
 
 import MidiEngineKit
 import SwiftUI

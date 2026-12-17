@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E08: hardware LCD text + 16x16 dot-matrix decoding (ENGINE_SPEC §5.3).
+// hardware LCD text + 16x16 dot-matrix decoding (ENGINE_SPEC §5.3).
 
 /// Which hardware family produced a display event.
 public enum DisplaySource: String, Sendable, Equatable {

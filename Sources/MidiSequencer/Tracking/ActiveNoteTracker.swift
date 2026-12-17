@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E10: pre-sized same-key overlap accounting (ENGINE_SPEC §6.2.1).
+// pre-sized same-key overlap accounting (ENGINE_SPEC §6.2.1).
 //
 // Load-time `scan` walks the merged stream once (modeling sustain-held Offs
 // and per-reset pairing epochs) to size one flat slot array; the render loop
@@ -7,7 +7,7 @@
 // still consume slots (their late Offs must find a record to consume), so
 // the scan counts every On/Off including muted ones. Depths never evict:
 // capacity is the true worst case, and overflow is a precondition failure
-// (E19 must recompute on §7.4 route changes before the new route goes live).
+// (MIDIPlayerEngine must recompute on §7.4 route changes before the new route goes live).
 
 import MidiEngineCore
 
@@ -118,7 +118,7 @@ public struct ActiveNoteTracker: Sendable {
                     }
                 }
             case .sysEx where merged.priority == 0:
-                // Pairing epoch ends (E13 clears live state on resets too).
+                // Pairing epoch ends (SequencerEngine clears live state on resets too).
                 unmatched.removeAll(keepingCapacity: true)
                 held.removeAll(keepingCapacity: true)
                 pedals.removeAll(keepingCapacity: true)
@@ -154,7 +154,7 @@ public struct ActiveNoteTracker: Sendable {
     }
 
     /// Pushes a sent (`0...127`) or skipped (`-1`) record. Keys unseen at
-    /// load and over-capacity pushes are E19 recompute bugs: fail fast.
+    /// load and over-capacity pushes are MIDIPlayerEngine recompute bugs: fail fast.
     public mutating func noteOn(
         packed: UInt32, sentPitch: Int8, mappedDrum: Bool = false, velocity: UInt8 = 0
     ) {

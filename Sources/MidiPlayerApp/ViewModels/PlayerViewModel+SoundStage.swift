@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// P2-06c: 「音色與音場」 state, persistence and hand-off to the engine.
+// 「音色與音場」 state, persistence and hand-off to the engine.
 
 import Foundation
 import MidiAudio

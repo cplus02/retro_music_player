@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U04: single source of truth — consumes MIDIPlayerEngine API + all six
+// single source of truth — consumes MIDIPlayerEngine API + all six
 // AsyncStreams. No optimistic updates (mirrors change only after engine
-// calls succeed); never subscribes to spectrum frames (U05 owns that path).
+// calls succeed); never subscribes to spectrum frames (visualizer owns that path).
 
 import Foundation
 import MidiAudio
@@ -211,7 +211,7 @@ public final class PlayerViewModel {
     /// SoundFont stack editing (debounced apply + rollback); views read it directly.
     public let soundFontEditor: SoundFontEditor
 
-    // MARK: Overlays (migrated from U02 ShellState)
+    // MARK: Overlays (migrated from main window ShellState)
 
     /// Drawer open (never persisted; always starts closed).
     public var playlistVisible = false
@@ -253,7 +253,7 @@ public final class PlayerViewModel {
     public var lcdDisplaySource: DisplaySource?
     /// Backend that currently owns the live channels (nil until resolved).
     public private(set) var activeBackendID: BackendID?
-    /// P2-06c: 「音色與音場」 state shown by the Inspector (persisted write-through
+    /// 「音色與音場」 state shown by the Inspector (persisted write-through
     /// by `updateSoundStage`; engine gets the latest value, debounced).
     public internal(set) var soundStage = SoundStageSettings()
     /// One line after the in-house OPL3 engine falls back to libADLMIDI.
@@ -269,7 +269,7 @@ public final class PlayerViewModel {
     public var lyricTimeline = LyricsTimeline()
     public var diagnostics: [Diagnostic] = []
     public var fileWarningCount = 0
-    /// Loop band fractions (nil until U06 wires score loop ranges).
+    /// Loop band fractions (nil until score view wires score loop ranges).
     public var backendSelection: BackendSelection = .automatic
     /// 上次已提醒的「音源＋格式」組合（見 `noteBackendMismatch`）；切換音源時清除。
     var lastBackendHintKey: String?
@@ -282,10 +282,10 @@ public final class PlayerViewModel {
     public let transport: TransportController
     /// Queue and saved-playlist coordination; views read it directly.
     public let queueCoordinator: QueueCoordinator
-    // MARK: - Playlist queueCoordinator.queue (U09–U10)
+    // MARK: - Playlist queueCoordinator.queue
 
     public let playlistStore: PlaylistStore
-    /// E29 song index (paths + bookmarks only; files are never copied).
+    /// LibraryStore song index (paths + bookmarks only; files are never copied).
     public let library: LibraryStore
     /// 合成器種類 catalog: every song of the saved playlists + the queueCoordinator.queue,
     /// grouped by detected standard (rebuilt by `refreshSynthCatalog()`).
@@ -301,7 +301,7 @@ public final class PlayerViewModel {
     var synthSyncTask: Task<Void, Never>?
     /// Pending list awaiting save/discard/cancel confirmation.
     /// 播放此清單 awaiting 「清空待播清單」confirmation (queueCoordinator.queue was not empty).
-    /// Pending Finder-open URLs awaiting dirty-queueCoordinator.queue confirmation (U12 D8).
+    /// Pending Finder-open URLs awaiting dirty-queueCoordinator.queue confirmation (app bundle D8).
     /// Last deleted saved list (restored by the toast's 復原 action).
     /// Last deleted queueCoordinator.queue item (10s undo toast window).
     /// Source used when ⌘S has no origin (created on demand).
@@ -760,8 +760,13 @@ public final class PlayerViewModel {
     /// never reach the engine directly. A validated in-place folder wins;
     /// otherwise the scanned files are imported into `root`. Returns nil
     /// when only a partial set was written.
+    private var resolvingMU2000ROM = false
+
     public func resolveMU2000ROM(at folder: URL, into root: URL) async throws -> URL? {
-        try await Task.detached(priority: .userInitiated) {
+        guard !resolvingMU2000ROM else { throw EngineError.cancelled }
+        resolvingMU2000ROM = true
+        defer { resolvingMU2000ROM = false }
+        return try await Task.detached(priority: .userInitiated) {
             if folder.hasDirectoryPath, await MIDIPlayerEngine.validateMU2000ROM(at: folder) {
                 return Optional(folder)
             }

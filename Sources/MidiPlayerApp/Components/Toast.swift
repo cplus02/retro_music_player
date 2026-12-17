@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U01: Toast (p.12) — operation results auto-dismiss in 2.5s, max 2 stacked
-// (oldest drops). Engine-error wiring lands in U04; the center API is final.
+// Toast (p.12) — operation results auto-dismiss in 2.5s, max 2 stacked
+// (oldest drops). Engine-error wiring lands in SettingsStore; the center API is final.
 
 import SwiftUI
 

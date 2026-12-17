@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E26: lightweight SoundFont header inspection (v1.7 A2/A3).
+// lightweight SoundFont header inspection (v1.7 A2/A3).
 //
 // Reads only RIFF chunk headers, INFO strings and the preset/instrument
 // directory. Sample data (`sdta` / `wvpl`) is skipped with seeks, never

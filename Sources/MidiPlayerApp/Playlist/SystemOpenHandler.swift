@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U12: system file-open plan (pure, unit-tested). Finder double-click and
+// system file-open plan (pure, unit-tested). Finder double-click and
 // multi-select route through PlayerViewModel.handleSystemOpen, which reuses
 // the single main window + same engine. Never declares .m3u8 association.
 
@@ -21,12 +21,18 @@ public enum SystemOpenOutcome: Sendable, Equatable {
 /// Pure filter+sort: keep supported extensions, sort by path, count skips.
 public func planSystemOpen(urls: [URL]) -> (supported: [URL], skipped: Int) {
     var kept: [URL] = []
+    var seenPaths: Set<String> = []
     var skipped = 0
     for url in urls {
+        let key = url.standardizedFileURL.path
         if systemOpenExtensions.contains(url.pathExtension.lowercased()) {
-            kept.append(url)
+            if seenPaths.insert(key).inserted {
+                kept.append(url)
+            }
         } else {
-            skipped += 1
+            if seenPaths.insert(key).inserted {
+                skipped += 1
+            }
         }
     }
     kept.sort { $0.path < $1.path }

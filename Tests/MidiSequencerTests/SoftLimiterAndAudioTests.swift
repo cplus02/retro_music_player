@@ -19,7 +19,7 @@ import Testing
 // the tone backend, song builders, and pipeline drivers verbatim).
 let fullCaps: BackendCapabilities = [
     .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
-    .octaveTuning, .mtsTuning, .voiceShaping, .masterTuning, .drumKeyParameters,
+    .octaveTuning, .mtsTuning, .masterTuning, .drumKeyParameters,
 ]
 
 func gmCatalog() -> PresetCatalog {

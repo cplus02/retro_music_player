@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E07: per-profile SoundFont stack index (ENGINE_SPEC §5.4 item 1).
+// per-profile SoundFont stack index (ENGINE_SPEC §5.4 item 1).
 
 /// One indexed SoundFont preset: which stack layer provides it, and its name.
 public struct PresetEntry: Sendable, Equatable {

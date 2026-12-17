@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// P2-06b: master effect chain (EQ → space → stereo width → crossfeed) inserted in the
+// master effect chain (EQ → space → stereo width → crossfeed) inserted in the
 // render sub-block callback after the backend mix and before master gain,
 // limiter and tap.
 //

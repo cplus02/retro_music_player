@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U01: single source of truth for every UI constant (design package p.11,
+// single source of truth for every UI constant (design package p.11,
 // p.14). Views must resolve all numbers, colors, fonts, strings, and timings
 // through here — no magic literals in Views/ or Components/.
 
@@ -30,7 +30,7 @@ public enum DesignTokens {
     public static var lcdGreen: Color { color(hex: lcdGreenHex) }
     public static var lcdAmber: Color { color(hex: lcdAmberHex) }
 
-    /// LCD phosphor tint (green default; amber via Settings in U11).
+    /// LCD phosphor tint (green default; amber via Settings in export UI).
     public enum LCDTint: String, Sendable, Hashable, CaseIterable {
         case green
         case amber
@@ -182,7 +182,7 @@ public enum DesignTokens {
     public static let secondaryButtonSize: CGFloat = 38
     /// Minimum tappable/heat zone (p.14 a11y).
     public static let minHeatSize: CGFloat = 28
-    /// U02 simple-mode placeholder glyph (U08 replaces with vinyl).
+    /// main window simple-mode placeholder glyph (file sheet replaces with vinyl).
     public static let placeholderGlyphSize: CGFloat = 96
 
     /// Dot-matrix cell inset ratio (square cells with breathing room).
@@ -367,7 +367,7 @@ public enum DesignTokens {
             return "\(index.map(pad) ?? String(repeating: "-", count: width))/\(pad(count))"
         }
 
-        // Control labels (U03 transport/cluster; single words + tips).
+        // Control labels (transport bar transport/cluster; single words + tips).
         public static var play: String { L10n.tr("copy.play") }
         public static var pause: String { L10n.tr("copy.pause") }
         public static var previous: String { L10n.tr("copy.previous") }
@@ -380,7 +380,7 @@ public enum DesignTokens {
         public static var measurePrefix: String { L10n.tr("copy.measurePrefix") }
         public static let unknownValue = "–"
 
-        // Menus (U02; shortcuts bound in AppCommands).
+        // Menus (main window; shortcuts bound in AppCommands).
         public static var menuFile: String { L10n.tr("copy.file") }
         public static var menuPlayback: String { L10n.tr("copy.play") }
         public static var menuView: String { L10n.tr("copy.menuView") }
@@ -404,7 +404,7 @@ public enum DesignTokens {
 
         /// List joiner ("自動 · GS · GM/GS 音源", subtitle parts).
         public static let listSeparator = " · "
-        /// U02 simple-mode placeholder glyph (U08 replaces with vinyl).
+        /// main window simple-mode placeholder glyph (file sheet replaces with vinyl).
         public static let placeholderGlyph = "♪"
 
         /// "00:00 / 01:23" (position / duration; duration nil shows --:--).

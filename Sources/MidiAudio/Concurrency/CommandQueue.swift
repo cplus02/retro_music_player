@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E14: sequenced control↔RT command channel with guaranteed completions (§7.4).
+// sequenced control↔RT command channel with guaranteed completions (§7.4).
 //
 // Every command carries a sequence + generation. Completions ride an
 // independent return ring with 1:1 reserved capacity: a post is accepted only
@@ -15,17 +15,17 @@
 //
 // Roles: control posts commands (multi-thread posters are serialized by an
 // internal control-side lock) and drains completions (single logical reader,
-// normally the E19 actor); RT receives commands and posts completions.
+// normally the MIDIPlayerEngine actor); RT receives commands and posts completions.
 // Protocol (both sides must honor it): RT completes every received command
 // exactly once, and control eventually consumes every completion it awaits.
 // A command accepted but never consumed holds its return slot forever
-// (correct backpressure — E19 always pairs posts with receives).
+// (correct backpressure — MIDIPlayerEngine always pairs posts with receives).
 
 import Foundation
 import Synchronization
 
 /// One sequenced envelope. Sequence is assigned by the queue (FIFO order);
-/// generation is assigned by E19 (song/backend generation for retirement).
+/// generation is assigned by MIDIPlayerEngine (song/backend generation for retirement).
 public struct Sequenced<Payload: Sendable>: Sendable {
     public var sequence: UInt64
     public var generation: UInt64
@@ -67,7 +67,7 @@ public final class CommandQueue<Command: Sendable, Completion: Sendable>: @unche
 
     /// Posts a command, waiting for space until `timeout` (recommended 1–2 s;
     /// RT drains every block). Returns the assigned sequence, or nil on
-    /// timeout (E19 converts to an error, e.g. device failure — §7.4).
+    /// timeout (MIDIPlayerEngine converts to an error, e.g. device failure — §7.4).
     /// Never drops, overwrites, or reorders accepted commands.
     @discardableResult
     public func post(_ command: Command, generation: UInt64, timeout: TimeInterval) -> UInt64? {
@@ -106,7 +106,7 @@ public final class CommandQueue<Command: Sendable, Completion: Sendable>: @unche
         }
     }
 
-    /// Non-blocking post (nil when contended or full — E19 retries).
+    /// Non-blocking post (nil when contended or full — MIDIPlayerEngine retries).
     public func tryPost(_ command: Command, generation: UInt64) -> UInt64? {
         guard postLock.try() else { return nil }
         defer { postLock.unlock() }

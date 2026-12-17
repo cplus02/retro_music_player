@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E13: sample-accurate scheduling core (§6.1-§6.5, §7.2 clock contract).
+// sample-accurate scheduling core (§6.1-§6.5, §7.2 clock contract).
 //
 // Threading: exclusively owned by its driver (normally the render callback
-// via E15/E19). `loadSong` runs stopped; every other method is real-time
+// via PresetResolver/MIDIPlayerEngine). `loadSong` runs stopped; every other method is real-time
 // callable: fixed buffers, no heap allocation after load, codes not messages.
-// E19 routes control operations through its §7.4 channels and calls the
+// MIDIPlayerEngine routes control operations through its §7.4 channels and calls the
 // `apply*` methods at block starts; tests call directly.
 //
 // Time model: the clock owns output frames (monotonic). Song position is
@@ -18,9 +18,9 @@
 // - Every distinct output offset is a sub-block cut: high-level calls execute
 //   immediately per output (file order preserved) and take effect before the
 //   sub-block's audio renders — the §6.2 cut requirement, satisfied by shape.
-// - E09's CC state is the pedal logical truth: mutes park the backend while
-//   E09 keeps tracking, so unmute restores without extra bookkeeping.
-// - E13's hold model triggers on E09 OUTPUTS (never inputs): what E09 drops
+// - CompatEngine's CC state is the pedal logical truth: mutes park the backend while
+//   CompatEngine keeps tracking, so unmute restores without extra bookkeeping.
+// - SequencerEngine's hold model triggers on CompatEngine OUTPUTS (never inputs): what CompatEngine drops
 //   (MT-32 degrade) is never held.
 // - All sends in one sub-block share sampleOffset 0 (§7.2: offsets restart
 //   after every sub-block cut); backends reconstruct via send/render order.
@@ -37,17 +37,17 @@ public enum LoopMode: Sendable, Equatable {
     case count(Int, fadeOutSeconds: Double)
 }
 
-/// One advance's report (by value; E19 publishes onward).
+/// One advance's report (by value; MIDIPlayerEngine publishes onward).
 public struct TransportUpdate: Sendable, Equatable {
     public var position: SongPosition
     /// Ended and staying ended (STICKY level, not an edge: true from the
     /// ending block until an explicit seek/load/reset clears it, so a 30 Hz
     /// poller can never miss the end to a next-block overwrite).
     public var reachedEnd: Bool
-    /// Folded back during this block (edge; resume-folds are known to E19,
+    /// Folded back during this block (edge; resume-folds are known to MIDIPlayerEngine,
     /// which called `resumeFromPacing` itself).
     public var didLoop: Bool
-    /// Frozen awaiting MT-32 pacing (level; E19 resumes when synced).
+    /// Frozen awaiting MT-32 pacing (level; MIDIPlayerEngine resumes when synced).
     public var awaitingPacing: Bool
     /// Monotonic freeze ID while `awaitingPacing` is true (`0` when unfrozen).
     /// Lets the 30 Hz/5 Hz telemetry poller distinguish consecutive folds even
@@ -72,8 +72,8 @@ public struct TransportUpdate: Sendable, Equatable {
     }
 }
 
-/// Per-channel telemetry (original pitches: E13 un-transposes so ScoreView
-/// lights spans directly; E19/E15 enrich with peaks).
+/// Per-channel telemetry (original pitches: SequencerEngine un-transposes so ScoreView
+/// lights spans directly; MIDIPlayerEngine/PresetResolver enrich with peaks).
 public struct ChannelTelemetry: Sendable, Equatable {
     public var backend: UInt8
     public var port: UInt8
@@ -87,7 +87,7 @@ public struct ChannelTelemetry: Sendable, Equatable {
     /// Sounding original pitches 0-63 / 64-127.
     public var activeMaskLo: UInt64
     public var activeMaskHi: UInt64
-    /// A4 float-bar fields (E09 truth, read live per sweep).
+    /// A4 float-bar fields (CompatEngine truth, read live per sweep).
     public var volume: UInt8
     public var pan: UInt8
     public var reverbSend: UInt8
@@ -122,7 +122,7 @@ public struct ChannelTelemetry: Sendable, Equatable {
     }
 }
 
-/// One scheduled item: tick + compat input in SOURCE ports (E13 routes live
+/// One scheduled item: tick + compat input in SOURCE ports (SequencerEngine routes live
 /// through the per-call router, so policy switches need no re-handoff).
 public struct ScheduledEvent: Sendable, Equatable {
     public var tick: UInt32
@@ -197,7 +197,7 @@ public struct LoopApply: Sendable, Equatable {
     }
 }
 
-/// E13's load payload (E19 assembles; backends/engines/tracker ride alongside).
+/// SequencerEngine's load payload (MIDIPlayerEngine assembles; backends/engines/tracker ride alongside).
 public struct SequencerSong: Sendable {
     public var prepared: PreparedSong
     /// Per segment position: tick-ordered scheduled stream.
@@ -211,7 +211,7 @@ public struct SequencerSong: Sendable {
     /// Per segment position: (tick, text) lyric timelines, tick-ascending.
     public var lyrics: [[(tick: UInt32, text: String)]]
     /// Per segment position: destination initial standards (Type 2: each
-    /// segment takes effect at its switch; empty = pre-E11b payloads, the
+    /// segment takes effect at its switch; empty = pre-ActiveNoteTracker payloads, the
     /// engines keep their load profile across the switch).
     public var perSegmentStandards: [[DestPortStandard]]
     /// The live pacing device already holds the segment-0 setup writes
@@ -239,9 +239,9 @@ public struct SequencerSong: Sendable {
     }
 }
 
-/// Seek package (E19 computes via StateChaser, control-side). Locks ride in
+/// Seek package (MIDIPlayerEngine computes via StateChaser, control-side). Locks ride in
 /// the engines wholesale — there is intentionally no separate lock call, so
-/// E19 can never set a flag without re-chasing state.
+/// MIDIPlayerEngine can never set a flag without re-chasing state.
 public struct SeekPackage: Sendable {
     /// Replacement engines with target ports adopted (adopted live).
     public var engines: [CompatEngine]
@@ -294,7 +294,7 @@ private struct BackendSlots {
         for i in 0..<list.count {
             slots[i] = list[i]
         }
-        // Release stale refs (E19-retained — no RT dealloc by protocol).
+        // Release stale refs (MIDIPlayerEngine-retained — no RT dealloc by protocol).
         for i in list.count..<4 {
             slots[i] = nil
         }
@@ -313,7 +313,7 @@ public final class SequencerEngine: @unchecked Sendable {
     /// Sustain/sostenuto hold + snapshot capacity (= FluidSynth default
     /// polyphony; overflow sends through, backends steal anyway).
     private static let heldCapacity = 256
-    /// Segment ceiling (fixed lyric cursors; E19 rejects beyond).
+    /// Segment ceiling (fixed lyric cursors; MIDIPlayerEngine rejects beyond).
     private static let maxSegments = 64
 
     private let onLyric: @Sendable (Double, String) -> Void
@@ -330,7 +330,7 @@ public final class SequencerEngine: @unchecked Sendable {
     /// Union-scanned tracker, adopted with the song or a routing change.
     private var tracker: ActiveNoteTracker?
 
-    // MARK: - Transport (E19-owned; preserved across songs, applied at blocks)
+    // MARK: - Transport (MIDIPlayerEngine-owned; preserved across songs, applied at blocks)
 
     private var transpose: Int8 = 0
     private var muteBits = InlineArray<32, UInt64>(repeating: 0)
@@ -345,8 +345,8 @@ public final class SequencerEngine: @unchecked Sendable {
     private var eventIndex = 0
     private var songNow = 0.0
     /// Fixed lyric cursors (segments ≤ 64; Type 2 beyond that is rejected by
-    /// E19 — absurd files only). Fixed so block-boundary commits stay
-    /// allocation-free (E17's commitSong path).
+    /// MIDIPlayerEngine — absurd files only). Fixed so block-boundary commits stay
+    /// allocation-free (AudioEngine's commitSong path).
     private var lyricCursors = InlineArray<64, Int>(repeating: 0)
     private var lyricCount = 0
     // MARK: - Loop / fade / tail
@@ -364,7 +364,7 @@ public final class SequencerEngine: @unchecked Sendable {
     /// Strictly monotonic fold-freeze counter (never reset across songs/seeks).
     private var pacingFreezeID: UInt64 = 0
 
-    /// P2-06b: bumps at every content boundary the render callback cannot see
+    /// bumps at every content boundary the render callback cannot see
     /// from the outside (Type 2 segment switch, fade-to-zero end, fold pacing
     /// mute/resume). The master effect chain compares it before each sub-block
     /// and drops its tails.
@@ -440,7 +440,7 @@ public final class SequencerEngine: @unchecked Sendable {
     // MARK: - Load / handoff (loadSong stopped; adopts at block starts)
 
     /// Adopts a fully prepared song. Stopped-side only. Transport
-    /// (transpose/mute/solo/loop/tempo) is E19's and survives across songs.
+    /// (transpose/mute/solo/loop/tempo) is MIDIPlayerEngine's and survives across songs.
     public func loadSong(
         _ payload: SequencerSong,
         backends newBackends: [any MIDISinkBackend],
@@ -482,11 +482,11 @@ public final class SequencerEngine: @unchecked Sendable {
         cacheSegment()
     }
 
-    /// Block-boundary song commit (E17-RT, §7.4 latest-wins): identical to
+    /// Block-boundary song commit (AudioEngine-RT, §7.4 latest-wins): identical to
     /// `loadSong` but allocation-free (fixed buffers reused). Requires a
-    /// prior `loadSong` (presized buffers) — E17 always loads stopped first.
-    /// E19 retains the previous payload until this call's completion, so no
-    /// array storage deallocates on RT (documented E19 contract).
+    /// prior `loadSong` (presized buffers) — AudioEngine always loads stopped first.
+    /// MIDIPlayerEngine retains the previous payload until this call's completion, so no
+    /// array storage deallocates on RT (documented MIDIPlayerEngine contract).
     public func adoptSongRT(
         _ payload: SequencerSong,
         backends newBackends: [any MIDISinkBackend],
@@ -533,8 +533,8 @@ public final class SequencerEngine: @unchecked Sendable {
         framesSinceTelemetry = 0
         cacheSegment()
     }
-    /// §7.4 synth swap (E19-RT, at a block start): drains to the old backends,
-    /// then swaps refs. E19 retains the old backends (no RT dealloc) and
+    /// §7.4 synth swap (MIDIPlayerEngine-RT, at a block start): drains to the old backends,
+    /// then swaps refs. MIDIPlayerEngine retains the old backends (no RT dealloc) and
     /// silences them directly; the tracker is cleared (fresh synth, new Offs
     /// would orphan — draining first avoids that).
     public func adoptBackends(
@@ -549,15 +549,15 @@ public final class SequencerEngine: @unchecked Sendable {
         releaseAllSounding()
         flushApplySends()
         backends.setAll(newBackends)
-        // nil engines (E17's release/acquire null-swaps): refs change, state
+        // nil engines (AudioEngine's release/acquire null-swaps): refs change, state
         // stays — the synth swap is transparent to compat accounting.
         if let newEngines {
             engines = newEngines
         }
     }
 
-    /// Route change (E19-RT, at a block start): drains under the old keys,
-    /// then adopts the rescanned tracker E19 computed control-side.
+    /// Route change (MIDIPlayerEngine-RT, at a block start): drains under the old keys,
+    /// then adopts the rescanned tracker MIDIPlayerEngine computed control-side.
     public func adoptTracker(_ newTracker: ActiveNoteTracker) {
         releaseAllSounding()
         flushApplySends()
@@ -576,7 +576,7 @@ public final class SequencerEngine: @unchecked Sendable {
         song?.loopNeedsPacing = needsPacing
         song?.setupSysExPreloaded = setupSysExPreloaded
     }
-    // MARK: - Block-start applies (RT; E19 calls before advance)
+    // MARK: - Block-start applies (RT; MIDIPlayerEngine calls before advance)
 
     /// Seek (engines adopted wholesale; drains + sends the chase application
     /// immediately at offset 0). Clears loop/fade/tail/pacing: the target is
@@ -584,8 +584,8 @@ public final class SequencerEngine: @unchecked Sendable {
     public func applySeek(_ package: SeekPackage) {
         releaseAllSounding()
         flushApplySends()
-        // Plain assignment is allocation-free here: E19 moved the only copies
-        // through its channel and drops them after this call (documented E19
+        // Plain assignment is allocation-free here: MIDIPlayerEngine moved the only copies
+        // through its channel and drops them after this call (documented MIDIPlayerEngine
         // contract — it also clears the consumed channel slot for uniqueness).
         engines = package.engines
         for b in 0..<min(backends.count, package.applies.count) {
@@ -640,8 +640,8 @@ public final class SequencerEngine: @unchecked Sendable {
         transpose = semitones
     }
 
-    /// Per-source-channel mute. E19 resolves the destination (it owns the
-    /// router); muting parks pedals + cuts sounding, unmuting restores E09's
+    /// Per-source-channel mute. MIDIPlayerEngine resolves the destination (it owns the
+    /// router); muting parks pedals + cuts sounding, unmuting restores CompatEngine's
     /// logical pedal values. Acts only on effective flips (solo-aware).
     public func applyMute(
         sourcePort: UInt8, sourceChannel: UInt8,
@@ -674,7 +674,7 @@ public final class SequencerEngine: @unchecked Sendable {
     /// sources (their sounding notes must cut, or their late Offs consume
     /// silently and stick forever), 1→0 newly unmutes them (pedals restore).
     /// Only the 0↔1 transitions fan out; add/remove while soloed only flips
-    /// the toggled channel itself. `router` is E19's current table (E17 owns
+    /// the toggled channel itself. `router` is MIDIPlayerEngine's current table (AudioEngine owns
     /// it at command time); the toggled channel uses its resolved `dest*`
     /// directly, others resolve via `router`.
     public func applySolo(
@@ -778,7 +778,7 @@ public final class SequencerEngine: @unchecked Sendable {
     }
 
     /// Tempo scale (continuous; takes effect next block, no cuts). Non-finite
-    /// or non-positive values are ignored (E19 validates; this is the floor).
+    /// or non-positive values are ignored (MIDIPlayerEngine validates; this is the floor).
     public func applyTempoScale(_ scale: Double) {
         guard scale.isFinite, scale > 0 else { return }
         tempoScale = scale
@@ -796,11 +796,11 @@ public final class SequencerEngine: @unchecked Sendable {
         fading = false
     }
 
-    /// Pause entry (E17-RT, §7.4): parks pedals and cuts everything sounding
+    /// Pause entry (AudioEngine-RT, §7.4): parks pedals and cuts everything sounding
     /// (the backends keep rendering so release tails ring), but REMEMBERS the
     /// cut notes — sounding records (`paused`) and pedal-held entries
     /// (`suspended`) — so `resumePlayback` can re-strike them. Does NOT stop
-    /// advancing (E17 stops calling advance; tails ring via direct renders).
+    /// advancing (AudioEngine stops calling advance; tails ring via direct renders).
     /// Repeated calls (stop = pause + seek, unload) are idempotent.
     public func pausePlayback() {
         for b in 0..<min(backends.count, engines.count) {
@@ -824,8 +824,8 @@ public final class SequencerEngine: @unchecked Sendable {
         flushApplySends()
     }
 
-    /// Pause exit (E17-RT, §7.4): re-strikes the notes the pause cut (still
-    /// held keys, then pedal-held tails), then restores E09's logical pedal
+    /// Pause exit (AudioEngine-RT, §7.4): re-strikes the notes the pause cut (still
+    /// held keys, then pedal-held tails), then restores CompatEngine's logical pedal
     /// values. Chasing means chords, pitch bend and CC state are untouched —
     /// only the cut notes' note-ons are re-sent, at their original velocity.
     /// No-op unless a pause snapshot exists (seek, mute, transpose, song
@@ -891,7 +891,7 @@ public final class SequencerEngine: @unchecked Sendable {
         )
     }
 
-    /// Performs the fold deferred by a pacing freeze (E19-RT, pre-advance).
+    /// Performs the fold deferred by a pacing freeze (MIDIPlayerEngine-RT, pre-advance).
     /// Stale resumes (after a seek cleared the freeze, or carrying an older
     /// `expectedFreezeID` after a newer fold began) are safe no-ops.
     public func resumeFromPacing(expectedFreezeID: UInt64? = nil) {
@@ -921,7 +921,7 @@ public final class SequencerEngine: @unchecked Sendable {
         guard let song, !song.prepared.segments.isEmpty, segPos < song.prepared.segments.count,
             !backends.isEmpty, tracker != nil
         else {
-            // Idle (E19 never calls here, but be safe): consume + ring through.
+            // Idle (MIDIPlayerEngine never calls here, but be safe): consume + ring through.
             if frameCount > 0 {
                 let window = clock.nextWindow(frameCount: frameCount)
                 outputAbs = window.upperBound
@@ -948,7 +948,7 @@ public final class SequencerEngine: @unchecked Sendable {
         let window = clock.nextWindow(frameCount: frameCount)
         let w0 = window.lowerBound
         outputAbs = window.upperBound
-        // Hardware path (E25): resolved once per window (existential check,
+        // Hardware path: resolved once per window (existential check,
         // zero-alloc); nil for audio/offline clocks → plain send fallback.
         let hostClock = clock as? HostTimeClock
         let scale = tempoScale
@@ -1156,7 +1156,7 @@ public final class SequencerEngine: @unchecked Sendable {
                 doSegmentEnd(song: song, spf: spf)
             } else if kind == 0 {
                 // Fade completion ends the song immediately (both postlude and
-                // postlude-less fades truncate; E19 silences backends on ended).
+                // postlude-less fades truncate; MIDIPlayerEngine silences backends on ended).
                 songEnded = true
                 hardBoundaryCount &+= 1
                 reachedEnd = true
@@ -1189,7 +1189,7 @@ public final class SequencerEngine: @unchecked Sendable {
     // MARK: - Walk pieces (advance calls; all RT-safe)
 
     /// Dispatches the head event (routes live, rewrites to destination ports,
-    /// processes through E09, filters notes). Dropped ports are silent (E19
+    /// processes through CompatEngine, filters notes). Dropped ports are silent (MIDIPlayerEngine
     /// diagnosed the policy at load).
     private func dispatchHead(song: SequencerSong, router: PortRouting) {
         let stream = song.streams[segPos]
@@ -1269,7 +1269,7 @@ public final class SequencerEngine: @unchecked Sendable {
         }
     }
 
-    /// Executes one E09 output: calls run immediately (file order preserved;
+    /// Executes one CompatEngine output: calls run immediately (file order preserved;
     /// the flush before this offset was the §6.2 cut), events are filtered.
     /// `dropSysExSend` withholds `.sysEx` writes (preloaded MT-32 setup —
     /// the compat state above already updated; the bytes stay off the wire).
@@ -1435,7 +1435,7 @@ public final class SequencerEngine: @unchecked Sendable {
             eventIndex = 0
             loopRound = 0
             fading = false
-            // Type 2 per-segment standards (E11b): the new segment's initial
+            // Type 2 per-segment standards: the new segment's initial
             // standards take effect exactly here, through the same reset core
             // as event-stream resets (calls now, setup events join the pending
             // sends for the boundary flush — port setup is never muted).
@@ -1465,7 +1465,7 @@ public final class SequencerEngine: @unchecked Sendable {
         }
     }
 
-    /// Executes one segment-switch reset output (E11b): calls run now, setup
+    /// Executes one segment-switch reset output: calls run now, setup
     /// events join the pending sends unmuted (never muted — port setup is
     /// not music; mute state addresses source channels, not this).
     private func applySegmentReset(backend b: Int, output: CompatOutput) {
@@ -1612,7 +1612,7 @@ public final class SequencerEngine: @unchecked Sendable {
         }
     }
 
-    /// Pedal CCs: the hold model follows E09 outputs (uniform even when muted —
+    /// Pedal CCs: the hold model follows CompatEngine outputs (uniform even when muted —
     /// muted channels hold nothing, so model updates are harmless no-ops).
     private func handlePedalCC(
         backend b: Int, destPort: UInt8, destChannel: UInt8,
@@ -1750,7 +1750,7 @@ public final class SequencerEngine: @unchecked Sendable {
     }
 
     private func restorePedals(backend b: Int, port: UInt8, channel: UInt8) {
-        // E09's CC state is the logical truth (§6.5 mute design); nonzero
+        // CompatEngine's CC state is the logical truth (§6.5 mute design); nonzero
         // values return to the backend, zeros are already parked.
         guard b < engines.count, b < sendBuffers.count else { return }
         guard let state = engines[b].channelState(port: port, channel: channel) else { return }
@@ -2033,7 +2033,7 @@ public final class SequencerEngine: @unchecked Sendable {
     }
 
     /// Refreshes per-segment caches (degenerate/empty loops disarm silently —
-    /// E19 already diagnosed them at load via LoopDetector).
+    /// MIDIPlayerEngine already diagnosed them at load via LoopDetector).
     private func cacheSegment() {
         guard let song, segPos < song.prepared.segments.count, segPos < song.streams.count
         else {
@@ -2074,7 +2074,7 @@ public final class SequencerEngine: @unchecked Sendable {
 
     /// Full channel sweep (every 1024 output frames): one tracker pass buckets
     /// sent pitches, the held buffer joins in, then each channel emits with
-    /// E09 program/bank/drum state and un-transposed masks.
+    /// CompatEngine program/bank/drum state and un-transposed masks.
     private func sweepTelemetry() {
         let channelCount = Self.maxBackends * Self.bucketPorts * 16
         for i in 0..<(channelCount * 2) {

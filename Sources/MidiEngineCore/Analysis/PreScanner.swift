@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E05: pre-scan standard detection per (subsequence, port) (§5.1).
+// pre-scan standard detection per (subsequence, port) (§5.1).
 //
 // Streaming single pass per segment (no event copying): per-port evidence
 // accumulators plus a segment MT-32-name flag. Reset/note ordering replays
-// the §6.2 merge exactly (shared `MergeOrder` head rule with E10 — never
+// the §6.2 merge exactly (shared `MergeOrder` head rule with PortRouting — never
 // materialized, early-exiting once every reset and per-port first note has
 // an emission rank), so verdicts describe the order actually played.
 //
@@ -283,7 +283,7 @@ public struct PreScanner: Sendable {
                 )
             }
         }
-        // Merge-order ranks (shared head rule with E10): every reset and
+        // Merge-order ranks (shared head rule with PortRouting): every reset and
         // per-port first note gets the emission rank it would play under.
         let ranks = try mergeRanks(tracks: tracks, ports: ports, arena: arena, budget: &budget)
         func rankOf(_ reset: (position: Position, standard: MIDIStandard)) -> Int {
@@ -573,7 +573,7 @@ public struct PreScanner: Sendable {
     }
 
     /// Merge-order ranks for one segment: replays the §6.2 head walk (shared
-    /// `MergeOrder` rule with E10) recording each reset's emission rank and
+    /// `MergeOrder` rule with PortRouting) recording each reset's emission rank and
     /// each port's first velocity>0 note rank. Early-exits once all are
     /// known (no output array is ever materialized).
     func mergeRanks(

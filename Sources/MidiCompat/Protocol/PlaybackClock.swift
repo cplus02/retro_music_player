@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E06: sequencer time source (ENGINE_SPEC §7.1, verbatim).
+// sequencer time source (ENGINE_SPEC §7.1, verbatim).
 
 /// Sequencer 的時間來源，讓排程不綁死音訊 render callback
 public protocol PlaybackClock: AnyObject, Sendable {
@@ -9,7 +9,7 @@ public protocol PlaybackClock: AnyObject, Sendable {
     func nextWindow(frameCount: Int) -> Range<Int64>
 }
 
-/// Clock that maps output frames onto a host timebase (E25: the Phase 2
+/// Clock that maps output frames onto a host timebase (the Phase 2
 /// hardware path; Phase 1 ships the contract + mocks only, no CoreMIDI).
 ///
 /// The sequencer calls this once per sub-block cut for hardware backends

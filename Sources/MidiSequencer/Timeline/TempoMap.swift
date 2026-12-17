@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E11: double-precision tick<->seconds + measure map (ENGINE_SPEC §6.1).
+// double-precision tick<->seconds + measure map (ENGINE_SPEC §6.1).
 
 import MidiEngineCore
 import Synchronization

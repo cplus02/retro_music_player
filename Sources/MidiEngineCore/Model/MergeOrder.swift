@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// §6.2 head-selection, single source for E10 merge + E05 prescan order.
+// §6.2 head-selection, single source for PortRouting merge + SMFParser prescan order.
 //
 // TrackMerger (MidiSequencer) and PreScanner (this module) must agree on
 // cross-track event order, or prescan verdicts describe a song the player
-// never plays (R3: same-tick NoteOn/blocked-Reset misjudged XG). Both call
+// never plays (same-tick NoteOn/blocked-Reset misjudged XG). Both call
 // into this helper, so the rule cannot drift: min tick, then priority,
 // then smallest track — comparing head events only.
 

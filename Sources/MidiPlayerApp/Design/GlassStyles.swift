@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U01: Liquid Glass material levels on the native macOS 27 SDK
+// Liquid Glass material levels on the native macOS 27 SDK
 // (View.glassEffect + Glass.regular/clear, verified in SDK headers) plus the
 // three a11y fallbacks. Style resolution is a pure function (unit-tested);
 // motion fallback resolves via DesignTokens motion pickers at call sites.

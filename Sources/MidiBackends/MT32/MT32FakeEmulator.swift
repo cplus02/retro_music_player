@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E23: ROM-free MT32Emulator for tests (no copyrighted bytes, ever). Stamps
+// ROM-free MT32Emulator for tests (no copyrighted bytes, ever). Stamps
 // every received message with the sample clock (pacing-frame assertions),
 // tracks sounding notes (audible-output assertions), and renders a quiet
 // sine while any note sounds (mute-gate + peak assertions). Single-threaded

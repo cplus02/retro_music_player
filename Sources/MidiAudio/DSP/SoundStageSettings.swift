@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// P2-06b: control-side sound-stage settings (Codable, persisted) and their
+// control-side sound-stage settings (Codable, persisted) and their
 // validated, fixed-size real-time snapshot (`SoundStageRT`).
 //
 // Contract: every value that reaches `SoundStageBank.apply` / `EQ10` comes

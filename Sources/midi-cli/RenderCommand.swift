@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E20: render — offline WAV via E19.renderOffline (independent stack, so
+// render — offline WAV via MIDIPlayerEngine.renderOffline (independent stack, so
 // rendering never disturbs live playback). Progress on one carriage line.
 
 import Foundation

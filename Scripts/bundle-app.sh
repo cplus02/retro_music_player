@@ -25,11 +25,36 @@ swift build -c release --product MidiPlayerApp
 for lang in zh-Hant en ja; do
     rm -f "$RES/$lang.lproj/Localizable.strings" "$RES/$lang.lproj/Localizable.stringsdict"
 done
+python3 "$REPO/Scripts/check-i18n.py"
 xcrun xcstringstool compile "$REPO/Sources/MidiPlayerApp/Resources/Localizable.xcstrings" --output-directory "$RES"
 for lang in zh-Hant en ja; do
     test -s "$RES/$lang.lproj/Localizable.strings" || { echo "Missing localization: $lang" >&2; exit 1; }
 done
 test -s "$RES/en.lproj/Localizable.stringsdict" || { echo "Missing English plurals" >&2; exit 1; }
+cat > "$RES/zh-Hant.lproj/InfoPlist.strings" <<'STRINGS'
+"CFBundleDisplayName" = "Retro Music Player";
+"CFBundleName" = "Retro Music Player";
+"Standard MIDI File" = "標準 MIDI 檔案";
+"Karaoke MIDI" = "卡拉 OK MIDI 檔案";
+"RIFF MIDI" = "RIFF MIDI 檔案";
+"PC-98 PLAY5 Music Sequence" = "PC-98 PLAY5 音樂序列";
+STRINGS
+cat > "$RES/en.lproj/InfoPlist.strings" <<'STRINGS'
+"CFBundleDisplayName" = "Retro Music Player";
+"CFBundleName" = "Retro Music Player";
+"Standard MIDI File" = "Standard MIDI File";
+"Karaoke MIDI" = "Karaoke MIDI";
+"RIFF MIDI" = "RIFF MIDI";
+"PC-98 PLAY5 Music Sequence" = "PC-98 PLAY5 Music Sequence";
+STRINGS
+cat > "$RES/ja.lproj/InfoPlist.strings" <<'STRINGS'
+"CFBundleDisplayName" = "Retro Music Player";
+"CFBundleName" = "Retro Music Player";
+"Standard MIDI File" = "標準 MIDI ファイル";
+"Karaoke MIDI" = "カラオケ MIDI ファイル";
+"RIFF MIDI" = "RIFF MIDI ファイル";
+"PC-98 PLAY5 Music Sequence" = "PC-98 PLAY5 音楽シーケンス";
+STRINGS
 BIN="$REPO/.build/release/MidiPlayerApp"
 test -x "$BIN" || { echo "release binary missing: $BIN"; exit 1; }
 

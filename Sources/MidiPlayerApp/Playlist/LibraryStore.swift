@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E29 library index: remembers where songs live (bookmark + path only,
+// LibraryStore library index: remembers where songs live (bookmark + path only,
 // never copies files) and fills duration/format/standards in the background
 // via the static inspectSong preflight (no engine, no audio, playback-safe).
 
@@ -49,7 +49,7 @@ public struct LibraryEntry: Sendable, Codable, Equatable, Identifiable {
     }
 }
 
-/// Background song inspector (defaults to the E29 static preflight, which
+/// Background song inspector (defaults to the LibraryStore static preflight, which
 /// parses + prescans exactly like a load but creates no synth and never
 /// touches engine state). Injectable for tests.
 public typealias SongInspector = @Sendable (URL) async throws -> SongMetadata
@@ -285,7 +285,7 @@ public final class LibraryStore {
         }
     }
 
-    // MARK: - Background E29 preflight (playback-safe)
+    // MARK: - Background LibraryStore preflight (playback-safe)
 
     /// Fills duration/format/standards for uninspected rows, one song at a
     /// time at background priority. The static preflight builds no synth and

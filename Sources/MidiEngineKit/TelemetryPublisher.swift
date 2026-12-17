@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E19: telemetry publisher — 30 Hz Task polling E17's lock-free buffers into
+// telemetry publisher — 30 Hz Task polling AudioEngine's lock-free buffers into
 // AsyncStreams (§2.3 event outputs, p.13 binding).
 //
-// Split: E13/E17 produce (RT rings + snapshots); this actor polls (control
+// Split: SequencerEngine/AudioEngine produce (RT rings + snapshots); this actor polls (control
 // side) and publishes. Latest-wins streams ride `.bufferingNewest(1)`;
 // bounded streams add a manual pending queue (drop-newest + exact overflow
 // counts — AsyncStream cannot report its own drops, §2.3 requires queryable
 // counts). Every notification carries the song generation + a per-stream
-// E19 owns one publisher per engine; `finish()` ends the loop and every
+// MIDIPlayerEngine owns one publisher per engine; `finish()` ends the loop and every
 // stream on engine teardown, so consumers' loops terminate.
 
 import Foundation
@@ -17,7 +17,7 @@ import MidiCompat
 import MidiEngineCore
 import MidiSequencer
 
-/// Static enrichment for one adopted backend (E19 sets per commit).
+/// Static enrichment for one adopted backend (MIDIPlayerEngine sets per commit).
 public struct TelemetryEnrichment: Sendable {
     public var backendID: BackendID
     /// Destination ports in use (usually 0..<supportedPortCount).
@@ -54,7 +54,7 @@ public actor TelemetryPublisher {
     private var generation: UInt64 = 0
     private var started = false
     private var finished = false
-    /// Poll cadence inputs: window shown (E19/UI sets it) and transport state
+    /// Poll cadence inputs: window shown (MIDIPlayerEngine/UI sets it) and transport state
     /// (from publishState). Full 30 Hz only when both are active.
     private var displayActive = true
     private var isPlaying = false
@@ -66,10 +66,10 @@ public actor TelemetryPublisher {
     private var sourceCache: [[[[(port: UInt8, channel: UInt8)]]]] = []
     /// Reused snapshot buffer (capacity fixed per song).
     private var telemetrySnapshots: [ChannelTelemetrySnapshot] = []
-    /// E19 sets this (ended transitions): called per poll with the raw update.
-    /// The closure must hop (E19's Task) — publisher never awaits E19.
+    /// MIDIPlayerEngine sets this (ended transitions): called per poll with the raw update.
+    /// The closure must hop (MIDIPlayerEngine's Task) — publisher never awaits MIDIPlayerEngine.
     public var onUpdate: (@Sendable (TransportUpdate) -> Void)?
-    // Latest-wins streams (E19 exposes these directly).
+    // Latest-wins streams (MIDIPlayerEngine exposes these directly).
     public let playbackPosition: AsyncStream<SequencedUpdate<SongPosition>>
     public let channelTelemetry: AsyncStream<SequencedUpdate<[ChannelTelemetrySnapshot]>>
     public let hardwareDisplay: AsyncStream<SequencedUpdate<HardwareDisplayEvent>>
@@ -91,7 +91,7 @@ public actor TelemetryPublisher {
     private var droppedLyrics = 0
     private var droppedDiagnostics = 0
     private var droppedStates = 0
-    /// Last-seen E17 ring counters (monotonic; E19 adds the delta per poll —
+    /// Last-seen AudioEngine ring counters (monotonic; MIDIPlayerEngine adds the delta per poll —
     /// ring loss + publisher loss are one queryable count, §2.3).
     private var lastRingLyricDrops = 0
     private var lastRingDiagnosticDrops = 0
@@ -158,12 +158,12 @@ public actor TelemetryPublisher {
         diagnosticContinuation.finish()
     }
 
-    /// E19 sets the transport hook once (first load — no song, no updates).
+    /// MIDIPlayerEngine sets the transport hook once (first load — no song, no updates).
     public func setUpdateHandler(_ handler: (@Sendable (TransportUpdate) -> Void)?) {
         onUpdate = handler
     }
 
-    /// E19 calls per commit (generation + enrichment for the live backends).
+    /// MIDIPlayerEngine calls per commit (generation + enrichment for the live backends).
     public func adoptSong(generation: UInt64, enrichment: [TelemetryEnrichment]) {
         self.generation = generation
         self.enrichment = enrichment
@@ -202,7 +202,7 @@ public actor TelemetryPublisher {
         displayActive = active
     }
 
-    /// E19 calls on every state transition (rare + urgent: yielded immediately,
+    /// MIDIPlayerEngine calls on every state transition (rare + urgent: yielded immediately,
     /// bounded with loss counting like the polled streams).
     public func publishState(_ state: MIDIPlayerState) {
         isPlaying = state == .playing

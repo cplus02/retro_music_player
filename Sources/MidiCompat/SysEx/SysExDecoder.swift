@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E08: structured SysEx decoding (ENGINE_SPEC §5.2, §5.3).
+// structured SysEx decoding (ENGINE_SPEC §5.2, §5.3).
 //
-// Input is an E02-framed message (leading F0, trailing F7). Device IDs are
+// Input is an MIDI core model-framed message (leading F0, trailing F7). Device IDs are
 // never filtered. Every GS/XG/GM message decodes to a structured event (never
 // raw) except MTS, which passes through with its Device ID rewritten to 0x7F.
 
@@ -106,7 +106,7 @@ public struct SysExDecoder: Sendable {
 
     // MARK: - Roland checksum
 
-    /// Roland 7-bit checksum over address + data bytes (E09 uses this to
+    /// Roland 7-bit checksum over address + data bytes (CompatEngine uses this to
     /// rebuild corrected messages for forwarding).
     public static func rolandChecksum(of payload: ArraySlice<UInt8>) -> UInt8 {
         var sum = 0
@@ -298,7 +298,7 @@ public struct SysExDecoder: Sendable {
     }
 
     private func decodeMT32(addr: Int, data: ArraySlice<UInt8>, events: inout [DecodedSysEx]) {
-        // LCD text (start-exact; partial writes need a framebuffer E09 lacks).
+        // LCD text (start-exact; partial writes need a framebuffer CompatEngine lacks).
         if addr == 0x20_0000, !data.isEmpty {
             events.append(
                 .hardwareDisplay(

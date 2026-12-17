@@ -76,7 +76,7 @@ struct RetroLCDDisplayView: View {
         lines: RetroLCDLines, telemetry: RetroLCDTelemetry, tint: Color, narrow: Bool
     ) -> some View {
         let playing = telemetry.state == .playing
-        return HStack(spacing: 8) {
+        return HStack(spacing: narrow ? 5 : 8) {
             Circle()
                 .fill(tint.opacity(playing ? 0.95 : 0.35))
                 .frame(width: 6, height: 6)
@@ -84,19 +84,19 @@ struct RetroLCDDisplayView: View {
                 .accessibilityHidden(true)
             Text(lines.statusText)
                 .font(.system(size: 11, design: .monospaced))
-                .tracking(1)
+                .tracking(narrow ? 0.4 : 1)
                 .foregroundStyle(tint.opacity(0.85))
                 .lineLimit(1)
                 .frame(width: Self.statusSlotWidth(), alignment: .leading)
             standardCapsule(lines.standard, tint: tint)
             if !lines.secondary.isEmpty {
                 Text(lines.secondary)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .tracking(1)
+                    .font(.system(size: narrow ? 10 : 10.5, design: .monospaced))
+                    .tracking(narrow ? 0.3 : 1)
                     .foregroundStyle(tint.opacity(0.7))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.65)
             }
             Spacer(minLength: 0)
         }

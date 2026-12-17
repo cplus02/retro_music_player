@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E14: master-output mono PCM tap for the LCD spectrum (contract A2).
+// master-output mono PCM tap for the LCD spectrum (contract A2).
 //
 // Data source: post-master-gain, post-soft-limiter, 48 kHz Float32. The writer
 // (render callback) mixes stereo to mono and never blocks — when the ring is
@@ -10,7 +10,7 @@
 // Tearing note: the writer is sample-rate-bound (~48k frames/s); a reader
 // copying 2048 floats (~2 µs) cannot be lapped mid-copy in real-time play,
 // so no seqlock is needed. Offline export renders faster than real time —
-// viz during export may tear (accepted; E19 doesn't viz exports).
+// viz during export may tear (accepted; MIDIPlayerEngine doesn't viz exports).
 
 import Synchronization
 

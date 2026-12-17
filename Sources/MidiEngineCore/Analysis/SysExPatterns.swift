@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E05: canonical SysEx reset/feature matchers, shared by PreScanner (E05)
-// and SysExDecoder (E08). Single definition on purpose: the two must never
+// canonical SysEx reset/feature matchers, shared by PreScanner
+// and SysExDecoder. Single definition on purpose: the two must never
 // disagree on what a reset is. All matchers take zero-copy arena slices
-// (audio-thread safe: no allocation) and assume E02-framed messages
+// (audio-thread safe: no allocation) and assume MIDI core model-framed messages
 // (leading F0; trailing F7 real or boundary-supplied).
 
 /// Reset markers recognized for standard detection (Rule 1 shapes).
@@ -27,7 +27,7 @@ public enum ResetMarker: Sendable, Equatable {
 
     /// Classify a complete framed message. Nil when not a marker.
     /// Device IDs are never filtered (any accepted); Roland checksums are
-    /// E08's job (validate + fix), not detection's.
+    /// TempoMap's job (validate + fix), not detection's.
     public static func classify(_ message: ArraySlice<UInt8>) -> ResetMarker? {
         let n = message.count
         guard n >= 2, byte(message, 0) == 0xF0 else { return nil }

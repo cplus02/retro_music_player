@@ -688,4 +688,73 @@ private func waitUntil(
                 == [b.path])
         await engine.testHooks.setPrepareGate(nil)
     }
+
+    @Test func failedRePrepareDuringLoadReturnsToIdle() async throws {
+        let a = try writeRuntimeTemp(
+            makeRuntimeDLS(name: "A"), name: "fontA15", ext: "dls")
+        defer { try? FileManager.default.removeItem(at: a) }
+        let engine = makeE26Engine(SoundFontProfile(defaultStack: [a.path]))
+        let pump = RuntimePump(engine)
+        defer { Task { await pump.stop() } }
+        let url = try e26GMSong()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = RuntimeGate()
+        await engine.testHooks.setPrepareGate { await gate.wait() }
+        let load = Task { try await engine.load(url: url) }
+        let gated = await waitUntil { gate.enteredCount >= 1 }
+        #expect(gated)
+        // Swap profile to a missing file with no valid fallback while initial prepare is paused.
+        let saved = try await engine.setSoundFontProfile(
+            SoundFontProfile(defaultStack: ["/nonexistent/missing-a7.sf2"]))
+        #expect(saved == .savedOnly)
+        gate.open()
+        do {
+            try await load.value
+            Issue.record("Expected re-prepare with missing SoundFont to throw")
+        } catch {
+            // Expected failure
+        }
+        #expect(await engine.currentState() == .idle)
+        await engine.testHooks.setPrepareGate(nil)
+    }
+
+    @Test func setBackendSerializesWithHotSwapLock() async throws {
+        let a = try writeRuntimeTemp(
+            makeRuntimeDLS(name: "A"), name: "fontA16", ext: "dls")
+        let b = try writeRuntimeTemp(
+            makeRuntimeDLS(name: "B"), name: "fontB16", ext: "dls")
+        defer {
+            try? FileManager.default.removeItem(at: a)
+            try? FileManager.default.removeItem(at: b)
+        }
+        let engine = makeE26Engine(SoundFontProfile(defaultStack: [a.path]))
+        let pump = RuntimePump(engine)
+        defer { Task { await pump.stop() } }
+        let url = try e26GMSong()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await engine.load(url: url)
+
+        let gate = RuntimeGate()
+        await engine.testHooks.setSoundFontSwapGate { await gate.wait() }
+        let sfSwap = Task {
+            try await engine.setSoundFontProfile(SoundFontProfile(defaultStack: [b.path]))
+        }
+        let gated = await waitUntil { gate.enteredCount >= 1 }
+        #expect(gated)
+
+        // Start setBackend while SoundFont hot-swap holds hotSwapLock; it must wait and then commit cleanly.
+        let backendSwap = Task {
+            try await engine.setBackend(.fixed(.adlmidi))
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        // Still holding lock: backend has not switched yet.
+        #expect(await engine.liveBackendID() == .fluidsynth)
+
+        gate.open()
+        _ = try await sfSwap.value
+        try await backendSwap.value
+        #expect(await engine.liveBackendID() == .adlmidi)
+        await engine.testHooks.setSoundFontSwapGate(nil)
+    }
 }
+

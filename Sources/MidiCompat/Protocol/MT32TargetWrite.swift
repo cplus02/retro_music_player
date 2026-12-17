@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E23: one MT-32 DT1 write in E14's target language (lives in MidiCompat so
-// E12/E13/E19 and MidiBackends share it without a dependency cycle).
+// one MT-32 DT1 write in command channel's target language (lives in MidiCompat so
+// StateChaser/SequencerEngine/MIDIPlayerEngine and MidiBackends share it without a dependency cycle).
 //
-// E12 stores 7-bit-padded 24-bit DT1 addresses (E12 log form); the shadow
+// StateChaser stores 7-bit-padded 24-bit DT1 addresses (StateChaser log form); the shadow
 // normalizes to linear (MT32EMU_MEMADDR) and converts back (SEXMEMMAPADDR)
 // when emitting, mirroring libmt32emu's own writeSysex routing.
 
 /// One MT-32 DT1 target write: SysEx device byte + 7-bit-padded 24-bit
-/// DT1 address (E12 log form) + content bytes.
+/// DT1 address (StateChaser log form) + content bytes.
 public struct MT32TargetWrite: Sendable, Equatable {
     public var device: UInt8
     public var address: UInt32

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U05: realtime spectrum analysis (design p.8) — 2048 frames @48 kHz from the
+// realtime spectrum analysis (design p.8) — 2048 frames @48 kHz from the
 // post-gain PCM tap → Hann → vDSP FFT → 16 log bands (40 Hz–12 kHz) → dBFS →
 // 0...16 cells, with attack/release ballistics + 300 ms peak hold + hardware
 // dot-matrix ≥1.2 s override. Pure DSP/ballistics (unit-tested); the timer +

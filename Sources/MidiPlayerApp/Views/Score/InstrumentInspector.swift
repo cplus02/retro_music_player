@@ -3,7 +3,7 @@ import AppKit
 import MidiEngineKit
 import SwiftUI
 
-/// Floating instrument inspector (I01–I09): one reused non-modal panel replaces
+/// Floating instrument inspector: one reused non-modal panel replaces
 /// the docked channel strip. Content reads only the existing telemetry
 /// snapshot via the view model; fields the snapshot does not carry are
 /// listed per-field as 未回報 with the reason, never guessed.
@@ -514,8 +514,8 @@ struct InstrumentInspectorView: View {
         let isGS = fluidStandard == .gs
         let isGM = fluidStandard == .gm1 || fluidStandard == .gm2
         let isXG = fluidStandard == .xg
-        // Both resolved FM engine IDs share the FM section (I06); the
-        // two-engine switch verification belongs to I07.
+        // Both resolved FM engine IDs share the FM section; the
+        // two-engine switch verification belongs to instrument inspector.
         let isFM = backend == .adlmidi || backend == .opl3
         let isOPNA = backend == .opna
         let unknown = L10n.tr("insp.value.unknown")
@@ -653,7 +653,7 @@ struct InstrumentInspectorView: View {
                 : unreported(L10n.tr("insp.row.applied"), noLive)
             // OPNA has no drum channel: snapshot isDrum there is a
             // synthesized placeholder, so the drum row is hidden
-            // entirely for OPNA rather than marked applied (I09).
+            // entirely for OPNA rather than marked applied.
             let drumRow: InspectorRowData = live != nil
                 ? InspectorRowData(
                     label: L10n.tr("insp.row.drum"),
@@ -760,7 +760,7 @@ struct InstrumentInspectorView: View {
                     status: .applied, note: nil)
                 : unreported(L10n.tr("insp.row.rhythmPart"), noLive)
             // OPNA has no rhythm part: its isDrum is a synthesized
-            // placeholder, so the rhythm row is hidden there too (I09).
+            // placeholder, so the rhythm row is hidden there too.
             var baseRows: [InspectorRowData] = [
                 InspectorRowData(
                     label: L10n.tr("insp.row.dest"), value: staffID.label,
@@ -777,7 +777,7 @@ struct InstrumentInspectorView: View {
                     || isFM || isOPNA || backend == .audiounit
                     ? nil : L10n.tr("insp.otherSourceNote"))
             // Only the section matching the actual backend/standard is
-            // shown (I04): no GS/GM/XG/MU2000 block ever carries another
+            // shown: no GS/GM/XG/MU2000 block ever carries another
             // source's leftovers, and inapplicable blocks are omitted
             // rather than listed as rows of 不適用.
             func gsRow(_ label: String, _ reason: String) -> InspectorRowData {
@@ -823,7 +823,7 @@ struct InstrumentInspectorView: View {
                 unreported(label, reason)
             }
             // XG voice category from the requested bank bytes, shared by
-            // the FluidSynth XG and S-MU2000 sections. What actually
+            // the SoundFont XG fallback and XG (MU-2000) sections. What actually
             // sounded is proven only by a fallback trace (overview).
             let voiceKindRow: InspectorRowData
             if let live {
@@ -838,9 +838,7 @@ struct InstrumentInspectorView: View {
                 voiceKindRow = unreported(L10n.tr("insp.row.xgKind"), noLive)
             }
             // Variation effect type/connection live in the per-port effect
-            // parameters, which the snapshot does not carry. The engine
-            // approximates variation with its delay unit, but the type is
-            // not reported as Delay here — it stays unreported.
+            // parameters, which the snapshot does not carry; stay unreported.
             let portFxReason = L10n.tr("insp.reason.portFx")
             let xgSection = InspectorSectionData(
                 title: L10n.tr("insp.section.xg"),
@@ -963,7 +961,7 @@ struct InstrumentInspectorView: View {
             // above. Melodic/percussion comes from the base rhythm-part
             // row (live.isDrum). Mix peaks are never a voice value here.
             //
-            // I07 built-in OPL3: a snapshot key of .opl3 proves the
+            // instrument inspector built-in OPL3: a snapshot key of .opl3 proves the
             // in-house engine is sounding — OPL3Backend.make loads the
             // bundled fatman.wopl and only resolves .opl3 after
             // opl_load_wopl + bank-0 selection succeed; any failure
@@ -1086,7 +1084,7 @@ struct InstrumentInspectorView: View {
             let opnaSection = InspectorSectionData(
                 title: L10n.tr("insp.section.opna"),
                 rows: opnaRows, footnote: nil)
-            // macOS system sound source (I09): a snapshot key of
+            // macOS system sound source: a snapshot key of
             // .audiounit proves the AU backend built for this load —
             // configure() resolves the selection (the app always
             // passes the default DLSMusicDevice; only the CLI can

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E20: inspect — direct parse + analysis (no engine, no audio, fast).
+// inspect — direct parse + analysis (no engine, no audio, fast).
 // Prints format, encoding, segments, standards, SysEx, LCD, loops, lyrics,
 // and every diagnostic (§9.1).
 

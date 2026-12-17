@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E18: streaming RIFF/WAVE writer (16/24-bit PCM + 32-bit Float, §7.3).
+// streaming RIFF/WAVE writer (16/24-bit PCM + 32-bit Float, §7.3).
 //
 // Writes a placeholder header, converts Float32 blocks (TPDF dither for
 // integer depths), patches sizes on finalize. Enforces the 4 GiB WAV ceiling
@@ -9,7 +9,7 @@
 import Foundation
 import MidiEngineCore
 
-/// Export sample format (FLAC is Phase 2, P2-02).
+/// Export sample format (FLAC is Phase 2).
 public enum WAVFormat: Sendable, Equatable {
     /// 16-bit PCM + TPDF dither.
     case pcm16

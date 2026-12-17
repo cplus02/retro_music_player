@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U04: persisted user preferences (UserDefaults, write-through: every change
+// persisted user preferences (UserDefaults, write-through: every change
 // applies immediately and persists — no Apply button, p.6). Never persists
 // the Playlist drawer state (pinned by test).
 
@@ -10,13 +10,6 @@ import MidiEngineKit
 /// SoundFont container extensions accepted by importers and panels.
 enum SoundFontFile {
     static let extensions = ["sf2", "sf3", "dls"]
-}
-
-/// LCD hardware family preference (display + dot-matrix flavor).
-public enum LCDModel: String, Sendable, CaseIterable {
-    case mt32
-    case sc88
-    case mu100
 }
 
 public struct SoundFontEntry: Sendable, Codable, Equatable, Identifiable {
@@ -60,10 +53,8 @@ public final class SettingsStore {
         static let structuredPerStandard = "perStandardEntriesV2"
         static let mt32ROMDir = "mt32ROMDirectory"
         static let mt32Machine = "mt32MachineID"
-        static let polyphony = "polyphony"
         static let trimLeading = "trimLeadingSilence"
         static let backendMismatchHint = "backendMismatchHintEnabled"
-        static let lcdModel = "lcdModel"
         static let appLanguage = "appLanguage"
         static let lcdTint = "lcdTint"
         static let showEmptyChannels = "showEmptyChannels"
@@ -298,20 +289,6 @@ public final class SettingsStore {
         }
     }
 
-    /// Persisted only (no engine API yet; applied when FluidSynth exposes it).
-    public var polyphony: Int {
-        get {
-            access(keyPath: \.polyphony)
-            let value = defaults.integer(forKey: Key.polyphony)
-            return value > 0 ? value : 512
-        }
-        set {
-            withMutation(keyPath: \.polyphony) {
-                defaults.set(newValue, forKey: Key.polyphony)
-            }
-        }
-    }
-
     /// 音源與曲目格式不符時是否提醒（預設開；提醒上的「不再提醒」會關掉，設定頁可重新開啟）。
     public var backendMismatchHintEnabled: Bool {
         get {
@@ -350,18 +327,6 @@ public final class SettingsStore {
         }
     }
 
-    public var lcdModel: LCDModel {
-        get {
-            access(keyPath: \.lcdModel)
-            return LCDModel(rawValue: defaults.string(forKey: Key.lcdModel) ?? "") ?? .mt32
-        }
-        set {
-            withMutation(keyPath: \.lcdModel) {
-                defaults.set(newValue.rawValue, forKey: Key.lcdModel)
-            }
-        }
-    }
-
     public var appLanguage: AppLanguage {
         get {
             access(keyPath: \.appLanguage)
@@ -394,7 +359,7 @@ public final class SettingsStore {
         }
     }
 
-    /// "auto" or an encoding region tag (U11 maps it to forcedEncoding).
+    /// "auto" or an encoding region tag (export UI maps it to forcedEncoding).
     public var encodingRegion: String {
         get {
             access(keyPath: \.encodingRegion)
@@ -450,7 +415,7 @@ public final class SettingsStore {
         }
     }
 
-    /// P2-06c: whole 「音色與音場」 state as one JSON blob (tolerant decoding:
+    /// whole 「音色與音場」 state as one JSON blob (tolerant decoding:
     /// a missing / damaged / newer value falls back to the default, which is
     /// the bit-exact 原音 bypass). Write-through like every other setting.
     public var soundStage: SoundStageSettings {
@@ -540,7 +505,7 @@ public final class SettingsStore {
 
     // MARK: - Bundled SoundFont lookup (mirrors midi-cli candidates)
 
-    /// Vendored GeneralUser-GS path (dev + installed layouts; U12 adds
+    /// Vendored GeneralUser-GS path (dev + installed layouts; app bundle adds
     /// Bundle.resources first). Empty string when nothing resolves.
     public static func bundledGUPath() -> String {
         let name = "GeneralUser-GS.sf2"

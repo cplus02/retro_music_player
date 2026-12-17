@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// P2-06a: 10-band RBJ equalizer + Auto-Headroom (control math + RT processor).
+// 10-band RBJ equalizer + Auto-Headroom (control math + RT processor).
 //
 // Contract (SPEC_P2_06 §06a):
 // - Bands 31.5/63/125/250/500/1k/2k/4k/8k/16k Hz; the two ends are shelves

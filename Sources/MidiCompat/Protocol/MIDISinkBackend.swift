@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E06: backend protocols (ENGINE_SPEC §7.1, verbatim).
+// backend protocols (ENGINE_SPEC §7.1, verbatim).
 // Thread contract: only the current exclusive owner calls send/render.
 
 import MidiEngineCore
@@ -47,7 +47,7 @@ public protocol AudioSynthBackend: MIDISinkBackend {
         left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
         frameCount: Int
     )
-    /// P2-06b: whether `setSongReverbScale` really scales the synth's own
+    /// whether `setSongReverbScale` really scales the synth's own
     /// reverb return (sound-stage cooperation). Default: unsupported.
     var supportsSongReverbScale: Bool { get }
     /// In-song reverb return scale (0 ... 1.5). Called by the RT owner;

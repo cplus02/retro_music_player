@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E23: BYOR ROM discovery (zero copyright risk — we never ship, embed, or
+// BYOR ROM discovery (zero copyright risk — we never ship, embed, or
 // fabricate Roland ROMs; we only identify user-provided files by SHA-1 via
 // libmt32emu itself and describe what was found).
 //
@@ -118,7 +118,7 @@ public enum MT32ROMManager {
     }
 
     /// Scans an explicit file list (the directory scan's shared core; also
-    /// used by E27's multi-file/folder preflight without copying anything).
+    /// used by MT-32 ROM's multi-file/folder preflight without copying anything).
     public static func scan(files input: [URL]) -> MT32ROMScan {
         let files = input.filter {
             (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true

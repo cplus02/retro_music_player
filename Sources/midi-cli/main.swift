@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E20: midi-cli entry — inspect/play/render dispatch + shared flag parsing.
+// midi-cli entry — inspect/play/render dispatch + shared flag parsing.
 // Hand-rolled args (stdlib only — a dev acceptance tool, not a product CLI).
 
 import Foundation

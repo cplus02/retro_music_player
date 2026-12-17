@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E09: MT-32 no-ROM degraded mapping (ENGINE_SPEC §5.6).
+// MT-32 no-ROM degraded mapping (ENGINE_SPEC §5.6).
 
 /// Maps MT-32 timbres, rhythm keys, and part assignment onto the GM catalog
 /// path (FluidSynth) when no ROM is available (`.automatic` only).

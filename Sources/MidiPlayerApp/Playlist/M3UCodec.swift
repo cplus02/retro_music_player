@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U09: .m3u8 import/export (UTF-8, #EXTM3U + #EXTINF; relative paths when the
+// .m3u8 import/export (UTF-8, #EXTM3U + #EXTINF; relative paths when the
 // target stays on the same volume, absolute across disks).
 
 import Foundation
@@ -49,6 +49,51 @@ public enum M3UCodec: Sendable {
             lines.append(relativeOrAbsolute(path: item.path, base: base))
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Decodes raw M3U/M3U8 bytes with UTF-8 first, then legacy CJK/Western
+    /// encodings (Big5, Shift-JIS, GB18030, Windows-1252, ISO Latin 1) so
+    /// non-UTF-8 playlists do not import as empty.
+    public static func decodeText(from data: Data) -> String {
+        guard !data.isEmpty else { return "" }
+        if data.starts(with: [0xEF, 0xBB, 0xBF]),
+            let s = String(data: data.dropFirst(3), encoding: .utf8)
+        {
+            return s
+        }
+        if let s = String(data: data, encoding: .utf8) {
+            return s
+        }
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]),
+            let s = String(data: data, encoding: .utf16)
+        {
+            return s
+        }
+        let big5 = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.big5_HKSCS_1999.rawValue)))
+        let gb18030 = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        let candidates: [String.Encoding] = [
+            big5, .shiftJIS, gb18030, .windowsCP1252, .isoLatin1,
+        ]
+        var converted: NSString?
+        let options: [StringEncodingDetectionOptionsKey: Any] = [
+            .suggestedEncodingsKey: candidates.map(\.rawValue),
+            .allowLossyKey: false,
+        ]
+        if NSString.stringEncoding(
+            for: data, encodingOptions: options, convertedString: &converted,
+            usedLossyConversion: nil) != 0,
+            let result = converted as String?
+        {
+            return result
+        }
+        for enc in candidates {
+            if let s = String(data: data, encoding: enc) { return s }
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// Decodes .m3u8 text. Relative paths resolve against the list file's

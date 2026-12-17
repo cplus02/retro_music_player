@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E17: lookahead peak limiter (§7.3 output protection).
+// lookahead peak limiter (§7.3 output protection).
 //
 // Stereo-linked (one mono gain preserves the image): the required gain is the
 // exact windowed minimum over the lookahead, then smoothed by a moving average
@@ -21,7 +21,7 @@ import Foundation
 import MidiEngineCore
 import Synchronization
 
-/// Lookahead peak limiter. RT-exclusive after `init` (E17 owns one);
+/// Lookahead peak limiter. RT-exclusive after `init` (AudioEngine owns one);
 /// `isBypassed` is the only cross-thread control (atomic).
 public final class SoftLimiter: @unchecked Sendable {
     private let delayL: UnsafeMutablePointer<Float>
@@ -78,7 +78,7 @@ public final class SoftLimiter: @unchecked Sendable {
         holds.deallocate()
     }
 
-    /// Render latency in frames (E17 feeds the playback clock).
+    /// Render latency in frames (AudioEngine feeds the playback clock).
     public var latencyFrames: Int { lookahead }
 
     /// Bypass switch (A/B + regression). Sets a flag; RT retargets the 5 ms

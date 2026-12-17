@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E27: MT-32 ROM preflight for the App layer (v1.8 A3).
+// MT-32 ROM preflight for the App layer (v1.8 A3).
 //
 // Uses libmt32emu through MT32ROMManager (App never imports MidiBackends),
 // never writes the managed library, and never touches engine state.

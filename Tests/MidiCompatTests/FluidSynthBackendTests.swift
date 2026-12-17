@@ -439,28 +439,6 @@ private func minimalDLS() -> Data {
         zip(a, b).reduce(0) { max($0, abs($1.0 - $1.1)) }
     }
 
-    /// 與上游 FluidSynth 一致：`voiceShaping` 事件（CompatEngine 已不再產生）與
-    /// 鼓鍵參數一律忽略，頻道 generator 不得被改寫。
-    @Test func voiceShapingEventsDoNotTouchGenerators() throws {
-        let backend = try makeBackend()
-        _ = try backend.loadSoundFontStack([guPath])
-        let gens = [
-            GEN_FILTERFC, GEN_FILTERQ, GEN_VOLENVATTACK, GEN_VOLENVDECAY, GEN_VOLENVRELEASE,
-            GEN_VIBLFOFREQ, GEN_VIBLFOTOPITCH, GEN_VIBLFODELAY,
-        ].map { Int32(bitPattern: $0.rawValue) }
-        let before = gens.map { backend.channelGenForTesting(channel: 0, param: $0) }
-        let params: [VoiceShapingParameter] = [
-            .filterCutoff, .filterResonance, .attackTime, .decayTime, .releaseTime,
-            .vibratoRate, .vibratoDepth, .vibratoDelay,
-        ]
-        for p in params {
-            for v: Float in [-1.0, 0.5, 1.0] {
-                send(backend, [timed(.voiceShaping(p, value: v))])
-            }
-        }
-        #expect(gens.map { backend.channelGenForTesting(channel: 0, param: $0) } == before)
-    }
-
     /// CC76–78（顫音）仍原樣當一般 CC 送入：上游預設調變器不使用它們，聲音位元不變。
     @Test func cc76to78RawDoNotChangeSound() throws {
         let plain = try pianoNote(prelude: [])

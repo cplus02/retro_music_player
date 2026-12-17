@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E23: MT-32 memory shadow image + seek/foldback differ (§6.3/§6.4).
+// MT-32 memory shadow image + seek/foldback differ (§6.3/§6.4).
 //
 // The live shadow tracks exactly what was DELIVERED to the emulator (never
 // what was merely queued): address→bytes over the linear MT-32 address
@@ -7,11 +7,11 @@
 // whose chantable-dependent targets cannot be tracked). Display writes
 // (0x20xxxx) are passed live but excluded (cosmetic only).
 //
-// A diff folds a target write list (E12 order preserved) into a second
+// A diff folds a target write list (StateChaser order preserved) into a second
 // image, decides reset-vs-patch, then streams minimal DT1 runs — all with
 // fixed storage and per-block budgets, zero heap allocation on RT.
 //
-// Address note: E12 stores 7-bit-padded 24-bit addresses; the shadow
+// Address note: StateChaser stores 7-bit-padded 24-bit addresses; the shadow
 // normalizes to linear (MT32EMU_MEMADDR) and converts back (SYSEXMEMADDR)
 // when emitting, mirroring libmt32emu's own writeSysex routing.
 import MidiCompat

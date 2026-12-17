@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E15: per-destination-port Reverb / Chorus / System Delay (§7.2 item 1).
+// per-destination-port Reverb / Chorus / System Delay (§7.2 item 1).
 //
 // Architecture (spec-literal): FluidSynth renders 64 dry channels (built-in FX
 // off); each port owns one unit fed by its 16 channels' dry signals through
-// per-channel CC91/93/94 sends (E16 converts CC/127 linearly — §7.2 Phase 1
+// per-channel CC91/93/94 sends (FluidSynthBackend converts CC/127 linearly — §7.2 Phase 1
 // curve — and calls `setChannelSend`). Sends sum into shared port processors,
 // wet mixes with dry per port. Ports never share dry or effect state.
 //
@@ -16,8 +16,8 @@
 // instantly. Effect tails ring through `mix` even with no new input; `reset`
 // clears lines (Type 2 bounds, System Reset — never loop foldback, §6.4).
 //
-// Threading: configure() is control-side only (E19 calls under §7.4 ownership
-// handoff); afterwards the unit is RT-exclusive to its driver (normally E16's
+// Threading: configure() is control-side only (MIDIPlayerEngine calls under §7.4 ownership
+// handoff); afterwards the unit is RT-exclusive to its driver (normally FluidSynthBackend's
 // render). All other methods are RT-safe, zero-alloc, lock-free. Parameters
 // set before the first `mix` snap instantly (nothing has sounded — correct
 // initialization, not a click); afterwards levels ramp over 5 ms.
@@ -147,7 +147,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
     private var slabs: [(base: UnsafeMutablePointer<Float>, count: Int)] = []
     /// Preallocated fixed-size processor arrays. `UnsafeMutablePointer` (not
     /// Swift arrays) keeps per-sample element mutation out of exclusivity /
-    /// COW checks (E13 hot path). Counts are fixed after configure().
+    /// COW checks (SequencerEngine hot path). Counts are fixed after configure().
     private var combs: UnsafeMutablePointer<CombFilter>?
     private var combCount = 0
     private var allpassesL: UnsafeMutablePointer<AllpassFilter>?
@@ -168,7 +168,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
     /// 16 channels × (rev, cho, dly), preallocated pointer (RT hot path).
     private var sendSmoothers: UnsafeMutablePointer<LinearSmoothedGain>?
     private var wetReverb = LinearSmoothedGain(sampleRate: 48_000)
-    /// P2-06b: global in-song reverb-return scale (sound-stage cooperation).
+    /// global in-song reverb-return scale (sound-stage cooperation).
     /// 1.0 is an exact identity (x * 1 == x); chorus / delay are untouched.
     private var reverbReturn = LinearSmoothedGain(
         value: 1, sampleRate: 48_000, smoothSeconds: 0.020)
@@ -229,7 +229,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
 
     // MARK: - Configuration (control side only, never RT)
 
-    /// Preallocates every delay line + temp buffer. E19 calls this under §7.4
+    /// Preallocates every delay line + temp buffer. MIDIPlayerEngine calls this under §7.4
     /// ownership handoff; afterwards the unit is RT-exclusive. Fresh units
     /// snap the first parameters instantly (see `hasRendered` contract).
     public func configure(sampleRate: Double, maxBlockFrames: Int = 4096) {
@@ -440,7 +440,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         setParameters(params, snap: !hasRendered)
     }
 
-    /// Instant parameter set (System Reset discontinuity — E16 calls this
+    /// Instant parameter set (System Reset discontinuity — FluidSynthBackend calls this
     /// right after `reset()`; lines are silent, so snapping is click-free and
     /// correct, unlike a 5 ms ramp into a fresh state). RT-safe.
     public func snapParameters(_ params: EffectParameters) {
@@ -489,7 +489,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         reverbReturn.setTarget(scale.isFinite ? min(max(scale, 0), 1.5) : 1)
     }
 
-    /// Per-channel send levels, 0...1 (E16 passes CC91/93/94 ÷ 127, linear —
+    /// Per-channel send levels, 0...1 (FluidSynthBackend passes CC91/93/94 ÷ 127, linear —
     /// §7.2). Channels ≥ 16 are ignored (defensive). RT-safe.
     public func setChannelSend(channel: UInt8, reverb: Float, chorus: Float, delay: Float) {
         guard channel < 16, let sendSmoothers else { return }
@@ -580,7 +580,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         guard channel < 16, let sendSmoothers else { return }
         precondition(count <= maxBlockValue, "block exceeds configure()d maxBlockFrames (E16 bug)")
         guard let dryL, let dryR, let revIn, let choL, let choR, let dlyL, let dlyR else {
-            return  // unconfigured (E16 always configures; defensive)
+            return  // unconfigured (FluidSynthBackend always configures; defensive)
         }
         if !accumulating {
             dryL.initialize(repeating: 0, count: count)
@@ -626,7 +626,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
             let sendSmoothers, let combs, let allpassesL, let allpassesR,
             let chorusLines, let delayLines
         else {
-            return  // unconfigured (E16 always configures; defensive)
+            return  // unconfigured (FluidSynthBackend always configures; defensive)
         }
         let rate = Float(sampleRateValue)
         // Silent channels' send ramps still complete in wall time (exact chunk

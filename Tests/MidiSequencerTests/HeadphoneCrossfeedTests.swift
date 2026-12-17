@@ -335,11 +335,11 @@ struct HeadphoneCrossfeedTests {
             let rt = i % 2 == 0 ? on : off
             l.withUnsafeMutableBufferPointer { lp in
                 r.withUnsafeMutableBufferPointer { rp in
-                    RTAllocHookGate.begin()
+                    RTAllocHook_begin()
                     chain.apply(rt)
                     chain.process(left: lp.baseAddress!, right: rp.baseAddress!, frames: 512)
                     if i % 50 == 0 { chain.hardClear(fadeOldTail: false) }
-                    counted += RTAllocHookGate.end()
+                    counted += RTAllocHook_end()
                 }
             }
         }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E03: RIFF RMID container (SMF + LIST INFO + embedded DLS).
-// Hands the `data` chunk to SMFParser; keeps INFO raw bytes for E04;
-// extracts the nested `RIFF .... DLS ` chunk (budget-counted) for E16.
+// RIFF RMID container (SMF + LIST INFO + embedded DLS).
+// Hands the `data` chunk to SMFParser; keeps INFO raw bytes for RIFFMIDIParser;
+// extracts the nested `RIFF .... DLS ` chunk (budget-counted) for FluidSynthBackend.
 
 import Foundation
 
@@ -9,7 +9,7 @@ import Foundation
 public struct RMIFile: Sendable, Equatable {
     public var midi: ParsedMIDIFile
     /// RIFF LIST INFO entries: fourCC → raw bytes (trailing NULs stripped).
-    /// Decoded as a whole by E04 together with SMF texts.
+    /// Decoded as a whole by RIFFMIDIParser together with SMF texts.
     public var info: [String: [UInt8]]
     /// Complete nested RIFF DLS form (header included), owned copy.
     public var embeddedDLS: Data?

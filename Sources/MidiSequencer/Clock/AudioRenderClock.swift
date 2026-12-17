@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E13: real-time render clock (§7.2 item 4 clock contract).
+// real-time render clock (§7.2 item 4 clock contract).
 
 import MidiCompat
 import Synchronization
 
 /// Monotonic output-frame counter for live rendering. Single driver; a mutex
-/// guards the counter (uncontended, once per block — same pattern as E06).
+/// guards the counter (uncontended, once per block — same pattern as KaraokeLyricExtractor).
 public final class AudioRenderClock: PlaybackClock, Sendable {
     public let sampleRate: Double
     private let state: Mutex<(latencyMicros: Int64, cursor: Int64)>

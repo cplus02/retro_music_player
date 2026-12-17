@@ -1,7 +1,7 @@
 import Foundation
 
 // SPDX-License-Identifier: GPL-3.0-or-later
-// P2-03: PLAY5 (elf PC-98: PLAY3/4/5.COM, MUSIC.COM) `.M` sequence → raw MIDI.
+// PLAY5 (elf PC-98: PLAY3/4/5.COM, MUSIC.COM) `.M` sequence → raw MIDI.
 //
 // A `.M` file is the byte stream the driver's int F2h handler consumes: three
 // u16 offsets (FM voice table, always at 6; SSG voice table; sequence table),

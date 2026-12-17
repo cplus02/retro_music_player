@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U09: Playlist library + queue-session persistence. Atomic tmp+rename
+// Playlist library + queue-session persistence. Atomic tmp+rename
 // writes; corrupt JSON is preserved as .corrupt; schemaVersion > 1 reports
 // needs-update instead of crashing. Metadata warms in the background without
 // touching the playing engine.
@@ -51,8 +51,12 @@ public final class PlaylistStore {
         self.baseDirectory = baseDirectory ?? Self.defaultBaseDirectory()
         self.metadataProvider = metadataProvider
         self.health = health
-        try? FileManager.default.createDirectory(
-            at: self.baseDirectory, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(
+                at: self.baseDirectory, withIntermediateDirectories: true)
+        } catch {
+            self.health.record(.playlists, error)
+        }
         refreshLibrary()
     }
 
@@ -176,8 +180,10 @@ public final class PlaylistStore {
         do {
             let data = try JSONEncoder().encode(doc)
             try atomicWrite(data, to: url)
+            health.recordSuccess(.playlists)
         } catch {
-            // Never crash on save failure; library keeps the old copy.
+            // Never crash on save failure; record for UI banner and keep old copy.
+            health.record(.playlists, error)
         }
         refreshLibrary()
     }
@@ -204,7 +210,12 @@ public final class PlaylistStore {
     @discardableResult
     public func delete(id: UUID) -> PlaylistDocument? {
         guard let doc = loadDocument(id: id) else { return nil }
-        try? FileManager.default.removeItem(at: fileURL(for: id))
+        do {
+            try FileManager.default.removeItem(at: fileURL(for: id))
+            health.recordSuccess(.playlists)
+        } catch {
+            health.record(.playlists, error)
+        }
         refreshLibrary()
         return doc
     }
@@ -391,7 +402,12 @@ public final class PlaylistStore {
     }
 
     public func importM3U(from url: URL) -> (doc: PlaylistDocument, missing: Int) {
-        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let text: String
+        if let data = try? Data(contentsOf: url) {
+            text = M3UCodec.decodeText(from: data)
+        } else {
+            text = ""
+        }
         let base = url.deletingLastPathComponent()
         let result = M3UCodec.decode(text, baseDirectory: base)
         var items: [PlaylistItem] = []

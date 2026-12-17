@@ -72,7 +72,7 @@ enum SongPreparer {
         )
         diagnostics += prescan.diagnostics
         // Selected segments' verdicts (mode-aware; OOB single falls through —
-        // E11 throws invalidSequenceIndex below, which is the honest error).
+        // ActiveNoteTracker throws invalidSequenceIndex below, which is the honest error).
         let selectedVerdicts: [[UInt8: PreScanResult.PortVerdict]]
         switch options.sequenceMode {
         case .single(let index):
@@ -89,7 +89,7 @@ enum SongPreparer {
             }
         }
         let sourcePortCount = max(1, maxPort + 1)
-        // Per-segment source standards (E11b): each selected segment keeps
+        // Per-segment source standards: each selected segment keeps
         // its own table — never overwritten by another segment's verdicts.
         // Position-aligned with prepared.segments (single(i) narrows to one;
         // concatenate keeps all, in order).
@@ -172,7 +172,7 @@ enum SongPreparer {
                     engineMessage: .missingROM
                 ))
         }
-        // Effective stacks per standard (E26): resolve once, reuse for the
+        // Effective stacks per standard: resolve once, reuse for the
         // backend load, per-standard catalogs and the UI report.
         let resolved: ResolvedSoundFontStacks
         if target == .fluidsynth {
@@ -203,7 +203,7 @@ enum SongPreparer {
             backends = liveBackends
             // Stored tables — the live synth is NEVER touched from this
             // background task (concurrent fluid_synth_t calls with RT
-            // render would race; E19d forbids it structurally).
+            // render would race; MIDIPlayerEngine forbids it structurally).
             catalogs = liveCatalogs
         } else {
             let built = try backendFactory.build(
@@ -251,7 +251,7 @@ enum SongPreparer {
         )
         diagnostics += routing.diagnostics
         // Destination initial standards per segment, for the RT switch
-        // (E13 re-profiles at each Type 2 boundary) and per-segment streams.
+        // (SequencerEngine re-profiles at each Type 2 boundary) and per-segment streams.
         let perSegmentStandards: [[DestPortStandard]] = perSegmentSource.map {
             routing.initialStandards(for: $0)
         }
@@ -291,7 +291,7 @@ enum SongPreparer {
         let tracker = try ActiveNoteTracker.scan(
             events: concatenated, routing: routing, budget: &budget
         )
-        // Per-segment base engines (E11b): each segment's keyframes replay
+        // Per-segment base engines: each segment's keyframes replay
         // from its own standards (position-aligned with prepared.segments).
         var baseEngines: [[CompatEngine]] = perSegmentStandards.map { initials in
             var segRouting = routing
@@ -527,7 +527,7 @@ enum SongPreparer {
         return (diagnostics, bankName)
     }
 
-    /// CompatEngines for adopted backends. E26: each standard's own ordered
+    /// CompatEngines for adopted backends. SoundFont hot-swap: each standard's own ordered
     /// catalog is passed through (no more shared merged catalog).
     static func buildEngines(
         backends: [any AudioSynthBackend],
@@ -564,7 +564,7 @@ enum SongPreparer {
         }
     }
 
-    /// Narrow-gate decision (E19d): reuse the live FluidSynth only on an
+    /// Narrow-gate decision: reuse the live FluidSynth only on an
     /// exact backend/stack/DLS match. Any DLS difference (presence or
     /// bytes) forces a fresh candidate — a stale memory soundfont must
     /// never leak across songs. Extracted for direct unit tests.
@@ -797,7 +797,7 @@ enum SongPreparer {
 
     /// Scheduled streams: merged events → CompatInputs, with per-source-port
     /// synthetic reset inputs prepended unless the file sets up within 480
-    /// ticks (establishes E16 drums + defaults; cleans reused backends),
+    /// ticks (establishes FluidSynthBackend drums + defaults; cleans reused backends),
     /// except MT32 dests (fresh backends + load-setup: resets redundant).
     /// Internal (not fileprivate) for the @testable rewrite unit test.
     static func buildStreams(
@@ -809,7 +809,7 @@ enum SongPreparer {
         let dummyHandle = SysExHandle(slice: scratch.append([0xF0, 0xF7] as [UInt8]))
         let decoder = SysExDecoder()
         return try prepared.segments.enumerated().map { position, segment in
-            // Synthetic resets use the SEGMENT's own initial standards (E11b);
+            // Synthetic resets use the SEGMENT's own initial standards;
             // callers without per-segment tables get the shared mapping.
             let initials =
                 position < segmentStandards.count
@@ -830,9 +830,9 @@ enum SongPreparer {
             }
             var stream: [ScheduledEvent] = []
             stream.reserveCapacity(segment.events.count + maxPort + 1)
-            // Synthetic resets (tick 0, source-port keyed; E13 routes live).
+            // Synthetic resets (tick 0, source-port keyed; SequencerEngine routes live).
             // Standard per port: the routing's initial standard for the dest
-            // this source maps to (folded ports inherit port 0's — matches E13).
+            // this source maps to (folded ports inherit port 0's — matches SequencerEngine).
             for sourcePort in 0...maxPort {
                 let port = UInt8(sourcePort)
                 guard !hasSetup.contains(port) else { continue }
@@ -913,7 +913,7 @@ enum SongPreparer {
                             ))
                     } else {
                         for item in decoded {
-                            // MTS Device ID 正規化（E08）：解碼器已把 ID 改寫為 All Call 落在 item 資料；
+                            // MTS Device ID 正規化：解碼器已把 ID 改寫為 All Call 落在 item 資料；
                             // 播放串流必須用改寫後的 handle，否則後端收到原始 ID（FluidSynth 只認 All Call）。
                             // 已是 0x7F 者沿用原 handle（arena 不增生）。
                             var itemHandle = handle
@@ -943,7 +943,7 @@ enum SongPreparer {
         }
     }
 
-    /// Lyrics in both shapes (E13 (tick, text) cursors + UI timeline).
+    /// Lyrics in both shapes (SequencerEngine (tick, text) cursors + UI timeline).
     /// Type 2 maps track → segment index; other formats pool every track.
     static func buildLyrics(
         file: ParsedMIDIFile, prepared: PreparedSong, encoding: String.Encoding
@@ -982,7 +982,7 @@ enum SongPreparer {
         return (e13, LyricsTimeline(lines: lines))
     }
 
-    /// A3 snapshot: E11 timelines + measure boundaries (+ song end fencepost).
+    /// A3 snapshot: ActiveNoteTracker timelines + measure boundaries (+ song end fencepost).
     static func buildScore(prepared: PreparedSong) -> ScoreTimelineSnapshot {
         let segments = prepared.segments.map { segment in
             let total = segment.score.totalMeasures

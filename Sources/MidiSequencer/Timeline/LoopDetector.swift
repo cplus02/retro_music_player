@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E11: four-level loop detection per subsequence (ENGINE_SPEC §6.4).
+// four-level loop detection per subsequence (ENGINE_SPEC §6.4).
 
 import Foundation
 import MidiEngineCore

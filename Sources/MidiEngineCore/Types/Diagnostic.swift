@@ -59,7 +59,6 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     case octaveTuningUnsupported
     case mtsTuningUnsupported
     case masterTuningUnsupported
-    case xgVariationNotImplemented
     case unsupportedEffect
     case unsupportedDrumKeyParameter
     case portFolded
@@ -73,14 +72,14 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     /// MT-32 setup pacing exceeded the silent-drive budget at load; the song
     /// plays while the remainder drains (notes may briefly predate setup).
     case mt32SetupDeferred
-    /// A SoundFont stack path did not resolve to a loadable file; E19
+    /// A SoundFont stack path did not resolve to a loadable file; MIDIPlayerEngine
     /// dropped it (falling back to the default stack for that port when one
     /// resolves, else failing the load with `noSoundFont`).
     case soundFontMissing
-    /// System sleep (or device loss) interrupted rendering; E19 mirrors to
+    /// System sleep (or device loss) interrupted rendering; MIDIPlayerEngine mirrors to
     /// paused/failed and records it (wake stays paused, never auto-sounds).
     case audioSessionInterrupted
-    /// A UI-issued control call failed (U04 logs the engine error text here
+    /// A UI-issued control call failed (SettingsStore logs the engine error text here
     /// so FileSheet diagnostics keep it; the toast is transient).
     case controlError
     /// An MT-32 song fell back to FluidSynth mapping because the selected

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E16: memory SoundFont loading for RMI-embedded DLS (§7.2 item 1, §11 item 3).
+// memory SoundFont loading for RMI-embedded DLS (§7.2 item 1, §11 item 3).
 //
 // Installs memory+file callbacks on EVERY loader (default SF2 + built-in DLS)
-// via the E16 patch accessor `fluid_synth_get_sfloader`: pseudo-names resolve
+// via the FluidSynthBackend patch accessor `fluid_synth_get_sfloader`: pseudo-names resolve
 // to retained bytes, real paths fall through to fopen (uniform: SF2 and DLS
 // both load from memory or file on every loader). FluidSynth sniffs content
 // (RIFF `sfbk` vs `DLS `), so names are arbitrary.

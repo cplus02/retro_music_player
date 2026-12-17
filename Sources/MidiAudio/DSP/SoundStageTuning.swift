@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// P2-06a: sound-stage tuning data. EVERY audible starting value lives here
+// sound-stage tuning data. EVERY audible starting value lives here
 // (SPEC_P2_06 §06a: "聽測調值集中在同一組預設資料") — listening sessions edit
 // this file only; structure code never contains magic numbers.
 //

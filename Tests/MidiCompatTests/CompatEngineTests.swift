@@ -7,7 +7,7 @@ import Testing
 
 private let fullCaps: BackendCapabilities = [
     .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
-    .octaveTuning, .mtsTuning, .voiceShaping, .masterTuning, .drumKeyParameters,
+    .octaveTuning, .mtsTuning, .masterTuning, .drumKeyParameters,
 ]
 private let nativeCaps: BackendCapabilities = [.masterVolume, .rawSysEx]
 
@@ -546,7 +546,7 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
 
 /// NRPN 01xx（上游 synth.midi-bank-select=gs）：01 08/09/0A 轉 CC76/77/78，
 /// 濾波／包絡 01 20/21/63/64/66 轉同義 CC74/71/73/75/72（Data MSB 取值），
-/// 其餘 01xx 忽略；不產生 voiceShaping。
+/// 其餘 01xx 忽略。
 @Test func nrpn01xxBecomesEquivalentCC() {
     var engine = makeEngine()
     // 未知 NRPN 01 7F：忽略。

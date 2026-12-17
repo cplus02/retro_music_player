@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E23: MT-32 pacing gate (§6.3 + §7.4 await). E19 waits on this after posting
+// MT-32 pacing gate (§6.3 + §7.4 await). MIDIPlayerEngine waits on this after posting
 // a pacing seek; the transport monitor waits on it for loop folds. Drain
 // math is finite (bounded messages × bounded wire frames, no live sends
 // while frozen), so the wait always terminates while renders flow — no
 // timeout, only generation-safe polling. When no render callback runs
-// (ready/no-callback, headless tests), E19 supplies the pump and the gate
+// (ready/no-callback, headless tests), MIDIPlayerEngine supplies the pump and the gate
 // drives renders itself, bounded (budget overrun throws MT32DriveError and
 // the caller unfreezes ungated — pathological only, never silent-hangs).
 
@@ -19,7 +19,7 @@ public final class MT32PacingGate: PacingGate, Sendable {
     private let isCallbackRunning: @Sendable () -> Bool
     private let pump: (@Sendable () -> Void)?
     private let maxPumpFrames: Int64
-    /// - Parameter pump: one 4096-frame render (E19's test pump; the
+    /// - Parameter pump: one 4096-frame render (MIDIPlayerEngine's test pump; the
     ///   provider serializes concurrent pumps). Required when the callback
     ///   may be down; nil sleeps instead (defensive).
     public init(

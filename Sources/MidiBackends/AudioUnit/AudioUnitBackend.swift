@@ -1,6 +1,6 @@
 import AVFAudio
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E24: macOS Audio Unit instrument backend (ENGINE_SPEC §7.2 item 5).
+// macOS Audio Unit instrument backend (ENGINE_SPEC §7.2 item 5).
 //
 // Hosts one kAudioUnitType_MusicDevice (default: Apple DLSMusicDevice).
 // Setup (control-side): instantiate AVAudioUnitMIDIInstrument, set the
@@ -30,7 +30,7 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
     // Worst single-producer burst: a full-port chase (≈16 ch × ~150 =
     // ~2.4k: drum + selection + RPN + all controllers) plus a block's
     // events and resets. 8192 holds several bursts with margin; the old
-    // 2048 trapped on the first AU seek-chase (R3 found it via setBackend).
+    // 2048 trapped on the first AU seek-chase (audio session interruption found it via setBackend).
     private static let queueCapacity = 8192
     private static let umpListBytes = 8192
     private static let channelCount = 16
@@ -308,7 +308,7 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
             case .setDrumChannel(let isDrum):
                 enqueueRhythmPart(offset: offset, channel: ch, isDrum: isDrum)
             case .selectPreset, .pitchBendRange, .channelFineTuning,
-                .channelCoarseTuning, .modDepthRange, .voiceShaping,
+                .channelCoarseTuning, .modDepthRange,
                 .drumKeyParameter, .sysEx,
                 .tuningSelect, .sf2Generator, .awe32Parameter, .nativeParametersClear:
                 break  // Unreachable: caps exclude catalog/MTS/raw paths.

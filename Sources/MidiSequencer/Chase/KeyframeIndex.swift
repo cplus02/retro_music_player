@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E12: seek keyframes — 10 s cadence, change-gated, budget-sparsified.
+// seek keyframes — 10 s cadence, change-gated, budget-sparsified.
 
 import MidiCompat
 import MidiEngineCore

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E23: sample-counted SysEx pacer (§7.2 item 3).
+// sample-counted SysEx pacer (§7.2 item 3).
 //
 // Rev.0 MT-32 ROMs drop custom timbres on MIDI buffer overflow, so every
 // SysEx goes out paced: 31,250 bps wire time per byte plus a 40 ms guard

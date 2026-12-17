@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E02: defensive SMF Type 0/1/2 parser (ENGINE_SPEC §4.1 items 1-6).
+// defensive SMF Type 0/1/2 parser (ENGINE_SPEC §4.1 items 1-6).
 //
 // Charging policy: every stored event reserves 16 bytes, every arena
 // payload its exact size, every diagnostic 128 bytes — all BEFORE the

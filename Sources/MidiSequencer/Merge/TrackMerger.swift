@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E10: deterministic cross-track merge (ENGINE_SPEC §6.2).
+// deterministic cross-track merge (ENGINE_SPEC §6.2).
 
 import MidiEngineCore
 
@@ -24,7 +24,7 @@ public struct TrackMerger: Sendable {
 
     /// Merges track event lists into one tick-ordered stream. `track` in the
     /// output is the position in `tracks` (file track for whole-file merges;
-    /// E11 maps segment-relative positions back for Type 2 diagnostics).
+    /// ActiveNoteTracker maps segment-relative positions back for Type 2 diagnostics).
     /// Reserves the merged array up front (output count == input count, so
     /// the bound is exact); over-budget inputs throw before merging.
     public func merge(
@@ -51,7 +51,7 @@ public struct TrackMerger: Sendable {
         return out
     }
 
-    /// §6.2 priorities 0-5 (single source: `MergeOrder.priority` — E05
+    /// §6.2 priorities 0-5 (single source: `MergeOrder.priority` — SMFParser
     /// prescan shares it, so verdicts describe the order played here).
     public static func priority(_ event: RawMIDIEvent, arena: PayloadArena) -> UInt8 {
         MergeOrder.priority(event, arena: arena)

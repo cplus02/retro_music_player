@@ -25,7 +25,7 @@ struct ResolvedSoundFontStacks: Sendable {
     var identities: [String: SoundFontFileIdentity]
 }
 
-/// Fully prepared E26 swap candidate (never touches the live synth).
+/// Fully prepared SoundFont hot-swap swap candidate (never touches the live synth).
 struct FontSwapCandidate: Sendable {
     var backend: any AudioSynthBackend
     var catalogs: [PresetSourceID: PresetCatalog]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E22: ROM-free FM synth backend on libADLMIDI (§7.2 item 2).
+// ROM-free FM synth backend on libADLMIDI (§7.2 item 2).
 //
 // One ADL_MIDIPlayer (Nuked OPL3, 4 virtual chips by default) drives 16 MIDI
 // channels (single port). Native path: CompatEngine passes raw CC0/CC32 +
@@ -13,7 +13,7 @@
 //
 // Threading (@unchecked Sendable): the exclusive owner alone may call at any
 // moment (§7.4). Control side: configure/setNumChips/setBank/openBank*/test
-// seams. RT side (E13/E19-RT): send/render/reset/set*/allNotesOff/allSoundOff/
+// seams. RT side (SequencerEngine/MIDIPlayerEngine-RT): send/render/reset/set*/allNotesOff/allSoundOff/
 // peak. Bank/chip changes re-init synth state and are never RT-safe.
 import CADLMIDI
 import Foundation
@@ -205,7 +205,7 @@ public final class ADLMIDIBackend: PeakReportingBackend, @unchecked Sendable {
     // MARK: - RT side (zero heap allocation, no locks)
 
     /// Full port factory reset (§5.5 defaults; programs/banks preserved like
-    /// E16 — E09 never re-sends them). Panic first so stuck voices die.
+    /// FluidSynthBackend — CompatEngine never re-sends them). Panic first so stuck voices die.
     ///
     /// GM/GM2/GS/XG: the matching mode-reset SysEx goes to libADLMIDI so its
     /// synth mode (which gates the XG-only vibrato NRPNs) follows the
@@ -263,7 +263,7 @@ public final class ADLMIDIBackend: PeakReportingBackend, @unchecked Sendable {
     public func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) {
         guard let device else { return }
         for timed in events {
-            // Single port; E13 routes here only for destPort 0.
+            // Single port; SequencerEngine routes here only for destPort 0.
             guard timed.port == 0, timed.channel < 16 else { continue }
             let ch = timed.channel
             switch timed.event {
@@ -293,7 +293,7 @@ public final class ADLMIDIBackend: PeakReportingBackend, @unchecked Sendable {
             case .setDrumChannel(let isDrum):
                 assignDrumPart(device, channel: ch, isDrum: isDrum)
             case .selectPreset, .pitchBendRange, .channelFineTuning,
-                .channelCoarseTuning, .modDepthRange, .voiceShaping,
+                .channelCoarseTuning, .modDepthRange,
                 .drumKeyParameter, .sysEx,
                 .tuningSelect, .sf2Generator, .awe32Parameter, .nativeParametersClear:
                 break  // Unreachable: caps exclude catalog/MTS/raw paths.
@@ -410,7 +410,7 @@ public final class ADLMIDIBackend: PeakReportingBackend, @unchecked Sendable {
     /// GS "40 1p 15 vv" rhythm-part assignment, the only drum switch the
     /// upstream library honours (doRolandSysEx 0x401015: vv 1/2 = drums,
     /// anything else melodic; the flag is cleared only by a GS-mode reset, so
-    /// E09 re-sends it after every reset). Part address p:
+    /// CompatEngine re-sends it after every reset). Part address p:
     /// ch1..9 -> 1..9, ch10 -> 0, ch11..16 -> A..F. Ch10 is skipped:
     /// upstream hard-wires channel 10 as percussion either way.
     private func assignDrumPart(

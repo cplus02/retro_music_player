@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// U05: fixed 16x16 dot-matrix view — one Canvas, subscribes DIRECTLY to its
+// fixed 16x16 dot-matrix view — one Canvas, subscribes DIRECTLY to its
 // SpectrumAnalyzer (never through PlayerViewModel, so 60 fps frames don't
 // redraw the window). Decorative for VoiceOver.
 //

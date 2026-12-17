@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E09: real-time-safe compatibility engine (ENGINE_SPEC §5.4.3-5.6).
+// real-time-safe compatibility engine (ENGINE_SPEC §5.4.3-5.6).
 //
-// Data flow: E10 merges + routes + pre-decodes SysEx (control side) into
+// Data flow: PortRouting merges + routes + pre-decodes SysEx (control side) into
 // `CompatInput`; the render loop calls `process` per input (zero heap
 // allocation: fixed InlineArray state, scalar outputs, diagnostic codes
-// instead of messages); E13 stamps sample offsets, executes backend calls,
+// instead of messages); SequencerEngine stamps sample offsets, executes backend calls,
 // and routes display/diagnostic codes.
 //
-// RT contracts (E13/E19 must honor):
-// - Input port/channel are DESTINATION (E10 routes first).
-// - Within one output, E13 executes calls before sending events (reset must
+// RT contracts (SequencerEngine/MIDIPlayerEngine must honor):
+// - Input port/channel are DESTINATION (PortRouting routes first).
+// - Within one output, SequencerEngine executes calls before sending events (reset must
 //   land before the re-establishing drum selections).
 // - `backend.reset(port:standard:)` is a FULL port factory reset (§5.5 table
 //   for that standard, incl. PBS ±12 for MT-32, vol/tuning/effects/octave,
-//   all melodic, sound off). E09 only re-sends drum selections after it.
+//   all melodic, sound off). CompatEngine only re-sends drum selections after it.
 // - Engine instances are never shared across threads; §7.4 handoff uses
 //   `exchangeStorage` (pointer swaps, no allocation), never plain assignment
 //   across the render boundary (that would copy-on-write on the audio thread).
@@ -25,11 +25,11 @@ import MidiEngineCore
 public enum CompatInput: Sendable, Equatable {
     case voice(RawMIDIEvent)
     case sysEx(port: UInt8, decoded: DecodedSysEx, handle: SysExHandle)
-    /// Undecodable SysEx E10 kept for raw-capable backends (MT-32 DT1 only).
+    /// Undecodable SysEx PortRouting kept for raw-capable backends (MT-32 DT1 only).
     case sysExRaw(port: UInt8, handle: SysExHandle)
 }
 
-/// One translated event (untimed; E13 stamps the sample offset).
+/// One translated event (untimed; SequencerEngine stamps the sample offset).
 public struct CompatEvent: Sendable, Equatable {
     public var port: UInt8
     public var channel: UInt8
@@ -42,7 +42,7 @@ public struct CompatEvent: Sendable, Equatable {
     }
 }
 
-/// Backend control call (E13 executes these before sending the events).
+/// Backend control call (SequencerEngine executes these before sending the events).
 public enum CompatBackendCall: Sendable, Equatable {
     case reset(port: UInt8, standard: MIDIStandard)
     case setMasterVolume(port: UInt8, gain: Float)
@@ -233,7 +233,7 @@ public struct CompatEngine: Sendable {
                 port: event.port, channel: event.channel, event: .pitchBend(value: value)
             )
         case .sysEx, .escape, .meta:
-            break  // E10 routes SysEx as .sysEx inputs; meta/escape never reach us.
+            break  // PortRouting routes SysEx as .sysEx inputs; meta/escape never reach us.
         }
     }
 
@@ -847,7 +847,7 @@ public struct CompatEngine: Sendable {
             queryProgram = mt32Mapper.gmProgram(mt32Program: program)
         }
         guard let catalog = configs[port].catalogs[standard] else {
-            // Missing catalog (E19 guards with noSoundFont; unreachable in
+            // Missing catalog (MIDIPlayerEngine guards with noSoundFont; unreachable in
             // practice): degrade to unresolved, never to piano.
             markUnresolved(
                 port: port, channel: channel,
@@ -1099,7 +1099,7 @@ public struct CompatEngine: Sendable {
         }
     }
 
-    /// Control-side reset (E19 load): same core as event-stream resets.
+    /// Control-side reset (MIDIPlayerEngine load): same core as event-stream resets.
     public mutating func reset(port: UInt8, standard: MIDIStandard, into output: inout CompatOutput)
     {
         output.clear()
@@ -1152,7 +1152,7 @@ public struct CompatEngine: Sendable {
         return ports[Int(port)]
     }
 
-    /// Rewires a port's backend (E19 `setBackend` support): swaps caps and
+    /// Rewires a port's backend (MIDIPlayerEngine `setBackend` support): swaps caps and
     /// catalogs, re-arms capability diagnostics for the new backend.
     public mutating func setBackendCaps(
         port: UInt8, caps: BackendCapabilities, catalogs: [MIDIStandard: PresetCatalog]
@@ -1182,14 +1182,14 @@ public struct CompatEngine: Sendable {
         ports[Int(port)].setupStandard = nil
     }
 
-    /// Locks a port to a standard (E19 override): event-stream resets clear
+    /// Locks a port to a standard (MIDIPlayerEngine override): event-stream resets clear
     /// sound but keep this profile.
     public mutating func setLockedStandard(port: UInt8, standard: MIDIStandard?) {
         guard Int(port) < ports.count else { return }
         ports[Int(port)].lockedStandard = standard
     }
 
-    /// Control-side state adoption (seek/Chase preparation): E19 calls this
+    /// Control-side state adoption (seek/Chase preparation): MIDIPlayerEngine calls this
     /// on a scratch engine, then `exchangeStorage` to go live (never adopt
     /// directly on the render loop: the struct assign would share buffers
     /// and copy-on-write on the audio thread).

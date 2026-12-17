@@ -1,12 +1,13 @@
-// E16:主力 SoundFont 合成後端（§7.2 item 1）。
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 主力 SoundFont 合成後端（§7.2 item 1）。
 //
 // 64 fluid channels（4 ports × 16）→ 64 獨立乾聲 stereo pairs（built-in
 // reverb/chorus off）→ 每埠 PortEffectsUnit（CC91/93/94 線性發送）→ 埠 Master
-// Volume（5 ms）→ 加總。Preset/drum/RPN/MTS 語義見各方法（voiceShaping 事件一律忽略，同上游）。
+// Volume（5 ms）→ 加總。Preset/drum/RPN/MTS 語義見各方法。
 //
 // Threading (@unchecked Sendable)：任一時刻只有目前獨占持有者可呼叫（§7.4）。
 // 控制端：configure/loadSoundFontStack/loadMemoryDLS/setActiveArena/catalog 查詢。
-// RT 端（E13/E19-RT）：send/render/reset/set*/allNotesOff/allSoundOff/peaks。
+// RT 端（SequencerEngine/MIDIPlayerEngine-RT）：send/render/reset/set*/allNotesOff/allSoundOff/peaks。
 // 兩端不得同時操作同一實例；設定類操作走 releaseBackend/acquireBackend 交接。
 
 import CFluidSynth
@@ -59,11 +60,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public let id = "fluidsynth"
     public let displayName = "FluidSynth"
     public let supportedPortCount = 4
-    /// 全宣告，唯獨 `.octaveTuning`（MTS program 管理不成比例，E09 降級+診斷）
+    /// 全宣告，唯獨 `.octaveTuning`（MTS program 管理不成比例，CompatEngine 降級+診斷）
     /// 與 `.rawSysEx`（只收轉譯後事件+MTS 透傳）。
     public let capabilities: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
-        .mtsTuning, .voiceShaping, .sampleAccurate, .masterTuning,
+        .mtsTuning, .sampleAccurate, .masterTuning,
         .nativeSynthParameters,
     ]
 
@@ -94,7 +95,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private var shapingOffset: [Float] = []
     private var nrpnOffset: [Float] = []
     private static let shapedGenCount = 5
-    // 發送影子（setChannelSend 需三元組；E16 追蹤現值）。
+    // 發送影子（setChannelSend 需三元組；FluidSynthBackend 追蹤現值）。
     private var sendShadows: [(r: Float, c: Float, d: Float)] = []
 
     private var stackIDs: [(path: String, sfid: Int32, source: PresetSourceID)] = []
@@ -186,14 +187,14 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         return new_fluid_synth(settings)
     }
 
-    /// E19 持有所有權時的預設路徑（靜態載入；測試與既有呼叫端不變）。
+    /// MIDIPlayerEngine 持有所有權時的預設路徑（靜態載入；測試與既有呼叫端不變）。
     public func configure(sampleRate: Double) throws {
         try configure(sampleRate: sampleRate, dynamicSampleLoading: false)
     }
 
     /// 建立（或重建）synth + 效果器並自動重載音色棧（sfont_id 會變，
-    /// PresetSourceID 按載入順序保持穩定，E09 catalog 不受影響）。
-    /// E19 只在持有所有權時呼叫（§7.4；實務上 48 kHz 建一次不再動）。
+    /// PresetSourceID 按載入順序保持穩定，CompatEngine catalog 不受影響）。
+    /// MIDIPlayerEngine 只在持有所有權時呼叫（§7.4；實務上 48 kHz 建一次不再動）。
     public func configure(sampleRate: Double, dynamicSampleLoading: Bool) throws {
         teardownSynth()
         clearTuningCache()
@@ -280,7 +281,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         dynamicLoading = false
     }
 
-    /// 載入音色棧（同檔只載一次；回傳各來源 catalog 供 E09）。
+    /// 載入音色棧（同檔只載一次；回傳各來源 catalog 供 CompatEngine）。
     /// 來源 id 按首次出現順序配 1...N（重建時保持穩定）。
     @discardableResult
     public func loadSoundFontStack(_ paths: [String]) throws -> [PresetSourceID: PresetCatalog] {
@@ -331,10 +332,10 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         self.memoryFont = nil
     }
 
-    /// 空棧檢查（E19 以此回 `EngineError.noSoundFont`，§5.4 item 4）。
+    /// 空棧檢查（MIDIPlayerEngine 以此回 `EngineError.noSoundFont`，§5.4 item 4）。
     public var isStackEmpty: Bool { stackIDs.isEmpty && memoryFont == nil }
 
-    /// 當前曲目 arena（MTS SysEx 解析用；E19 每曲設定，unload 清除）。
+    /// 當前曲目 arena（MTS SysEx 解析用；MIDIPlayerEngine 每曲設定，unload 清除）。
     public func setActiveArena(_ arena: PayloadArena?) {
         self.arena = arena
     }
@@ -421,11 +422,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         programSelectCalls.load(ordering: .relaxed)
     }
 
-    // MARK: - RT 端（E13/E19-RT；零配置、無鎖、永不阻塞）
+    // MARK: - RT 端（SequencerEngine/MIDIPlayerEngine-RT；零配置、無鎖、永不阻塞）
 
     /// 完整埠出廠重設（§5.5 初始值表；MT-32 埠 PBS ±12；全 melodic；
     /// 發聲清除；效果器清線＋參數快照；主音量/調音歸零）。
-    /// Program/Bank 保留（E09 不重送，§5.5 表未列）。
+    /// Program/Bank 保留（CompatEngine 不重送，§5.5 表未列）。
     public func reset(port: UInt8, standard: MIDIStandard) {
         guard let synth, port < Self.portCount else { return }
         dryXG[Int(port)] = dryXGFallback && standard == .xg
@@ -486,7 +487,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) {
         guard let synth else { return }
         for timed in events {
-            // sampleOffset 恆為 0（§7.2：sub-block 切分後重起算；E13 以
+            // sampleOffset 恆為 0（§7.2：sub-block 切分後重起算；SequencerEngine 以
             // send/render 交錯保序，FluidSynth 以其 64-frame 量子套用）。
             guard timed.channel < 16, timed.port < Self.portCount else { continue }
             let fchan = Int32(timed.port) * 16 + Int32(timed.channel)
@@ -530,7 +531,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                 // modulator 與 CC 狀態一致）。
                 cc(fchan, Int32(controller), Int32(value))
             case .programChange(let program):
-                // E09 有 presetSelection 時恆發 selectPreset；此為防禦映射。
+                // CompatEngine 有 presetSelection 時恆發 selectPreset；此為防禦映射。
                 _ = fluid_synth_program_change(synth, fchan, Int32(program))
             case .selectPreset(let source, let bank, let program):
                 guard let sfid = sfontID(for: source) else { continue }
@@ -562,7 +563,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             case .polyPressure(let note, let pressure):
                 _ = fluid_synth_key_pressure(synth, fchan, Int32(note), Int32(pressure))
             case .pitchBendRange(let semitones, let cents):
-                // cents 即原始 DATA LSB（E09 逐字回放），毋須換算。
+                // cents 即原始 DATA LSB（CompatEngine 逐字回放），毋須換算。
                 sendRPN(
                     fchan, paramMSB: 0, paramLSB: 0, dataMSB: Int32(semitones),
                     dataLSB: Int32(cents)
@@ -614,12 +615,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     clearNativeOffsets(Int(fchan))
                 }
             case .drumKeyParameter: continue
-            case .voiceShaping:
-                // 事件型別保留（宣告不變），此處一律吃掉：CC71–75 在 controlChange
-                // 分支換成 generator；顫音 NRPN 走 CC76–78。
-                break
             case .sysEx(let handle):
-                // 僅 MTS 可達（E09 轉譯其餘一切）；FluidSynth 原生解析。
+                // 僅 MTS 可達（CompatEngine 轉譯其餘一切）；FluidSynth 原生解析。
                 // fluid_synth_sysex 要的是 F0/F7 之間的內層位元組——送全封包會被靜默忽略（handled=0）。
                 guard let arena else { continue }
                 let bytes = arena[handle.slice]
@@ -664,7 +661,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     }
 
     public func setOctaveTuning(port: UInt8, channel: UInt8, _ tuning: OctaveTuning) {
-        // 不可達（未宣告 .octaveTuning，E09 降級+診斷）；靜默 no-op。
+        // 不可達（未宣告 .octaveTuning，CompatEngine 降級+診斷）；靜默 no-op。
     }
 
     /// Recently written tuning tables (bank/program + pitch hash), so
@@ -769,7 +766,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     }
 
     /// 渲染一塊：乾聲 process → 逐頻道 peak → 逐埠效果+音量 → 加總輸出。
-    /// 未 configure 時靜默零填（防禦；E19 恆先 configure）。
+    /// 未 configure 時靜默零填（防禦；MIDIPlayerEngine 恆先 configure）。
     public func render(
         left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
         frameCount: Int
@@ -839,7 +836,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         }
     }
 
-    /// 目的頻道乾聲 peak（E19-RT 於 render 後同執行緒讀取，免同步）。
+    /// 目的頻道乾聲 peak（MIDIPlayerEngine-RT 於 render 後同執行緒讀取，免同步）。
     public func peak(port: UInt8, channel: UInt8) -> (l: Float, r: Float) {
         guard port < Self.portCount, channel < Self.channelsPerPort else { return (0, 0) }
         return peaks[Int(port) * 16 + Int(channel)]

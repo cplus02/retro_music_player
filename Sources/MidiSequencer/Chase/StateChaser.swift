@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E12: seek/loop state chase — replay to target, precise re-application.
+// seek/loop state chase — replay to target, precise re-application.
 
 import MidiCompat
 import MidiEngineCore
@@ -95,7 +95,7 @@ public enum StateChaser {
     }
 
     /// Computes the chase target at tick T: nearest valid keyframe plus
-    /// replay of pre-T state events. Control-side (allocates); E19 hands the
+    /// replay of pre-T state events. Control-side (allocates); MIDIPlayerEngine hands the
     /// result to the render loop, which applies without allocation.
     public static func computeTargetState(
         atTick tick: UInt32,
@@ -158,7 +158,7 @@ public enum StateChaser {
         let address = UInt32(bytes[5]) << 16 | UInt32(bytes[6]) << 8 | UInt32(bytes[7])
         let data = Array(bytes[8..<(bytes.count - 2)])
         // Content bytes are authoritative (checksum mismatches were already
-        // leniently accepted at decode); E14 validates on send.
+        // leniently accepted at decode); command channel validates on send.
         try budget.reserve(data.count + 17, context: "KeyframeIndex.pacingLog")
         log.append(
             KeyframeIndex.PacingLogEntry(

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E17: AVAudioEngine hardware shell (§7.3 output + device events).
+// AVAudioEngine hardware shell (§7.3 output + device events).
 //
 // Thin by design: the RT core (`EngineRenderCore`) does everything audible;
 // this class owns the AVAudioEngine graph (source node → output), device
 // monitoring, and sleep/wake handling. Constructing never touches hardware
 // (safe headless/CI); only `start()` builds and starts the graph.
 //
-// Threading: control-side API (E19 calls start/stop; notification handlers
+// Threading: control-side API (MIDIPlayerEngine calls start/stop; notification handlers
 // post commands — they never touch RT state directly). The render callback
 // chunks oversized quanta (> 4096) into core-sized blocks so no path can
 // precondition-crash on Apple's chosen buffer size.
@@ -16,8 +16,8 @@ import AppKit
 import Foundation
 import MidiEngineCore
 
-/// Device/system events E17 reports (E19 owns the state machine — E17 reports,
-/// E19 decides, e.g. `failed(.audioDeviceUnavailable)`).
+/// Device/system events AudioEngine reports (MIDIPlayerEngine owns the state machine — AudioEngine reports,
+/// MIDIPlayerEngine decides, e.g. `failed(.audioDeviceUnavailable)`).
 public enum AudioDeviceEvent: Sendable, Equatable {
     case configurationChanged
     case willSleep
@@ -28,9 +28,9 @@ public enum AudioDeviceEvent: Sendable, Equatable {
 public final class AudioEngine: @unchecked Sendable {
     public static let masterSampleRate = 48_000.0
 
-    /// The RT core (E19 drives it via `core.commands`; telemetry/tap exposed).
+    /// The RT core (MIDIPlayerEngine drives it via `core.commands`; telemetry/tap exposed).
     public let core: EngineRenderCore
-    /// E19 sets this (called on notification/control threads — E19 hops).
+    /// MIDIPlayerEngine sets this (called on notification/control threads — MIDIPlayerEngine hops).
     public var onDeviceEvent: ((AudioDeviceEvent) -> Void)?
 
     private let stateLock = NSLock()
@@ -58,15 +58,15 @@ public final class AudioEngine: @unchecked Sendable {
         }
     }
 
-    // MARK: - Transport (control side; E19 calls)
+    // MARK: - Transport (control side; MIDIPlayerEngine calls)
 
     public var isRunning: Bool {
         stateLock.withLock { running }
     }
 
     /// Builds the graph (idempotent) and starts rendering. Throws
-    /// `.audioDeviceUnavailable` with no usable output (E19 → failed state).
-    /// Boots paused (E19 loads, then sends `.play` — never auto-sounds).
+    /// `.audioDeviceUnavailable` with no usable output (MIDIPlayerEngine → failed state).
+    /// Boots paused (MIDIPlayerEngine loads, then sends `.play` — never auto-sounds).
     public func start() throws {
         startLock.lock()
         defer { startLock.unlock() }
@@ -217,7 +217,7 @@ public final class AudioEngine: @unchecked Sendable {
     }
 
     /// Device change (§7.3): pause → rebuild graph → resume from position.
-    /// E13's cursors froze at pause, so playback continues gaplessly.
+    /// SequencerEngine's cursors froze at pause, so playback continues gaplessly.
     private func handleConfigurationChange() {
         startLock.lock()
         defer { startLock.unlock() }

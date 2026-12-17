@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// P2-06a: one sound-stage "Bank" — pre-delay, early reflections, wet filters,
+// one sound-stage "Bank" — pre-delay, early reflections, wet filters,
 // 4-stage allpass diffusion, 8-line Householder FDN, late-tail tone shelf.
 // Standalone DSP: no engine coupling. The chain (06b) owns two Banks (A/B)
 // for preset cross-fades and hard-boundary clearing.

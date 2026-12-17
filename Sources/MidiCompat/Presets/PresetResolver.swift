@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E07: multi-standard preset resolution (ENGINE_SPEC §5.4 items 2-4).
-// E09: split into RT-safe `select` (scalars only, zero-alloc) and control-side
+// multi-standard preset resolution (ENGINE_SPEC §5.4 items 2-4).
+// split into RT-safe `select` (scalars only, zero-alloc) and control-side
 // `resolve` (names + diagnostics, may allocate).
 
 import MidiEngineCore
@@ -324,7 +324,7 @@ public struct PresetResolver: Sendable {
         case .gm2:
             return query.cc0 == 120
         case .gs:
-            // E07 interpretation: on SC hardware, selecting bank 127 makes any
+            // PreScanner interpretation: on SC hardware, selecting bank 127 makes any
             // part a drum part. §5.4 lists no GS bank trigger, but routing
             // (127, prog) through the melodic chain could sound a wrong kit as
             // melodic; the drum chain is the musically safe route.

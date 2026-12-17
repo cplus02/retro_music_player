@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E02: parser defensive limits (ENGINE_SPEC §4.1 item 8). All injectable.
+// parser defensive limits (ENGINE_SPEC §4.1 item 8). All injectable.
 // Payload byte sizes are governed by `MemoryBudget`, not duplicated here.
 
 /// Tunable parser ceilings.

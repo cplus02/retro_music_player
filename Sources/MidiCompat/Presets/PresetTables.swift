@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E07: static standard voice-name tables + XG remap tables (ENGINE_SPEC §5.4).
+// static standard voice-name tables + XG remap tables (ENGINE_SPEC §5.4).
 
 /// Static (file-independent) preset tables: standard voice names and the
 /// XG→GS / XG-SFX→GM remap tables. All reads are O(1) and allocation-free.
@@ -318,7 +318,7 @@ public enum PresetTables {
     /// XG SFX program to the nearest GM melodic program (bank 0). Returns nil
     /// for undefined SFX programs (chain exhausted → unresolved).
     ///
-    /// The mapping is an E07 engineering approximation (SFX semantics → GM
+    /// The mapping is an PreScanner engineering approximation (SFX semantics → GM
     /// Sound Effects 120-127, drums 112-119, and synth effects 96-103).
     public static func xgSFXToGMProgram(sfxProgram: UInt8) -> UInt8? {
         guard sfxProgram < 128 else { return nil }
@@ -421,7 +421,7 @@ public enum PresetTables {
     }
 
     /// Touches every lazily-initialized table so first use never happens on
-    /// the render loop (E09's engine init calls this control-side).
+    /// the render loop (CompatEngine's engine init calls this control-side).
     public static func warm() {
         _ =
             gmNames.count + mt32Names.count + xgSFXNames.count

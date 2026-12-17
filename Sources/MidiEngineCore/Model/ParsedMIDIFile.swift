@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E01: parser output model (raw tracks + shared payload arena).
+// parser output model (raw tracks + shared payload arena).
 // Segments (Type 2), tempo maps, and score indices are derived downstream
-// (E10/E11); this type stays a faithful record of the file.
+//; this type stays a faithful record of the file.
 
 /// SMF format (validated by the parser; the model only holds legal values).
 public enum MIDIFileFormat: UInt16, Sendable, Equatable, CaseIterable {
@@ -18,7 +18,7 @@ public enum TimeDivision: Sendable, Equatable {
     case smpte(fps: SMPTEFrameRate, ticksPerFrame: UInt8)
 }
 
-/// Legal SMPTE frame rates. `-29` is exactly 30000/1001 fps (see E02/E11).
+/// Legal SMPTE frame rates. `-29` is exactly 30000/1001 fps (see MIDI core model/ActiveNoteTracker).
 public enum SMPTEFrameRate: Int, Sendable, Equatable, CaseIterable {
     case fps24 = 24
     case fps25 = 25

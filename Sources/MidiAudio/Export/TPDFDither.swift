@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E18: triangular-PDF dither for integer WAV export (§7.3).
+// triangular-PDF dither for integer WAV export (§7.3).
 //
 // TPDF spanning ±1 LSB (peak-to-peak 2 LSB) decorrelates quantization error
 // (no harmonic distortion, no noise modulation — just steady hiss). Uses a
 // seeded xorshift64* (deterministic exports by default: same input renders
-// bit-identical files; E19 may reseed per export if it ever wants that).
+// bit-identical files; MIDIPlayerEngine may reseed per export if it ever wants that).
 
 /// Seeded TPDF dither (single-threaded export use; value semantics, no sharing).
 public struct TPDFDither: Sendable {

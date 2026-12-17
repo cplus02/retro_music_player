@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E14: RT→telemetry snapshots + bounded notifications (§7.4, §2.3).
+// RT→telemetry snapshots + bounded notifications (§7.4, §2.3).
 //
 // `AtomicSnapshot` publishes whole sweeps (e.g. per-destination-channel
 // telemetry) via a double buffer + atomic flip: readers always see one

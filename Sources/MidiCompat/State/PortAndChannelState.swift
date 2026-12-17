@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// E09: port + channel state (ENGINE_SPEC §5.5, §5.6). Value types, Equatable,
+// port + channel state (ENGINE_SPEC §5.5, §5.6). Value types, Equatable,
 // fixed-size storage only: safe to mutate on the audio thread (no allocation).
 
 import MidiEngineCore
@@ -17,33 +17,6 @@ public enum VoiceSelection: Sendable, Equatable {
     case none
     case native(bankMSB: UInt8?, bankLSB: UInt8?, program: UInt8)
     case catalog(source: PresetSourceID, bank: UInt16, program: UInt8)
-}
-
-/// Stable shaping-parameter storage index (declaration order, never reorder).
-public func shapingIndex(_ parameter: VoiceShapingParameter) -> Int {
-    switch parameter {
-    case .filterResonance: 0
-    case .releaseTime: 1
-    case .attackTime: 2
-    case .filterCutoff: 3
-    case .decayTime: 4
-    case .vibratoRate: 5
-    case .vibratoDepth: 6
-    case .vibratoDelay: 7
-    }
-}
-
-public func shapingParameter(index: Int) -> VoiceShapingParameter {
-    switch index {
-    case 0: .filterResonance
-    case 1: .releaseTime
-    case 2: .attackTime
-    case 3: .filterCutoff
-    case 4: .decayTime
-    case 5: .vibratoRate
-    case 6: .vibratoDepth
-    default: .vibratoDelay
-    }
 }
 
 /// Drum-table slot (key x parameter), packed `key * 8 + parameter`.
@@ -120,7 +93,7 @@ public struct ChannelState: Sendable, Equatable {
     public var modDepthCents: UInt8
     /// Per-key override values by `drumSlot` (meaningful where `drumSet`).
     public var drumValues: InlineArray<1024, UInt8>
-    /// Last catalog-PC fallback trace (nil = direct hit); E19 surfaces it
+    /// Last catalog-PC fallback trace (nil = direct hit); MIDIPlayerEngine surfaces it
     /// on the UI float bar. Cleared by System Reset and native PCs.
     public var lastFallback: PresetFallbackInfo?
     /// Presence bits for `drumValues` (slot s = word s/64, bit s%64).
@@ -315,7 +288,7 @@ public struct ChannelState: Sendable, Equatable {
 public struct PortState: Sendable, Equatable {
     public var channels: [ChannelState]
     public var activeStandard: MIDIStandard
-    /// User override (E19): event-stream resets keep this profile (§9.2).
+    /// User override: event-stream resets keep this profile (§9.2).
     public var lockedStandard: MIDIStandard?
     /// Setup-window protection: while non-nil (until this port's first
     /// Note On), a conflicting Reset in the file head keeps this standard
