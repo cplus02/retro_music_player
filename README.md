@@ -22,13 +22,13 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | ![MT-32 自訂音色播放中的琥珀色 LCD 與總譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 自訂音色播放中。** 套用同資料夾的 `.syx` 或曲目內嵌的自訂音色時，LCD 與總譜會標示「自訂音色」，琥珀色主題呈現另一種年代的質感。 |
 | ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」；音源、MT-32 ROM、FM 音源與外觀則各有獨立分頁。 |
 
-### 我們在意的事
+### 設計取向
 
 - **每一種音源都當真的做。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）不是取樣拼貼，而是各自驅動對應的合成器，保留每個年代的音色個性。
 - **聽到的和看到的一致。** 總譜、復古 LCD、播放頭與時間顯示都跟聲音對齊，不是裝飾。
-- **老檔案能開、能聽、能帶走。** 從 `.mid`、`.rmi`、`.kar` 到 PC-98 的 `.m`，聽完還能匯出成音檔或影片。
+- **老檔案能開、能聽、能帶走。** 從 `.mid`、`.rmi`、`.kar` 到 PC-98 的 `.m`，ROM 匯入支援 ZIP/7z，聽完還能匯出成音檔或影片。
 
-### 其他播放器少見的特色
+### 特色
 
 1. **四種音源，一個 App。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）可手動指定，也能在 MT-32 與 GM/GS 之間自動選擇。
 2. **支援自訂音色。** MT-32 曲目可以搭配自訂音色（`.syx` patch bank），套用時總譜與 LCD 會標示「自訂音色」。
@@ -38,6 +38,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 6. **聽完可以帶走。** 匯出 WAV、FLAC、M4A、ALAC、AIFF，或把畫面錄成 MP4 影片；支援批次匯出。
 7. **像 Apple Music 一樣順手。** 完整鍵盤熱鍵、待播佇列、搜尋、拖放與播放清單管理。
 8. **原生、乾淨、單一檔案。** 以 Swift 6 與 SwiftUI 寫成，不依賴 Homebrew，一個 DMG 就能安裝。
+9. **樂器浮窗。** 播放時可追蹤單一聲部的音色、控制與效果，只讀，不改聲音。
 
 ### 音源一覽
 
@@ -61,7 +62,7 @@ XG 曲目可自動導流至 S-MU2000 模擬核心。核心採 BSD-3-Clause，著
 | 自動辨識、手動指定、介面顯示 | 完整 |
 | XG SysEx（主音量、調音、移調、效果器、LCD 文字等） | S-MU2000 核心處理 |
 | 音色選擇（含鼓組、SFX） | 部分：變化音色（LSB）目前只有 LSB 0 有對照 |
-| 效果器（殘響、合唱、變化效果） | 近似：型號有對應，但不是 Yamaha 的原演算法 |
+| 效果器（殘響、合唱、變化效果） | 近似：已支援 46 種 Variation 型號，但非原廠演算法 |
 | 鼓組 NRPN（音高、音量、聲像等） | 部分：每個鍵的濾波、包絡等尚未支援 |
 
 目前支援狀況：
@@ -104,13 +105,9 @@ sh Scripts/bundle-app.sh
 
 ### 授權
 
-GPL-3.0-or-later。第三方元件與授權見 `THIRD_PARTY_LICENSES.md`，App 內的「關於與授權」也能直接查看。S-MU2000 採 BSD-3-Clause；本專案不散布 MU2000 ROM，ROM 不屬於本專案授權。上方比較影片是他人作品的節錄，不在 GPL 授權範圍內，詳見上方的版權聲明。
+GPL-3.0-or-later。第三方元件與授權見 `THIRD_PARTY_LICENSES.md`，App 內的「關於與授權」也能直接查看。上方比較影片是他人作品的節錄，不在 GPL 授權範圍內，詳見上方的版權聲明。
 
-本專案不隨附 Roland／Yamaha 的 ROM。MT-32 及 S-MU2000 需自行提供 ROM；沒有 ROM 仍可使用其他音源。
-
-S-MU2000 是 BSD-3-Clause 授權的第三方模擬核心；本專案不散布 MU2000 ROM，ROM 不屬於本專案授權。
-
-S-MU2000 是依 BSD-3-Clause 授權散布的第三方模擬核心，來源及其包含的 MAME 元件聲明列於 `THIRD_PARTY_LICENSES.md`。本專案不散布 MU2000 ROM；ROM 的著作權及使用權不屬於本專案授權。
+本專案不隨附 Roland／Yamaha 的 ROM。MT-32 與 S-MU2000 需自行提供 ROM；沒有 ROM 仍可使用其他音源。S-MU2000 為 BSD-3-Clause 的第三方模擬核心，來源與 MAME 元件聲明見 `THIRD_PARTY_LICENSES.md`。
 
 **非官方聲明**：本專案是獨立的開源專案，與 Roland、Yamaha、Apple、elf、Sierra On-Line、Activision 及文中提到的任何遊戲或硬體廠商都沒有隸屬、贊助或背書關係。文中的產品與公司名稱僅用於說明相容性，商標與著作權屬各自所有人。
 
@@ -134,13 +131,13 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 | ![MT-32 カスタム音色の再生中の琥珀色 LCD と楽譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 カスタム音色の再生中。** 同じフォルダーの `.syx` や曲に埋め込まれたカスタム音色を適用すると、LCD と楽譜に「カスタム音色」と表示されます。琥珀色のテーマは別の時代の質感を演出します。 |
 | ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** マスター音量、曲頭の無音をスキップ、文字コード、空のパートの表示は「一般」に。音源、MT-32 ROM、FM 音源、外観はそれぞれ別のタブです。 |
 
-### 大切にしていること
+### 設計方針
 
 - **すべての音源を本気で作る。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）はサンプルの寄せ集めではなく、それぞれのシンセサイザーを動かし、時代ごとの音色の個性を残します。
 - **聞こえるものと見えるものは一致する。** 楽譜、レトロな LCD、再生ヘッド、時間表示は音に揃っています。飾りではありません。
-- **古いファイルを開けて、聴けて、持ち帰れる。** `.mid`、`.rmi`、`.kar` から PC-98 の `.m` まで。聴いた後は音声ファイルや動画に書き出せます。
+- **古いファイルを開けて、聴けて、持ち帰れる。** `.mid`、`.rmi`、`.kar` から PC-98 の `.m` まで。ROM の取り込みは ZIP/7z に対応し、聴いた後は音声ファイルや動画に書き出せます。
 
-### 他のプレイヤーにはない特徴
+### 特徴
 
 1. **4つの音源を1つの App で。** GM/GS、FM（OPL3）、MT-32、PC-98（OPNA）を手動で指定でき、MT-32 と GM/GS の自動選択も行えます。
 2. **カスタム音色に対応。** MT-32 の曲にはカスタム音色（`.syx` パッチバンク）を組み合わせられます。適用すると楽譜と LCD に「カスタム音色」と表示されます。
@@ -150,6 +147,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 6. **聴いた後は持ち帰れる。** WAV、FLAC、M4A、ALAC、AIFF に書き出し、画面を MP4 動画として録画できます。バッチ書き出しにも対応。
 7. **Apple Music のように軽快。** 充実したキーボードショートカット、再生キュー、検索、ドラッグ＆ドロップ、プレイリスト管理。
 8. **ネイティブでクリーン、単一ファイル。** Swift 6 と SwiftUI で作られ、Homebrew に依存しません。1つの DMG でインストールできます。
+9. **楽器インスペクター。** 再生中に単一パートの音色・コントロール・エフェクトを追跡します。読み取り専用で、音は変わりません。
 
 ### 音源一覧
 
@@ -173,7 +171,7 @@ XG 曲は S-MU2000 シミュレーションコアへ自動的に振り分けま�
 | 自動認識、手動指定、画面表示 | 完全 |
 | XG SysEx（マスター音量、チューニング、トランスポーズ、エフェクト、LCD テキストなど） | S-MU2000 コアで処理 |
 | 音色選択（ドラムキット、SFX を含む） | 一部：バリエーション音色（LSB）は現在 LSB 0 のみ対応 |
-| エフェクト（リバーブ、コーラス、バリエーションエフェクト） | 近似：機種には対応するが、Yamaha のオリジナルアルゴリズムではない |
+| エフェクト（リバーブ、コーラス、バリエーションエフェクト） | 近似：Variation は 46 種類に対応するが、Yamaha のオリジナルアルゴリズムではない |
 | ドラムの NRPN（ピッチ、音量、パンなど） | 一部：キーごとのフィルターやエンベロープは未対応 |
 
 ROM がない場合の FluidSynth 再生は互換フォールバックであり、S-MU2000 の音色・効果を再現するものではありません。
@@ -215,7 +213,7 @@ Xcode と Swift 6 が必要です。ネイティブ依存の xcframework は `Sc
 
 GPL-3.0-or-later。サードパーティ製コンポーネントとライセンスは `THIRD_PARTY_LICENSES.md` を参照してください。App 内の「情報」画面でも確認できます。上の比較動画は他者の作品の抜粋で、GPL の対象外です。詳しくは上の著作権表示をご覧ください。
 
-本プロジェクトは Roland／Yamaha の ROM を同梱せず、手元の資産を尊重します。MT-32 は ROM を自分で用意し、設定から取り込んでください。ROM がなくても他の音源で聴けます。
+本プロジェクトは Roland／Yamaha の ROM を同梱しません。MT-32 と S-MU2000 は ROM を自分で用意してください。ROM がなくても他の音源で聴けます。S-MU2000 は BSD-3-Clause のサードパーティ製コアで、出典は `THIRD_PARTY_LICENSES.md` を参照してください。
 
 **非公式の声明**：本プロジェクトは独立したオープンソースプロジェクトであり、Roland、Yamaha、Apple、elf、Sierra On-Line、Activision、および本文中のゲームやハードウェアメーカーとは提携・スポンサー・推奨関係にありません。製品名と会社名は互換性の説明にのみ使用しており、商標と著作権はそれぞれの所有者に帰属します。
 
@@ -239,13 +237,13 @@ From the playlist and live scores for two sound sources to settings, everything 
 | ![Amber LCD and score while playing an MT-32 custom timbre](Assets/Screenshots/mt32-custom-timbre.png) | **Playing an MT-32 custom timbre.** When you apply a `.syx` from the same folder or a custom timbre embedded in a song, the LCD and score show "Custom Timbre", and the amber theme brings the feel of another era. |
 | ![Settings (General)](Assets/Screenshots/settings-general.png) | **Settings.** Master volume, skipping leading silence, text encoding and empty-part display live under "General"; Sound Source, MT-32 ROM, FM Sound Source and Appearance each have their own tab. |
 
-### What We Care About
+### Design Priorities
 
 - **Every sound source is done for real.** GM/GS, FM (OPL3), MT-32 and PC-98 (OPNA) are not sample collages: each drives its own synthesizer and keeps the character of its era.
 - **What you hear matches what you see.** The score, retro LCD, playhead and time display are aligned with the sound, not decoration.
-- **Old files open, play, and come with you.** From `.mid`, `.rmi` and `.kar` to PC-98 `.m` files, and when you're done you can export audio or video.
+- **Old files open, play, and come with you.** From `.mid`, `.rmi` and `.kar` to PC-98 `.m` files; ROM import supports ZIP/7z, and when you're done you can export audio or video.
 
-### Features You Rarely See Elsewhere
+### Features
 
 1. **Four sound sources, one app.** Choose GM/GS, FM (OPL3), MT-32 or PC-98 (OPNA) by hand, or let it pick automatically between MT-32 and GM/GS.
 2. **Custom timbres.** MT-32 songs can use custom timbres (`.syx` patch banks); when applied, the score and LCD show "Custom Timbre".
@@ -255,6 +253,7 @@ From the playlist and live scores for two sound sources to settings, everything 
 6. **Take it with you.** Export WAV, FLAC, M4A, ALAC or AIFF, or record the screen as an MP4 video; batch export included.
 7. **As smooth as Apple Music.** Full keyboard shortcuts, Up Next queue, search, drag and drop, and playlist management.
 8. **Native, clean, single file.** Written in Swift 6 and SwiftUI, no Homebrew needed, one DMG to install.
+9. **Instrument inspector.** While playing, track a single part's timbre, controls and effects; read-only, never changes sound.
 
 ### Sound Sources
 
@@ -278,14 +277,14 @@ XG songs can be detected, selected by hand and played, but we don't have Yamaha'
 | Auto-detection, manual selection, UI display | Full |
 | XG SysEx (master volume, tuning, transpose, effects, LCD text, etc.) | Most |
 | Timbre selection (including drum kits and SFX) | Partial: for variation timbres (LSB), only LSB 0 is mapped |
-| Effects (reverb, chorus, variation effects) | Approximate: the models map, but they are not Yamaha's original algorithms |
+| Effects (reverb, chorus, variation effects) | Approximate: 46 variation effect models are supported, but they are not Yamaha's original algorithms |
 | Drum NRPN (pitch, volume, pan, etc.) | Partial: per-key filter and envelope are not supported yet |
 
 Most gaps are being handled with alternatives or are being rewritten:
 
 - **Timbres**: first check whether the built-in library has XG tone sets; if not, use a license-compatible XG-arranged SoundFont.
 - **Variation timbre mapping, per-track detune, drum NRPN**: extend within the existing architecture.
-- **Variation effects**: add more DSP types; per-track insert effects need a rewrite of the effect architecture.
+- **Variation effects**: 46 models are in; more DSP types and per-track insert effects still need an effect-architecture rewrite.
 - **External MIDI devices, XMI containers**: add a backend and a converter respectively.
 - **MIDI 2.0, simultaneous multi-source playback**: architecture-level changes, listed for later.
 
@@ -322,9 +321,9 @@ Requires Xcode and Swift 6. Native dependency xcframeworks come from `Scripts/fe
 
 ### License
 
-GPL-3.0-or-later. Third-party components and licenses are in `THIRD_PARTY_LICENSES.md`, also viewable in the app under "About & Licenses". The S-MU2000 core is licensed under BSD-3-Clause. This project does not distribute MU2000 ROMs, which are outside the project's license. The comparison videos above are excerpts of others' work and are outside the GPL; see the copyright notice above.
+GPL-3.0-or-later. Third-party components and licenses are in `THIRD_PARTY_LICENSES.md`, also viewable in the app under "About & Licenses". The comparison videos above are excerpts of others' work and are outside the GPL; see the copyright notice above.
 
-This project does not bundle Roland or Yamaha ROMs. MT-32 and S-MU2000 require user-provided ROMs; other sound sources remain available without them. The S-MU2000 core is BSD-3-Clause licensed; MU2000 ROMs are not distributed and are outside this project license.
+This project does not bundle Roland or Yamaha ROMs. MT-32 and S-MU2000 require user-provided ROMs; other sound sources remain available without them. The S-MU2000 core is BSD-3-Clause licensed; see `THIRD_PARTY_LICENSES.md` for its source and MAME components.
 
 **Unofficial statement**: This is an independent open-source project with no affiliation, sponsorship or endorsement by Roland, Yamaha, Apple, elf, Sierra On-Line, Activision, or any game or hardware vendor mentioned. Product and company names are used only to describe compatibility; trademarks and copyrights belong to their owners.
 
