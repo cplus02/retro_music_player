@@ -69,7 +69,7 @@ public enum SpectrumDSP {
         let binHz = sampleRate / Double(frameSize)
         var peaks = [Float](repeating: 0, count: bandCount)
         for (bin, mag) in magnitudes.enumerated() {
-            let freq = (Double(bin) + 0.5) * binHz
+            let freq = Double(bin) * binHz
             for band in 0..<bandCount {
                 if freq >= edges[band], freq < edges[band + 1] {
                     peaks[band] = max(peaks[band], mag)

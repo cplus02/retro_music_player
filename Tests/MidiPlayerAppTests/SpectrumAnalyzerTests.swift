@@ -117,6 +117,59 @@ private func peakBand(cells: [Int]) -> Int? {
         #expect(SpectrumDSP.cells(db: -100) == 0)
         #expect(SpectrumDSP.cells(db: -.infinity) == 0)
     }
+
+    @Test func lowestBandReceives40AndFirstInRangeBinTones() throws {
+        let dft = try vDSP.DiscreteFourierTransform<Float>(
+            previous: nil, count: SpectrumDSP.frameSize,
+            direction: .forward, transformType: .complexComplex,
+            ofType: Float.self
+        )
+        let window = SpectrumDSP.hannWindow()
+        func cells(freq: Double) -> [Int] {
+            SpectrumDSP.bandPeaks(
+                magnitudes: SpectrumDSP.magnitudes(
+                    frames: sine(frames: 2048, freq: freq), window: window, dft: dft)
+            ).map { SpectrumDSP.cells(db: SpectrumDSP.dbfs(magnitude: $0)) }
+        }
+        // The nominal 40 Hz floor and the first in-range bin (46.875 Hz)
+        // both light band 0 as the peak; the next bin sits in band 1.
+        for freq in [40.0, 46.875] {
+            let c = cells(freq: freq)
+            #expect(c[0] > 0)
+            #expect(peakBand(cells: c) == 0)
+        }
+        let second = cells(freq: 70.3125)
+        #expect(second[1] > 0)
+        #expect(peakBand(cells: second) == 1)
+    }
+
+    @Test func everyBandHasAnInRangeBinAndSilenceStaysDark() throws {
+        let dft = try vDSP.DiscreteFourierTransform<Float>(
+            previous: nil, count: SpectrumDSP.frameSize,
+            direction: .forward, transformType: .complexComplex,
+            ofType: Float.self
+        )
+        let window = SpectrumDSP.hannWindow()
+        func cells(frames: [Float]) -> [Int] {
+            SpectrumDSP.bandPeaks(
+                magnitudes: SpectrumDSP.magnitudes(frames: frames, window: window, dft: dft)
+            ).map { SpectrumDSP.cells(db: SpectrumDSP.dbfs(magnitude: $0)) }
+        }
+        #expect(cells(frames: [Float](repeating: 0, count: 2048)).allSatisfy { $0 == 0 })
+        // Every band owns at least one DFT bin center, and a pure tone on
+        // that bin peaks in its own band (no dead band like the old 40-57 Hz).
+        let edges = SpectrumDSP.bandEdges()
+        let binHz = SpectrumDSP.sampleRate / Double(SpectrumDSP.frameSize)
+        for band in 0..<SpectrumDSP.bandCount {
+            let bin = try #require((1...(SpectrumDSP.frameSize / 2)).first { b in
+                let f = Double(b) * binHz
+                return f >= edges[band] && f < edges[band + 1]
+            })
+            let c = cells(frames: sine(frames: 2048, freq: Double(bin) * binHz))
+            #expect(c[band] > 0)
+            #expect(c[band] == c.max())
+        }
+    }
 }
 
 @Suite struct SpectrumBallisticsTests {
