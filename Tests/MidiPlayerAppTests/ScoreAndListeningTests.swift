@@ -93,13 +93,13 @@ import Testing
 
     @MainActor @Test func foldAndFallback() {
         let id = StaffID(port: 0, channel: 4)
-        #expect(ChannelFloatBar.routes([(0, 4)], to: id) == nil)
-        #expect(ChannelFloatBar.routes([(0, 4), (1, 6)], to: id) == "來源 P1 Ch 5、P2 Ch 7")
-        #expect(ChannelFloatBar.fallback(nil) == nil)
+        #expect(InstrumentInspectorView.routes([(0, 4)], to: id) == nil)
+        #expect(InstrumentInspectorView.routes([(0, 4), (1, 6)], to: id) == "來源 P1 Ch 5、P2 Ch 7")
+        #expect(InstrumentInspectorView.fallback(nil) == nil)
         let f = PresetFallbackInfo(
             kind: .variationToCapital, requestedCC0: 8, requestedCC32: 1, requestedProgram: 40,
             appliedBank: 0, appliedProgram: 40)
-        #expect(ChannelFloatBar.fallback(f) == "原 Bank 8/1 → 實際 Bank 0")
+        #expect(InstrumentInspectorView.fallback(f) == "原 Bank 8/1 → 實際 Bank 0")
     }
 
     @Test func routedSourcePairs() {

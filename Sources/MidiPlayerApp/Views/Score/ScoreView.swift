@@ -12,6 +12,11 @@ import SwiftUI
     static func snapped(_ z: CGFloat) -> CGFloat {
         zoomSteps.min(by: { abs($0 - z) < abs($1 - z) }) ?? 1.0
     }
+    /// Clicking the selected row again deselects (and closes its panel);
+    /// clicking another row selects it, reusing the same panel.
+    func select(_ id: StaffID) {
+        selection = (selection == id) ? nil : id
+    }
     func setZoom(_ z: CGFloat) { zoom = Self.snapped(z) }
     func zoomIn() {
         let next = Self.zoomSteps.first { $0 > zoom + 0.001 } ?? Self.zoomSteps.last!
@@ -40,6 +45,8 @@ struct ScoreView: View {
     @State private var visibleY: CGRect = .null
     @State private var pinchBase: CGFloat?
     @State private var layoutVersion = 0
+    @State private var inspector = InstrumentPanelController()
+    @State private var paneInfo: PaneScreenInfo?
 
     private func rebuild() {
         layout = ScoreLayoutModel(
@@ -52,11 +59,36 @@ struct ScoreView: View {
         }
         rowSources = sources
         layoutVersion &+= 1
-        if let id = nav.selection, layout.lookup[id] == nil { nav.selection = nil }
+        if let id = nav.selection, layout.lookup[id] == nil {
+            nav.selection = nil
+        } else if let id = nav.selection, let index = layout.lookup[id],
+            layout.rows.indices.contains(index)
+        {
+            inspector.retarget(InstrumentTarget(row: layout.rows[index]))
+        }
     }
 
     private func toggle(_ id: StaffID) {
-        nav.selection = (nav.selection == id) ? nil : id
+        nav.select(id)
+    }
+
+    /// Floating-panel anchor from the selected row's current on-screen rect.
+    private func makeAnchor(row: ScoreLayoutModel.Row) -> InspectorAnchor {
+        let pane = paneInfo?.pane
+            ?? NSApp.keyWindow?.frame ?? NSScreen.main?.visibleFrame ?? .zero
+        let visible = paneInfo?.visible ?? NSScreen.main?.visibleFrame ?? pane
+        let window = paneInfo?.window ?? NSApp.keyWindow?.frame ?? pane
+        let topInset = visibleY.isNull ? 0 : visibleY.minY
+        func rect(of r: ScoreLayoutModel.Row) -> NSRect {
+            var top = r.y - layout.rowHeight / 2 - topInset
+            top = min(max(top, 0), max(0, pane.height - layout.rowHeight))
+            return NSRect(
+                x: pane.minX, y: pane.maxY - top - layout.rowHeight,
+                width: pane.width, height: layout.rowHeight)
+        }
+        return InspectorAnchor(
+            windowFrame: window, visibleFrame: visible, rowRect: rect(of: row),
+            lastRowRect: layout.rows.last.map(rect))
     }
 
     var body: some View {
@@ -126,6 +158,13 @@ struct ScoreView: View {
                     .bottom, DesignTokens.transportCapsuleClearance, for: .scrollContent
                 )
                 .scrollPosition($scroll)
+                .overlay(alignment: .topLeading) {
+                    PaneScreenAnchor { info in
+                        if paneInfo != info { paneInfo = info }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+                }
                 .onAppear {
                     nav.zoom = ScoreNavigation.snapped(CGFloat(vm.settings.scoreZoom))
                     rebuild()
@@ -136,20 +175,8 @@ struct ScoreView: View {
                     visibleY = rect
                 }
             }
-            // Docked channel strip (item 16): reserves layout space, never overlays notes.
-            // Bottom clearance keeps the strip (including its close button) above the
-            // floating transport capsule instead of sliding under it.
-            if let id = nav.selection, let index = layout.lookup[id],
-                states.indices.contains(index)
-            {
-                Divider()
-                ChannelFloatBar(state: states[index]) { nav.selection = nil }
-                    .padding(.horizontal, DesignTokens.space8).padding(
-                        .vertical, DesignTokens.space4
-                    )
-                    .padding(.bottom, DesignTokens.transportCapsuleClearance)
-                    .transition(reduced ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-            }
+            // Selected instrument lives in the floating inspector panel
+            // (InstrumentInspector.swift); no docked strip reserves space.
         }
         .onChange(of: vm.scoreRevision) {
             nav.reset()
@@ -163,6 +190,22 @@ struct ScoreView: View {
         .onChange(of: vm.staffKeys) { rebuild() }
         .onChange(of: vm.settings.showEmptyChannels) { rebuild() }
         .onChange(of: nav.zoom) { _, z in vm.settings.scoreZoom = Double(z) }
+        .onChange(of: nav.selection) { _, newID in
+            inspector.onCloseSelection = { nav.selection = nil }
+            guard let newID, let index = layout.lookup[newID],
+                states.indices.contains(index)
+            else {
+                inspector.dismiss()
+                return
+            }
+            let target = InstrumentTarget(row: layout.rows[index])
+            if inspector.isVisible, inspector.currentStaffID == newID {
+                inspector.retarget(target)
+            } else {
+                inspector.present(vm: vm, target: target, anchor: makeAnchor(row: layout.rows[index]))
+            }
+        }
+        .onDisappear { inspector.dismiss() }
         .overlay(alignment: .topTrailing) {
             if nav.center != nil {
                 Button(L10n.tr("ui.f84ebc87a5")) { nav.center = nil }.buttonStyle(.glass).padding(
@@ -206,6 +249,55 @@ struct ScoreView: View {
                 seg.measures.first?.seconds ?? 0, (nav.center ?? vm.displaySeconds) - dx / density
             ))
         nav.lastPan = Date()
+    }
+}
+
+/// On-screen rects the inspector panel placement needs (AppKit coordinates).
+struct PaneScreenInfo: Equatable {
+    var pane: NSRect
+    var window: NSRect
+    var visible: NSRect
+}
+
+/// Zero-hit-test anchor filling the score pane; reports its screen rect so
+/// the inspector can position itself beside the selected row.
+private struct PaneScreenAnchor: NSViewRepresentable {
+    let onChange: (PaneScreenInfo) -> Void
+    func makeNSView(context: Context) -> AnchorView { AnchorView(onChange: onChange) }
+    func updateNSView(_ view: AnchorView, context: Context) { view.onChange = onChange }
+
+    final class AnchorView: NSView {
+        var onChange: (PaneScreenInfo) -> Void
+        init(onChange: @escaping (PaneScreenInfo) -> Void) {
+            self.onChange = onChange
+            super.init(frame: .zero)
+        }
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            if let window {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(report),
+                    name: NSWindow.didMoveNotification, object: window)
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(report),
+                    name: NSWindow.didResizeNotification, object: window)
+            }
+            report()
+        }
+        override func layout() {
+            super.layout()
+            report()
+        }
+        @objc func report() {
+            guard let window else { return }
+            let pane = convert(bounds, to: nil)
+            let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? pane
+            onChange(PaneScreenInfo(pane: pane, window: window.frame, visible: visible))
+        }
     }
 }
 
