@@ -22,6 +22,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | ![MT-32 自訂音色播放中的琥珀色 LCD 與總譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 自訂音色播放中。** 套用同資料夾的 `.syx` 或曲目內嵌的自訂音色時，LCD 與總譜會標示「自訂音色」，琥珀色主題呈現另一種年代的質感。 |
 | ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」；音源、MT-32 ROM、FM 音源與外觀則各有獨立分頁。 |
 | ![設定（軟體更新）](Assets/Screenshots/settings-update.png) | **自動更新。** 可手動檢查 GitHub 正式版，也能開啟每天自動檢查；播放或匯出時只標示新版，閒置後才顯示提醒。 |
+| ![跳過短曲](Assets/Screenshots/short-skip.png) | **跳過短曲。** 播放列可設定跳過 N 秒以下的曲目，支援播放清單記憶與系統預設；短曲在待播清單中會輕微淡化。 |
 
 ### 設計取向
 
@@ -40,6 +41,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 7. **像 Apple Music 一樣順手。** 完整鍵盤熱鍵、待播佇列、搜尋、拖放與播放清單管理。
 8. **原生、乾淨、單一檔案。** 以 Swift 6 與 SwiftUI 寫成，不依賴 Homebrew，一個 DMG 就能安裝。
 9. **樂器浮窗。** 播放時可追蹤單一聲部的音色、控制與效果，只讀，不改聲音。
+10. **跳過短曲。** 播放列可設定跳過 N 秒以下的曲目，支援播放清單記憶與系統預設；短曲在待播清單中會輕微淡化。
 
 ### 音源一覽
 
@@ -125,8 +127,8 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 | :---: | --- |
 | ![プレイリストと再生キュー](Assets/Screenshots/playlist-queue.png) | **プレイリストと再生キュー。** 左側はシンセサイザーの種類ごとに分類し、右側は今回の再生順です。各曲には使用する音源と長さが表示され、ダブルクリックで切り替えられます。 |
 | ![MT-32 カスタム音色の再生中の琥珀色 LCD と楽譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 カスタム音色の再生中。** 同じフォルダーの `.syx` や曲に埋め込まれたカスタム音色を適用すると、LCD と楽譜に「カスタム音色」と表示されます。琥珀色のテーマは別の時代の質感を演出します。 |
-| ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** マスター音量、曲頭の無音をスキップ、文字コード、空のパートの表示は「一般」に。音源、MT-32 ROM、FM 音源、外観はそれぞれ別のタブです。 |
 | ![設定（軟體更新）](Assets/Screenshots/settings-update.png) | **自動更新。** GitHub 正式版を手動で確認でき、毎日の自動チェックも有効化できます。再生中や書き出し中は通知を控え、アイドル時にのみ表示します。 |
+| ![短い曲のスキップ](Assets/Screenshots/short-skip.png) | **短い曲のスキップ。** 再生バーで N 秒以下の曲をスキップできます。プレイリスト単位またはシステム既定で記憶し、待機リストでは短い曲が薄く表示されます。 |
 
 ### 設計方針
 
@@ -143,8 +145,8 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 5. **レトロな LCD。** 情報パネル、ドットマトリックスのスペクトラム、緑と琥珀色の2テーマで、90年代の質感を残します。
 6. **聴いた後は持ち帰れる。** WAV、FLAC、M4A、ALAC、AIFF に書き出し、画面を MP4 動画として録画できます。バッチ書き出しにも対応。
 7. **Apple Music のように軽快。** 充実したキーボードショートカット、再生キュー、検索、ドラッグ＆ドロップ、プレイリスト管理。
-8. **ネイティブでクリーン、単一ファイル。** Swift 6 と SwiftUI で作られ、Homebrew に依存しません。1つの DMG でインストールできます。
 9. **楽器インスペクター。** 再生中に単一パートの音色・コントロール・エフェクトを追跡します。読み取り専用で、音は変わりません。
+10. **短い曲のスキップ。** 再生バーで N 秒以下の曲をスキップできます。プレイリスト単位またはシステム既定で記憶し、待機リストでは短い曲が薄く表示されます。
 
 ### 音源一覧
 
@@ -229,8 +231,8 @@ From the playlist and live scores for two sound sources to settings, everything 
 | Screen | Highlights |
 | :---: | --- |
 | ![Playlist and queue](Assets/Screenshots/playlist-queue.png) | **Playlist and Up Next queue.** The left side groups songs by synthesizer type; the right side is this session's play order. Each song shows its sound source and length, and you can double-click to switch. |
-| ![Settings (General)](Assets/Screenshots/settings-general.png) | **Settings.** Master volume, skipping leading silence, text encoding and empty-part display live under "General"; Sound Source, MT-32 ROM, FM Sound Source and Appearance each have their own tab. |
 | ![Settings (Software Update)](Assets/Screenshots/settings-update.png) | **Software update.** Manually check GitHub releases or enable daily checks; during playback or export, only a menu hint is shown, and the reminder appears when idle. |
+| ![Skip short tracks](Assets/Screenshots/short-skip.png) | **Skip short tracks.** The playback bar can skip tracks shorter than N seconds, with playlist or system memory; short tracks are lightly dimmed in the queue. |
 
 ### Design Priorities
 
@@ -247,8 +249,8 @@ From the playlist and live scores for two sound sources to settings, everything 
 5. **Retro LCD.** An info panel, a dot-matrix spectrum, and green and amber themes keep the 1990s feel.
 6. **Take it with you.** Export WAV, FLAC, M4A, ALAC or AIFF, or record the screen as an MP4 video; batch export included.
 7. **As smooth as Apple Music.** Full keyboard shortcuts, Up Next queue, search, drag and drop, and playlist management.
-8. **Native, clean, single file.** Written in Swift 6 and SwiftUI, no Homebrew needed, one DMG to install.
 9. **Instrument inspector.** While playing, track a single part's timbre, controls and effects; read-only, never changes sound.
+10. **Skip short tracks.** The playback bar can skip tracks shorter than N seconds, with playlist or system memory; short tracks are lightly dimmed in the queue.
 
 ### Sound Sources
 
