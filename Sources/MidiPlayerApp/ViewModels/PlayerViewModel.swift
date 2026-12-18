@@ -520,6 +520,10 @@ public final class PlayerViewModel {
         self.transport.loadQueueItemAction = { [weak self] item in
             await self?.queueCoordinator.loadQueueItem(item)
         }
+        self.transport.loadInitialQueueTrackAction = { [weak self] in
+            guard let self else { return false }
+            return await self.queueCoordinator.loadFirstQualifiedTrack(autoPlay: false)
+        }
         self.transport.hasSongProvider = { [weak self] in self?.hasSong ?? false }
         self.transport.currentSongURL = { [weak self] in self?.songMetadata?.url }
         self.transport.currentSongMetadata = { [weak self] in self?.songMetadata }
@@ -589,8 +593,31 @@ public final class PlayerViewModel {
         self.nowPlaying.nextTrackAction = { [weak self] in
             await self?.queueCoordinator.stepNext()
         }
+        self.nowPlaying.canStepNextProvider = { [weak self] in
+            self?.queueCoordinator.canStepNextConsideringShortSkip ?? false
+        }
+        self.nowPlaying.canStepPreviousProvider = { [weak self] in
+            self?.queueCoordinator.canStepPreviousConsideringShortSkip ?? false
+        }
         self.nowPlaying.previousTrackAction = { [weak self] in
-            await self?.queueCoordinator.stepPrevious()
+            // 媒體鍵上一首：3 秒規則已在 handlePreviousTrack 判定。這裡
+            // 跳過短曲靜態探測（無副作用，不中斷原曲、不閃卡片）；若被更
+            // 新的切歌操作取代則靜默結束；找不到合格曲目時回退——有歌且
+            // 已播放 → 回本曲開頭（Apple Music 首曲規則，不停播），無歌且
+            // 確實跳過短曲 → 補一行短提示。
+            guard let self else { return }
+            switch await self.queueCoordinator.stepPreviousOutcome(toastIfNoCandidate: false) {
+            case .stepped, .superseded:
+                return
+            case .noCandidate(let skippedShort):
+                if self.hasSong {
+                    if self.displaySeconds > 0 {
+                        await self.transport.seek(to: 0)
+                    }
+                } else if skippedShort {
+                    self.queueCoordinator.enqueueNoneLongerToastIfSkipEnabled()
+                }
+            }
         }
         self.nowPlaying.seekAction = { [weak self] seconds in
             await self?.transport.seek(to: seconds)
@@ -726,8 +753,10 @@ public final class PlayerViewModel {
         } else {
             queueCoordinator.appendToQueue(urls: midis)
             toasts.enqueue(DesignTokens.Copy.addedToQueue(midis.count))
-            if let first = queueCoordinator.queue.currentItem, !hasSong {
-                await queueCoordinator.loadQueueItem(first)
+            if !hasSong {
+                // 未載入狀態起播：與播放鍵同一入口，啟用短曲跳過時跳過
+                // 起點短曲（單檔直開走 playNow，尊重明確單曲意圖）。
+                _ = await queueCoordinator.loadFirstQualifiedTrack(autoPlay: false)
             }
         }
     }
@@ -760,8 +789,10 @@ public final class PlayerViewModel {
         toasts.enqueue(DesignTokens.Copy.importedList(doc.items.count, missing: missing))
         queueCoordinator.openList(doc)
         guard queueCoordinator.pendingListDoc == nil else { return }
-        if let first = queueCoordinator.queue.currentItem {
-            await queueCoordinator.loadQueueItem(first)
+        if !queueCoordinator.queue.queue.isEmpty {
+            // 未載入狀態起播：從清單開頭找第一首合格曲目（啟用短曲跳過時
+            // 跳過開頭短曲）。
+            _ = await queueCoordinator.loadFirstQualifiedTrack(from: 0, autoPlay: false)
         }
     }
 

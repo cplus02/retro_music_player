@@ -188,6 +188,41 @@ private func makeCoordinator(itemCount: Int) -> NowPlayingCoordinator {
         #expect(firstSeeks == [0] && firstSteps == 0)
     }
 
+    @Test @MainActor func shortSkipAvailabilityProviderFallbackAndOverride() {
+        let coordinator = makeCoordinator(itemCount: 2)
+        coordinator.queue.play(at: 0)
+        // provider 未接線：退回 queue.canStep*（既有行為相容）。
+        #expect(coordinator.canGoNext)
+        #expect(!coordinator.canGoPrevious || coordinator.hasSong)
+        // 接線後優先採用 provider（短曲跳過感知）。
+        coordinator.canStepNextProvider = { false }
+        #expect(!coordinator.canGoNext)
+        let snapshot = coordinator.currentSnapshot()
+        #expect(!snapshot.canGoNext)
+        coordinator.canStepNextProvider = { true }
+        #expect(coordinator.canGoNext)
+    }
+
+    @Test @MainActor func previousTrackRuleReadsProviderForShortsAhead() async {
+        // 播第一首合格曲（前方全是短曲）：3 秒內 ⏮ 必須回本曲開頭，
+        // 不得踏入跳過會略過的短曲。
+        let coordinator = makeCoordinator(itemCount: 2)
+        coordinator.queue.play(at: 1)
+        coordinator.hasSongProvider = { true }
+        coordinator.elapsedProvider = { 1 }
+        var seeks: [Double] = []
+        var steps = 0
+        coordinator.seekAction = { seeks.append($0) }
+        coordinator.previousTrackAction = { steps += 1 }
+        coordinator.canStepPreviousProvider = { false }
+        await coordinator.handlePreviousTrack()
+        #expect(seeks == [0] && steps == 0)
+        // provider 回 true 時才允許切上一首。
+        coordinator.canStepPreviousProvider = { true }
+        await coordinator.handlePreviousTrack()
+        #expect(steps == 1)
+    }
+
     @Test func expectedPlayheadAndJumpDetection() {
         let base = Date(timeIntervalSinceReferenceDate: 1_000)
         // Hidden window while playing: the prediction carries the clock.

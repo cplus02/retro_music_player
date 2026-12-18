@@ -52,6 +52,10 @@ public final class TransportController {
 
     var currentQueueItem: () -> PlaylistItem? = { nil }
     var loadQueueItemAction: (PlaylistItem) async -> Void = { _ in }
+    /// `!hasSong` 起播（播放鍵／媒體鍵共用）：走佇列起點的合格曲載入
+    /// （啟用短曲跳過時跳過起點短曲）。未接線時退回 `loadQueueItemAction`
+    /// 保相容。
+    var loadInitialQueueTrackAction: (() async -> Bool)?
     var hasSongProvider: () -> Bool = { false }
     var currentSongURL: () -> URL? = { nil }
     var currentSongMetadata: () -> SongMetadata? = { nil }
@@ -92,10 +96,15 @@ public final class TransportController {
 
     public func play() async {
         // Queue/engine sync (清空後加歌仍播舊歌)：沒有載入歌曲但佇列有歌時，
-        // 先載入佇列目前曲目再播，避免殘留舊引擎狀態或空播。
-        if !hasSongProvider(), let item = currentQueueItem() {
-            await loadQueueItemAction(item)
-            guard hasSongProvider() else { return }
+        // 先載入起點的合格曲目再播（啟用短曲跳過時跳過起點短曲），避免
+        // 殘留舊引擎狀態或空播。
+        if !hasSongProvider() {
+            if let loadInitial = loadInitialQueueTrackAction {
+                guard await loadInitial(), hasSongProvider() else { return }
+            } else if let item = currentQueueItem() {
+                await loadQueueItemAction(item)
+                guard hasSongProvider() else { return }
+            }
         }
         do {
             try await engine.play()
@@ -224,7 +233,8 @@ public final class TransportController {
             refreshEngineLineAction?()
             refreshSynthCatalogAction?()
             toasts.enqueue(
-                standard.map { L10n.tr("ui.4c01695d40", "\(displayName(for: $0))") } ?? L10n.tr("ui.e9e653ae96")
+                standard.map { L10n.tr("ui.4c01695d40", "\(displayName(for: $0))") }
+                    ?? L10n.tr("ui.e9e653ae96")
             )
         } catch {
             reportErrorAction?(error)
@@ -339,7 +349,9 @@ public final class TransportController {
             standardOverride = standard
             settings.standardRaw = standard?.rawValue ?? "auto"
             refreshEngineLineAction?()
-            toasts.enqueue(standard.map { L10n.tr("ui.4361b2561a", "\(displayName(for: $0))") } ?? L10n.tr("ui.5313eb278e"))
+            toasts.enqueue(
+                standard.map { L10n.tr("ui.4361b2561a", "\(displayName(for: $0))") }
+                    ?? L10n.tr("ui.5313eb278e"))
         } catch {
             reportErrorAction?(error)
         }

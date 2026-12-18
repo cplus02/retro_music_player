@@ -155,7 +155,8 @@ public final class LibraryStore {
             let folder = url.deletingLastPathComponent().lastPathComponent
             entries.append(
                 LibraryEntry(
-                    item: item, folderName: folder.isEmpty ? L10n.tr("copy.unknownFolderName") : folder))
+                    item: item,
+                    folderName: folder.isEmpty ? L10n.tr("copy.unknownFolderName") : folder))
             added += 1
         }
         if added > 0 {
@@ -186,21 +187,23 @@ public final class LibraryStore {
         return out
     }
 
-    /// 以檔案路徑查「已掃描出的時長」的查表函式（建一次、每列 O(1)）。
-    /// 待播清單的項目建立時沒有時長，背景掃描完成後由這裡補上顯示。
-    public func durationLookup() -> (PlaylistItem) -> Double? {
+    /// Cached path→duration table (built once, O(1) per row). Only entries
+    /// the inspector completed count: `inspected` with a finite duration.
+    /// Zero-second files (pure SysEx / reset dumps) are real knowledge —
+    /// they enter the table with 0.0 so the short-track skip can drop them
+    /// without a load.
+    private func durationTable() -> [String: Double] {
         if durationCache.table == nil || durationCache.revision != revision {
             var table: [String: Double] = [:]
             table.reserveCapacity(entries.count * 2)
-            for entry in entries {
-                if let sec = entry.durationSeconds, sec > 0 {
-                    table[Self.normalizedKey(entry.item.fallbackPath)] = sec
-                }
+            for entry in entries where entry.inspected {
+                guard let sec = entry.durationSeconds, sec.isFinite, sec >= 0 else { continue }
+                table[Self.normalizedKey(entry.item.fallbackPath)] = sec
             }
             // Same moved-collection dual-keying as entriesByNormalizedPath:
             // durations must answer for the file's current path too.
-            for entry in entries {
-                guard let sec = entry.durationSeconds, sec > 0 else { continue }
+            for entry in entries where entry.inspected {
+                guard let sec = entry.durationSeconds, sec.isFinite, sec >= 0 else { continue }
                 if let url = BookmarkResolver.resolve(entry.item).url {
                     let key = Self.normalizedKey(url.path)
                     if table[key] == nil { table[key] = sec }
@@ -209,8 +212,20 @@ public final class LibraryStore {
             durationCache.table = table
             durationCache.revision = revision
         }
-        let table = durationCache.table ?? [:]
+        return durationCache.table ?? [:]
+    }
+
+    /// 以檔案路徑查「已掃描出的時長」的查表函式（建一次、每列 O(1)）。
+    /// 待播清單的項目建立時沒有時長，背景掃描完成後由這裡補上顯示。
+    public func durationLookup() -> (PlaylistItem) -> Double? {
+        let table = durationTable()
         return { item in table[Self.normalizedKey(item.fallbackPath)] }
+    }
+
+    /// 以已解析路徑直接查時長（搬移檔案的 `fallbackPath` 未命中時的第二鍵；
+    /// 查表與 `durationLookup()` 共用同一份快取）。
+    public func duration(forPath path: String) -> Double? {
+        durationTable()[Self.normalizedKey(path)]
     }
 
     /// Forces a fresh background scan of these files: known rows are marked
@@ -318,7 +333,8 @@ public final class LibraryStore {
             entry.standards = meta.standards.map(\.rawValue)
             var item = entry.item
             item.durationSec = meta.durationSeconds
-            let category = entry.container == .play5
+            let category =
+                entry.container == .play5
                 ? SynthCategory.play5 : SynthCategory.parse(entry.standards.first)
             item.standard = category == .unidentified ? nil : category.rawValue
             entry.item = item

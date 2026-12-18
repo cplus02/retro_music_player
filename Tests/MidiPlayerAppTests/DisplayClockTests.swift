@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import AppKit
 import Foundation
 import Testing
 
@@ -110,5 +111,146 @@ import Testing
         divider.reset()
         let afterReset = divider.shouldFire(targetTimestamp: 2.0 / 60)
         #expect(afterReset)
+    }
+
+    /// Test double that controls visibility and occlusion without ordering a
+    /// real window on screen (works identically on desktop and headless CI).
+    private final class StubWindow: NSWindow {
+        var stubVisible = false
+        var stubOccluded = false
+
+        init() {
+            super.init(
+                contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                styleMask: [.titled], backing: .buffered, defer: false)
+        }
+
+        override var isVisible: Bool { stubVisible }
+        override var occlusionState: NSWindow.OcclusionState {
+            (stubVisible && !stubOccluded) ? [.visible] : []
+        }
+    }
+
+    @Test func refreshDriverSourceMigratesBetweenMainAndMiniWindows() {
+        let clock = DisplayClock()
+        let main = StubWindow()
+        let mini = StubWindow()
+        main.stubVisible = true
+        mini.stubVisible = false
+        clock.windowEligibility = { $0.isVisible && $0.occlusionState.contains(.visible) }
+
+        clock.attach(window: main)
+        clock.attach(window: mini)
+        let token = clock.start {}
+        defer { clock.stop(observer: token) }
+
+        #expect(clock.currentSourceWindow === main)
+        #expect(clock.driverStartCount == 1)
+
+        // Both visible briefly during Full -> Mini transition: keep current source without restart.
+        mini.stubVisible = true
+        clock.refreshDriverSource()
+        #expect(clock.currentSourceWindow === main)
+        #expect(clock.driverStartCount == 1)
+
+        // Main window ordered out: must migrate immediately to Mini Player.
+        main.stubVisible = false
+        clock.refreshDriverSource()
+        #expect(clock.currentSourceWindow === mini)
+        #expect(clock.driverStartCount == 2)
+
+        // Both visible briefly during Mini -> Full transition: keep current source without restart.
+        main.stubVisible = true
+        clock.refreshDriverSource()
+        #expect(clock.currentSourceWindow === mini)
+        #expect(clock.driverStartCount == 2)
+
+        // Mini Player ordered out: must migrate back to Main window.
+        mini.stubVisible = false
+        clock.refreshDriverSource()
+        #expect(clock.currentSourceWindow === main)
+        #expect(clock.driverStartCount == 3)
+    }
+
+    @Test func hiddenOrOccludedWindowNeverPinsDriverSource() {
+        let clock = DisplayClock()
+        let main = StubWindow()
+        main.stubVisible = false
+        clock.windowEligibility = { $0.isVisible && $0.occlusionState.contains(.visible) }
+
+        clock.attach(window: main)
+        let token = clock.start {}
+        defer { clock.stop(observer: token) }
+
+        // Hidden window must not be chosen as source.
+        #expect(clock.currentSourceWindow == nil)
+
+        // Becoming visible and unoccluded upgrades to window source.
+        main.stubVisible = true
+        main.stubOccluded = false
+        clock.refreshDriverSource()
+        #expect(clock.currentSourceWindow === main)
+
+        // Becoming occluded drops window source instead of pinning to an occluded window.
+        main.stubOccluded = true
+        clock.refreshDriverSource()
+        #expect(clock.currentSourceWindow == nil)
+    }
+
+    @Test func windowVisibilityReporterMigratesClockAndReattachesAfterClose() {
+        let clock = DisplayClock()
+        clock.windowEligibility = { $0.isVisible && $0.occlusionState.contains(.visible) }
+
+        let main = StubWindow()
+        let mini = StubWindow()
+        main.stubVisible = true
+        mini.stubVisible = false
+
+        var mainReports: [Bool] = []
+        var miniReports: [Bool] = []
+
+        let mainReporter = WindowVisibilityReporter.ReporterView()
+        mainReporter.clock = clock
+        mainReporter.onChange = { mainReports.append($0) }
+        main.contentView?.addSubview(mainReporter)
+
+        let miniReporter = WindowVisibilityReporter.ReporterView()
+        miniReporter.clock = clock
+        miniReporter.onChange = { miniReports.append($0) }
+        mini.contentView?.addSubview(miniReporter)
+
+        let token = clock.start {}
+        defer {
+            clock.stop(observer: token)
+            mainReporter.removeFromSuperview()
+            miniReporter.removeFromSuperview()
+        }
+
+        #expect(clock.currentSourceWindow === main)
+        #expect(mainReports.last == true)
+        #expect(miniReports.last == false)
+
+        // Enter Mini Player: mini becomes visible, main orders out (occlusion notification).
+        let center = NotificationCenter.default
+        mini.stubVisible = true
+        center.post(name: NSWindow.didChangeOcclusionStateNotification, object: mini)
+        main.stubVisible = false
+        center.post(name: NSWindow.didChangeOcclusionStateNotification, object: main)
+
+        #expect(miniReports.last == true)
+        #expect(mainReports.last == false)
+        #expect(clock.currentSourceWindow === mini)
+
+        // Close Mini Player (SwiftUI Window scene posts willClose and reuses the same NSWindow).
+        mini.stubVisible = false
+        center.post(name: NSWindow.willCloseNotification, object: mini)
+        #expect(miniReports.last == false)
+        #expect(clock.currentSourceWindow == nil)
+
+        // Reopen reused Mini Player window without viewDidMoveToWindow(): must re-attach.
+        mini.stubVisible = true
+        center.post(name: NSWindow.didChangeOcclusionStateNotification, object: mini)
+        #expect(miniReports.last == true)
+        #expect(clock.currentSourceWindow === mini)
     }
 }

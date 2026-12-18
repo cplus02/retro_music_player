@@ -47,6 +47,7 @@ public enum MiniPlayerMode {
         if let main, main.isVisible, main.styleMask.contains(.titled), main.canHide {
             main.orderOut(nil)
             hiddenMain = main
+            DisplayClock.shared.refreshDriverSource()
         }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -62,6 +63,7 @@ public enum MiniPlayerMode {
         }
         NSApp.activate(ignoringOtherApps: true)
         miniWindow?.orderOut(nil)
+        DisplayClock.shared.refreshDriverSource()
     }
 
     public static func toggle(openWindow: OpenWindowAction) {
@@ -88,11 +90,18 @@ public struct MiniPlayerView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage("miniPlayerPinned") private var pinned = true
     @State private var hovering = false
+    @State private var shortSkipPopoverOpen = false
     @State private var dropTargeted = false
     @State private var showVolume = false
     @State private var gain = 0.0
 
     public init() {}
+
+    /// 工具列可見條件：懸停或短曲跳過 Popover 開啟中（開著 Popover
+    /// 移開滑鼠時，工具列與按鈕不會消失）。
+    private var showTopTools: Bool {
+        hovering || shortSkipPopoverOpen
+    }
 
     private var canPlay: Bool {
         shell.hasSong || !shell.queueCoordinator.queue.queue.isEmpty || shell.transport.isPlaying
@@ -120,6 +129,12 @@ public struct MiniPlayerView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: Self.corner))
+        .overlay(alignment: .top) {
+            miniToast
+                .padding(.top, 2)
+                .frame(maxWidth: Self.size.width - DesignTokens.space12 * 2)
+        }
+        .animation(.easeOut(duration: 0.15), value: shell.toasts.toasts.last?.id)
         .overlay {
             RoundedRectangle(cornerRadius: Self.corner)
                 .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
@@ -127,7 +142,7 @@ public struct MiniPlayerView: View {
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.15), value: hovering)
+        .animation(.easeOut(duration: 0.15), value: showTopTools)
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
             Task { await shell.open(urls: await MIDIFileIntake.urls(from: providers)) }
             return true
@@ -148,7 +163,8 @@ public struct MiniPlayerView: View {
     // MARK: Top strip (status in the middle, tools fade in on hover)
 
     private var statusLine: String {
-        guard let i = shell.queueCoordinator.queueIndex, let n = shell.queueCoordinator.queueCount else { return "" }
+        guard let i = shell.queueCoordinator.queueIndex, let n = shell.queueCoordinator.queueCount
+        else { return "" }
         return "\(i) / \(n)"
     }
 
@@ -157,38 +173,51 @@ public struct MiniPlayerView: View {
             stripButton("xmark", on: false, label: L10n.tr("ui.be7a6872ca")) {
                 MiniPlayerMode.miniWindow?.close()
             }
-            .opacity(hovering ? 1 : 0)
-            .allowsHitTesting(hovering)
+            .opacity(showTopTools ? 1 : 0)
+            .allowsHitTesting(showTopTools)
             .frame(width: 56, alignment: .leading)
             Spacer(minLength: 0)
-            Text(statusLine)
-                .font(DesignTokens.auxFont)
-                .foregroundStyle(Color.secondary)
-                .lineLimit(1)
-                .opacity(hovering ? 0 : 1)
-                .overlay {
-                    // Same box, swapped content: hover tools replace the status.
-                    HStack(spacing: DesignTokens.space4) {
-                        stripButton(
-                            "shuffle", on: shell.queueCoordinator.queue.shuffleEnabled, label: L10n.tr("ui.96f8065ea8")
-                        ) { shell.queueCoordinator.toggleShuffle() }
-                        stripButton(
-                            shell.queueCoordinator.queue.repeatMode == .one ? "repeat.1" : "repeat",
-                            on: shell.queueCoordinator.queue.repeatMode != .off, label: L10n.tr("ui.945ef04d63")
-                        ) { shell.queueCoordinator.cycleQueueRepeat() }
-                    }
-                    .fixedSize()
-                    .opacity(hovering ? 1 : 0)
-                    .allowsHitTesting(hovering)
+            HStack(spacing: 6) {
+                if !statusLine.isEmpty {
+                    Text(statusLine)
+                        .font(DesignTokens.auxFont)
+                        .foregroundStyle(Color.secondary)
+                        .lineLimit(1)
                 }
+                shortSkipIdleBadge
+            }
+            .fixedSize()
+            .opacity(showTopTools ? 0 : 1)
+            .overlay {
+                // Same box, swapped content: hover tools replace the status.
+                HStack(spacing: DesignTokens.space4) {
+                    stripButton(
+                        "shuffle", on: shell.queueCoordinator.queue.shuffleEnabled,
+                        label: L10n.tr("ui.96f8065ea8")
+                    ) { shell.queueCoordinator.toggleShuffle() }
+                    stripButton(
+                        shell.queueCoordinator.queue.repeatMode == .one ? "repeat.1" : "repeat",
+                        on: shell.queueCoordinator.queue.repeatMode != .off,
+                        label: L10n.tr("ui.945ef04d63")
+                    ) { shell.queueCoordinator.cycleQueueRepeat() }
+                    ShortSkipControl(
+                        compact: true, arrowEdge: .top,
+                        onPopoverPresentedChange: { shortSkipPopoverOpen = $0 }
+                    )
+                    .miniNoDrag("strip-short-skip")
+                }
+                .fixedSize()
+                .opacity(showTopTools ? 1 : 0)
+                .allowsHitTesting(showTopTools)
+            }
             Spacer(minLength: 0)
             HStack(spacing: DesignTokens.space4) {
                 stripButton(
                     pinned ? "pin.fill" : "pin", on: pinned,
                     label: pinned ? L10n.tr("ui.a385a15d13") : L10n.tr("ui.15a2114495")
                 ) { pinned.toggle() }
-                .opacity(hovering ? 1 : 0)
-                .allowsHitTesting(hovering)
+                .opacity(showTopTools ? 1 : 0)
+                .allowsHitTesting(showTopTools)
                 // The tile used to be the "back to main window" button; the
                 // expand control now stays visible even without hovering.
                 stripButton(
@@ -198,6 +227,52 @@ public struct MiniPlayerView: View {
             .frame(width: 56, alignment: .trailing)
         }
         .padding(.top, 2)
+    }
+
+    /// 閒置態的短曲跳過狀態膠囊（啟用時顯示於曲數旁）：一眼掌握門檻。
+    @ViewBuilder private var shortSkipIdleBadge: some View {
+        if shell.queueCoordinator.effectiveShortTrackSkip.enabled {
+            HStack(spacing: 2) {
+                Image(systemName: "timer")
+                    .font(.system(size: 9, weight: .semibold))
+                Text("≤\(shell.queueCoordinator.effectiveShortTrackSkip.thresholdSeconds)s")
+                    .font(.system(size: 10, weight: .semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .foregroundStyle(DesignTokens.accentAmber)
+            .padding(.horizontal, 5)
+            .frame(height: 16)
+            .background(Capsule().fill(DesignTokens.accentAmber.opacity(0.16)))
+            .overlay(
+                Capsule().strokeBorder(DesignTokens.accentAmber.opacity(0.35), lineWidth: 0.5)
+            )
+            .accessibilityLabel(L10n.tr("shortSkip.button"))
+        }
+    }
+
+    /// 精簡 Toast 浮層：主視窗在 Mini Player 模式卸載 ToastHost，這裡
+    /// 顯示最新一則（單行截斷、點擊關閉），讓「沒有超過 N 秒的曲目」
+    /// 等提示在 Mini Player 也可見且不撐大視窗。
+    @ViewBuilder private var miniToast: some View {
+        if let toast = shell.toasts.toasts.last {
+            Button {
+                shell.toasts.dismiss(id: toast.id)
+            } label: {
+                Text(toast.text)
+                    .font(DesignTokens.auxFont)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, DesignTokens.space8)
+                    .padding(.vertical, 3)
+                    .glassCapsule(.l2)
+                    .foregroundStyle(Color.primary)
+            }
+            .buttonStyle(.plain)
+            .miniNoDrag("toast")
+            .transition(.opacity)
+        }
     }
 
     private func stripButton(
@@ -240,7 +315,8 @@ public struct MiniPlayerView: View {
             if shell.hasSong || !shell.queueCoordinator.queue.queue.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     MarqueeLabel(
-                        text: shell.songTitle ?? shell.queueCoordinator.queue.currentItem?.title ?? L10n.tr("ui.e6f221f665"),
+                        text: shell.songTitle ?? shell.queueCoordinator.queue.currentItem?.title
+                            ?? L10n.tr("ui.e6f221f665"),
                         font: DesignTokens.bodyFont.weight(.semibold))
                     if let tag = standardTag {
                         Text(tag)
@@ -317,11 +393,36 @@ public struct MiniPlayerView: View {
     @ViewBuilder private var menu: some View {
         Button(pinned ? L10n.tr("ui.a385a15d13") : L10n.tr("ui.15a2114495")) { pinned.toggle() }
         Divider()
-        Button(shell.queueCoordinator.queue.shuffleEnabled ? L10n.tr("ui.edb11b6db0") : L10n.tr("copy.shuffle")) { shell.queueCoordinator.toggleShuffle() }
+        Button(
+            shell.queueCoordinator.queue.shuffleEnabled
+                ? L10n.tr("ui.edb11b6db0") : L10n.tr("copy.shuffle")
+        ) { shell.queueCoordinator.toggleShuffle() }
         Button(L10n.tr("ui.5415d40190")) { shell.queueCoordinator.cycleQueueRepeat() }
+        shortSkipMenuToggle
         Divider()
         Button(L10n.tr("copy.openFile")) { Task { await shell.openDocument() } }
         Button(L10n.tr("ui.7225bebcb8")) { MiniPlayerMode.exit(openWindow: openWindow) }
+    }
+
+    /// 右鍵選單的跳過短曲切換（與系統「播放」選單一致）：啟用時顯示
+    /// 勾選與目前門檻。
+    @ViewBuilder private var shortSkipMenuToggle: some View {
+        let preference = shell.queueCoordinator.effectiveShortTrackSkip
+        if preference.enabled {
+            Button {
+                shell.queueCoordinator.setShortTrackSkipEnabled(false)
+            } label: {
+                Label(
+                    L10n.tr(
+                        "format.label", L10n.tr("shortSkip.toggle"),
+                        "≤\(preference.thresholdSeconds)s"),
+                    systemImage: "checkmark")
+            }
+        } else {
+            Button(L10n.tr("shortSkip.toggle")) {
+                shell.queueCoordinator.setShortTrackSkipEnabled(true)
+            }
+        }
     }
 }
 

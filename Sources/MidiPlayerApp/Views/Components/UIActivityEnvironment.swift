@@ -39,6 +39,7 @@ struct WindowVisibilityReporter: NSViewRepresentable {
 
     final class ReporterView: NSView {
         var onChange: ((Bool) -> Void)?
+        var clock: DisplayClock = .shared
         private weak var observed: NSWindow?
 
         override func viewDidMoveToWindow() {
@@ -47,7 +48,7 @@ struct WindowVisibilityReporter: NSViewRepresentable {
             if let old = observed {
                 center.removeObserver(self, name: nil, object: old)
                 // AppKit calls this on the main thread.
-                MainActor.assumeIsolated { DisplayClock.shared.detach(window: old) }
+                MainActor.assumeIsolated { clock.detach(window: old) }
             }
             observed = window
             guard let window else {
@@ -58,10 +59,19 @@ struct WindowVisibilityReporter: NSViewRepresentable {
             // ticks follow the screen this window currently sits on. Done
             // before the first visibility report, so the clock never
             // starts against the wrong screen at launch.
-            MainActor.assumeIsolated { DisplayClock.shared.attach(window: window) }
+            MainActor.assumeIsolated { clock.attach(window: window) }
             center.addObserver(
                 self, selector: #selector(stateChanged),
                 name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            center.addObserver(
+                self, selector: #selector(stateChanged),
+                name: NSWindow.didMiniaturizeNotification, object: window)
+            center.addObserver(
+                self, selector: #selector(stateChanged),
+                name: NSWindow.didDeminiaturizeNotification, object: window)
+            center.addObserver(
+                self, selector: #selector(screenChanged),
+                name: NSWindow.didChangeScreenNotification, object: window)
             center.addObserver(
                 self, selector: #selector(willClose),
                 name: NSWindow.willCloseNotification, object: window)
@@ -70,14 +80,31 @@ struct WindowVisibilityReporter: NSViewRepresentable {
 
         @objc private func stateChanged() {
             guard let window = observed else { return }
-            onChange?(window.isVisible && window.occlusionState.contains(.visible))
+            let visible = window.isVisible && window.occlusionState.contains(.visible)
+            if visible {
+                // Re-attach if a prior willClose() detached this reused
+                // SwiftUI Window scene, before onChange possibly starts
+                // the display clock.
+                MainActor.assumeIsolated { clock.attach(window: window) }
+                onChange?(true)
+            } else {
+                // Report invisibility first so the clock can stop cleanly
+                // when no surface remains visible; otherwise migrate the
+                // display link off this hidden/occluded window immediately.
+                onChange?(false)
+                MainActor.assumeIsolated { clock.refreshDriverSource() }
+            }
+        }
+
+        @objc private func screenChanged() {
+            MainActor.assumeIsolated { clock.refreshDriverSource() }
         }
 
         @objc private func willClose() {
-            if let window = observed {
-                MainActor.assumeIsolated { DisplayClock.shared.detach(window: window) }
-            }
             onChange?(false)
+            if let window = observed {
+                MainActor.assumeIsolated { clock.detach(window: window) }
+            }
         }
     }
 }
