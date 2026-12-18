@@ -21,6 +21,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | ![播放清單與待播佇列](Assets/Screenshots/playlist-queue.png) | **播放清單與待播佇列。** 左側依合成器種類分類，右側是這次的待播順序；每首曲子都標出使用的音源與長度，可以直接雙擊切換。 |
 | ![MT-32 自訂音色播放中的琥珀色 LCD 與總譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 自訂音色播放中。** 套用同資料夾的 `.syx` 或曲目內嵌的自訂音色時，LCD 與總譜會標示「自訂音色」，琥珀色主題呈現另一種年代的質感。 |
 | ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」；音源、MT-32 ROM、FM 音源與外觀則各有獨立分頁。 |
+| ![設定（軟體更新）](Assets/Screenshots/settings-update.png) | **自動更新。** 可手動檢查 GitHub 正式版，也能開啟每天自動檢查；播放或匯出時只標示新版，閒置後才顯示提醒。 |
 
 ### 設計取向
 
@@ -125,6 +126,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 | ![プレイリストと再生キュー](Assets/Screenshots/playlist-queue.png) | **プレイリストと再生キュー。** 左側はシンセサイザーの種類ごとに分類し、右側は今回の再生順です。各曲には使用する音源と長さが表示され、ダブルクリックで切り替えられます。 |
 | ![MT-32 カスタム音色の再生中の琥珀色 LCD と楽譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 カスタム音色の再生中。** 同じフォルダーの `.syx` や曲に埋め込まれたカスタム音色を適用すると、LCD と楽譜に「カスタム音色」と表示されます。琥珀色のテーマは別の時代の質感を演出します。 |
 | ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** マスター音量、曲頭の無音をスキップ、文字コード、空のパートの表示は「一般」に。音源、MT-32 ROM、FM 音源、外観はそれぞれ別のタブです。 |
+| ![設定（軟體更新）](Assets/Screenshots/settings-update.png) | **自動更新。** GitHub 正式版を手動で確認でき、毎日の自動チェックも有効化できます。再生中や書き出し中は通知を控え、アイドル時にのみ表示します。 |
 
 ### 設計方針
 
@@ -227,8 +229,8 @@ From the playlist and live scores for two sound sources to settings, everything 
 | Screen | Highlights |
 | :---: | --- |
 | ![Playlist and queue](Assets/Screenshots/playlist-queue.png) | **Playlist and Up Next queue.** The left side groups songs by synthesizer type; the right side is this session's play order. Each song shows its sound source and length, and you can double-click to switch. |
-| ![Amber LCD and score while playing an MT-32 custom timbre](Assets/Screenshots/mt32-custom-timbre.png) | **Playing an MT-32 custom timbre.** When you apply a `.syx` from the same folder or a custom timbre embedded in a song, the LCD and score show "Custom Timbre", and the amber theme brings the feel of another era. |
 | ![Settings (General)](Assets/Screenshots/settings-general.png) | **Settings.** Master volume, skipping leading silence, text encoding and empty-part display live under "General"; Sound Source, MT-32 ROM, FM Sound Source and Appearance each have their own tab. |
+| ![Settings (Software Update)](Assets/Screenshots/settings-update.png) | **Software update.** Manually check GitHub releases or enable daily checks; during playback or export, only a menu hint is shown, and the reminder appears when idle. |
 
 ### Design Priorities
 
