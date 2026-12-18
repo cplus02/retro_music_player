@@ -43,6 +43,8 @@ public final class QueueCoordinator {
     var openURLsAction: ([URL]) async -> Void = { _ in }
     var playNowAction: (URL) async -> Void = { _ in }
     var onAutoAdvanceFinishedAction: (() -> Void)?
+    /// Fired at the end of every `syncQueueState` (Now Playing refresh).
+    var onQueueStateChanged: (() -> Void)?
 
     init(
         playlistStore: PlaylistStore, library: LibraryStore,
@@ -75,6 +77,7 @@ public final class QueueCoordinator {
         }
         indexQueueFilesForDurationScan()
         playlistStore.saveSession(queue.snapshot())
+        onQueueStateChanged?()
     }
 
     /// Flushes any debounced queue session write immediately (e.g. on app quit).

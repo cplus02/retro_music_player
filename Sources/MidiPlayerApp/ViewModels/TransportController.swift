@@ -64,6 +64,12 @@ public final class TransportController {
     var refreshSynthCatalogAction: (() -> Void)?
     var onEndedAction: (() -> Void)?
     var onPlaybackStateChanged: ((MIDIPlayerState) -> Void)?
+    /// Fired after a successful seek with the seek target in seconds
+    /// (Now Playing elapsed resync; the engine's confirming poll lands
+    /// later, so the receiver aligns its playhead to the target at once).
+    var onSeekCompleted: ((Double) -> Void)?
+    /// Fired after a successful tempo change (Now Playing rate resync).
+    var onTempoChanged: (() -> Void)?
 
     init(
         engine: MIDIPlayerEngine, settings: SettingsStore, toasts: ToastCenter,
@@ -134,6 +140,13 @@ public final class TransportController {
             // would lift the suppression: without this every sweep stays
             // dropped and the score lamps stay dark until the next pause/play.
             if isPlaying { liftTelemetrySuppressionAction?() }
+            // Report the effective target, clamped to the song length so
+            // the system card never shows elapsed past the duration.
+            var reported = max(seconds, 0)
+            if let duration = durationProvider(), duration > 0 {
+                reported = min(reported, duration)
+            }
+            onSeekCompleted?(reported)
         } catch {
             reportErrorAction?(error)
         }
@@ -156,6 +169,7 @@ public final class TransportController {
             try await engine.setTempoScale(clamped)
             tempoScale = clamped
             refreshEngineLineAction?()
+            onTempoChanged?()
             // Only remember it if the song did not change while we awaited.
             if let songURL, currentSongURL() == songURL {
                 scheduleTempoSave(clamped, for: songURL)
