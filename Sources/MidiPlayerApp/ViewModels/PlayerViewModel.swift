@@ -73,6 +73,25 @@ public func blendedPosition(predicted: Double, target: Double) -> (value: Double
     return (target, false)
 }
 
+/// Predicted playhead at `now`: interpolated from the poll base while
+/// playing (a hidden window stops the display clock, so the mirrored
+/// stale value falls behind plain linear progress), else the stale value.
+public func expectedPlayhead(
+    state: MIDIPlayerState, baseSeconds: Double, baseDate: Date, now: Date,
+    tempoScale: Double, duration: Double?, staleSeconds: Double
+) -> Double {
+    guard state == .playing else { return staleSeconds }
+    return interpolatedSeconds(
+        base: baseSeconds, baseDate: baseDate, now: now,
+        tempoScale: tempoScale, duration: duration)
+}
+
+/// True when a fresh engine poll is far from the predicted playhead —
+/// an A-B loop rewind or a segment jump, not plain linear progress.
+public func isNonLinearJump(predicted: Double, polled: Double) -> Bool {
+    abs(polled - predicted) > 0.5
+}
+
 /// Merges a telemetry table, reporting whether anything actually changed
 /// (the VM skips assignment — and thus redraws — when nothing did).
 public func mergedTelemetry(
@@ -284,6 +303,9 @@ public final class PlayerViewModel {
     public let transport: TransportController
     /// Queue and saved-playlist coordination; views read it directly.
     public let queueCoordinator: QueueCoordinator
+    /// macOS Now Playing coordinator (media keys + Control Center); the
+    /// system bridge attaches at app startup (executable layer only).
+    public let nowPlaying: NowPlayingCoordinator
     // MARK: - Playlist queueCoordinator.queue
 
     public let playlistStore: PlaylistStore
@@ -360,6 +382,10 @@ public final class PlayerViewModel {
     /// while playing, so anything arriving later is stale and must not
     /// resurrect cleared voices. Released on the next `.playing`.
     private var telemetrySuppressed = false
+    /// Number of `load(url:)` calls in flight: rapid next/previous taps
+    /// overlap their loads, and only the last one to finish may drop the
+    /// Now Playing card (an earlier finisher must not clear it).
+    private var activeLoadCount = 0
     /// Per-song remembered settings (tempo today).
     let songPreferences: SongPreferencesStore
     /// Debounced tempo write: the value and the song it belongs to are
@@ -419,6 +445,7 @@ public final class PlayerViewModel {
         self.queueCoordinator = QueueCoordinator(
             playlistStore: self.playlistStore, library: self.library,
             engine: self.engine, settings: settings, toasts: toasts)
+        self.nowPlaying = NowPlayingCoordinator(queue: self.queueCoordinator.queue)
         self.soundFontEditor = SoundFontEditor(
             engine: self.engine, settings: settings, toasts: toasts)
         self.exports = ExportCoordinator(
@@ -438,6 +465,23 @@ public final class PlayerViewModel {
         }
         self.transport.onPlaybackStateChanged = { [weak self] _ in
             self?.updates.handleActivityChanged()
+            self?.nowPlaying.sync()
+        }
+        self.transport.onSeekCompleted = { [weak self] targetSeconds in
+            guard let self else { return }
+            // The engine's confirming position poll has not landed yet;
+            // align the interpolation base with the seek target right away
+            // so the system card reports the new spot, not the old seconds.
+            pollBaseSeconds = targetSeconds
+            pollBaseDate = Date()
+            displaySeconds = targetSeconds
+            nowPlaying.sync(forceElapsedResync: true)
+        }
+        self.transport.onTempoChanged = { [weak self] in
+            self?.nowPlaying.sync(forceElapsedResync: true)
+        }
+        self.queueCoordinator.onQueueStateChanged = { [weak self] in
+            self?.nowPlaying.sync()
         }
         self.exports.onExportActivityChanged = { [weak self] _ in
             self?.updates.handleActivityChanged()
@@ -516,6 +560,35 @@ public final class PlayerViewModel {
         }
         self.queueCoordinator.playNowAction = { [weak self] url in
             await self?.playNow(url: url)
+        }
+        self.nowPlaying.hasSongProvider = { [weak self] in self?.hasSong ?? false }
+        self.nowPlaying.isTransportLoadingProvider = { [weak self] in
+            guard let self else { return false }
+            return self.activeLoadCount > 0 || self.transport.playbackState == .loading
+        }
+        self.nowPlaying.titleProvider = { [weak self] in self?.songTitle }
+        self.nowPlaying.durationProvider = { [weak self] in self?.durationSeconds }
+        self.nowPlaying.elapsedProvider = { [weak self] in self?.displaySeconds ?? 0 }
+        self.nowPlaying.tempoScaleProvider = { [weak self] in
+            self?.transport.tempoScale ?? 1.0
+        }
+        self.nowPlaying.playbackStateProvider = { [weak self] in
+            self?.transport.playbackState ?? .idle
+        }
+        self.nowPlaying.playAction = { [weak self] in await self?.transport.play() }
+        self.nowPlaying.pauseAction = { [weak self] in await self?.transport.pause() }
+        self.nowPlaying.togglePlayPauseAction = { [weak self] in
+            await self?.transport.togglePlay()
+        }
+        self.nowPlaying.stopAction = { [weak self] in await self?.transport.stop() }
+        self.nowPlaying.nextTrackAction = { [weak self] in
+            await self?.queueCoordinator.stepNext()
+        }
+        self.nowPlaying.previousTrackAction = { [weak self] in
+            await self?.queueCoordinator.stepPrevious()
+        }
+        self.nowPlaying.seekAction = { [weak self] seconds in
+            await self?.transport.seek(to: seconds)
         }
         if let session = self.playlistStore.loadSession(), !session.items.isEmpty {
             let sourceName = session.sourceListID.flatMap {
@@ -706,6 +779,16 @@ public final class PlayerViewModel {
         options.loopMode = transport.loopMode
         options.trimLeadingSilence = settings.trimLeadingSilence
         options.forcedEncoding = forcedTextEncoding
+        activeLoadCount += 1
+        var loadSucceeded = false
+        defer {
+            activeLoadCount -= 1
+            // Only the last finishing (or failing) load may drop the
+            // card: an overlapping load is still keeping it alive.
+            if !loadSucceeded, activeLoadCount == 0 {
+                nowPlaying.sync()
+            }
+        }
         resetSongState()
         transport.songStandardOverride = rememberedStandard
         do {
@@ -735,7 +818,13 @@ public final class PlayerViewModel {
             await noteFMFallback()
             await noteLoadDiagnostics()
             noteBackendMismatch()
+            loadSucceeded = true
+            // Force: reloading a same-length song must move the card's
+            // elapsed back to 0 even without a structural change.
+            nowPlaying.sync(forceElapsedResync: true)
         } catch {
+            // The defer drops the card when this was the only load in
+            // flight (nothing else keeps it alive).
             report(error)
         }
     }
@@ -1105,12 +1194,15 @@ public final class PlayerViewModel {
             {
                 return
             }
-        }
-        // The interpolation base follows every poll; the observable mirrors
-        // wait for the display tick so one frame is one layout pass.
-        pollBaseSeconds = position.songSeconds
-        pollBaseDate = arrival
-        if !displayClockRunning {
+            // The observable mirrors wait for the display tick so one
+            // frame is one layout pass; the interpolation base follows
+            // every poll that reaches this path.
+            pollBaseSeconds = position.songSeconds
+            pollBaseDate = arrival
+        } else {
+            // No display clock (hidden window): applyPosition owns the
+            // base update — it must still see the previous base to
+            // predict the playhead and catch loop-backs and jumps.
             applyPosition(position)
         }
     }
@@ -1126,11 +1218,26 @@ public final class PlayerViewModel {
         refreshBPM()
     }
 
-    private func applyPosition(_ position: SongPosition) {
+    func applyPosition(_ position: SongPosition) {
+        let now = Date()
+        // Judge against the predicted playhead, not the stale mirror: a
+        // hidden window stops the display clock, so plain linear progress
+        // would look like a jump otherwise (the media-key hotspot).
+        let expected = expectedPlayhead(
+            state: transport.playbackState, baseSeconds: pollBaseSeconds,
+            baseDate: pollBaseDate, now: now, tempoScale: transport.tempoScale,
+            duration: durationSeconds, staleSeconds: displaySeconds)
+        // Read before syncPositionMirrors re-points positionSegment.
+        let segmentChanged = position.segment != positionSegment
         syncPositionMirrors(position)
         pollBaseSeconds = position.songSeconds
-        pollBaseDate = Date()
+        pollBaseDate = now
         displaySeconds = position.songSeconds
+        // Segment jump or non-linear jump (A-B loop back): one explicit
+        // elapsed resync; linear flow never publishes.
+        if segmentChanged || isNonLinearJump(predicted: expected, polled: position.songSeconds) {
+            nowPlaying.sync(forceElapsedResync: true)
+        }
     }
 
     private func refreshBPM() {
@@ -1298,6 +1405,7 @@ public final class PlayerViewModel {
         bar = nil
         meter = nil
         analyzer.toBaseline()
+        nowPlaying.sync()  // song cleared/replaced: the card clears (kept while loading)
     }
 
     // MARK: - Display clock (poll corrections + wall-clock glide)

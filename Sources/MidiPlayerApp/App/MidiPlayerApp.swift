@@ -30,6 +30,7 @@ final class OpenBridge: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
             Self.onFlushSession?()
+            SystemNowPlayingBridge.uninstallIfNeeded()
             KeyboardShortcutMonitor.uninstall()
         }
     }
@@ -146,6 +147,7 @@ struct MidiPlayerApp: App {
                     OpenBridge.onFlushSession = { viewModel.queueCoordinator.flushSessionNow() }
                     Task { @MainActor in
                         installDevIconIfNeeded()
+                        SystemNowPlayingBridge.installIfNeeded(viewModel: viewModel)
                         applyAcceptanceShow()
                         OpenBridge.deliver = { urls in handleOpen(urls: urls) }
                         if !OpenBridge.pendingURLs.isEmpty {

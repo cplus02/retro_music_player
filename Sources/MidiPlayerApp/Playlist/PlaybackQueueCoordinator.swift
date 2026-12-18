@@ -287,6 +287,27 @@ public final class PlaybackQueueCoordinator {
         return repeatMode == .all ? queue.startIndex : nil
     }
 
+    /// Whether `nextIndex(auto: false)` would find a track. Read-only:
+    /// never consumes or initializes the shuffle bag (system media keys
+    /// poll this on every queue change).
+    public var canStepNext: Bool {
+        guard !queue.isEmpty else { return false }
+        if shuffleEnabled {
+            if !shuffleBagInitialized {
+                var pool = queue.indices.filter { $0 != currentIndex }
+                if pool.isEmpty, repeatMode == .all { pool = Array(queue.indices) }
+                return !pool.isEmpty
+            }
+            return !bag.isEmpty || repeatMode == .all
+        }
+        let nxt = (currentIndex ?? -1) + 1
+        if queue.indices.contains(nxt) { return true }
+        return repeatMode == .all
+    }
+
+    /// Mirror of `previousIndex() != nil` (pure; repeat-all wraps).
+    public var canStepPrevious: Bool { previousIndex() != nil }
+
     public func play(at index: Int) {
         guard queue.indices.contains(index) else { return }
         currentIndex = index
