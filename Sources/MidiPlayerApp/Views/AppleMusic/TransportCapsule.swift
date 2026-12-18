@@ -53,10 +53,15 @@ struct TransportCapsule: View {
     private var capsuleContent: some View {
         HStack(spacing: DesignTokens.space12) {
             HStack(spacing: DesignTokens.space4) {
-                capsuleButton(icon: "shuffle", selected: shell.queueCoordinator.queue.shuffleEnabled, label: L10n.tr("ui.96f8065ea8")) {
+                capsuleButton(
+                    icon: "shuffle", selected: shell.queueCoordinator.queue.shuffleEnabled,
+                    label: L10n.tr("ui.96f8065ea8")
+                ) {
                     shell.queueCoordinator.toggleShuffle()
                 }
-                capsuleButton(icon: "backward.fill", tint: transportTint, label: L10n.tr("copy.previous")) {
+                capsuleButton(
+                    icon: "backward.fill", tint: transportTint, label: L10n.tr("copy.previous")
+                ) {
                     Task { await shell.queueCoordinator.stepPrevious() }
                 }
                 Button {
@@ -69,10 +74,15 @@ struct TransportCapsule: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!shell.hasSong && shell.queueCoordinator.queue.queue.isEmpty && !shell.transport.isPlaying)
+                .disabled(
+                    !shell.hasSong && shell.queueCoordinator.queue.queue.isEmpty
+                        && !shell.transport.isPlaying
+                )
                 .accessibilityLabel(
                     shell.transport.isPlaying ? DesignTokens.Copy.pause : DesignTokens.Copy.play)
-                capsuleButton(icon: "forward.fill", tint: transportTint, label: L10n.tr("copy.next")) {
+                capsuleButton(
+                    icon: "forward.fill", tint: transportTint, label: L10n.tr("copy.next")
+                ) {
                     Task { await shell.queueCoordinator.stepNext() }
                 }
                 let mode = shell.queueCoordinator.queue.repeatMode
@@ -115,10 +125,15 @@ struct TransportCapsule: View {
                     } else if shell.exports.exportProgress != nil {
                         // Background batch export with no song loaded (item: 膠囊進度).
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.tr("ui.432c8afe40", "\(shell.exports.exportFormatLabel ?? L10n.tr("ui.88d5a44c8e"))"))
-                                .font(DesignTokens.bodyFont)
-                                .fontWeight(.semibold)
-                                .lineLimit(1)
+                            Text(
+                                L10n.tr(
+                                    "ui.432c8afe40",
+                                    "\(shell.exports.exportFormatLabel ?? L10n.tr("ui.88d5a44c8e"))"
+                                )
+                            )
+                            .font(DesignTokens.bodyFont)
+                            .fontWeight(.semibold)
+                            .lineLimit(1)
                             Text(shell.exports.exportBatchStatus ?? "")
                                 .font(DesignTokens.auxFont)
                                 .foregroundStyle(Color.secondary)
@@ -135,12 +150,16 @@ struct TransportCapsule: View {
                             .frame(maxWidth: .infinity)
                     }
                 }
-                .frame(minWidth: 160, maxWidth: 300)
+                .frame(minWidth: 120, maxWidth: 300)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .keyboardShortcut("1", modifiers: .command)
             .accessibilityLabel(L10n.tr("ui.bab50c8735"))
+            ShortSkipControl()
+            Divider()
+                .frame(height: 18)
+                .opacity(0.5)
             CapsuleVolumeControl()
         }
     }
@@ -177,10 +196,11 @@ struct CapsuleVolumeControl: View {
             } label: {
                 Image(
                     systemName: shell.isMasterMuted
-                        ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 13))
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
+                        ? "speaker.slash.fill" : "speaker.wave.2.fill"
+                )
+                .font(.system(size: 13))
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color.primary.opacity(0.65))
@@ -201,3 +221,176 @@ struct CapsuleVolumeControl: View {
     }
 }
 
+/// 播放列「跳過短曲」控制：關閉態 28×28 淡灰計時圖示（同 shuffle／repeat
+/// 未選中規格）；啟用態琥珀金淺底膠囊「⏱ ≤Ns」。點擊向上彈出設定
+/// Popover（零說明文字，作用域一行標示）。
+struct ShortSkipControl: View {
+    @Environment(PlayerViewModel.self) private var shell
+    @State private var showsPopover = false
+    @State private var thresholdText = ""
+    @FocusState private var thresholdFocused: Bool
+
+    private var coordinator: QueueCoordinator { shell.queueCoordinator }
+    private var preference: ShortTrackSkipPreference {
+        coordinator.effectiveShortTrackSkip
+    }
+    private var scopeLine: String {
+        if let name = coordinator.shortTrackSkipScopeName {
+            return L10n.tr("shortSkip.scopeList", name)
+        }
+        return L10n.tr("shortSkip.scopeSystem")
+    }
+
+    var body: some View {
+        Button {
+            thresholdText = String(preference.thresholdSeconds)
+            showsPopover = true
+        } label: {
+            if preference.enabled {
+                enabledBadge
+            } else {
+                disabledGlyph
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.tr("shortSkip.button"))
+        .popover(isPresented: $showsPopover, arrowEdge: .top) {
+            popoverContent
+                .padding(DesignTokens.space12)
+                .frame(width: 240)
+                .onDisappear { commitThreshold() }
+        }
+        .onChange(of: preference.thresholdSeconds) { _, seconds in
+            thresholdText = String(seconds)
+        }
+        .onChange(of: thresholdFocused) { _, focused in
+            if !focused { commitThreshold() }
+        }
+    }
+
+    /// 啟用態徽章：琥珀金淺底膠囊「⏱ ≤Ns」＋細描邊。寬度隨內容自適應
+    /// （minWidth 不設上限），三位數 `≤600s` 也完整包在膠囊內。
+    private var enabledBadge: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "timer")
+                .font(.system(size: DesignTokens.toolbarGlyphSize, weight: .semibold))
+            Text("≤\(preference.thresholdSeconds)s")
+                .font(DesignTokens.auxFont.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .foregroundStyle(DesignTokens.accentAmber)
+        .padding(.horizontal, 9)
+        .frame(minWidth: DesignTokens.minHeatSize)
+        .frame(height: DesignTokens.minHeatSize)
+        .background(Capsule().fill(DesignTokens.accentAmber.opacity(0.16)))
+        .overlay(
+            Capsule().strokeBorder(DesignTokens.accentAmber.opacity(0.35), lineWidth: 0.75)
+        )
+        .contentShape(Capsule())
+    }
+
+    private var disabledGlyph: some View {
+        Image(systemName: "timer")
+            .font(.system(size: DesignTokens.toolbarGlyphSize, weight: .semibold))
+            .foregroundStyle(Color.primary.opacity(0.45))
+            .frame(width: DesignTokens.minHeatSize, height: DesignTokens.minHeatSize)
+            .contentShape(Circle())
+    }
+
+    // MARK: - Popover
+
+    private var popoverContent: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.space12) {
+            HStack {
+                Text(L10n.tr("shortSkip.toggle"))
+                    .font(DesignTokens.bodyFont)
+                Spacer()
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { preference.enabled },
+                        set: { coordinator.setShortTrackSkipEnabled($0) })
+                )
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.small)
+            }
+            HStack(spacing: DesignTokens.space8) {
+                Text(L10n.tr("shortSkip.threshold"))
+                    .font(DesignTokens.bodyFont)
+                Spacer()
+                TextField("", text: $thresholdText)
+                    .frame(width: 54)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .labelsHidden()
+                    .focused($thresholdFocused)
+                    .onSubmit { commitThreshold() }
+                Text(L10n.tr("shortSkip.seconds"))
+                    .font(DesignTokens.auxFont)
+                    .foregroundStyle(Color.secondary)
+                Stepper(
+                    "",
+                    value: Binding(
+                        get: { preference.thresholdSeconds },
+                        set: { coordinator.setShortTrackSkipThreshold($0) }
+                    ),
+                    in: ShortTrackSkipPreference
+                        .minThresholdSeconds...ShortTrackSkipPreference.maxThresholdSeconds
+                )
+                .labelsHidden()
+                .fixedSize()
+            }
+            HStack(spacing: DesignTokens.space8) {
+                ForEach([5, 10, 15, 30], id: \.self) { seconds in
+                    quickPill(seconds)
+                }
+            }
+            Divider()
+            Text(scopeLine)
+                .font(DesignTokens.auxFont)
+                .foregroundStyle(Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+    }
+
+    private func quickPill(_ seconds: Int) -> some View {
+        let selected = preference.thresholdSeconds == seconds
+        return Button {
+            coordinator.setShortTrackSkipThreshold(seconds)
+            thresholdText = String(seconds)
+            thresholdFocused = false
+        } label: {
+            Text("\(seconds)s")
+                .font(DesignTokens.auxFont)
+                .monospacedDigit()
+                .padding(.horizontal, DesignTokens.space8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule().fill(
+                        selected
+                            ? DesignTokens.accentAmber.opacity(0.16)
+                            : Color.primary.opacity(0.06))
+                )
+                .foregroundStyle(selected ? DesignTokens.accentAmber : Color.secondary)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 送出（提交或失焦／關閉 Popover）時解析並 clamp；僅在門檻實際
+    /// 改變時才寫入（避免只打開檢視就為未覆寫清單寫入多餘覆寫）；非法回復。
+    private func commitThreshold() {
+        let trimmed = thresholdText.trimmingCharacters(in: .whitespaces)
+        if let seconds = Int(trimmed) {
+            let clamped = ShortTrackSkipPreference.clamped(seconds)
+            if clamped != preference.thresholdSeconds {
+                coordinator.setShortTrackSkipThreshold(clamped)
+            }
+        }
+        thresholdText = String(preference.thresholdSeconds)
+    }
+}

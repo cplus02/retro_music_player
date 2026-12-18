@@ -354,7 +354,8 @@ public final class PlayerViewModel {
     func scoreSeconds(at date: Date) -> Double {
         guard transport.isPlaying else { return position.songSeconds }
         return interpolatedSeconds(
-            base: pollBaseSeconds, baseDate: pollBaseDate, now: date, tempoScale: transport.tempoScale,
+            base: pollBaseSeconds, baseDate: pollBaseDate, now: date,
+            tempoScale: transport.tempoScale,
             duration: durationSeconds)
     }
     // Written on the main actor (init/start/transport.stop), read once in deinit.
@@ -514,7 +515,8 @@ public final class PlayerViewModel {
         self.soundFontEditor.isBackendChanging = { [weak self] in
             self?.backendChanging ?? false
         }
-        self.transport.currentQueueItem = { [weak self] in self?.queueCoordinator.queue.currentItem }
+        self.transport.currentQueueItem = { [weak self] in self?.queueCoordinator.queue.currentItem
+        }
         self.transport.loadQueueItemAction = { [weak self] item in
             await self?.queueCoordinator.loadQueueItem(item)
         }
@@ -541,6 +543,9 @@ public final class PlayerViewModel {
         }
         self.queueCoordinator.hasSongProvider = { [weak self] in self?.hasSong ?? false }
         self.queueCoordinator.currentSongURLProvider = { [weak self] in self?.songMetadata?.url }
+        self.queueCoordinator.currentSongDurationProvider = { [weak self] in
+            self?.durationSeconds
+        }
         self.queueCoordinator.resetSongStateAction = { [weak self] in self?.resetSongState() }
         self.queueCoordinator.clearVoicesAction = { [weak self] in self?.clearVoices() }
         self.queueCoordinator.syncPlaylistStandardsAction = { [weak self] in
@@ -721,7 +726,9 @@ public final class PlayerViewModel {
         } else {
             queueCoordinator.appendToQueue(urls: midis)
             toasts.enqueue(DesignTokens.Copy.addedToQueue(midis.count))
-            if let first = queueCoordinator.queue.currentItem, !hasSong { await queueCoordinator.loadQueueItem(first) }
+            if let first = queueCoordinator.queue.currentItem, !hasSong {
+                await queueCoordinator.loadQueueItem(first)
+            }
         }
     }
 
@@ -740,7 +747,8 @@ public final class PlayerViewModel {
             // current one (queueCoordinator.queue shows ●) and plays from there.
             queueCoordinator.queue.appendItems([item])
             queueCoordinator.queue.moveToPlayNext(from: queueCoordinator.queue.queue.count - 1)
-            guard let idx = queueCoordinator.queue.queue.firstIndex(where: { $0.id == item.id }) else { return }
+            guard let idx = queueCoordinator.queue.queue.firstIndex(where: { $0.id == item.id })
+            else { return }
             await queueCoordinator.playQueueItem(at: idx)
         }
     }
@@ -752,7 +760,9 @@ public final class PlayerViewModel {
         toasts.enqueue(DesignTokens.Copy.importedList(doc.items.count, missing: missing))
         queueCoordinator.openList(doc)
         guard queueCoordinator.pendingListDoc == nil else { return }
-        if let first = queueCoordinator.queue.currentItem { await queueCoordinator.loadQueueItem(first) }
+        if let first = queueCoordinator.queue.currentItem {
+            await queueCoordinator.loadQueueItem(first)
+        }
     }
 
     public func load(url: URL) async {
@@ -902,7 +912,9 @@ public final class PlayerViewModel {
         do {
             let result = try await engine.applyMT32ROMSelection()
             activeROMReport = await engine.activeMT32ROMReport()
-            toasts.enqueue(result == .cancelledBySongChange ? L10n.tr("ui.99d522311d") : L10n.tr("ui.35cc90d3bf"))
+            toasts.enqueue(
+                result == .cancelledBySongChange
+                    ? L10n.tr("ui.99d522311d") : L10n.tr("ui.35cc90d3bf"))
         } catch { report(error) }
     }
 

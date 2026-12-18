@@ -16,10 +16,13 @@ public struct QueueRow: View {
     /// Per-song standard override pin (nil = automatic). Shown in a
     /// fixed slot so the duration never shifts when it appears.
     let standardOverride: MIDIStandard?
+    /// 啟用「跳過短曲」時被標記的短曲整列輕微淡化（目前播放中不淡化）。
+    let isSkippedShort: Bool
 
     public init(
         item: PlaylistItem, index: Int, isCurrent: Bool, isMissing: Bool = false,
-        scannedDuration: Double? = nil, standardOverride: MIDIStandard? = nil
+        scannedDuration: Double? = nil, standardOverride: MIDIStandard? = nil,
+        isSkippedShort: Bool = false
     ) {
         self.scannedDuration = scannedDuration
         self.item = item
@@ -27,6 +30,7 @@ public struct QueueRow: View {
         self.isCurrent = isCurrent
         self.isMissing = isMissing
         self.standardOverride = standardOverride
+        self.isSkippedShort = isSkippedShort
     }
 
     public var body: some View {
@@ -81,6 +85,7 @@ public struct QueueRow: View {
         }
         .padding(.vertical, DesignTokens.space4)
         .padding(.trailing, DesignTokens.space4)
+        .opacity(isSkippedShort ? 0.45 : 1)
         .overlay(alignment: .leading) {
             if isCurrent {
                 Capsule()
@@ -92,7 +97,9 @@ public struct QueueRow: View {
         .contentShape(Rectangle())
         .help(isMissing ? DesignTokens.Copy.missingFileTip(path: item.fallbackPath) : "")
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(item.title)\(isMissing ? L10n.tr("ui.f8152136f3") : "")\(isCurrent ? L10n.tr("ui.a559b048aa") : "")")
+        .accessibilityLabel(
+            "\(item.title)\(isMissing ? L10n.tr("ui.f8152136f3") : "")\(isCurrent ? L10n.tr("ui.a559b048aa") : "")"
+        )
     }
 
     /// Only the playing row scrolls long titles; the rest stay still (no page-wide motion).

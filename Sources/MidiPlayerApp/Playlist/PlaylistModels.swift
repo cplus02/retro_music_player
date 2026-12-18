@@ -2,8 +2,8 @@
 // Playlist persistence schema (design package p.10, exact JSON field
 // names; no invented keys). Queue items copy list items; edits set dirty.
 
-import MidiEngineKit
 import Foundation
+import MidiEngineKit
 
 /// Repeat mode for the playback queue (independent from in-song Loop).
 public enum RepeatMode: String, Sendable, Codable, CaseIterable {
@@ -58,10 +58,14 @@ public struct PlaylistDocument: Sendable, Codable, Equatable {
     public var createdAt: Date
     public var modifiedAt: Date
     public var items: [PlaylistItem]
+    /// 清單級「跳過短曲」設定；nil = 未覆寫（沿用系統級）。schemaVersion 1
+    /// 即納入，舊檔無此欄位解碼為 nil。
+    public var shortTrackSkip: ShortTrackSkipPreference?
 
     public init(
         id: UUID = UUID(), name: String, createdAt: Date = Date(),
-        modifiedAt: Date = Date(), items: [PlaylistItem] = []
+        modifiedAt: Date = Date(), items: [PlaylistItem] = [],
+        shortTrackSkip: ShortTrackSkipPreference? = nil
     ) {
         schemaVersion = 1
         self.id = id
@@ -69,10 +73,11 @@ public struct PlaylistDocument: Sendable, Codable, Equatable {
         self.createdAt = createdAt
         self.modifiedAt = modifiedAt
         self.items = items
+        self.shortTrackSkip = shortTrackSkip
     }
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion, id, name, createdAt, modifiedAt, items
+        case schemaVersion, id, name, createdAt, modifiedAt, items, shortTrackSkip
     }
 
     static var iso8601: ISO8601DateFormatter {
@@ -112,6 +117,8 @@ public struct PlaylistDocument: Sendable, Codable, Equatable {
             modifiedAt = Date()
         }
         items = (try? c.decode([PlaylistItem].self, forKey: .items)) ?? []
+        shortTrackSkip = try? c.decodeIfPresent(
+            ShortTrackSkipPreference.self, forKey: .shortTrackSkip)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -122,6 +129,50 @@ public struct PlaylistDocument: Sendable, Codable, Equatable {
         try c.encode(Self.iso8601.string(from: createdAt), forKey: .createdAt)
         try c.encode(Self.iso8601.string(from: modifiedAt), forKey: .modifiedAt)
         try c.encode(items, forKey: .items)
+        try c.encodeIfPresent(shortTrackSkip, forKey: .shortTrackSkip)
+    }
+}
+
+/// 「跳過 N 秒以下樂曲」偏好。清單級存於 `PlaylistDocument.shortTrackSkip`
+/// （nil = 未覆寫，沿用系統級），系統級存於 SettingsStore。門檻以 1.0x
+/// 原長判定（不受倍速影響），`<= N` 秒視為短曲；初始化與解碼一律 clamp。
+public struct ShortTrackSkipPreference: Sendable, Codable, Equatable {
+    public static let defaultThresholdSeconds = 10
+    public static let minThresholdSeconds = 1
+    public static let maxThresholdSeconds = 600
+
+    public var enabled: Bool
+    public var thresholdSeconds: Int
+
+    public init(
+        enabled: Bool = false,
+        thresholdSeconds: Int = ShortTrackSkipPreference.defaultThresholdSeconds
+    ) {
+        self.enabled = enabled
+        self.thresholdSeconds = Self.clamped(thresholdSeconds)
+    }
+
+    public static func clamped(_ seconds: Int) -> Int {
+        min(max(seconds, minThresholdSeconds), maxThresholdSeconds)
+    }
+
+    /// 只在啟用且時長已知（非 nil、有限）並 `<= N` 秒時跳過；未知預檢時長
+    /// （nil）不跳，交由載入後的實際曲長複檢。
+    public func shouldSkip(durationSeconds: Double?) -> Bool {
+        guard enabled, let duration = durationSeconds, duration.isFinite else { return false }
+        return duration <= Double(thresholdSeconds)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, thresholdSeconds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        thresholdSeconds = Self.clamped(
+            try c.decodeIfPresent(Int.self, forKey: .thresholdSeconds)
+                ?? Self.defaultThresholdSeconds)
     }
 }
 

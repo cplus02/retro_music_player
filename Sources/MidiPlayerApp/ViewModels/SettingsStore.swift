@@ -73,6 +73,7 @@ public final class SettingsStore {
         static let updateSkippedVersion = "updateSkippedVersion"
         static let updateConsecutiveFailures = "updateConsecutiveFailures"
         static let updateNextRetryAt = "updateNextRetryAt"
+        static let shortTrackSkip = "shortTrackSkip"
     }
 
     /// Production uses `.standard`; tests inject an ephemeral suite.
@@ -417,6 +418,25 @@ public final class SettingsStore {
         set {
             withMutation(keyPath: \.standardRaw) {
                 defaults.set(newValue, forKey: "standardOverride")
+            }
+        }
+    }
+
+    /// 系統級「跳過短曲」偏好（一個 JSON blob；寫入與讀取皆 clamp
+    /// 1...600，損壞值回落預設：關閉、10 秒）。清單未覆寫時即用此值。
+    public var shortTrackSkip: ShortTrackSkipPreference {
+        get {
+            access(keyPath: \.shortTrackSkip)
+            guard let data = defaults.data(forKey: Key.shortTrackSkip),
+                let value = try? JSONDecoder().decode(
+                    ShortTrackSkipPreference.self, from: data)
+            else { return ShortTrackSkipPreference() }
+            return value
+        }
+        set {
+            guard let data = try? JSONEncoder().encode(newValue) else { return }
+            withMutation(keyPath: \.shortTrackSkip) {
+                defaults.set(data, forKey: Key.shortTrackSkip)
             }
         }
     }
