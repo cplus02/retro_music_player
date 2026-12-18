@@ -308,6 +308,33 @@ public final class PlaybackQueueCoordinator {
     /// Mirror of `previousIndex() != nil` (pure; repeat-all wraps).
     public var canStepPrevious: Bool { previousIndex() != nil }
 
+    /// Read-only shuffle candidate pool: the indices `nextIndex(auto:false)`
+    /// could still draw from across successive calls (while `currentIndex`
+    /// stays fixed). Never touches `bag` or `shuffleBagInitialized` (system
+    /// media keys and button states poll this). Mirrors `nextIndex(auto:false)`
+    /// exactly: under repeat-all, draining `bag` refills with every index but
+    /// `currentIndex` (falling back to all indices only when the queue has a
+    /// single item).
+    public var shuffleRemainingCandidates: [Int] {
+        guard !queue.isEmpty else { return [] }
+        let refill: () -> [Int] = {
+            var pool = self.queue.indices.filter { $0 != self.currentIndex }
+            if pool.isEmpty { pool = Array(self.queue.indices) }
+            return pool
+        }
+        if !shuffleBagInitialized {
+            return repeatMode == .all ? refill() : queue.indices.filter { $0 != currentIndex }
+        }
+        guard repeatMode == .all else { return bag }
+        if bag.isEmpty { return refill() }
+        var seen = Set(bag)
+        var combined = bag
+        for idx in refill() where seen.insert(idx).inserted {
+            combined.append(idx)
+        }
+        return combined
+    }
+
     public func play(at index: Int) {
         guard queue.indices.contains(index) else { return }
         currentIndex = index

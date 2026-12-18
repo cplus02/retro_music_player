@@ -102,7 +102,7 @@ struct QueueColumnView: View {
                     ) {
                         index, item in
                         let knownDuration =
-                            item.durationSec.flatMap { $0 > 0 && $0.isFinite ? $0 : nil }
+                            item.durationSec.flatMap { $0 >= 0 && $0.isFinite ? $0 : nil }
                             ?? durationOf(item)
                         QueueRow(
                             item: item, index: index,

@@ -84,8 +84,18 @@ final class DisplayClock {
     /// Identity of the current link source, to detect screen switches.
     @ObservationIgnored private weak var sourceWindow: NSWindow?
     @ObservationIgnored private var sourceIsWindow = false
+    /// Eligibility check for a window to drive the display link (visible,
+    /// unoccluded, and placed on a screen). Overridable in tests.
+    @ObservationIgnored var windowEligibility: @MainActor (NSWindow) -> Bool = DisplayClock.defaultWindowEligibility
+    /// Count of driver starts (used by tests to ensure no redundant restarts).
+    @ObservationIgnored private(set) var driverStartCount = 0
 
     var isRunning: Bool { displayLink != nil || timer != nil }
+    var currentSourceWindow: NSWindow? { sourceWindow }
+
+    private static func defaultWindowEligibility(_ window: NSWindow) -> Bool {
+        window.isVisible && window.occlusionState.contains(.visible) && window.screen != nil
+    }
 
     /// Registers a tick observer (runs before `now` advances) and returns
     /// a token for `stop(observer:)`. Multiple observers may register —
@@ -113,8 +123,10 @@ final class DisplayClock {
     /// (the link tracks moves between screens automatically). Called from
     /// WindowVisibilityReporter on the main thread.
     func attach(window: NSWindow) {
-        attachedWindows = attachedWindows.filter { $0.value != nil && $0.value !== window }
-        attachedWindows.append(WeakWindow(value: window))
+        attachedWindows = attachedWindows.filter { $0.value != nil }
+        if !attachedWindows.contains(where: { $0.value === window }) {
+            attachedWindows.append(WeakWindow(value: window))
+        }
         if isRunning {
             refreshDriverSource()
         }
@@ -135,11 +147,20 @@ final class DisplayClock {
 
     private func preferredWindow() -> NSWindow? {
         attachedWindows = attachedWindows.filter { $0.value != nil }
-        return attachedWindows.first(where: { $0.value?.isVisible == true && $0.value?.screen != nil })?.value
-            ?? attachedWindows.first?.value
+        if let current = sourceWindow,
+            attachedWindows.contains(where: { $0.value === current }),
+            windowEligibility(current)
+        {
+            return current
+        }
+        return attachedWindows.first(where: { entry in
+            guard let window = entry.value else { return false }
+            return windowEligibility(window)
+        })?.value
     }
 
     private func startDriver() {
+        driverStartCount += 1
         divider.reset()
         ensureScreenObserver()
         let target = DisplayLinkTarget()
@@ -182,14 +203,16 @@ final class DisplayClock {
         divider.reset()
     }
 
-    /// Re-picks the link source after attach/detach; a no-op when the
-    /// preferred window (or screen fallback) is unchanged. A window's own
+    /// Re-picks the link source after attach/detach or window visibility
+    /// changes (such as `orderOut` / occlusion / screen placement); a no-op
+    /// when the preferred window (or fallback) is unchanged. A window's own
     /// link already follows it across screens, so moves need no restart.
-    private func refreshDriverSource() {
+    func refreshDriverSource() {
         guard isRunning else { return }
         let preferred = preferredWindow()
         let unchanged = (preferred != nil && sourceIsWindow && preferred === sourceWindow)
-            || (preferred == nil && !sourceIsWindow && displayLink != nil)
+            || (preferred == nil && !sourceIsWindow
+                && (displayLink != nil || (NSScreen.main == nil && timer != nil)))
         guard !unchanged else { return }
         stopDriver()
         startDriver()

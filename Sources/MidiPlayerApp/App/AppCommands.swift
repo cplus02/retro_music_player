@@ -45,6 +45,27 @@ struct AppCommands: Commands {
         viewModel.hasSong || !viewModel.queueCoordinator.queue.queue.isEmpty
     }
 
+    /// 「播放」選單的跳過短曲切換（與 Mini Player 右鍵選單一致）：啟用時
+    /// 顯示勾選與目前門檻。
+    @ViewBuilder private var shortSkipMenuToggle: some View {
+        let preference = viewModel.queueCoordinator.effectiveShortTrackSkip
+        if preference.enabled {
+            Button {
+                viewModel.queueCoordinator.setShortTrackSkipEnabled(false)
+            } label: {
+                Label(
+                    L10n.tr(
+                        "format.label", L10n.tr("shortSkip.toggle"),
+                        "≤\(preference.thresholdSeconds)s"),
+                    systemImage: "checkmark")
+            }
+        } else {
+            Button(L10n.tr("shortSkip.toggle")) {
+                viewModel.queueCoordinator.setShortTrackSkipEnabled(true)
+            }
+        }
+    }
+
     private var repeatModeText: String {
         switch viewModel.queueCoordinator.queue.repeatMode {
         case .off: DesignTokens.Copy.repeatOff
@@ -96,7 +117,8 @@ struct AppCommands: Commands {
             Button(DesignTokens.Copy.saveListAs) {
                 Task {
                     await viewModel.queueCoordinator.saveQueueAs(
-                        name: viewModel.queueCoordinator.queue.sourceListName ?? L10n.tr("copy.untitledList"))
+                        name: viewModel.queueCoordinator.queue.sourceListName
+                            ?? L10n.tr("copy.untitledList"))
                 }
             }
             .keyboardShortcut("s", modifiers: [.command, .shift])
@@ -110,7 +132,8 @@ struct AppCommands: Commands {
                 .disabled(actions.focusSearch == nil)
         }
         CommandMenu(DesignTokens.Copy.menuPlayback) {
-            Button(viewModel.transport.isPlaying ? DesignTokens.Copy.pause : DesignTokens.Copy.play) {
+            Button(viewModel.transport.isPlaying ? DesignTokens.Copy.pause : DesignTokens.Copy.play)
+            {
                 Task { await viewModel.transport.togglePlay() }
             }
             .keyboardShortcut(.space, modifiers: spaceModifiers)
@@ -185,13 +208,16 @@ struct AppCommands: Commands {
                     Task { await viewModel.transport.toggleLoop() }
                 }
             }
+            Divider()
+            shortSkipMenuToggle
         }
         CommandMenu(DesignTokens.Copy.menuView) {
             Button(L10n.tr("ui.bab50c8735")) { actions.goToNowPlaying?() }
                 .keyboardShortcut("l", modifiers: .command)
                 .disabled(actions.goToNowPlaying == nil)
             Button(
-                viewModel.settings.queueColumnVisible ? L10n.tr("ui.9d8865284a") : L10n.tr("ui.e52a13d9ba")
+                viewModel.settings.queueColumnVisible
+                    ? L10n.tr("ui.9d8865284a") : L10n.tr("ui.e52a13d9ba")
             ) {
                 viewModel.settings.queueColumnVisible.toggle()
             }

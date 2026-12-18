@@ -229,6 +229,12 @@ struct ShortSkipControl: View {
     @State private var showsPopover = false
     @State private var thresholdText = ""
     @FocusState private var thresholdFocused: Bool
+    /// Mini Player 精簡樣式（20pt 高工具列）：小圖示／小徽章，Popover 內容不變。
+    var compact: Bool = false
+    var arrowEdge: Edge = .top
+    /// Popover 開合回報：Mini Player 工具列的淡入淡出綁此狀態，
+    /// 開著 Popover 移開滑鼠時按鈕不會消失。
+    var onPopoverPresentedChange: ((Bool) -> Void)? = nil
 
     private var coordinator: QueueCoordinator { shell.queueCoordinator }
     private var preference: ShortTrackSkipPreference {
@@ -254,11 +260,15 @@ struct ShortSkipControl: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(L10n.tr("shortSkip.button"))
-        .popover(isPresented: $showsPopover, arrowEdge: .top) {
+        .help(L10n.tr("shortSkip.button"))
+        .popover(isPresented: $showsPopover, arrowEdge: arrowEdge) {
             popoverContent
                 .padding(DesignTokens.space12)
                 .frame(width: 240)
                 .onDisappear { commitThreshold() }
+        }
+        .onChange(of: showsPopover) { _, presented in
+            onPopoverPresentedChange?(presented)
         }
         .onChange(of: preference.thresholdSeconds) { _, seconds in
             thresholdText = String(seconds)
@@ -270,20 +280,27 @@ struct ShortSkipControl: View {
 
     /// 啟用態徽章：琥珀金淺底膠囊「⏱ ≤Ns」＋細描邊。寬度隨內容自適應
     /// （minWidth 不設上限），三位數 `≤600s` 也完整包在膠囊內。
+    /// compact（Mini Player）：20pt 高、10pt 字級、水平 padding 6。
     private var enabledBadge: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: compact ? 3 : 4) {
             Image(systemName: "timer")
-                .font(.system(size: DesignTokens.toolbarGlyphSize, weight: .semibold))
+                .font(
+                    .system(
+                        size: compact ? 10 : DesignTokens.toolbarGlyphSize, weight: .semibold))
             Text("≤\(preference.thresholdSeconds)s")
-                .font(DesignTokens.auxFont.weight(.semibold))
+                .font(
+                    compact
+                        ? .system(size: 10, weight: .semibold)
+                        : DesignTokens.auxFont.weight(.semibold)
+                )
                 .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize()
         }
         .foregroundStyle(DesignTokens.accentAmber)
-        .padding(.horizontal, 9)
-        .frame(minWidth: DesignTokens.minHeatSize)
-        .frame(height: DesignTokens.minHeatSize)
+        .padding(.horizontal, compact ? 6 : 9)
+        .frame(minWidth: compact ? 24 : DesignTokens.minHeatSize)
+        .frame(height: compact ? 20 : DesignTokens.minHeatSize)
         .background(Capsule().fill(DesignTokens.accentAmber.opacity(0.16)))
         .overlay(
             Capsule().strokeBorder(DesignTokens.accentAmber.opacity(0.35), lineWidth: 0.75)
@@ -293,10 +310,17 @@ struct ShortSkipControl: View {
 
     private var disabledGlyph: some View {
         Image(systemName: "timer")
-            .font(.system(size: DesignTokens.toolbarGlyphSize, weight: .semibold))
-            .foregroundStyle(Color.primary.opacity(0.45))
-            .frame(width: DesignTokens.minHeatSize, height: DesignTokens.minHeatSize)
-            .contentShape(Circle())
+            .font(
+                .system(
+                    size: compact ? 11 : DesignTokens.toolbarGlyphSize,
+                    weight: compact ? .medium : .semibold)
+            )
+            .foregroundStyle(compact ? Color.secondary : Color.primary.opacity(0.45))
+            .frame(
+                width: compact ? 24 : DesignTokens.minHeatSize,
+                height: compact ? 20 : DesignTokens.minHeatSize
+            )
+            .contentShape(compact ? AnyShape(Rectangle()) : AnyShape(Circle()))
     }
 
     // MARK: - Popover

@@ -162,6 +162,11 @@ public final class NowPlayingCoordinator {
     public var tempoScaleProvider: () -> Double = { 1.0 }
     public var playbackStateProvider: () -> MIDIPlayerState = { .idle }
 
+    /// 短曲跳過感知的步進可用性（ViewModel 接線）。`nil` 退回
+    /// `queue.canStepNext`／`queue.canStepPrevious`，既有測試與行為相容。
+    public var canStepNextProvider: (() -> Bool)?
+    public var canStepPreviousProvider: (() -> Bool)?
+
     /// Queue side of the read-only step checks (never consumes the bag).
     public let queue: PlaybackQueueCoordinator
 
@@ -177,8 +182,10 @@ public final class NowPlayingCoordinator {
     public var hasSong: Bool { hasSongProvider() }
     public var hasQueueItem: Bool { !queue.queue.isEmpty }
     public var canPlayOrPause: Bool { hasSong || hasQueueItem }
-    public var canGoNext: Bool { queue.canStepNext }
-    public var canGoPrevious: Bool { hasSong || queue.canStepPrevious }
+    public var canGoNext: Bool { canStepNextProvider?() ?? queue.canStepNext }
+    public var canGoPrevious: Bool {
+        hasSong || (canStepPreviousProvider?() ?? queue.canStepPrevious)
+    }
     public var canSeek: Bool { hasSong && (durationProvider() ?? 0) > 0 }
 
     public var canStop: Bool {
@@ -266,10 +273,13 @@ public final class NowPlayingCoordinator {
     }
 
     /// Previous-track key (Apple Music rule); see `resolvePreviousTrackAction`.
+    /// The 3-second rule reads the short-skip-aware availability provider:
+    /// a first qualified track with only short tracks ahead must rewind,
+    /// never step into a track the skip would drop.
     public func handlePreviousTrack() async {
         switch resolvePreviousTrackAction(
             hasSong: hasSongProvider(), elapsedSeconds: elapsedProvider(),
-            canStepPrevious: queue.canStepPrevious)
+            canStepPrevious: canStepPreviousProvider?() ?? queue.canStepPrevious)
         {
         case .restartSong: await seekAction(0)
         case .stepPrevious: await previousTrackAction()

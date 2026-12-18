@@ -10,6 +10,15 @@ import Foundation
 import MidiEngineKit
 import UniformTypeIdentifiers
 
+/// 顯式切歌（下一首／上一首）的結果，區分「成功切換」「無合格候選」與
+/// 「被更新的切歌操作取代」，避免快速連按媒體鍵時被取代的舊呼叫誤觸回頭
+/// 或誤彈 Toast。
+public enum QueueStepOutcome: Sendable, Equatable {
+    case stepped
+    case noCandidate(skippedShort: Bool)
+    case superseded
+}
+
 @MainActor
 @Observable
 public final class QueueCoordinator {
@@ -34,8 +43,14 @@ public final class QueueCoordinator {
     var playAction: () async -> Void = {}
     var hasSongProvider: () -> Bool = { false }
     var currentSongURLProvider: () -> URL? = { nil }
-    /// 剛載入完成的實際曲長（1.0x）：未知時長曲目的載入後複檢用。
+    /// 剛載入完成的實際曲長（1.0x）：未知時長曲目的載入後複檢保底用。
     var currentSongDurationProvider: () -> Double? = { nil }
+    /// 無副作用靜態探測：解析檔頭取得曲長，不觸碰現場引擎、不中斷原曲、
+    /// 不動 Now Playing 卡片（試載會把引擎與卡片切到候選短曲再卸載，
+    /// 造成停播與卡片閃跳）。預設走引擎的 static preflight。
+    var inspectDurationAction: (URL) async -> Double? = { url in
+        (try? await MIDIPlayerEngine.inspectSong(url: url))?.durationSeconds
+    }
     var resetSongStateAction: () -> Void = {}
     var clearVoicesAction: () -> Void = {}
     var syncPlaylistStandardsAction: () -> Void = {}
@@ -89,16 +104,84 @@ public final class QueueCoordinator {
         queue.sourceListID != nil ? sourceListSkipName : nil
     }
 
-    /// 佇列項目的已知時長（1.0x 原長）：`item.durationSec`（有限且 > 0）
-    /// 優先，否則查曲庫掃描表；兩者皆無回 nil（未知，載入後複檢）。
+    /// 佇列項目的已知時長（1.0x 原長）：`item.durationSec`（有限且 >= 0，
+    /// 0 秒檔是掃描出的真知識——純 SysEx／Reset 檔）優先，否則查曲庫掃描表
+    /// （同樣收 >= 0）；兩者皆無回 nil（未知，交由靜態探測／載入複檢）。
     private func knownDuration(of item: PlaylistItem, lookup: (PlaylistItem) -> Double?) -> Double?
     {
-        if let d = item.durationSec, d.isFinite, d > 0 { return d }
+        if let d = item.durationSec, d.isFinite, d >= 0 { return d }
         return lookup(item)
     }
 
+    /// 已知時長 + 已解析路徑第二鍵：搬移檔案的 `fallbackPath` 未命中時，
+    /// 以 bookmark 解析出的現行路徑再查一次曲庫表（同一份快取）。
+    private func knownDuration(of item: PlaylistItem, url: URL, lookup: (PlaylistItem) -> Double?)
+        -> Double?
+    {
+        if let known = knownDuration(of: item, lookup: lookup) { return known }
+        if let byPath = library.duration(forPath: url.path), byPath.isFinite, byPath >= 0 {
+            return byPath
+        }
+        return nil
+    }
+
+    /// 該索引是否為「已知短曲」（唯讀；可用性檢查用，不做任何探測）。
+    /// 先走 O(1) 記憶體查表；僅未命中且項目帶有書籤時才解析書籤補查搬移路徑，
+    /// 避免輪詢時在主執行緒無謂觸碰檔案系統。
+    private func isKnownShort(
+        at index: Int, _ skip: ShortTrackSkipPreference, _ durationOf: (PlaylistItem) -> Double?
+    ) -> Bool {
+        guard queue.queue.indices.contains(index) else { return false }
+        let item = queue.queue[index]
+        if let known = knownDuration(of: item, lookup: durationOf) {
+            return skip.shouldSkip(durationSeconds: known)
+        }
+        guard !item.bookmark.isEmpty, let url = BookmarkResolver.resolve(item).url else {
+            return false
+        }
+        guard let byPath = library.duration(forPath: url.path), byPath.isFinite, byPath >= 0 else {
+            return false
+        }
+        return skip.shouldSkip(durationSeconds: byPath)
+    }
+
+    /// 短曲跳過啟用時，該方向是否存在「非已知短曲」候選（已知長曲或未知
+    /// 待探測都算有）：系統媒體鍵 3 秒規則與控制中心按鈕狀態用。唯讀，
+    /// 洗牌模式走未播池，零袋消耗。
+    public var canStepNextConsideringShortSkip: Bool {
+        canStepConsideringShortSkip(forward: true)
+    }
+
+    public var canStepPreviousConsideringShortSkip: Bool {
+        canStepConsideringShortSkip(forward: false)
+    }
+
+    private func canStepConsideringShortSkip(forward: Bool) -> Bool {
+        let skip = effectiveShortTrackSkip
+        guard skip.enabled else {
+            return forward ? queue.canStepNext : queue.canStepPrevious
+        }
+        let durationOf = library.durationLookup()
+        if forward, queue.shuffleEnabled {
+            return queue.shuffleRemainingCandidates.contains {
+                !isKnownShort(at: $0, skip, durationOf)
+            }
+        }
+        var cursor = queue.currentIndex
+        var visited = Set<Int>()
+        while let candidate: Int = forward
+            ? nextSequentialCandidate(after: cursor) : previousCandidate(after: cursor)
+        {
+            guard visited.insert(candidate).inserted else { break }
+            cursor = candidate
+            if !isKnownShort(at: candidate, skip, durationOf) { return true }
+        }
+        return false
+    }
+
     /// 寫入入口：來源清單存在時寫清單級（不動系統級、不標記佇列 dirty），
-    /// 否則寫系統級。寫入即記憶於該層級。
+    /// 否則寫系統級。寫入即記憶於該層級。寫完通知 `onQueueStateChanged`，
+    /// 讓系統控制中心的按鈕狀態即時反映新的跳過可用性。
     public func updateShortTrackSkip(_ preference: ShortTrackSkipPreference) {
         if let sid = queue.sourceListID, playlistStore.loadDocument(id: sid) != nil {
             playlistStore.updateShortTrackSkip(preference, for: sid)
@@ -107,6 +190,7 @@ public final class QueueCoordinator {
             settings.shortTrackSkip = preference
             sourceListSkipPreference = nil
         }
+        onQueueStateChanged?()
     }
 
     public func setShortTrackSkipEnabled(_ on: Bool) {
@@ -145,6 +229,99 @@ public final class QueueCoordinator {
         await engine.unload()
         resetSongStateAction()
         clearVoicesAction()
+    }
+
+    /// 未載入狀態的起播入口（Mini Player 拖放多檔／開檔、.m3u8 匯入、
+    /// 空狀態按播放鍵共用）：從 `startIndex` 起找第一首合格曲目載入。
+    /// 啟用短曲跳過時與切歌完全一致：已知短曲零載入略過、未知時長無副
+    /// 作用靜態探測（探測判短零載入略過）、探測無法判定才載入複檢（短曲
+    /// 卸載續找）、損毀／載入失敗續跳。關閉跳過時直接載入起點。
+    /// `autoPlay` 在載入成功後接續播放。回傳是否載入並就緒合格曲目。
+    @discardableResult
+    public func loadFirstQualifiedTrack(
+        from startIndex: Int? = nil, autoPlay: Bool = false
+    ) async -> Bool {
+        guard !queue.queue.isEmpty else { return false }
+        navigationGeneration += 1
+        let generation = navigationGeneration
+        let start =
+            startIndex.flatMap { queue.queue.indices.contains($0) ? $0 : nil }
+            ?? queue.currentIndex ?? 0
+        let skip = effectiveShortTrackSkip
+        guard skip.enabled else {
+            queue.play(at: start)
+            syncQueueState()
+            await loadQueueItem(queue.queue[start])
+            guard generation == navigationGeneration else { return false }
+            if hasSongProvider(), autoPlay {
+                await playAction()
+            }
+            return hasSongProvider()
+        }
+        let durationOf = library.durationLookup()
+        var skippedShort = 0
+        var visited = Set<Int>()
+        var candidate: Int? = start
+        while let index = candidate {
+            guard visited.insert(index).inserted else { break }
+            guard generation == navigationGeneration else { return false }
+            let item = queue.queue[index]
+            let resolved = BookmarkResolver.resolve(item)
+            guard let url = resolved.url else {
+                candidate = nextSequentialCandidate(after: index)
+                continue  // 缺檔：無法播放，略過
+            }
+            let known = knownDuration(of: item, url: url, lookup: durationOf)
+            if let known, skip.shouldSkip(durationSeconds: known) {
+                skippedShort += 1
+                candidate = nextSequentialCandidate(after: index)
+                continue  // 已知短曲：零載入略過
+            }
+            // 未知時長：無副作用靜態探測（解析檔頭，不觸碰現場引擎）。
+            if known == nil {
+                let inspected = await inspectDurationAction(url)
+                guard generation == navigationGeneration else { return false }
+                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                    skippedShort += 1
+                    candidate = nextSequentialCandidate(after: index)
+                    continue  // 探測為短曲：零載入略過
+                }
+            }
+            // 已知長曲或探測無法判定：載入後以實際曲長複檢保底。
+            await loadSongAction(url)
+            let expected = url.standardizedFileURL
+            let loadedOK =
+                hasSongProvider()
+                && currentSongURLProvider()?.standardizedFileURL == expected
+            if loadedOK, skip.shouldSkip(durationSeconds: currentSongDurationProvider()) {
+                skippedShort += 1
+                await unloadTriedShortSong()  // expected 已比對：世代過期也不殘留短曲
+                if generation != navigationGeneration { return false }
+                candidate = nextSequentialCandidate(after: index)
+                continue
+            }
+            guard generation == navigationGeneration else { return false }
+            guard loadedOK else {
+                candidate = nextSequentialCandidate(after: index)
+                continue  // 損毀／載入失敗：續跳
+            }
+            // 合格：已載入完成，移動指標並就緒（autoPlay 接續播放）。
+            queue.play(at: index)
+            if resolved.isStale, let sid = queue.sourceListID {
+                playlistStore.relink(item, in: sid, to: url)
+            }
+            syncQueueState()
+            guard generation == navigationGeneration else { return false }
+            if autoPlay {
+                await playAction()
+            }
+            return true
+        }
+        if skippedShort > 0 {
+            toasts.enqueue(L10n.tr("shortSkip.noneLonger", Int64(skip.thresholdSeconds)))
+        }
+        syncQueueState()
+        return false
     }
 
     func syncQueueState() {
@@ -231,36 +408,60 @@ public final class QueueCoordinator {
         }
     }
 
-    public func stepNext() async {
+    /// 媒體鍵／按鈕共用的「下一首」。實際切到合格曲目回傳 true。
+    @discardableResult
+    public func stepNext() async -> Bool {
         navigationGeneration += 1
         let generation = navigationGeneration
         if effectiveShortTrackSkip.enabled {
-            await stepSkippingShort(forward: true, generation: generation)
-        } else if let nxt = queue.nextIndex(auto: false) {
-            await playQueueItem(at: nxt)
+            return await stepSkippingShort(forward: true, generation: generation) == .stepped
         }
+        guard let nxt = queue.nextIndex(auto: false) else { return false }
+        await playQueueItem(at: nxt)
+        return true
     }
 
     public func stepPrevious() async {
+        _ = await stepPreviousOutcome(toastIfNoCandidate: true)
+    }
+
+    /// 媒體鍵／按鈕共用的「上一首」。`toastIfNoCandidate: false` 供媒體鍵
+    /// 使用：3 秒規則會在無候選時回退到「重播本曲開頭」，誤彈 Toast 反而
+    /// 干擾。實際切到合格曲目回傳 true。
+    @discardableResult
+    public func stepPrevious(toastIfNoCandidate: Bool) async -> Bool {
+        await stepPreviousOutcome(toastIfNoCandidate: toastIfNoCandidate) == .stepped
+    }
+
+    /// 區分 `.stepped`／`.noCandidate(skippedShort:)`／`.superseded` 的上一首入口，
+    /// 供媒體鍵在「無候選」與「被連按取代」間精準收尾。
+    public func stepPreviousOutcome(toastIfNoCandidate: Bool) async -> QueueStepOutcome {
         navigationGeneration += 1
         let generation = navigationGeneration
         if effectiveShortTrackSkip.enabled {
-            await stepSkippingShort(forward: false, generation: generation)
-        } else if let prev = queue.previousIndex() {
-            await playQueueItem(at: prev)
+            return await stepSkippingShort(
+                forward: false, generation: generation, toastIfNoCandidate: toastIfNoCandidate)
         }
+        guard let prev = queue.previousIndex() else {
+            return .noCandidate(skippedShort: false)
+        }
+        await playQueueItem(at: prev)
+        return .stepped
     }
 
     /// 跳過短曲的顯式切歌：往後／往前找第一首合格曲目。已知時長零載入
-    /// 略過；未知時長載入後以實際曲長複檢，短曲卸載重置續找；損毀／載入
-    /// 失敗續跳。命中合格曲直接切過去（已載入，不重載）。
+    /// 略過；未知時長先做無副作用靜態探測（不中斷原曲、不動卡片），探測
+    /// 仍無法判定才載入複檢；損毀／載入失敗續跳。命中合格曲直接切過去
+    /// （已載入，不重載）。
     /// - 迭代：僅「往後＋洗牌」走 `nextIndex(auto:false)`（bag 消耗即推進）；
     ///   其餘（含洗牌模式的上一首）以候選位置自行推進，不動 currentIndex，
     ///   洗牌袋零消耗。
     /// - 收尾：只有確實跳過過短曲（`skippedShort > 0`）才彈一行短 Toast；
     ///   單純首尾無候選（Repeat off）與關閉跳過短曲行為一致，靜默不動作。
-    private func stepSkippingShort(forward: Bool, generation: Int) async {
-        guard !queue.queue.isEmpty else { return }
+    private func stepSkippingShort(
+        forward: Bool, generation: Int, toastIfNoCandidate: Bool = true
+    ) async -> QueueStepOutcome {
+        guard !queue.queue.isEmpty else { return .noCandidate(skippedShort: false) }
         let skip = effectiveShortTrackSkip
         let durationOf = library.durationLookup()
         var visited = Set<Int>()
@@ -273,47 +474,58 @@ public final class QueueCoordinator {
                 : previousCandidate(after: cursor))
         {
             guard visited.insert(candidate).inserted else { break }
-            guard generation == navigationGeneration else { return }
+            guard generation == navigationGeneration else { return .superseded }
             guard queue.queue.indices.contains(candidate) else { break }
             cursor = candidate
             let item = queue.queue[candidate]
-            if let known = knownDuration(of: item, lookup: durationOf),
-                skip.shouldSkip(durationSeconds: known)
-            {
-                skippedShort += 1
-                continue  // 已知短曲：零載入略過
-            }
             let resolved = BookmarkResolver.resolve(item)
             guard let url = resolved.url else {
                 continue  // 缺檔：無法播放，略過
             }
-            // 已知非短曲或時長未知：載入後以實際曲長複檢。
+            let known = knownDuration(of: item, url: url, lookup: durationOf)
+            if let known, skip.shouldSkip(durationSeconds: known) {
+                skippedShort += 1
+                continue  // 已知短曲：零載入略過
+            }
+            // 未知時長：無副作用靜態探測（解析檔頭，不觸碰現場引擎）。
+            if known == nil {
+                let inspected = await inspectDurationAction(url)
+                guard generation == navigationGeneration else { return .superseded }
+                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                    skippedShort += 1
+                    continue  // 探測為短曲：零載入略過，原曲不受打擾
+                }
+            }
+            // 已知長曲或探測無法判定：載入後以實際曲長複檢保底。
             await loadSongAction(url)
-            guard generation == navigationGeneration else { return }
             let expected = url.standardizedFileURL
             let loadedOK =
                 hasSongProvider()
                 && currentSongURLProvider()?.standardizedFileURL == expected
-            guard loadedOK else { continue }  // 損毀／載入失敗：續跳
-            if skip.shouldSkip(durationSeconds: currentSongDurationProvider()) {
+            if loadedOK, skip.shouldSkip(durationSeconds: currentSongDurationProvider()) {
                 skippedShort += 1
-                await unloadTriedShortSong()
+                await unloadTriedShortSong()  // expected 已比對：世代過期也不殘留短曲
+                if generation != navigationGeneration { return .superseded }
                 continue
             }
+            guard generation == navigationGeneration else { return .superseded }
+            guard loadedOK else { continue }  // 損毀／載入失敗：續跳
             // 合格：已載入完成，直接切過去（不重載同一首歌）。
             queue.play(at: candidate)
             if resolved.isStale, let sid = queue.sourceListID {
                 playlistStore.relink(item, in: sid, to: url)
             }
             syncQueueState()
-            guard generation == navigationGeneration else { return }
+            guard generation == navigationGeneration else { return .superseded }
             await playAction()
-            return
+            return .stepped
         }
-        if skippedShort > 0 {
+        guard generation == navigationGeneration else { return .superseded }
+        if skippedShort > 0, toastIfNoCandidate {
             toasts.enqueue(L10n.tr("shortSkip.noneLonger", Int64(skip.thresholdSeconds)))
         }
         syncQueueState()
+        return .noCandidate(skippedShort: skippedShort > 0)
     }
 
     /// 順序模式往後的候選（不動 currentIndex）：index+1，Repeat all 包回首。
@@ -596,8 +808,12 @@ public final class QueueCoordinator {
     /// Ended auto-advance: skips missing/corrupt files (one toast), wraps
     /// only when Repeat all/one; otherwise stops at the tail. With short-
     /// track skip enabled: known-short candidates are skipped without a
-    /// load; unknown-duration ones are checked after load and unloaded if
-    /// short; Repeat One never skips the current track (explicit intent).
+    /// load; unknown-duration ones go through the side-effect-free static
+    /// probe first (the engine and the Now Playing card stay untouched),
+    /// and only unresolvable ones fall back to load-then-recheck; Repeat
+    /// One never skips the current track (explicit intent). `currentIndex`
+    /// moves only after a candidate is confirmed qualified — a tail of
+    /// short tracks under Repeat off leaves the selection where it is.
     func autoAdvance() async {
         isAutoAdvancing = true
         defer {
@@ -611,55 +827,84 @@ public final class QueueCoordinator {
         var skipped = 0
         var skippedShort = 0
         var visited = Set<Int>()
-        while let nxt = queue.nextIndex(auto: skipped == 0), visited.insert(nxt).inserted {
+        var cursor = queue.currentIndex
+        let nextAutoCandidate: () -> Int? = {
+            if self.queue.shuffleEnabled {
+                return self.queue.nextIndex(auto: skipped == 0)
+            }
+            if self.queue.repeatMode == .one, skipped == 0, visited.isEmpty,
+                let cur = self.queue.currentIndex
+            {
+                return cur
+            }
+            return self.nextSequentialCandidate(after: cursor)
+        }
+        while let nxt = nextAutoCandidate(), visited.insert(nxt).inserted {
             guard generation == navigationGeneration else { return }
+            guard queue.queue.indices.contains(nxt) else { break }
+            cursor = nxt
             let repeatOneReplay = queue.repeatMode == .one && nxt == queue.currentIndex
-            queue.play(at: nxt)
-            syncQueueState()
-            guard let item = queue.currentItem else { return }
+            let item = queue.queue[nxt]
             let resolved = BookmarkResolver.resolve(item)
             guard let url = resolved.url else {
                 skipped += 1
                 continue
             }
+            let known = knownDuration(of: item, url: url, lookup: durationOf)
             // 已知短曲零載入略過（單曲循環重播目前曲目除外）。
-            if !repeatOneReplay,
-                let known = knownDuration(of: item, lookup: durationOf),
-                skip.shouldSkip(durationSeconds: known)
-            {
+            if !repeatOneReplay, let known, skip.shouldSkip(durationSeconds: known) {
                 skippedShort += 1
                 continue
             }
-            await loadSongAction(url)
-            guard generation == navigationGeneration else { return }
-            let expected = url.standardizedFileURL
-            guard hasSongProvider(), currentSongURLProvider()?.standardizedFileURL == expected
-            else {
-                skipped += 1
-                continue
+            // 未知時長：無副作用靜態探測（不重啟已結束的現場、不閃卡片）。
+            if !repeatOneReplay, skip.enabled, known == nil {
+                let inspected = await inspectDurationAction(url)
+                guard generation == navigationGeneration else { return }
+                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                    skippedShort += 1
+                    continue
+                }
             }
-            // 未知時長載入複檢：實際曲長仍是短曲 → 不播，卸載重置續跳。
-            if !repeatOneReplay, skip.enabled,
-                let actual = currentSongDurationProvider(), actual.isFinite, actual >= 0,
-                actual <= Double(skip.thresholdSeconds)
+            await loadSongAction(url)
+            let expected = url.standardizedFileURL
+            let loadedOK =
+                hasSongProvider()
+                && currentSongURLProvider()?.standardizedFileURL == expected
+            // 未知時長載入複檢保底（僅探測無法判定時抵達）：實際曲長仍是
+            // 短曲 → 不播，卸載重置續跳；expected 已比對，世代過期也不殘留。
+            if loadedOK, !repeatOneReplay,
+                skip.shouldSkip(durationSeconds: currentSongDurationProvider())
             {
                 skippedShort += 1
                 await unloadTriedShortSong()
+                if generation != navigationGeneration { return }
                 continue
             }
+            guard generation == navigationGeneration else { return }
+            guard loadedOK else {
+                skipped += 1
+                continue
+            }
+            // 確認這首合格且載入成功才移動 currentIndex（尾端全短曲／保底卸載不錯停在短曲上）。
+            queue.play(at: nxt)
+            if resolved.isStale, let sid = queue.sourceListID {
+                playlistStore.relink(item, in: sid, to: url)
+            }
+            syncQueueState()
+            guard generation == navigationGeneration else { return }
             await playAction()
             if skipped > 0 {
                 toasts.enqueue(L10n.tr("ui.2c0b4ea9bd", Int64(skipped)))
             }
             return
         }
-        // 掃描一輪無合格曲目：確實跳過過短曲才報「沒有超過 N 秒」（試載
-        // 過的短曲已在複檢當下卸載重置）；缺檔另有自己的 Toast。
+        // 掃描一輪無合格曲目：確實跳過過短曲才報「沒有超過 N 秒」；缺檔
+        // 另有自己的 Toast。currentIndex 留在原處（未提前 play）。
         if skippedShort > 0 {
             toasts.enqueue(L10n.tr("shortSkip.noneLonger", Int64(skip.thresholdSeconds)))
         }
         if skipped > 0 { toasts.enqueue(L10n.tr("ui.2c0b4ea9bd", Int64(skipped))) }
-        // Tail with Repeat off: stay at the end (engine already ended).
+        // Tail with Repeat off: stay where the ended song is.
         syncQueueState()
     }
 
@@ -857,7 +1102,8 @@ public final class QueueCoordinator {
             return
         }
         // 啟用短曲跳過：從頭找第一首合格曲目起播。已知短曲零載入略過、
-        // 未知時長載入複檢（短曲卸載續找）、損毀／載入失敗續跳。命中
+        // 未知時長先無副作用靜態探測（不觸碰現場引擎、不動卡片），探測
+        // 無法判定才載入複檢（短曲卸載續找）、損毀／載入失敗續跳。命中
         // 合格曲直接切過去（已載入，不重載）。全缺檔不誤報短曲 Toast。
         navigationGeneration += 1
         let generation = navigationGeneration
@@ -866,28 +1112,36 @@ public final class QueueCoordinator {
         for index in queue.queue.indices {
             guard generation == navigationGeneration else { return }
             let item = queue.queue[index]
-            if let known = knownDuration(of: item, lookup: durationOf),
-                skip.shouldSkip(durationSeconds: known)
-            {
-                skippedShort += 1
-                continue
-            }
             let resolved = BookmarkResolver.resolve(item)
             guard let url = resolved.url else {
                 continue
             }
+            let known = knownDuration(of: item, url: url, lookup: durationOf)
+            if let known, skip.shouldSkip(durationSeconds: known) {
+                skippedShort += 1
+                continue
+            }
+            if known == nil {
+                let inspected = await inspectDurationAction(url)
+                guard generation == navigationGeneration else { return }
+                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                    skippedShort += 1
+                    continue
+                }
+            }
             await loadSongAction(url)
-            guard generation == navigationGeneration else { return }
             let expected = url.standardizedFileURL
             let loadedOK =
                 hasSongProvider()
                 && currentSongURLProvider()?.standardizedFileURL == expected
-            guard loadedOK else { continue }
-            if skip.shouldSkip(durationSeconds: currentSongDurationProvider()) {
+            if loadedOK, skip.shouldSkip(durationSeconds: currentSongDurationProvider()) {
                 skippedShort += 1
-                await unloadTriedShortSong()
+                await unloadTriedShortSong()  // expected 已比對：世代過期也不殘留
+                if generation != navigationGeneration { return }
                 continue
             }
+            guard generation == navigationGeneration else { return }
+            guard loadedOK else { continue }
             queue.play(at: index)
             if resolved.isStale, let sid = queue.sourceListID {
                 playlistStore.relink(item, in: sid, to: url)
@@ -1000,12 +1254,15 @@ public final class QueueCoordinator {
     }
 
     private func performSystemOpen(supported: [URL], skipped: Int) async -> SystemOpenOutcome {
+        navigationGeneration += 1
+        let generation = navigationGeneration
         library.add(urls: supported)
         if supported.count == 1, let url = supported.first {
             let item = playlistStore.makeItem(for: url)
             queue.loadSingle(item)
             syncQueueState()
             await loadSongAction(url)
+            guard generation == navigationGeneration else { return .openedSingle(url) }
             if hasSongProvider() {
                 await playAction()
                 if skipped > 0 { toasts.enqueue(L10n.tr("ui.4a8b5a6272", Int64(skipped))) }
@@ -1017,7 +1274,10 @@ public final class QueueCoordinator {
         // Multi-file: append (then auto-sort) and start from the first
         // playable track so existing queue content is preserved. With
         // short-track skip enabled, known-short tracks are skipped without
-        // a load; unknown ones are checked after load and unloaded if short.
+        // a load; unknown ones go through the side-effect-free static probe
+        // first (engine and card untouched), and only unresolvable ones
+        // fall back to load-then-recheck. `currentIndex` moves only after
+        // the target is confirmed qualified.
         let items = supported.map { playlistStore.makeItem(for: $0) }
         let wasEmpty = queue.queue.isEmpty
         queue.appendItems(items)
@@ -1032,35 +1292,61 @@ public final class QueueCoordinator {
         let skip = effectiveShortTrackSkip
         let durationOf = library.durationLookup()
         var firstOK: URL?
+        var firstOKIndex: Int?
         var failed = 0
         var skippedShort = 0
         for entry in ordered {
-            if skip.enabled,
-                let item = queue.queue.indices.contains(entry.index)
-                    ? queue.queue[entry.index] : nil,
-                let known = knownDuration(of: item, lookup: durationOf),
-                skip.shouldSkip(durationSeconds: known)
-            {
+            guard generation == navigationGeneration else {
+                return .ignored(skipped: skipped + failed + skippedShort)
+            }
+            guard queue.queue.indices.contains(entry.index) else { continue }
+            let item = queue.queue[entry.index]
+            let resolved = BookmarkResolver.resolve(item)
+            let url = resolved.url ?? entry.url
+            let known = knownDuration(of: item, url: url, lookup: durationOf)
+            if skip.enabled, let known, skip.shouldSkip(durationSeconds: known) {
                 skippedShort += 1
                 continue
             }
-            queue.play(at: entry.index)
-            syncQueueState()
-            await loadSongAction(entry.url)
-            if hasSongProvider() {
+            if skip.enabled, known == nil {
+                let inspected = await inspectDurationAction(url)
+                guard generation == navigationGeneration else {
+                    return .ignored(skipped: skipped + failed + skippedShort)
+                }
+                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                    skippedShort += 1
+                    continue
+                }
+            }
+            await loadSongAction(url)
+            let expected = url.standardizedFileURL
+            let loadedOK =
+                hasSongProvider()
+                && currentSongURLProvider()?.standardizedFileURL == expected
+            if loadedOK {
                 if skip.enabled,
                     skip.shouldSkip(durationSeconds: currentSongDurationProvider())
                 {
                     skippedShort += 1
                     await unloadTriedShortSong()
+                    if generation != navigationGeneration {
+                        return .ignored(skipped: skipped + failed + skippedShort)
+                    }
                     continue
                 }
+                guard generation == navigationGeneration else {
+                    return .ignored(skipped: skipped + failed + skippedShort)
+                }
                 firstOK = entry.url
+                firstOKIndex = entry.index
                 break
+            }
+            guard generation == navigationGeneration else {
+                return .ignored(skipped: skipped + failed + skippedShort)
             }
             failed += 1
         }
-        guard let firstOK else {
+        guard let firstOK, let firstOKIndex else {
             if skippedShort > 0 {
                 toasts.enqueue(L10n.tr("shortSkip.noneLonger", Int64(skip.thresholdSeconds)))
             } else {
@@ -1068,9 +1354,19 @@ public final class QueueCoordinator {
             }
             return .ignored(skipped: skipped + supported.count)
         }
+        queue.play(at: firstOKIndex)
+        syncQueueState()
         await playAction()
         let totalSkipped = skipped + failed + skippedShort
         if totalSkipped > 0 { toasts.enqueue(L10n.tr("ui.d96942643f", Int64(totalSkipped))) }
         return .openedQueue(start: firstOK, total: supported.count, skipped: totalSkipped)
+    }
+
+    /// 媒體鍵上一首的收尾：沒有歌且啟用短曲跳過時，補一行「沒有超過 N 秒」
+    /// （3 秒規則回退不到重播：無歌可回，改以一行短提示說明佇列全為短曲）。
+    public func enqueueNoneLongerToastIfSkipEnabled() {
+        let skip = effectiveShortTrackSkip
+        guard skip.enabled, !hasSongProvider() else { return }
+        toasts.enqueue(L10n.tr("shortSkip.noneLonger", Int64(skip.thresholdSeconds)))
     }
 }

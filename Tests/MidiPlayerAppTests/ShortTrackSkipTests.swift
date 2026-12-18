@@ -31,6 +31,17 @@ private func minimalMIDI(beats: Int) -> Data {
         ] + length + track)
 }
 
+/// 0 秒 MIDI：單一音軌只有 EOT（模擬純 SysEx／Reset 檔——無發聲事件，
+/// 掃描得 durationSeconds == 0.0）。
+private func zeroLengthMIDI() -> Data {
+    let track: [UInt8] = [0x00, 0xff, 0x2f, 0]
+    return Data(
+        [
+            0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+            0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, 4,
+        ] + track)
+}
+
 /// Isolated VM: temp playlist/ROM dirs, private defaults, headless engine
 /// with a near-realtime pump (playback survives the assertion window).
 @MainActor
@@ -89,11 +100,20 @@ private final class Harness {
             durationSec: nil)
     }
 
+    /// 0 秒檔的佇列項目（durationSec nil；掃描後由曲庫表提供 0.0）。
+    func zeroItem(_ name: String) throws -> PlaylistItem {
+        let url = root.appendingPathComponent(name)
+        try zeroLengthMIDI().write(to: url)
+        return PlaylistItem(
+            id: UUID(), title: name, bookmark: Data(), fallbackPath: url.path,
+            durationSec: nil)
+    }
+
     func loadCurrentAndPlay(_ index: Int) async throws {
         player.queueCoordinator.queue.play(at: index)
         player.queueCoordinator.syncQueueState()
         guard let item = player.queueCoordinator.queue.currentItem else { return }
-        if let url = BookmarkResolver.resolve(item).url {
+        if BookmarkResolver.resolve(item).url != nil {
             await player.queueCoordinator.loadQueueItem(item)
             await player.queueCoordinator.playAction()
         }
@@ -106,19 +126,25 @@ private final class Harness {
     }
 }
 
-/// 掃描永不回傳時長（durationSeconds = 0，durationLookup 只收 >0）：
-/// 佇列曲目恆為「未知時長」，試載複檢路徑不受背景掃描時序影響。
+/// 掃描器恆拋錯：條目停留在 `inspected == false`、`durationSeconds == nil`
+/// （真正未掃描，而非「掃出 0 秒」）。佇列曲目恆為未知時長，且不受背景
+/// 掃描時序影響——驗證靜態探測／載入複檢路徑皆 deterministic。
 @MainActor
 private func makeNoDurationLibrary(at directory: URL) -> LibraryStore {
     LibraryStore(
         directory: directory,
-        inspector: { url in
-            SongMetadata(
-                title: url.deletingPathExtension().lastPathComponent, url: url,
-                formatDescription: "SMF Type 0", container: .smf, durationSeconds: 0,
-                segmentCount: 1, trackCount: 1, standards: [.gm1])
-        },
+        inspector: { _ in throw CancellationError() },
         persists: false)
+}
+
+/// 記錄推播快照的假後端：驗證 Now Playing 卡片從未切到短曲。
+@MainActor
+private final class RecordingBackend: NowPlayingBackend {
+    private(set) var applied: [NowPlayingSnapshot] = []
+    func install(handlers: NowPlayingCommandHandlers) {}
+    func uninstall() {}
+    func apply(_ snapshot: NowPlayingSnapshot) { applied.append(snapshot) }
+    func clear() {}
 }
 
 @MainActor
@@ -433,9 +459,11 @@ private func waitFor(
         })
         defer { h.tearDown() }
         let qc = h.player.queueCoordinator
+        // 保底路徑專測：注入 nil 探測（探測器無法判定），強制走載入複檢。
+        qc.inspectDurationAction = { _ in nil }
         qc.setShortTrackSkipEnabled(true)
-        // 未知時長曲（掃描回 0 → 恆未知）夾在兩首長曲之間：載入後複檢
-        // 判短 → 卸載續跳，落在第二首長曲。
+        // 未知時長曲（真未掃描）夾在兩首長曲之間：載入後複檢判短 →
+        // 卸載續跳，落在第二首長曲。
         let long0 = try h.item("k0.mid", beats: 40, duration: 20.0)
         let unknownShort = try h.unknownItem("k1.mid", beats: 2)  // 實際 ≈1.5s
         let long1 = try h.item("k2.mid", beats: 40, duration: 20.0)
@@ -454,6 +482,7 @@ private func waitFor(
         })
         defer { h.tearDown() }
         let qc = h.player.queueCoordinator
+        qc.inspectDurationAction = { _ in nil }  // 保底路徑：試載複檢
         qc.setShortTrackSkipEnabled(true)
         // 目前曲目用長曲（避免 1 秒短曲在 pump 下自然結束觸發真實
         // autoAdvance 與手動呼叫交錯），候選為已知短曲 + 恆未知短曲。
@@ -478,6 +507,7 @@ private func waitFor(
         })
         defer { h.tearDown() }
         let qc = h.player.queueCoordinator
+        qc.inspectDurationAction = { _ in nil }  // 保底路徑：試載複檢
         qc.setShortTrackSkipEnabled(true)
         let long = try h.item("v0.mid", beats: 40, duration: 20.0)
         let u1 = try h.unknownItem("v1.mid", beats: 2)
@@ -500,15 +530,31 @@ private func waitFor(
         let qc = h.player.queueCoordinator
         qc.setShortTrackSkipEnabled(true)
         let short = try h.item("ro.mid", beats: 2, duration: 1.0)
-        qc.queue.appendItems([short])
+        let long = try h.item("ro2.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([short, long])
         qc.queue.cycleRepeat()
         qc.queue.cycleRepeat()  // off → all → one
         #expect(qc.queue.repeatMode == .one)
         qc.syncQueueState()
         try await h.loadCurrentAndPlay(0)
+        let shortURL = try #require(BookmarkResolver.resolve(short).url).standardizedFileURL
+        let originalLoad = qc.loadSongAction
+        var reloadedURLs: [URL] = []
+        qc.loadSongAction = { url in
+            reloadedURLs.append(url.standardizedFileURL)
+            await originalLoad(url)
+        }
+        let originalPlay = qc.playAction
+        var playCalls = 0
+        qc.playAction = {
+            playCalls += 1
+            await originalPlay()
+        }
         await qc.autoAdvance()
-        // 單曲循環重播目前曲目：不跳過、不卸載。
+        // 單曲循環重播目前曲目：必須重播 0（短曲），不得滑到 1 或靜默停止。
         #expect(qc.queue.currentIndex == 0)
+        #expect(reloadedURLs == [shortURL])
+        #expect(playCalls == 1)
         try await waitFor(h.player.hasSong, message: "repeat one keeps playing")
         #expect(
             !h.player.toasts.toasts.contains {
@@ -588,6 +634,7 @@ private func waitFor(
         })
         defer { h.tearDown() }
         let qc = h.player.queueCoordinator
+        qc.inspectDurationAction = { _ in nil }  // 保底路徑：試載複檢
         qc.setShortTrackSkipEnabled(true)
         // 目前曲目用長曲（避免自然結束競態），候選為恆未知短曲。
         let long = try h.item("u0.mid", beats: 40, duration: 20.0)
@@ -811,5 +858,439 @@ private func waitFor(
             #expect(visited.insert(nxt).inserted)
         }
         #expect(visited.count == 5)
+    }
+
+    // MARK: - 媒體鍵整合（⏮ 與跳過短曲）
+
+    @Test @MainActor func mediaKeyPreviousSkipsUnknownShortWithoutTouchingIt() async throws {
+        let h = try Harness(library: { root in
+            makeNoDurationLibrary(at: root.appendingPathComponent("lib"))
+        })
+        defer { h.tearDown() }
+        let player = h.player
+        let qc = player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let long0 = try h.item("k0.mid", beats: 40, duration: 20.0)
+        let unknownShort = try h.unknownItem("k1.mid", beats: 2)
+        let long2 = try h.item("k2.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([long0, unknownShort, long2])
+        qc.syncQueueState()
+        // 卡片與載入觀測：短曲 k1 不得被載入、不得出現在系統卡片上。
+        let backend = RecordingBackend()
+        player.nowPlaying.attach(backend: backend)
+        let k1URL = try #require(BookmarkResolver.resolve(unknownShort).url)
+        let originalLoad = qc.loadSongAction
+        var loadedK1 = false
+        qc.loadSongAction = { url in
+            if url.standardizedFileURL == k1URL.standardizedFileURL { loadedK1 = true }
+            await originalLoad(url)
+        }
+        try await h.loadCurrentAndPlay(2)
+        try await waitFor(player.transport.playbackState == .playing, message: "k2 playing")
+        // 3 秒內按媒體鍵 ⏮：探測 k1 判短（零載入、原曲不受打擾），直接落 k0。
+        await player.nowPlaying.handlePreviousTrack()
+        #expect(qc.queue.currentIndex == 0)
+        #expect(!loadedK1)
+        try await waitFor(player.songTitle == "k0", message: "lands on long0")
+        try await waitFor(player.transport.playbackState == .playing, message: "still playing")
+        #expect(!backend.applied.contains { $0.title == "k1" })
+    }
+
+    @Test @MainActor func mediaKeyPreviousOnFirstQualifiedTrackRestartsWithinThreeSeconds()
+        async throws
+    {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let player = h.player
+        let qc = player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let short0 = try h.item("f0.mid", beats: 2, duration: 1.0)
+        let long1 = try h.item("f1.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([short0, long1])
+        qc.syncQueueState()
+        try await h.loadCurrentAndPlay(1)
+        await player.transport.seek(to: 1.5)
+        // 前方僅剩已知短曲：⏮ 依首曲規則回本曲開頭（不停播、零短曲 Toast）。
+        #expect(!qc.canStepPreviousConsideringShortSkip)
+        #expect(player.nowPlaying.canGoPrevious)  // 有歌：卡片仍可 ⏮（回開頭）
+        let s0URL = try #require(BookmarkResolver.resolve(short0).url)
+        let originalLoad = qc.loadSongAction
+        var loadedShort = false
+        qc.loadSongAction = { url in
+            if url.standardizedFileURL == s0URL.standardizedFileURL { loadedShort = true }
+            await originalLoad(url)
+        }
+        await player.nowPlaying.handlePreviousTrack()
+        #expect(qc.queue.currentIndex == 1)
+        #expect(!loadedShort)
+        try await waitFor(player.displaySeconds < 0.5, message: "back to 0")
+        try await waitFor(player.transport.playbackState == .playing, message: "still playing")
+        #expect(player.toasts.toasts.isEmpty)
+    }
+
+    @Test @MainActor func mediaKeyPreviousProbesUnknownShortAndRestartsCurrent() async throws {
+        let h = try Harness(library: { root in
+            makeNoDurationLibrary(at: root.appendingPathComponent("lib"))
+        })
+        defer { h.tearDown() }
+        let player = h.player
+        let qc = player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let unknownShort0 = try h.unknownItem("g0.mid", beats: 2)
+        let long1 = try h.item("g1.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([unknownShort0, long1])
+        qc.syncQueueState()
+        try await h.loadCurrentAndPlay(1)
+        await player.transport.seek(to: 1.5)
+        // 候選 0 未知（待探測）：可用性為 true → 探測判短 → 無候選 →
+        // 回退 long1 開頭：不載入短曲、不卸載、不停播。
+        #expect(qc.canStepPreviousConsideringShortSkip)
+        let g0URL = try #require(BookmarkResolver.resolve(unknownShort0).url)
+        let originalLoad = qc.loadSongAction
+        var loadedShort = false
+        qc.loadSongAction = { url in
+            if url.standardizedFileURL == g0URL.standardizedFileURL { loadedShort = true }
+            await originalLoad(url)
+        }
+        await player.nowPlaying.handlePreviousTrack()
+        #expect(qc.queue.currentIndex == 1)
+        #expect(!loadedShort)
+        #expect(player.hasSong)
+        try await waitFor(player.displaySeconds < 0.5, message: "long1 back to 0")
+        try await waitFor(player.transport.playbackState == .playing, message: "still playing")
+        #expect(player.toasts.toasts.isEmpty)
+    }
+
+    @Test @MainActor func canGoNextReflectsShortSkipAndToggling() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let player = h.player
+        let qc = player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let long0 = try h.item("c0.mid", beats: 40, duration: 20.0)
+        let short1 = try h.item("c1.mid", beats: 2, duration: 1.0)
+        qc.queue.appendItems([long0, short1])
+        qc.syncQueueState()
+        try await h.loadCurrentAndPlay(0)
+        // 尾端僅剩已知短曲：卡片下一首不可用；關閉跳過後即時恢復。
+        #expect(!player.nowPlaying.canGoNext)
+        var notified = false
+        let original = qc.onQueueStateChanged
+        qc.onQueueStateChanged = {
+            notified = true
+            original?()
+        }
+        qc.updateShortTrackSkip(ShortTrackSkipPreference(enabled: false, thresholdSeconds: 10))
+        #expect(notified)  // updateShortTrackSkip 觸發 onQueueStateChanged
+        #expect(player.nowPlaying.canGoNext)
+    }
+
+    @Test @MainActor func shuffleAvailabilityPollingNeverConsumesBag() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let player = h.player
+        let qc = player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        var items: [PlaylistItem] = []
+        for i in 0..<3 { items.append(try h.item("w\(i).mid", beats: 40, duration: 20.0)) }
+        qc.queue.appendItems(items)
+        qc.queue.setShuffle(true)
+        qc.queue.play(at: 0)
+        qc.syncQueueState()
+        // canGoNext（provider 路徑）與 sync 輪詢皆不消耗洗牌袋。
+        for _ in 0..<20 {
+            _ = player.nowPlaying.canGoNext
+            _ = qc.canStepNextConsideringShortSkip
+            player.nowPlaying.sync()
+            qc.syncQueueState()
+        }
+        var visited = Set<Int>()
+        while let nxt = qc.queue.nextIndex(auto: false) {
+            #expect(visited.insert(nxt).inserted)
+        }
+        #expect(visited == [1, 2])  // 袋完整：其餘兩首各走一次
+        #expect(!player.nowPlaying.canGoNext)  // 袋空（Repeat off）
+    }
+
+    @Test @MainActor func autoAdvanceTailAllShortKeepsCurrentIndex() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let long0 = try h.item("t0.mid", beats: 40, duration: 20.0)
+        let short1 = try h.item("t1.mid", beats: 2, duration: 1.0)
+        qc.queue.appendItems([long0, short1])
+        qc.syncQueueState()
+        try await h.loadCurrentAndPlay(0)
+        await qc.autoAdvance()
+        // 尾端全短曲（Repeat off）：currentIndex 留在 0，不錯停在短曲 1。
+        #expect(qc.queue.currentIndex == 0)
+        #expect(h.player.hasSong)  // 已知短曲零載入：原曲未被打擾
+        #expect(h.player.songTitle == "t0")
+        try await waitFor(
+            h.player.toasts.toasts.contains {
+                $0.text == L10n.tr("shortSkip.noneLonger", Int64(10))
+            },
+            message: "none-longer toast")
+    }
+
+    @Test @MainActor func zeroSecondScannedTrackIsKnownShortAndSkipsWithoutLoad() async throws {
+        let h = try Harness()  // 真實 LibraryStore inspector
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let long = try h.item("zz0.mid", beats: 40, duration: 20.0)
+        let zero = try h.zeroItem("zz1.mid")
+        qc.queue.appendItems([long, zero])
+        qc.syncQueueState()  // 佇列檔案進背景掃描
+        #expect(await qc.library.waitForInspection(timeout: 10))
+        // 掃描完成：0 秒檔在曲庫表是已知短曲（0.0，>= 0 納入）。
+        #expect(qc.library.durationLookup()(zero) == 0.0)
+        try await h.loadCurrentAndPlay(0)
+        await qc.stepNext()
+        // 零載入跳過：currentIndex 留在 0（Repeat off 尾端），原曲續播。
+        #expect(qc.queue.currentIndex == 0)
+        #expect(h.player.hasSong)
+        #expect(h.player.songTitle == "zz0")
+    }
+
+    @Test @MainActor func mediaKeyPreviousDoubleTapSupersededDoesNotRewindOrToast() async throws {
+        let h = try Harness(library: { root in
+            makeNoDurationLibrary(at: root.appendingPathComponent("lib"))
+        })
+        defer { h.tearDown() }
+        let player = h.player
+        let qc = player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let long0 = try h.item("dt0.mid", beats: 40, duration: 20.0)
+        let unknownShort1 = try h.unknownItem("dt1.mid", beats: 2)
+        let long2 = try h.item("dt2.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([long0, unknownShort1, long2])
+        qc.syncQueueState()
+        try await h.loadCurrentAndPlay(2)
+
+        // 第一次 ⏮ 停在靜態探測等待；期間使用者雙擊或連按第二次切歌使世代遞增，
+        // 第一次醒來回傳 .superseded 時不得誤觸 seek(to: 0) 或誤彈 Toast。
+        var probeContinuation: CheckedContinuation<Double?, Never>?
+        var probeCalls = 0
+        qc.inspectDurationAction = { _ in
+            probeCalls += 1
+            if probeCalls == 1 {
+                return await withCheckedContinuation { cont in
+                    probeContinuation = cont
+                }
+            }
+            return 1.0  // 短曲
+        }
+
+        let firstTap = Task { await player.nowPlaying.handlePreviousTrack() }
+        try await waitFor(probeContinuation != nil, message: "first probe suspended")
+
+        // 第二次 ⏮ 取代第一次並正常切到 long0；再把 long0 拉到 5 秒觀察舊任務醒來是否倒帶。
+        await player.nowPlaying.handlePreviousTrack()
+        #expect(qc.queue.currentIndex == 0)
+        await player.transport.seek(to: 5.0)
+        try await waitFor(player.displaySeconds >= 4.5, message: "long0 at 5s")
+
+        probeContinuation?.resume(returning: 1.0)
+        await firstTap.value
+
+        #expect(qc.queue.currentIndex == 0)
+        #expect(player.displaySeconds >= 4.5)  // 被取代的舊呼叫不得倒帶新歌
+        #expect(player.toasts.toasts.isEmpty)
+    }
+
+    @Test @MainActor func shuffleRepeatAllAvailabilityMatchesRefillPool() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let player = h.player
+        let qc = player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        qc.queue.setShuffle(true)
+        qc.queue.cycleRepeat()  // off → all
+        #expect(qc.queue.repeatMode == .all)
+
+        // Case 1: [short0, long1, long2]，cur=1，袋內只剩 short0（消耗完 long2）：
+        // Repeat all 會重填 {0, 2}，因此 canStepNextConsideringShortSkip 必須為 true。
+        let short0 = try h.item("sr0.mid", beats: 2, duration: 1.0)
+        let long1 = try h.item("sr1.mid", beats: 40, duration: 20.0)
+        let long2 = try h.item("sr2.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([short0, long1, long2])
+        qc.queue.play(at: 1)
+        qc.syncQueueState()
+        // 反覆抽 20 次（必經袋內僅剩 [0] 與袋空兩態）：Repeat all 重填池含 2，
+        // canStepNextConsideringShortSkip 與 canGoNext 恆為 true。
+        for _ in 0..<20 {
+            _ = qc.queue.nextIndex(auto: false)
+            #expect(qc.canStepNextConsideringShortSkip)
+            #expect(player.nowPlaying.canGoNext)
+        }
+
+        // Case 2: [short0, long1]，cur=1，Repeat all：重填池排除 cur=1 只剩 {0}（已知短曲），
+        // nextIndex 永遠抽不到長曲，因此 canStepNextConsideringShortSkip 必須為 false。
+        qc.queue.clear()
+        qc.queue.setShuffle(true)
+        let s0 = try h.item("sr2_0.mid", beats: 2, duration: 1.0)
+        let l1 = try h.item("sr2_1.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([s0, l1])
+        qc.queue.play(at: 1)
+        qc.syncQueueState()
+        #expect(!qc.canStepNextConsideringShortSkip)
+        _ = qc.queue.nextIndex(auto: false)  // 抽空袋（0）
+        #expect(!qc.canStepNextConsideringShortSkip)  // 袋空重填仍只有 {0}
+    }
+
+    @Test @MainActor func autoAdvanceFallbackUnknownShortKeepsCurrentIndex() async throws {
+        let h = try Harness(library: { root in
+            makeNoDurationLibrary(at: root.appendingPathComponent("lib"))
+        })
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        qc.inspectDurationAction = { _ in nil }  // 走載入複檢保底
+        qc.setShortTrackSkipEnabled(true)
+        let long0 = try h.item("fb0.mid", beats: 40, duration: 20.0)
+        let unknownShort1 = try h.unknownItem("fb1.mid", beats: 2)
+        qc.queue.appendItems([long0, unknownShort1])
+        qc.syncQueueState()
+        try await h.loadCurrentAndPlay(0)
+        await qc.autoAdvance()
+        // 保底試載複檢發現是短曲並卸載：currentIndex 仍留在 0，不錯停在短曲 1。
+        #expect(qc.queue.currentIndex == 0)
+        #expect(!h.player.hasSong)
+        try await waitFor(
+            h.player.toasts.toasts.contains {
+                $0.text == L10n.tr("shortSkip.noneLonger", Int64(10))
+            },
+            message: "none-longer toast")
+    }
+}
+
+// MARK: - Mini Player 起播路徑（多檔拖放／開檔、.m3u8 匯入、空狀態播放鍵）
+
+/// 記錄進入現場引擎的載入 URL：驗證短曲零載入。
+@MainActor
+private final class LoadRecorder {
+    private(set) var urls: [URL] = []
+    func record(_ url: URL) { urls.append(url) }
+}
+
+@Suite(.serialized) struct ShortTrackSkipMiniPlayerTests {
+    @Test @MainActor func openMultipleURLsSkipsLeadingShortTrack() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let shortURL = try h.song("aa.mid", beats: 2)
+        let longURL = try h.song("cc.mid", beats: 40)
+        let loaded = LoadRecorder()
+        let original = qc.loadSongAction
+        qc.loadSongAction = { url in
+            loaded.record(url)
+            await original(url)
+        }
+        // Mini Player 拖放多檔／開檔：起點短曲零載入略過，直接載入長曲。
+        await h.player.open(urls: [shortURL, longURL])
+        #expect(qc.queue.currentIndex == 1)
+        #expect(h.player.hasSong)
+        // 引擎端記錄經 realpath 解析（/private/var 符號連結前綴），以檔名比對。
+        let names = loaded.urls.map { $0.lastPathComponent }
+        #expect(!names.contains("aa.mid"))
+        #expect(names.contains("cc.mid"))
+    }
+
+    @Test @MainActor func openMultipleURLsAllShortLeavesUnloadedAndToasts() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let s1 = try h.song("aa.mid", beats: 2)
+        let s2 = try h.song("bb.mid", beats: 2)
+        await h.player.open(urls: [s1, s2])
+        // 全短曲：維持未載入、不播放，並推播一行短 Toast。
+        #expect(!h.player.hasSong)
+        #expect(!h.player.transport.isPlaying)
+        try await waitFor(
+            h.player.toasts.toasts.contains {
+                $0.text == L10n.tr("shortSkip.noneLonger", Int64(10))
+            },
+            message: "none-longer toast")
+    }
+
+    @Test @MainActor func playFromUnloadedQueueSkipsLeadingShortTrack() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let short0 = try h.item("aa.mid", beats: 2, duration: 1.0)
+        let long1 = try h.item("cc.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([short0, long1])
+        qc.syncQueueState()
+        // 空狀態按播放鍵（Mini Player 播放鍵／空白鍵共用）：零載入跳過起點
+        // 短曲，直接載入並播放長曲。
+        await h.player.transport.togglePlay()
+        #expect(qc.queue.currentIndex == 1)
+        #expect(h.player.hasSong)
+        try await waitFor(h.player.transport.isPlaying, message: "long track playing")
+    }
+
+    @Test @MainActor func playFromUnloadedQueueAllShortStopsAndToasts() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let s0 = try h.item("aa.mid", beats: 2, duration: 1.0)
+        let s1 = try h.item("bb.mid", beats: 2, duration: 1.5)
+        qc.queue.appendItems([s0, s1])
+        qc.syncQueueState()
+        await h.player.transport.play()
+        // 全短曲：維持未載入、不播放並推播 Toast（不停在短曲上）。
+        #expect(!h.player.hasSong)
+        #expect(!h.player.transport.isPlaying)
+        try await waitFor(
+            h.player.toasts.toasts.contains {
+                $0.text == L10n.tr("shortSkip.noneLonger", Int64(10))
+            },
+            message: "none-longer toast")
+    }
+
+    @Test @MainActor func explicitDoubleClickThenPauseAndResumeKeepsShortTrack() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let short0 = try h.item("aa.mid", beats: 14, duration: 7.0)
+        let long1 = try h.item("cc.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([short0, long1])
+        qc.syncQueueState()
+        // 明確雙擊載入短曲（尊重意圖）：暫停後續播仍是該短曲，不被誤跳。
+        // ≈7 秒（仍 < 10 秒門檻）：留足暫停／續播的操作時間，避免在暫停
+        // 前自然播完觸發 autoAdvance。
+        await qc.playQueueItem(at: 0)
+        #expect(h.player.hasSong)
+        #expect(qc.queue.currentIndex == 0)
+        await h.player.transport.pause()
+        // 播放狀態由引擎事件非同步更新：先確認暫停生效再續播，避免
+        // togglePlay 在狀態更新前又走暫停分支。
+        try await waitFor(!h.player.transport.isPlaying, message: "paused")
+        await h.player.transport.togglePlay()
+        try await waitFor(h.player.transport.isPlaying, message: "short track resumed")
+        #expect(qc.queue.currentIndex == 0)
+        #expect(h.player.hasSong)
+    }
+
+    @Test @MainActor func importM3UPlaylistSkipsLeadingShortTrack() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        qc.setShortTrackSkipEnabled(true)
+        let shortURL = try h.song("aa.mid", beats: 2)
+        let longURL = try h.song("cc.mid", beats: 40)
+        let m3uURL = h.root.appendingPathComponent("mix.m3u8")
+        try Data("\(shortURL.path)\n\(longURL.path)\n".utf8).write(to: m3uURL)
+        // 匯入 .m3u8：從清單開頭找第一首合格曲目，短曲零載入略過。
+        await h.player.importPlaylist(from: m3uURL)
+        #expect(qc.queue.currentIndex == 1)
+        #expect(h.player.hasSong)
+        #expect(h.player.songTitle == "cc")
     }
 }
