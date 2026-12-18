@@ -44,6 +44,7 @@ public final class ExportCoordinator {
     var contextProvider: (() -> Context)?
     var flushPendingStandardSaveAction: (() -> Void)?
     var reportErrorAction: ((Error) -> Void)?
+    var onExportActivityChanged: ((Bool) -> Void)?
 
     init(
         engine: MIDIPlayerEngine, settings: SettingsStore, toasts: ToastCenter,
@@ -114,6 +115,7 @@ public final class ExportCoordinator {
         exportProgress = 0
         exportFormatLabel = mediaFormat.shortName
         exportBatchStatus = isBatch ? "1 / \(total) · \(targets[0].title)" : nil
+        onExportActivityChanged?(true)
         let id = UUID()
         exportID = id
         let liveTempo = context.tempoScale
@@ -270,6 +272,7 @@ public final class ExportCoordinator {
             exportFormatLabel = nil
             exportID = nil
             exportTask = nil
+            onExportActivityChanged?(false)
         }
     }
 

@@ -20,6 +20,7 @@ public final class QueueCoordinator {
     public var pendingPlayDoc: PlaylistDocument?
     public var pendingSystemOpenURLs: [URL]?
     public internal(set) var recentlyDeletedList: PlaylistDocument?
+    public private(set) var isAutoAdvancing = false
     var queueUndoDeadline: Date?
     public var queueIndexMirrorNote = ""
 
@@ -41,6 +42,7 @@ public final class QueueCoordinator {
     var closePlaylistAction: () -> Void = {}
     var openURLsAction: ([URL]) async -> Void = { _ in }
     var playNowAction: (URL) async -> Void = { _ in }
+    var onAutoAdvanceFinishedAction: (() -> Void)?
 
     init(
         playlistStore: PlaylistStore, library: LibraryStore,
@@ -403,6 +405,11 @@ public final class QueueCoordinator {
     /// Ended auto-advance: skips missing/corrupt files (one toast), wraps
     /// only when Repeat all/one; otherwise stops at the tail.
     func autoAdvance() async {
+        isAutoAdvancing = true
+        defer {
+            isAutoAdvancing = false
+            onAutoAdvanceFinishedAction?()
+        }
         var skipped = 0
         var visited = Set<Int>()
         while let nxt = queue.nextIndex(auto: skipped == 0), visited.insert(nxt).inserted {

@@ -83,6 +83,33 @@ struct MidiPlayerApp: App {
                     SoundFontEntry(url: URL(fileURLWithPath: args[fontIndex + 1]))
                 ]
             }
+            var acceptanceEndpoint = GitHubReleaseClient.latestReleaseAPIEndpoint
+            if let urlIndex = args.firstIndex(of: "--acceptance-update-url"),
+                urlIndex + 1 < args.count,
+                let parsed = URL(string: args[urlIndex + 1]),
+                let host = parsed.host?.lowercased(),
+                parsed.scheme?.lowercased() == "http",
+                host == "127.0.0.1" || host == "localhost"
+            {
+                acceptanceEndpoint = parsed
+            }
+            let acceptanceVersion: String? =
+                if let verIndex = args.firstIndex(of: "--acceptance-app-version"),
+                    verIndex + 1 < args.count
+                {
+                    args[verIndex + 1]
+                } else {
+                    nil
+                }
+            if args.contains("--acceptance-auto-check") {
+                settings.automaticallyChecksForUpdates = true
+            }
+            let updates = UpdateCoordinator(
+                settings: settings,
+                client: GitHubReleaseClient(apiEndpoint: acceptanceEndpoint),
+                currentVersionProvider: {
+                    acceptanceVersion ?? GitHubReleaseClient.currentAppVersionString()
+                })
             _viewModel = State(
                 initialValue: PlayerViewModel(
                     settings: settings,
@@ -92,7 +119,8 @@ struct MidiPlayerApp: App {
                     demoDirectory: root.appendingPathComponent("Demos"),
                     library: LibraryStore(directory: root.appendingPathComponent("Library")),
                     songPreferences: try? SongPreferencesStore(
-                        url: root.appendingPathComponent("song_prefs.sqlite"))))
+                        url: root.appendingPathComponent("song_prefs.sqlite")),
+                    updates: updates))
         } else {
             let settings = SettingsStore()
             L10n.apply(settings.appLanguage)
@@ -125,6 +153,7 @@ struct MidiPlayerApp: App {
                             OpenBridge.pendingURLs = []
                             handleOpen(urls: urls)
                         }
+                        await viewModel.updates.checkInBackgroundIfNeeded()
                     }
                 }
         }
@@ -163,6 +192,13 @@ struct MidiPlayerApp: App {
         }
         .windowResizability(.contentSize)
         .defaultSize(width: 580, height: 520)
+        // Non-modal Software Update check window (opened from App Menu below About).
+        Window(L10n.tr("update.window.title"), id: SoftwareUpdateWindowView.windowID) {
+            SoftwareUpdateWindowView()
+                .environment(viewModel)
+                .environment(\.locale, L10n.interfaceLocale)
+        }
+        .windowResizability(.contentSize)
     }
 
     /// Acceptance-only (`--acceptance-root` runs): `--acceptance-show

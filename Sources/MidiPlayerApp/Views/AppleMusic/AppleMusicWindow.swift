@@ -107,7 +107,10 @@ public struct AppleMusicWindow: View {
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .searchable(
             text: $searchText, isPresented: $isSearchPresented, prompt: L10n.tr("ui.5e03afef53"))
-        .onAppear { registerCommandActions() }
+        .onAppear {
+            registerCommandActions()
+            applyAcceptanceWindowSurface()
+        }
         .onChange(of: shell.queueCoordinator.queue.queue.count) { _, _ in
             refreshShortcutState()
         }
@@ -323,6 +326,14 @@ public struct AppleMusicWindow: View {
                 .padding(.horizontal, 18)
                 .padding(.bottom, 13)
         }
+        .overlay(alignment: .bottomTrailing) {
+            if let release = shell.updates.activeBannerRelease {
+                UpdateReminderBanner(release: release)
+                    .padding(.bottom, DesignTokens.transportCapsuleClearance)
+                    .padding(.trailing, DesignTokens.space16)
+            }
+        }
+        .animation(DesignTokens.modeSwitchAnimation, value: shell.updates.activeBannerRelease)
         .navigationTitle(pageTitle)
     }
 
@@ -384,6 +395,24 @@ public struct AppleMusicWindow: View {
     private func showMainWindowIfNeeded() {
         if MiniPlayerMode.isActive {
             MiniPlayerMode.exit(openWindow: openWindow)
+        }
+    }
+
+    private func applyAcceptanceWindowSurface() {
+        let args = CommandLine.arguments
+        guard args.contains("--acceptance-root"),
+            let i = args.firstIndex(of: "--acceptance-show"), i + 1 < args.count
+        else { return }
+        switch args[i + 1] {
+        case "settings-window":
+            Task { @MainActor in openSettings() }
+        case "update-window":
+            Task { @MainActor in
+                openWindow(id: SoftwareUpdateWindowView.windowID)
+                await shell.updates.checkManually()
+            }
+        default:
+            break
         }
     }
 
