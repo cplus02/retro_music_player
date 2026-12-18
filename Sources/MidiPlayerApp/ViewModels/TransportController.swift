@@ -63,6 +63,7 @@ public final class TransportController {
     var refreshEngineLineAction: (() -> Void)?
     var refreshSynthCatalogAction: (() -> Void)?
     var onEndedAction: (() -> Void)?
+    var onPlaybackStateChanged: ((MIDIPlayerState) -> Void)?
 
     init(
         engine: MIDIPlayerEngine, settings: SettingsStore, toasts: ToastCenter,
@@ -349,5 +350,6 @@ public final class TransportController {
             clearVoicesAction?()
             toasts.enqueue(String(describing: error))
         }
+        onPlaybackStateChanged?(state)
     }
 }

@@ -67,6 +67,12 @@ public final class SettingsStore {
         static let oplSmart = "oplSmartClarity"
         static let oplHonky = "oplHonkyTrim"
         static let oplModTrem = "oplModTremoloTrim"
+        static let updateAutoCheck = "updateAutoCheckEnabled"
+        static let updateLastSuccessAt = "updateLastSuccessAt"
+        static let updateSnoozedUntil = "updateSnoozedUntil"
+        static let updateSkippedVersion = "updateSkippedVersion"
+        static let updateConsecutiveFailures = "updateConsecutiveFailures"
+        static let updateNextRetryAt = "updateNextRetryAt"
     }
 
     /// Production uses `.standard`; tests inject an ephemeral suite.
@@ -500,6 +506,106 @@ public final class SettingsStore {
             withMutation(keyPath: \.oplModTremoloTrim) {
                 defaults.set(newValue, forKey: Key.oplModTrem)
             }
+        }
+    }
+
+    // MARK: - 更新檢查設定
+
+    /// 自動檢查更新（預設關閉；須使用者在設定頁主動開啟）。
+    public var automaticallyChecksForUpdates: Bool {
+        get {
+            access(keyPath: \.automaticallyChecksForUpdates)
+            return defaults.object(forKey: Key.updateAutoCheck) as? Bool ?? false
+        }
+        set {
+            withMutation(keyPath: \.automaticallyChecksForUpdates) {
+                defaults.set(newValue, forKey: Key.updateAutoCheck)
+            }
+        }
+    }
+
+    /// 上次成功向 GitHub 取得有效正式 Release 資訊的時間。
+    public var lastSuccessfulUpdateCheckAt: Date? {
+        get {
+            access(keyPath: \.lastSuccessfulUpdateCheckAt)
+            return date(forKey: Key.updateLastSuccessAt)
+        }
+        set {
+            withMutation(keyPath: \.lastSuccessfulUpdateCheckAt) {
+                setDate(newValue, forKey: Key.updateLastSuccessAt)
+            }
+        }
+    }
+
+    /// 「明天提醒」延後到期時間（未到期前不主動跳出自動提示）。
+    public var updateSnoozedUntil: Date? {
+        get {
+            access(keyPath: \.updateSnoozedUntil)
+            return date(forKey: Key.updateSnoozedUntil)
+        }
+        set {
+            withMutation(keyPath: \.updateSnoozedUntil) {
+                setDate(newValue, forKey: Key.updateSnoozedUntil)
+            }
+        }
+    }
+
+    /// 「略過此版」記住的版本字串（例如 "1.1.10"）。
+    public var skippedUpdateVersion: String? {
+        get {
+            access(keyPath: \.skippedUpdateVersion)
+            let value = defaults.string(forKey: Key.updateSkippedVersion)
+            return value?.isEmpty == true ? nil : value
+        }
+        set {
+            withMutation(keyPath: \.skippedUpdateVersion) {
+                if let newValue, !newValue.isEmpty {
+                    defaults.set(newValue, forKey: Key.updateSkippedVersion)
+                } else {
+                    defaults.removeObject(forKey: Key.updateSkippedVersion)
+                }
+            }
+        }
+    }
+
+    /// 背景檢查連續失敗次數，用於失敗退避計算。
+    public var updateConsecutiveFailures: Int {
+        get {
+            access(keyPath: \.updateConsecutiveFailures)
+            return max(0, defaults.integer(forKey: Key.updateConsecutiveFailures))
+        }
+        set {
+            withMutation(keyPath: \.updateConsecutiveFailures) {
+                defaults.set(max(0, newValue), forKey: Key.updateConsecutiveFailures)
+            }
+        }
+    }
+
+    /// 失敗退避下次允許自動重試的最早時間。
+    public var updateNextRetryAt: Date? {
+        get {
+            access(keyPath: \.updateNextRetryAt)
+            return date(forKey: Key.updateNextRetryAt)
+        }
+        set {
+            withMutation(keyPath: \.updateNextRetryAt) {
+                setDate(newValue, forKey: Key.updateNextRetryAt)
+            }
+        }
+    }
+
+    private func date(forKey key: String) -> Date? {
+        guard let seconds = defaults.object(forKey: key) as? Double, seconds.isFinite else {
+            return nil
+        }
+        return Date(timeIntervalSince1970: seconds)
+    }
+
+    private func setDate(_ value: Date?, forKey key: String) {
+        if let value {
+            defaults.set(value.timeIntervalSince1970, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
         }
     }
 

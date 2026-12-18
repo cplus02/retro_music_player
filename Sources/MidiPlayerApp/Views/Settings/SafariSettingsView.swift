@@ -60,6 +60,7 @@ public struct SafariSettingsView: View {
         case "mt32", "rom": selectedTab = .rom
         case "soundfonts": selectedTab = .soundFonts
         case "source": selectedTab = .source
+        case "general", "updates": selectedTab = .general
         default: break
         }
         player.settingsScrollTarget = nil
@@ -116,6 +117,26 @@ private struct GeneralSettingsPage: View {
                         set: { player.settings.showEmptyChannels = $0 }
                     ))
             }
+            Section {
+                Toggle(
+                    L10n.tr("update.settings.autoCheck"),
+                    isOn: Binding(
+                        get: { player.settings.automaticallyChecksForUpdates },
+                        set: { player.settings.automaticallyChecksForUpdates = $0 }
+                    ))
+                LabeledContent(L10n.tr("update.settings.lastChecked"), value: lastCheckedDisplay)
+                LabeledContent(L10n.tr("update.settings.status")) {
+                    HStack(spacing: DesignTokens.space8) {
+                        updateStatusSummary
+                        Button(L10n.tr("update.settings.checkNow")) {
+                            Task { await player.updates.checkManually() }
+                        }
+                        .disabled(player.updates.isChecking)
+                    }
+                }
+            } header: {
+                Text(L10n.tr("update.settings.section"))
+            }
         }
         .formStyle(.grouped)
         .onAppear { gain = player.settings.masterGainDB }
@@ -124,6 +145,75 @@ private struct GeneralSettingsPage: View {
         }
         .onChange(of: player.settings.masterGainDB) { _, value in
             if abs(gain - value) > 0.01 { gain = value }
+        }
+    }
+
+    private var lastCheckedDisplay: String {
+        guard let date = player.settings.lastSuccessfulUpdateCheckAt else {
+            return L10n.tr("update.settings.neverChecked")
+        }
+        return date.formatted(
+            Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.interfaceLocale))
+    }
+
+    @ViewBuilder
+    private var updateStatusSummary: some View {
+        if player.updates.isChecking {
+            HStack(spacing: DesignTokens.space4) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(L10n.tr("update.settings.checking"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            switch player.updates.manualCheckState {
+            case .updateAvailable(let release):
+                HStack(spacing: DesignTokens.space8) {
+                    Text(L10n.tr("update.settings.availableInline", "\(release.version.canonicalString)"))
+                        .font(.caption)
+                        .foregroundStyle(DesignTokens.accentAmber)
+                    Button(L10n.tr("update.action.viewUpdate")) {
+                        player.updates.viewUpdate(release)
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                }
+            case .upToDate(let current):
+                Text(L10n.tr("update.settings.upToDateInline", "\(current)"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            case .failed(let error):
+                Text(SoftwareUpdateWindowView.errorMessage(for: error))
+                    .font(.caption)
+                    .foregroundStyle(DesignTokens.accentAmber)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .idle, .checking:
+                if let release = player.updates.latestAvailableRelease {
+                    if player.settings.skippedUpdateVersion == release.version.canonicalString {
+                        Text(L10n.tr("update.settings.skippedInline", "\(release.version.canonicalString)"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        HStack(spacing: DesignTokens.space8) {
+                            Text(L10n.tr("update.settings.availableInline", "\(release.version.canonicalString)"))
+                                .font(.caption)
+                                .foregroundStyle(DesignTokens.accentAmber)
+                            Button(L10n.tr("update.action.viewUpdate")) {
+                                player.updates.viewUpdate(release)
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                        }
+                    }
+                } else if let skipped = player.settings.skippedUpdateVersion {
+                    Text(L10n.tr("update.settings.skippedInline", "\(skipped)"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }

@@ -55,6 +55,19 @@ struct AppCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
+            Button {
+                openWindow(id: SoftwareUpdateWindowView.windowID)
+                Task { await viewModel.updates.checkManually() }
+            } label: {
+                if let available = viewModel.updates.menuAvailableVersion {
+                    Label(
+                        L10n.tr("update.menu.available", "\(available)"),
+                        systemImage: "arrow.down.circle.fill")
+                } else {
+                    Text(L10n.tr("update.menu.check"))
+                }
+            }
+            Divider()
             Button(L10n.tr("ui.a61d35d50a")) { openWindow(id: "about-licenses") }
         }
         // File menu head: open flows, playlist creation, export, search.

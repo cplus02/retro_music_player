@@ -43,6 +43,12 @@ private struct EphemeralDefaults {
         #expect(store.lcdTintRaw == "green")
         #expect(!store.showEmptyChannels)
         #expect(store.encodingRegion == "auto")
+        #expect(!store.automaticallyChecksForUpdates)
+        #expect(store.lastSuccessfulUpdateCheckAt == nil)
+        #expect(store.updateSnoozedUntil == nil)
+        #expect(store.skippedUpdateVersion == nil)
+        #expect(store.updateConsecutiveFailures == 0)
+        #expect(store.updateNextRetryAt == nil)
     }
 
     @Test @MainActor func roundTrips() {
@@ -58,6 +64,15 @@ private struct EphemeralDefaults {
         store.lcdTintRaw = "amber"
         store.showEmptyChannels = true
         store.encodingRegion = "Big5"
+        let checkedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let snoozeAt = Date(timeIntervalSince1970: 1_700_086_400)
+        let retryAt = Date(timeIntervalSince1970: 1_700_000_900)
+        store.automaticallyChecksForUpdates = true
+        store.lastSuccessfulUpdateCheckAt = checkedAt
+        store.updateSnoozedUntil = snoozeAt
+        store.skippedUpdateVersion = "1.1.10"
+        store.updateConsecutiveFailures = 2
+        store.updateNextRetryAt = retryAt
         let reloaded = SettingsStore(defaults: ephemeral.defaults)
         #expect(reloaded.backendSelection == .fixed(.mt32))
         #expect(reloaded.sf2Stack == ["/a.sf2", "/b.sf2"])
@@ -68,6 +83,12 @@ private struct EphemeralDefaults {
         #expect(reloaded.lcdTintRaw == "amber")
         #expect(reloaded.showEmptyChannels)
         #expect(reloaded.encodingRegion == "Big5")
+        #expect(reloaded.automaticallyChecksForUpdates)
+        #expect(reloaded.lastSuccessfulUpdateCheckAt == checkedAt)
+        #expect(reloaded.updateSnoozedUntil == snoozeAt)
+        #expect(reloaded.skippedUpdateVersion == "1.1.10")
+        #expect(reloaded.updateConsecutiveFailures == 2)
+        #expect(reloaded.updateNextRetryAt == retryAt)
         let profile = reloaded.soundFontProfile()
         #expect(profile.defaultStack.isEmpty)  // missing legacy entries remain visible, but are not sent to the engine
         #expect(reloaded.soundFontEntries.map(\.fallbackPath) == ["/a.sf2", "/b.sf2"])
@@ -208,5 +229,23 @@ private struct EphemeralDefaults {
         fired("soundFontEntries", \.soundFontEntries) { $0.soundFontEntries = [] }
         fired("perStandardEntries", \.perStandardEntries) { $0.perStandardEntries = [:] }
         fired("soundStage", \.soundStage) { $0.soundStage = SoundStageSettings() }
+        fired("automaticallyChecksForUpdates", \.automaticallyChecksForUpdates) {
+            $0.automaticallyChecksForUpdates = true
+        }
+        fired("lastSuccessfulUpdateCheckAt", \.lastSuccessfulUpdateCheckAt) {
+            $0.lastSuccessfulUpdateCheckAt = Date(timeIntervalSince1970: 100)
+        }
+        fired("updateSnoozedUntil", \.updateSnoozedUntil) {
+            $0.updateSnoozedUntil = Date(timeIntervalSince1970: 200)
+        }
+        fired("skippedUpdateVersion", \.skippedUpdateVersion) {
+            $0.skippedUpdateVersion = "1.1.10"
+        }
+        fired("updateConsecutiveFailures", \.updateConsecutiveFailures) {
+            $0.updateConsecutiveFailures = 1
+        }
+        fired("updateNextRetryAt", \.updateNextRetryAt) {
+            $0.updateNextRetryAt = Date(timeIntervalSince1970: 300)
+        }
     }
 }

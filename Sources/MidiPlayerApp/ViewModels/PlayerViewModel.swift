@@ -210,6 +210,8 @@ public final class PlayerViewModel {
     public private(set) var backendChanging = false
     /// SoundFont stack editing (debounced apply + rollback); views read it directly.
     public let soundFontEditor: SoundFontEditor
+    /// Phase-1 GitHub Releases update reminder coordinator.
+    public let updates: UpdateCoordinator
 
     // MARK: Overlays (migrated from main window ShellState)
 
@@ -374,7 +376,8 @@ public final class PlayerViewModel {
         engine: MIDIPlayerEngine? = nil, settings: SettingsStore? = nil,
         playlistStore: PlaylistStore? = nil, romLibrary: MT32ROMLibrary? = nil,
         demoDirectory: URL? = nil, library: LibraryStore? = nil,
-        songPreferences: SongPreferencesStore? = nil
+        songPreferences: SongPreferencesStore? = nil,
+        updates: UpdateCoordinator? = nil
     ) {
         let settings = settings ?? SettingsStore()
         self.settings = settings
@@ -421,6 +424,27 @@ public final class PlayerViewModel {
         self.exports = ExportCoordinator(
             engine: self.engine, settings: settings, toasts: toasts,
             songPreferences: self.songPreferences)
+        self.updates = updates ?? UpdateCoordinator(settings: settings)
+        self.updates.isBusyProvider = { [weak self] in
+            guard let self else { return false }
+            return self.transport.isPlaying
+                || self.transport.playbackState == .loading
+                || self.exports.exportProgress != nil
+                || self.queueCoordinator.isAutoAdvancing
+        }
+        self.updates.canPresentBannerProvider = { [weak self] in
+            guard let self else { return false }
+            return self.uiActive && !self.mainContentSuspended
+        }
+        self.transport.onPlaybackStateChanged = { [weak self] _ in
+            self?.updates.handleActivityChanged()
+        }
+        self.exports.onExportActivityChanged = { [weak self] _ in
+            self?.updates.handleActivityChanged()
+        }
+        self.queueCoordinator.onAutoAdvanceFinishedAction = { [weak self] in
+            self?.updates.handleActivityChanged()
+        }
         self.romSetupTask = Task { [weak self] in
             await self?.prepareROMLibrary()
         }
@@ -536,7 +560,10 @@ public final class PlayerViewModel {
         NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshMissingCaches() }
+            MainActor.assumeIsolated {
+                self?.refreshMissingCaches()
+                Task { [weak self] in await self?.updates.checkInBackgroundIfNeeded() }
+            }
         }
         Task { [weak self] in
             guard let self else { return }
@@ -1304,6 +1331,7 @@ public final class PlayerViewModel {
             Task { await engine.setTelemetryDisplayActive(active) }
         }
         if active && windowsReporting { startDisplayClock() } else { stopDisplayClock() }
+        updates.handleActivityChanged()
     }
 
     /// Runs only once a window has reported, so headless tests keep applying
