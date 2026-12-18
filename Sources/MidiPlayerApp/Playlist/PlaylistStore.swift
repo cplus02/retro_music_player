@@ -4,8 +4,8 @@
 // needs-update instead of crashing. Metadata warms in the background without
 // touching the playing engine.
 
-import MidiEngineKit
 import Foundation
+import MidiEngineKit
 
 /// Lightweight header metadata (title/duration/standard display string).
 public struct TrackHeaderInfo: Sendable, Equatable {
@@ -156,11 +156,36 @@ public final class PlaylistStore {
     // MARK: - CRUD
 
     @discardableResult
-    public func createPlaylist(named name: String, items: [PlaylistItem] = []) -> PlaylistDocument {
-        var doc = PlaylistDocument(name: name.isEmpty ? L10n.tr("copy.untitledList") : name, items: items)
+    public func createPlaylist(
+        named name: String, items: [PlaylistItem] = [],
+        shortTrackSkip: ShortTrackSkipPreference? = nil
+    ) -> PlaylistDocument {
+        var doc = PlaylistDocument(
+            name: name.isEmpty ? L10n.tr("copy.untitledList") : name, items: items,
+            shortTrackSkip: shortTrackSkip)
         doc.modifiedAt = Date()
         save(doc)
         return doc
+    }
+
+    /// Writes the list-level short-track-skip preference (nil clears the
+    /// override so the list inherits the system default). Deliberately does
+    /// NOT go through `save(_:)`: the preference is not a content edit, so
+    /// `modifiedAt` (and thus the sidebar order) stays untouched.
+    public func updateShortTrackSkip(
+        _ preference: ShortTrackSkipPreference?, for listID: UUID
+    ) {
+        guard var doc = loadDocument(id: listID) else { return }
+        doc.shortTrackSkip = preference
+        let url = fileURL(for: doc.id)
+        do {
+            let data = try JSONEncoder().encode(doc)
+            try atomicWrite(data, to: url)
+            health.recordSuccess(.playlists)
+        } catch {
+            health.record(.playlists, error)
+        }
+        refreshLibrary()
     }
 
     public func loadDocument(id: UUID) -> PlaylistDocument? {

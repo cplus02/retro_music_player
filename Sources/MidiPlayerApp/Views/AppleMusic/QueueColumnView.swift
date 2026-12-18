@@ -49,10 +49,14 @@ struct QueueColumnView: View {
                 .help(L10n.tr("ui.f6565a4967"))
                 .accessibilityLabel(L10n.tr("AppleMusicWindow.saveQueue"))
                 Menu {
-                    Button(L10n.tr("ui.000011690f")) { shell.queueCoordinator.sortQueue(ascending: true) }
-                        .disabled(shell.queueCoordinator.queue.queue.count < 2)
-                    Button(L10n.tr("ui.6ea608bf7d")) { shell.queueCoordinator.sortQueue(ascending: false) }
-                        .disabled(shell.queueCoordinator.queue.queue.count < 2)
+                    Button(L10n.tr("ui.000011690f")) {
+                        shell.queueCoordinator.sortQueue(ascending: true)
+                    }
+                    .disabled(shell.queueCoordinator.queue.queue.count < 2)
+                    Button(L10n.tr("ui.6ea608bf7d")) {
+                        shell.queueCoordinator.sortQueue(ascending: false)
+                    }
+                    .disabled(shell.queueCoordinator.queue.queue.count < 2)
                     Divider()
                     Section(L10n.tr("ui.99e3330469")) {
                         autoSortOption(L10n.tr("ui.b79d19f356"), .ascending)
@@ -91,17 +95,23 @@ struct QueueColumnView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let durationOf = shell.library.durationLookup()
+                let skipPref = shell.queueCoordinator.effectiveShortTrackSkip
                 List(selection: $selectedIDs) {
                     ForEach(
                         Array(shell.queueCoordinator.queue.queue.enumerated()), id: \.element.id
                     ) {
                         index, item in
+                        let knownDuration =
+                            item.durationSec.flatMap { $0 > 0 && $0.isFinite ? $0 : nil }
+                            ?? durationOf(item)
                         QueueRow(
                             item: item, index: index,
                             isCurrent: shell.queueCoordinator.queue.currentIndex == index,
                             isMissing: shell.playlistStore.isMissing(item),
                             scannedDuration: durationOf(item),
-                            standardOverride: shell.standardOverride(for: item)
+                            standardOverride: shell.standardOverride(for: item),
+                            isSkippedShort: index != shell.queueCoordinator.queue.currentIndex
+                                && skipPref.shouldSkip(durationSeconds: knownDuration)
                         )
                         .tag(item.id)
                         .contentShape(Rectangle())
@@ -141,7 +151,9 @@ struct QueueColumnView: View {
                         }
                         Button(L10n.tr("ui.b7ce4590c6")) { onExportItems([item]) }
                     } else if picked.count > 1 {
-                        Button(L10n.tr("ui.d562a674af", Int64(picked.count))) { onExportItems(picked) }
+                        Button(L10n.tr("ui.d562a674af", Int64(picked.count))) {
+                            onExportItems(picked)
+                        }
                     }
                     AddToPlaylistMenu(
                         items: picked, targets: shell.playlistStore.summaries,
