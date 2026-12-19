@@ -1,0 +1,567 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Single-FM-engine backend shell (WP2b-1): ymfm YMF262 chips behind the
+// same surface as ADLMIDIBackend/OPL3Backend. Not registered anywhere
+// yet (WP2b-2). Data layer (WOPLBank / OPL3RegisterPlan /
+// OPL3VoiceAllocator) does parsing, register planning and allocation;
+// this file owns chip instances, event handling and rendering.
+//
+// Threading (@unchecked Sendable): exclusive owner alone may call at any
+// moment (§7.4), same contract as the other FM backends. Configure /
+// bank / chip-count changes are control-side only and rebuild state.
+
+import CYMFM
+import Foundation
+import MidiAudio
+import MidiCompat
+import MidiEngineCore
+
+public final class YMF262Backend: PeakReportingBackend, @unchecked Sendable {
+    public static let defaultNumChips = 4
+    public static let minNumChips = 1
+    public static let maxNumChips = 6
+    public static let maxBlockFrames = 4096
+    private static let channelCount = 16
+    private static let keyCount = 128
+    private static let masterClock: UInt32 = 14_318_180
+    private static let nativeRate = 49_715  // 14_318_180 / 288
+
+    public let id = "ymf262"
+    public let displayName = "OPL3 (ymfm)"
+    public let supportedPortCount = 1
+    public let capabilities: BackendCapabilities = [.masterVolume]
+
+    private struct ChannelState {
+        var msb: UInt8 = 0
+        var lsb: UInt8 = 0
+        var program: UInt8 = 0
+        var volume: UInt8 = 100  // CC7 default
+        var expression: UInt8 = 127  // CC11 default
+        var pan: UInt8 = 64  // CC10 default (center)
+        var drum: Bool = false
+    }
+
+    private struct LiveVoice {
+        var block: Int
+        var fnum: Int
+        var levelRegisters: [Int]
+    }
+
+    private var chips: [OpaquePointer] = []
+    private var bankSet: WOPLBankSet
+    private var allocator = OPL3VoiceAllocator(chipCount: YMF262Backend.defaultNumChips)
+    private var channelStates: [ChannelState]
+    private var numChips = YMF262Backend.defaultNumChips
+    private var deviceSampleRate: Double = 0
+    private var resamplerL: WindowedSincResampler?
+    private var resamplerR: WindowedSincResampler?
+    private var fouropBytes: [UInt8] = Array(
+        repeating: 0, count: YMF262Backend.defaultNumChips)
+    private var masterVol = LinearSmoothedGain(value: 1.0, sampleRate: 48_000)
+    private var activeBits: [UInt64]
+    private var activeCounts: [UInt8]
+    private var mixPeak: (l: Float, r: Float) = (0, 0)
+    private var liveVoices: [OPL3VoiceAllocator.Slot: LiveVoice] = [:]
+    private var chipMixL = [Int32](repeating: 0, count: 4096)
+    private var chipMixR = [Int32](repeating: 0, count: 4096)
+    private var chipOutL = [Int32](repeating: 0, count: 4096)
+    private var chipOutR = [Int32](repeating: 0, count: 4096)
+
+    // Register-write ring (test seam, control-side enabled; preallocated
+    // so the RT path never allocates when recording).
+    private var registerRecordingEnabled = false
+    private var registerRing: [(address: UInt16, data: UInt8)]
+    private var registerHead = 0
+    private var registerCount = 0
+    private static let registerRingCapacity = 8192
+
+    /// - Parameter bankData: initial WOPL bank; nil uses the bundled
+    ///   fatman.wopl. An unparseable `bankData` also falls back to the
+    ///   bundled bank (the factory layer in WP2b-2 owns surfacing that).
+    public init(bankData: Data? = nil) {
+        activeBits = [UInt64](
+            repeating: 0, count: Self.channelCount * Self.keyCount / 64
+        )
+        activeCounts = [UInt8](repeating: 0, count: Self.channelCount)
+        registerRing = Array(
+            repeating: (address: 0, data: 0), count: Self.registerRingCapacity)
+        channelStates = Self.defaultChannelStates()
+        let bundled = try! Self.bundledBank()
+        if let bankData, let parsed = try? WOPLBankParser.parse(bankData) {
+            bankSet = parsed
+        } else {
+            // Bundled fatman is parser-verified by WOPL tests.
+            bankSet = try! WOPLBankParser.parse(bundled)
+        }
+        _ = bundled
+    }
+
+    deinit {
+        for chip in chips { cymf262_free(chip) }
+    }
+
+    private static func defaultChannelStates() -> [ChannelState] {
+        (0..<16).map { ch in
+            var s = ChannelState()
+            s.drum = ch == 9
+            return s
+        }
+    }
+
+    private static func bundledBank() throws -> Data {
+        // SwiftPM copies the file to the resource-bundle root, not OPL3/.
+        guard
+            let url = Bundle.module.url(forResource: "fatman", withExtension: "wopl")
+                ?? Bundle.module.url(
+                    forResource: "fatman", withExtension: "wopl", subdirectory: "OPL3")
+        else {
+            throw EngineError.backendInitFailed("ymf262: fatman.wopl missing")
+        }
+        return try Data(contentsOf: url)
+    }
+
+    private var configured: Bool { !chips.isEmpty && deviceSampleRate > 0 }
+
+    // MARK: - Control side (configure / banks / chips; never RT)
+
+    public var sampleRate: Double { deviceSampleRate }
+
+    public func configure(sampleRate: Double) throws {
+        guard sampleRate > 0, sampleRate.isFinite else {
+            throw EngineError.backendInitFailed("ymf262: bad sample rate")
+        }
+        teardownChips()
+        deviceSampleRate = sampleRate
+        makeChips(count: numChips)
+        makeResamplers(outputRate: sampleRate)
+        allocator = OPL3VoiceAllocator(chipCount: numChips)
+        channelStates = Self.defaultChannelStates()
+        masterVol = LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
+        clearTracking()
+        liveVoices.removeAll()
+        mixPeak = (0, 0)
+    }
+
+    /// Chip count (clamped to 1...6; applied live when configured by
+    /// silencing and rebuilding — control-side only, never RT-safe).
+    public func setNumChips(_ count: Int) {
+        let clamped = clampedChips(count)
+        guard clamped != numChips else { return }
+        numChips = clamped
+        guard configured else { return }
+        doAllSoundOff()
+        teardownChips()
+        makeChips(count: numChips)
+        allocator.setChipCount(numChips)
+    }
+
+    /// Parses and installs a WOPL bank. Throws `backendInitFailed` on any
+    /// parse rejection (the previous bank stays installed); the factory
+    /// layer (WP2b-2) owns falling back to the bundled bank + diagnostic.
+    public func loadBank(_ data: Data) throws {
+        let parsed: WOPLBankSet
+        do {
+            parsed = try WOPLBankParser.parse(data)
+        } catch {
+            throw EngineError.backendInitFailed("ymf262: bank rejected (\(error))")
+        }
+        bankSet = parsed
+        if configured {
+            doAllSoundOff()
+            writeDeepBits()
+        }
+    }
+
+    public func loadBankFile(path: String) throws {
+        let data: Data
+        do {
+            data = try Data(contentsOf: URL(fileURLWithPath: path))
+        } catch {
+            throw EngineError.backendInitFailed("ymf262: cannot read bank (\(error))")
+        }
+        try loadBank(data)
+    }
+
+    private func clampedChips(_ count: Int) -> Int {
+        min(Self.maxNumChips, max(Self.minNumChips, count))
+    }
+
+    private func teardownChips() {
+        for chip in chips { cymf262_free(chip) }
+        chips.removeAll()
+    }
+
+    private func makeChips(count: Int) {
+        chips = []
+        fouropBytes = Array(repeating: 0, count: count)
+        for _ in 0..<count {
+            let chip = cymf262_new(Self.masterClock)!
+            cymf262_reset(chip)
+            cymf262_write(chip, 0x105, 0x01)  // OPL3 new mode before any 0x1xx
+            chips.append(chip)
+        }
+        writeDeepBits()
+    }
+
+    private func writeDeepBits() {
+        var bd: UInt8 = 0
+        if bankSet.deepTremolo { bd |= 0x80 }
+        if bankSet.deepVibrato { bd |= 0x40 }
+        for chip in chips { writeReg(chip, 0xBD, bd) }
+    }
+
+    private func makeResamplers(outputRate: Double) {
+        let maxInput = 70_000
+        resamplerL = WindowedSincResampler(
+            inputRate: Double(Self.nativeRate), outputRate: outputRate,
+            maxInputPerCall: maxInput)
+        resamplerR = WindowedSincResampler(
+            inputRate: Double(Self.nativeRate), outputRate: outputRate,
+            maxInputPerCall: maxInput)
+    }
+
+    // MARK: - Test seam (register recording; control-side toggle)
+
+    func setRegisterRecordingEnabled(_ enabled: Bool) {
+        registerRecordingEnabled = enabled
+        if enabled {
+            registerHead = 0
+            registerCount = 0
+        }
+    }
+
+    func recordedRegisterWrites() -> [(address: UInt16, data: UInt8)] {
+        guard registerCount > 0 else { return [] }
+        let start =
+            (registerHead - registerCount + Self.registerRingCapacity)
+            % Self.registerRingCapacity
+        return (0..<registerCount).map { registerRing[(start + $0) % Self.registerRingCapacity] }
+    }
+
+    func numChipsForTesting() -> Int { numChips }
+    private var lastAllocationOutcome: OPL3VoiceAllocator.Outcome = []
+
+    func lastAllocationOutcomeForTesting() -> OPL3VoiceAllocator.Outcome {
+        lastAllocationOutcome
+    }
+
+    // MARK: - RT side (SequencerEngine / MIDIPlayerEngine-RT)
+
+    public func reset(port: UInt8, standard: MIDIStandard) {
+        guard configured, port == 0 else { return }
+        doAllSoundOff()
+        channelStates = Self.defaultChannelStates()
+        masterVol.snapTo(1.0)
+    }
+
+    public func send(_ events: UnsafeBufferPointer<TimedBackendEvent>) {
+        guard configured else { return }
+        for timed in events {
+            guard timed.port == 0, timed.channel < 16 else { continue }
+            let ch = timed.channel
+            switch timed.event {
+            case .noteOn(let note, let velocity):
+                if velocity == 0 {
+                    noteOff(ch, note)
+                } else {
+                    noteOn(ch, note, velocity)
+                }
+            case .noteOff(let note, _):
+                noteOff(ch, note)
+            case .controlChange(let controller, let value):
+                controlChange(ch, controller, value)
+            case .programChange(let program):
+                channelStates[Int(ch)].program = program
+            case .setDrumChannel(let isDrum):
+                channelStates[Int(ch)].drum = isDrum
+            case .pitchBend, .channelPressure, .polyPressure,
+                .selectPreset, .pitchBendRange, .channelFineTuning,
+                .channelCoarseTuning, .modDepthRange,
+                .drumKeyParameter, .sysEx,
+                .tuningSelect, .sf2Generator, .awe32Parameter, .nativeParametersClear:
+                break  // WP2b-1 ignores these (WP2c controller completion).
+            }
+        }
+    }
+
+    public func setMasterVolume(port: UInt8, _ linearGain: Float) {
+        guard port == 0 else { return }
+        masterVol.setTarget(linearGain)
+    }
+
+    public func setMasterTuning(port: UInt8, coarseSemitones: Int8, fineCents: Float) {}
+    public func setEffectParameters(port: UInt8, _ params: EffectParameters) {}
+    public func setOctaveTuning(port: UInt8, channel: UInt8, _ tuning: OctaveTuning) {}
+
+    public func allNotesOff(port: UInt8?) {
+        guard configured, port == nil || port == 0 else { return }
+        for slot in allocator.allNotesOff(channel: nil) {
+            keyOff(slot)
+        }
+        clearTracking()
+    }
+
+    public func allSoundOff(port: UInt8?) {
+        guard configured, port == nil || port == 0 else { return }
+        doAllSoundOff()
+    }
+
+    public func render(
+        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+        frameCount: Int
+    ) {
+        guard frameCount > 0 else { return }
+        precondition(frameCount <= Self.maxBlockFrames, "block exceeds 4096 (E17 contract)")
+        guard configured, let resamplerL, let resamplerR else {
+            left.initialize(repeating: 0, count: frameCount)
+            right.initialize(repeating: 0, count: frameCount)
+            return
+        }
+        let needed = max(
+            resamplerL.inputNeeded(forOutputs: frameCount),
+            resamplerR.inputNeeded(forOutputs: frameCount))
+        var producedL = 0
+        var producedR = 0
+        var remaining = needed
+        while remaining > 0 {
+            let chunk = min(remaining, Self.maxBlockFrames)
+            remaining -= chunk
+            for i in 0..<chunk {
+                chipMixL[i] = 0
+                chipMixR[i] = 0
+            }
+            for chip in chips {
+                chipOutL.withUnsafeMutableBufferPointer { lp in
+                    chipOutR.withUnsafeMutableBufferPointer { rp in
+                        cymf262_generate(chip, lp.baseAddress, rp.baseAddress, UInt32(chunk))
+                    }
+                }
+                for i in 0..<chunk {
+                    chipMixL[i] &+= chipOutL[i]
+                    chipMixR[i] &+= chipOutR[i]
+                }
+            }
+            producedL += chipMixL.withUnsafeBufferPointer { src in
+                resamplerL.process(
+                    src.baseAddress!, count: chunk, into: left + producedL,
+                    capacity: frameCount - producedL)
+            }
+            producedR += chipMixR.withUnsafeBufferPointer { src in
+                resamplerR.process(
+                    src.baseAddress!, count: chunk, into: right + producedR,
+                    capacity: frameCount - producedR)
+            }
+        }
+        if producedL < frameCount {
+            (left + producedL).initialize(repeating: 0, count: frameCount - producedL)
+        }
+        if producedR < frameCount {
+            (right + producedR).initialize(repeating: 0, count: frameCount - producedR)
+        }
+        var peakL: Float = 0
+        var peakR: Float = 0
+        for i in 0..<frameCount {
+            peakL = max(peakL, abs(left[i]))
+            peakR = max(peakR, abs(right[i]))
+            let gain = masterVol.next()
+            left[i] *= gain
+            right[i] *= gain
+        }
+        mixPeak = (peakL, peakR)
+    }
+
+    public func peak(port: UInt8, channel: UInt8) -> (l: Float, r: Float) {
+        guard port == 0, channel < Self.channelCount else { return (0, 0) }
+        return activeCounts[Int(channel)] > 0 ? mixPeak : (0, 0)
+    }
+
+    // MARK: - Private RT helpers (zero-alloc)
+
+    private func writeReg(_ chip: OpaquePointer, _ address: UInt16, _ data: UInt8) {
+        cymf262_write(chip, address, data)
+        if registerRecordingEnabled {
+            registerRing[registerHead] = (address: address, data: data)
+            registerHead = (registerHead + 1) % Self.registerRingCapacity
+            registerCount = min(registerCount + 1, Self.registerRingCapacity)
+        }
+    }
+
+    private func keyOff(_ slot: OPL3VoiceAllocator.Slot) {
+        guard let live = liveVoices[slot] else { return }
+        let chip = chips[slot.chip]
+        let b0 = UInt16(0xB0 + OPL3RegisterPlan.channelOffset(slot.channel))
+        writeReg(
+            chip, b0, UInt8(((live.block & 7) << 2) | ((live.fnum >> 8) & 0x03)))
+    }
+
+    private func noteOn(_ ch: UInt8, _ note: UInt8, _ velocity: UInt8) {
+        let state = channelStates[Int(ch)]
+        let ast = state
+        let instrument: WOPLInstrument?
+        if ast.drum {
+            instrument = bankSet.percussionBank(msb: ast.msb, lsb: ast.lsb)?
+                .instrument(program: note)
+        } else {
+            instrument = bankSet.melodicBank(msb: ast.msb, lsb: ast.lsb)?
+                .instrument(program: ast.program)
+        }
+        guard let instrument else { return }
+        let kind: OPL3VoiceAllocator.Kind =
+            instrument.kind == .fourOperator ? .fourOperator : .twoOperator
+        guard let alloc = allocator.noteOn(channel: ch, key: note, kind: kind) else { return }
+        for evicted in alloc.evicted {
+            keyOff(evicted)
+            liveVoices[evicted] = nil
+        }
+        let chip = chips[alloc.slot.chip]
+        let useFour =
+            kind == .fourOperator
+            && !alloc.outcome.contains(.degradedToTwoOperator)
+        if useFour {
+            let byte = OPL3RegisterPlan.fourOperatorByte(
+                current: fouropBytes[alloc.slot.chip],
+                masterChannel: alloc.slot.channel, enabled: true)
+            fouropBytes[alloc.slot.chip] = byte
+            writeReg(chip, 0x104, byte)
+        }
+        let panOutputs = panOutputs(for: ast.pan)
+        let tlOffsets = tlOffsets(for: instrument, velocity: velocity, state: ast)
+        let writes = OPL3RegisterPlan.instrumentWrites(
+            instrument: instrument, channel: alloc.slot.channel,
+            fourOperator: useFour, outputLeft: panOutputs.left,
+            outputRight: panOutputs.right, tlOffsets: tlOffsets)
+        for w in writes {
+            writeReg(chip, UInt16(w.address), w.data)
+        }
+        let baseNote: Double =
+            instrument.isFixedPitch && instrument.fixedNote > 0
+            ? Double(min(instrument.fixedNote, 127)) : Double(note)
+        let targetNote = baseNote + Double(instrument.noteOffset1)
+        let p = OPL3RegisterPlan.pitch(midiNote: targetNote)
+        let levelRegs = levelRegisters(
+            channel: alloc.slot.channel, fourOperator: useFour)
+        liveVoices[alloc.slot] = LiveVoice(
+            block: p.block, fnum: p.fnum, levelRegisters: levelRegs)
+        for w in OPL3RegisterPlan.keyOnWrites(
+            channel: alloc.slot.channel, block: p.block, fnum: p.fnum)
+        {
+            writeReg(chip, UInt16(w.address), w.data)
+        }
+        if let partner = alloc.partner {
+            liveVoices[partner] = LiveVoice(
+                block: p.block, fnum: p.fnum,
+                levelRegisters: levelRegisters(channel: partner.channel, fourOperator: true))
+            for w in OPL3RegisterPlan.keyOnWrites(
+                channel: partner.channel, block: p.block, fnum: p.fnum)
+            {
+                writeReg(chip, UInt16(w.address), w.data)
+            }
+        }
+        markActive(ch, note)
+        lastAllocationOutcome = alloc.outcome
+    }
+
+    private func levelRegisters(channel: Int, fourOperator: Bool) -> [Int] {
+        OPL3RegisterPlan.operatorOpnums(channel: channel, fourOperator: fourOperator)
+            .map { OPL3RegisterPlan.register(opnum: $0, kind: .level) }
+    }
+
+    private func panOutputs(for pan: UInt8) -> (left: Bool, right: Bool) {
+        if pan < 48 { return (true, false) }
+        if pan >= 80 { return (false, true) }
+        return (true, true)
+    }
+
+    /// Per-WOPL-op TL offsets: carriers (0, 2) get velocity + channel
+    /// terms; modulators (1, 3) get channel terms only.
+    private func tlOffsets(
+        for instrument: WOPLInstrument, velocity: UInt8, state: ChannelState
+    ) -> [Int] {
+        let effectiveVelocity = min(
+            127, max(1, Int(velocity) + Int(instrument.velocityOffset)))
+        let v = Double(effectiveVelocity) / 127.0
+        let velocityAtten = Int(pow(1 - v, 2) * 24)
+        let channelTerm =
+            Int((1 - Double(state.volume) / 127) * 48)
+            + Int((1 - Double(state.expression) / 127) * 48)
+        return (0..<4).map { i in
+            let isCarrier = i % 2 == 0
+            return isCarrier ? velocityAtten + channelTerm : channelTerm
+        }
+    }
+
+    private func noteOff(_ ch: UInt8, _ note: UInt8) {
+        for slot in allocator.noteOff(channel: ch, key: note) {
+            keyOff(slot)
+        }
+        clearActive(ch, note)
+    }
+
+    private func controlChange(_ ch: UInt8, _ controller: UInt8, _ value: UInt8) {
+        switch controller {
+        case 0:
+            channelStates[Int(ch)].msb = value
+        case 32:
+            channelStates[Int(ch)].lsb = value
+        case 7:
+            channelStates[Int(ch)].volume = value
+        case 11:
+            channelStates[Int(ch)].expression = value
+        case 10:
+            channelStates[Int(ch)].pan = value
+        case 120:
+            allSoundOff(port: 0)
+        case 123:
+            for slot in allocator.allNotesOff(channel: ch) {
+                keyOff(slot)
+            }
+            for key in 0..<Self.keyCount { clearActive(ch, UInt8(key)) }
+        default:
+            break
+        }
+    }
+
+    private func doAllSoundOff() {
+        guard configured else { return }
+        // Chip reset for exact digital silence. (TL=63 writes alone leave
+        // a measured ~-48 dB residual while envelopes release, so the
+        // next block would not be all-zero.)
+        for chip in chips {
+            cymf262_reset(chip)
+            cymf262_write(chip, 0x105, 0x01)  // restore OPL3 new mode
+        }
+        fouropBytes = Array(repeating: 0, count: chips.count)
+        writeDeepBits()  // rhythm bits cleared by reset; deep bits restored
+        allocator.allSoundOff()
+        liveVoices.removeAll()
+        clearTracking()
+        mixPeak = (0, 0)
+        // Flush resampler history so no pre-silence samples ring out.
+        resamplerL?.reset()
+        resamplerR?.reset()
+    }
+    private func bitIndex(_ channel: UInt8, _ note: UInt8) -> (word: Int, mask: UInt64) {
+        let bit = Int(channel) * Self.keyCount + Int(note)
+        return (bit / 64, UInt64(1) << UInt64(bit % 64))
+    }
+
+    private func markActive(_ channel: UInt8, _ note: UInt8) {
+        let (word, mask) = bitIndex(channel, note)
+        if activeBits[word] & mask == 0 {
+            activeBits[word] |= mask
+            activeCounts[Int(channel)] = min(255, activeCounts[Int(channel)] + 1)
+        }
+    }
+
+    private func clearActive(_ channel: UInt8, _ note: UInt8) {
+        let (word, mask) = bitIndex(channel, note)
+        if activeBits[word] & mask != 0 {
+            activeBits[word] &= ~mask
+            activeCounts[Int(channel)] = max(0, activeCounts[Int(channel)] - 1)
+        }
+    }
+
+    private func clearTracking() {
+        for i in activeBits.indices { activeBits[i] = 0 }
+        for i in activeCounts.indices { activeCounts[i] = 0 }
+    }
+}

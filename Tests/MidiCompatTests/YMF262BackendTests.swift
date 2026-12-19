@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// WP2b-1: YMF262Backend shell acceptance (sound, pitch through the
+// resampler, pan law, velocity, stealing, 4-op register order,
+// allNotesOff/allSoundOff, determinism, unconfigured safety).
+
+import Foundation
+import MidiCompat
+import MidiEngineCore
+import Testing
+
+@testable import MidiBackends
+
+private func ymfTimed(_ event: BackendEvent, channel: UInt8 = 0) -> TimedBackendEvent {
+    TimedBackendEvent(sampleOffset: 0, port: 0, channel: channel, event: event)
+}
+
+private func ymfSend(_ backend: YMF262Backend, _ events: [TimedBackendEvent]) {
+    events.withUnsafeBufferPointer { backend.send($0) }
+}
+
+private func ymfRender(
+    _ backend: YMF262Backend, seconds: Double, rate: Int, blockSize: Int = 512
+) -> (l: [Float], r: [Float]) {
+    let frames = Int(Double(rate) * seconds)
+    var l = [Float](repeating: 0, count: frames)
+    var r = [Float](repeating: 0, count: frames)
+    var done = 0
+    while done < frames {
+        let n = min(blockSize, frames - done)
+        l.withUnsafeMutableBufferPointer { lp in
+            r.withUnsafeMutableBufferPointer { rp in
+                backend.render(
+                    left: lp.baseAddress! + done, right: rp.baseAddress! + done,
+                    frameCount: n)
+            }
+        }
+        done += n
+    }
+    return (l, r)
+}
+
+private func ymfRMS(_ s: ArraySlice<Float>) -> Float {
+    guard !s.isEmpty else { return 0 }
+    var sum: Float = 0
+    for v in s { sum += v * v }
+    return (sum / Float(s.count)).squareRoot()
+}
+
+private func ymfPeak(_ s: ArraySlice<Float>) -> Float {
+    s.reduce(0) { max($0, abs($1)) }
+}
+
+private func makeBackend(rate: Double = 48_000) throws -> YMF262Backend {
+    let backend = YMF262Backend()
+    try backend.configure(sampleRate: rate)
+    return backend
+}
+
+/// Minimal v2 WOPL: one melodic bank, 128 identical pure-sine instruments
+/// (modulator TL 63 silent, carrier TL 0) unless `fourOperator`.
+private func makeSynthWOPL(fourOperator: Bool = false) -> Data {
+    var out = Data("WOPL3-BANK".utf8)
+    out.append(0)
+    out.append(contentsOf: [2, 0])  // version 2 LE
+    out.append(contentsOf: [0, 1])  // melodic count BE = 1
+    out.append(contentsOf: [0, 0])  // percussion count BE = 0
+    out.append(0)  // flags
+    out.append(1)  // volume model
+    out.append(contentsOf: [UInt8](repeating: 0, count: 32))  // bank name
+    out.append(contentsOf: [0, 0])  // lsb, msb
+    for _ in 0..<128 {
+        var inst = [UInt8](repeating: 0, count: 62)
+        inst[39] = fourOperator ? 0x01 : 0x00  // flags: four-operator
+        // ops start at 42, 5 bytes each: modulator TL 0x3F for odd indices.
+        for i in 0..<4 {
+            let base = 42 + i * 5
+            inst[base] = 0x01  // multiple 1
+            inst[base + 1] = i % 2 == 1 ? 0x3F : 0x00  // TL
+            inst[base + 2] = 0xF0  // attack 15, decay 0
+            inst[base + 3] = 0x77  // sustain 7, release 7
+            inst[base + 4] = 0x00
+        }
+        out.append(contentsOf: inst)
+    }
+    return out
+}
+
+@Test func silentBeforeNoteOnSoundAfter() throws {
+    let backend = try makeBackend()
+    let before = ymfRender(backend, seconds: 0.1, rate: 48_000)
+    #expect(before.l.allSatisfy { $0 == 0 } && before.r.allSatisfy { $0 == 0 })
+    ymfSend(backend, [ymfTimed(.noteOn(note: 60, velocity: 100))])
+    let sounding = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    #expect(ymfRMS(sounding.l[...]) > 0)
+    ymfSend(backend, [ymfTimed(.noteOff(note: 60, velocity: 0))])
+    // Release decays to digital zero within 5 s (poll 0.25 s blocks).
+    var decayed = false
+    for _ in 0..<20 {
+        let block = ymfRender(backend, seconds: 0.25, rate: 48_000)
+        if block.l.allSatisfy({ $0 == 0 }) && block.r.allSatisfy({ $0 == 0 }) {
+            decayed = true
+            break
+        }
+    }
+    #expect(decayed)
+}
+
+@Test func pitchThroughResamplerAtDeviceRates() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
+    for rate in [44_100.0, 48_000, 96_000, 192_000] {
+        try backend.configure(sampleRate: rate)
+        ymfSend(backend, [ymfTimed(.noteOn(note: 69, velocity: 127))])
+        let audio = ymfRender(backend, seconds: 1.0, rate: Int(rate))
+        ymfSend(backend, [ymfTimed(.noteOff(note: 69, velocity: 0))])
+        let skip = Int(rate * 0.4)
+        var crossings = 0
+        for i in (skip + 1)..<audio.l.count where audio.l[i - 1] < 0 && audio.l[i] >= 0 {
+            crossings += 1
+        }
+        let measured = Double(crossings) / (Double(audio.l.count - skip) / rate)
+        #expect(abs(measured - 440) / 440 < 0.025, "rate \(rate): measured \(measured) Hz")
+    }
+}
+
+@Test func panThreeStateLaw() throws {
+    let backend = try makeBackend()
+    let cases: [(pan: UInt8, expectLeft: Bool, expectRight: Bool)] = [
+        (0, true, false), (47, true, false), (48, true, true),
+        (64, true, true), (79, true, true), (80, false, true), (127, false, true),
+    ]
+    var key: UInt8 = 60
+    for c in cases {
+        ymfSend(
+            backend,
+            [
+                ymfTimed(.controlChange(controller: 10, value: c.pan)),
+                ymfTimed(.noteOn(note: key, velocity: 100)),
+            ])
+        let audio = ymfRender(backend, seconds: 0.1, rate: 48_000)
+        #expect((ymfRMS(audio.l[...]) > 0) == c.expectLeft, "pan \(c.pan) left")
+        #expect((ymfRMS(audio.r[...]) > 0) == c.expectRight, "pan \(c.pan) right")
+        backend.allSoundOff(port: 0)
+        _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
+        key += 1
+    }
+}
+
+@Test func velocityIsMonotonic() throws {
+    var peaks: [Float] = []
+    for velocity: UInt8 in [127, 64, 16] {
+        let backend = try makeBackend()
+        ymfSend(backend, [ymfTimed(.noteOn(note: 60, velocity: velocity))])
+        let audio = ymfRender(backend, seconds: 0.2, rate: 48_000)
+        peaks.append(ymfPeak(audio.l[...]))
+    }
+    #expect(peaks[0] > peaks[1] && peaks[1] > peaks[2] && peaks[2] > 0)
+}
+
+@Test func seventyThirdNoteStealsAndAllSoundOffSilences() throws {
+    let backend = try makeBackend()
+    for key in 0..<73 {
+        ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+    }
+    #expect(backend.lastAllocationOutcomeForTesting().contains(.stolen))
+    let sounding = ymfRender(backend, seconds: 0.1, rate: 48_000)
+    #expect(ymfRMS(sounding.l[...]) > 0)
+    backend.allSoundOff(port: 0)
+    let silenced = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(silenced.l.allSatisfy { $0 == 0 } && silenced.r.allSatisfy { $0 == 0 })
+}
+
+@Test func fourOperatorBytePreservedAcrossAllocations() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL(fourOperator: true))
+    try backend.configure(sampleRate: 48_000)
+    backend.setRegisterRecordingEnabled(true)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 60, velocity: 100))])  // channel 0 pair
+    ymfSend(backend, [ymfTimed(.noteOn(note: 61, velocity: 100), channel: 1)])  // channel 1 pair
+    let writes = backend.recordedRegisterWrites()
+    let fouropWrites = writes.enumerated().filter { $0.element.address == 0x104 }
+    #expect(fouropWrites.count >= 2)
+    if fouropWrites.count >= 2 {
+        #expect(fouropWrites[0].element.data == 0x01)
+        #expect(fouropWrites[1].element.data == 0x03)  // first pair's bit preserved
+    }
+    // Both channels of each pair keyed on (B0 for masters, B3/B4 partners).
+    let keyAddrs = writes.filter { $0.address & 0xF0 == 0xB0 && $0.data & 0x20 != 0 }.map(\.address)
+    #expect(keyAddrs.contains(0xB0) && keyAddrs.contains(0xB3))
+    #expect(keyAddrs.contains(0xB1) && keyAddrs.contains(0xB4))
+    // 0x104 write precedes the first operator register write.
+    if let firstFour = fouropWrites.first?.offset,
+        let firstOp = writes.firstIndex(where: {
+            (0x20...0x35).contains($0.address) || (0x40...0x55).contains($0.address)
+                || (0x120...0x135).contains($0.address)
+        })
+    {
+        #expect(firstFour < firstOp)
+    }
+}
+
+@Test func allNotesOffLeavesTailAllSoundOffIsInstant() throws {
+    let backend = try makeBackend()
+    ymfSend(backend, [ymfTimed(.noteOn(note: 60, velocity: 100))])
+    _ = ymfRender(backend, seconds: 0.1, rate: 48_000)
+    backend.allNotesOff(port: 0)
+    let tail = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(tail.l.contains { $0 != 0 })  // release tail still ringing
+    backend.allSoundOff(port: 0)
+    let cut = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(cut.l.allSatisfy { $0 == 0 } && cut.r.allSatisfy { $0 == 0 })
+}
+
+@Test func deterministicAcrossInstances() throws {
+    func renderOnce() throws -> [Float] {
+        let backend = try makeBackend()
+        ymfSend(
+            backend,
+            [
+                ymfTimed(.noteOn(note: 60, velocity: 100)),
+                ymfTimed(.noteOn(note: 64, velocity: 90), channel: 1),
+                ymfTimed(.controlChange(controller: 10, value: 32)),
+            ])
+        return ymfRender(backend, seconds: 1.0, rate: 48_000).l
+    }
+    #expect(try renderOnce() == renderOnce())
+}
+
+@Test func unconfiguredRendersSilenceAndToleratesSend() {
+    let backend = YMF262Backend()
+    ymfSend(
+        backend,
+        [
+            ymfTimed(.noteOn(note: 60, velocity: 100)),
+            ymfTimed(.controlChange(controller: 7, value: 10)),
+        ])
+    let audio = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(audio.l.allSatisfy { $0 == 0 } && audio.r.allSatisfy { $0 == 0 })
+    backend.allNotesOff(port: 0)
+    backend.allSoundOff(port: 0)
+    backend.reset(port: 0, standard: .gm1)
+}
