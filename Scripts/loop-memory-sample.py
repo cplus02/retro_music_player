@@ -84,7 +84,7 @@ def main() -> int:
                 m = STATUS_RE.match(line)
                 if m:
                     pos = int(m.group(1)) * 60 + int(m.group(2))
-                    if last_pos is not None and pos < last_pos - 5:
+                    if last_pos is not None and pos < last_pos:
                         wraps += 1
                     last_pos = pos
                     positions.append({"t": round(time.time() - start, 1), "pos": pos, "state": m.group(3)})
