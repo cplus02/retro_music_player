@@ -124,7 +124,12 @@ def main() -> int:
                 )
                 total_findings += found
                 idx = rest.index(last_file)
-                total_ok += idx  # files before suspect completed (approx ok/err split unknown)
+                # Files before the suspect completed inside the batch:
+                # split them exactly by their ERR lines in the captured
+                # output (ok == completed - err).
+                err_before = sum(1 for line in out.splitlines() if line.startswith("ERR "))
+                total_err += err_before
+                total_ok += idx - err_before
                 rest = rest[idx + 1 :]
                 if found == 0:
                     # Suspect passed alone: full isolation of the remainder.
