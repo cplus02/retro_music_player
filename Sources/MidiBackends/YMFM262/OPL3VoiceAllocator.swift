@@ -199,9 +199,12 @@ struct OPL3VoiceAllocator {
                     outcome: [.retrigger], evicted: [])
             }
         }
-        // Pair search by category: both free → both releasing (oldest
-        // release first) → both reusable (release finished). A pair with
-        // any sounding half is ineligible here (degrade path below).
+        // Pair search by category: both free → any releasing half (oldest
+        // release first) → all occupied halves reusable. A pair with any
+        // sounding half is ineligible here (degrade path below). Mixed
+        // states (one half finished, one still releasing) count as
+        // releasing — the spec §3 order puts release-oldest ahead of
+        // reusable, and a finished half is at least as good as releasing.
         func pairClass(_ chip: Int, _ pair: (Int, Int)) -> (
             rank: Int, key: UInt64, evicted: [Slot], singleHalf: Bool
         )? {
@@ -215,14 +218,11 @@ struct OPL3VoiceAllocator {
                 b != nil ? Slot(chip: chip, channel: pair.1) : nil,
             ].compactMap { $0 }
             let singleHalf = occupied.count == 1 && occupied[0].partner == nil
-            if occupied.allSatisfy({ $0.phase == .releasing && !$0.releaseFinished }) {
-                let oldest = occupied.map(\.releaseOrder).min() ?? 0
-                return (1, oldest, evicted, evicted.count == 1 && singleHalf)
+            let releasingOrders = occupied.filter { !$0.releaseFinished }.map(\.releaseOrder)
+            if !releasingOrders.isEmpty {
+                return (1, releasingOrders.min() ?? 0, evicted, evicted.count == 1 && singleHalf)
             }
-            if occupied.allSatisfy({ $0.releaseFinished }) {
-                return (2, 0, evicted, evicted.count == 1 && singleHalf)
-            }
-            return nil
+            return (2, 0, evicted, evicted.count == 1 && singleHalf)
         }
         var best:
             (

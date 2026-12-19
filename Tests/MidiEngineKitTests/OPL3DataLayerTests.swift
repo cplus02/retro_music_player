@@ -520,3 +520,34 @@ private func pairsMatch(
     #expect(rel.outcome == [])
     #expect(rel.evicted.count == 2)
 }
+
+@Test func allocatorPairMixedFinishedAndReleasingHalfIsUsable() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let first = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
+    _ = a.noteOff(channel: 0, key: 60)
+    a.markReleaseFinished(slot: first.slot)
+    for i in 0..<5 {
+        _ = a.noteOn(channel: 0, key: UInt8(61 + i), kind: .fourOperator)
+    }
+    let mixed = a.noteOn(channel: 0, key: 66, kind: .fourOperator)!
+    #expect(mixed.outcome == [])
+    #expect(!mixed.outcome.contains(.degradedToTwoOperator))
+    #expect(mixed.slot == first.slot)
+    #expect(mixed.partner == first.partner)
+    #expect(mixed.evicted.count == 2)
+}
+
+@Test func allocatorPairHalfFinishedOtherEmptyReleasesPartner() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let single = a.noteOn(channel: 0, key: 60, kind: .twoOperator)!
+    _ = a.noteOff(channel: 0, key: 60)
+    a.markReleaseFinished(slot: single.slot)
+    for i in 0..<5 {
+        _ = a.noteOn(channel: 0, key: UInt8(61 + i), kind: .fourOperator)
+    }
+    let four = a.noteOn(channel: 0, key: 66, kind: .fourOperator)!
+    #expect(four.outcome == [.pairPartnerReleased])
+    #expect(four.evicted == [single.slot])
+    #expect(four.slot == single.slot)
+    #expect(four.partner?.channel == 3)
+}
