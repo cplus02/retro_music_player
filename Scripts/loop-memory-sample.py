@@ -77,9 +77,7 @@ def main() -> int:
         events = sel.select(timeout=0.5)
         for key, _ in events:
             chunk = os.read(key.fileobj.fileno(), 4096).decode("utf-8", "replace")
-            if not chunk:
-                continue
-            buf += chunk
+            buf += chunk.replace("\r", "\n")
             while "\n" in buf:
                 line, buf = buf.split("\n", 1)
                 last_line_at = time.time()
