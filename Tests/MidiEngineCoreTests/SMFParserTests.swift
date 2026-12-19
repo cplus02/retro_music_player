@@ -278,7 +278,10 @@ private func songTrack() -> SMFBuilder.Track {
 }
 
 @Test func invalidDivisionsThrow() {
-    for division in [SMFBuilder.smpte(fps: -20, ticksPerFrame: 80), SMFBuilder.ppq(0)] {
+    for division in [
+        SMFBuilder.smpte(fps: -20, ticksPerFrame: 80), SMFBuilder.ppq(0),
+        SMFBuilder.smpte(fps: -25, ticksPerFrame: 0),
+    ] {
         let data = SMFBuilder.file(
             format: 0, division: division, tracks: [songTrack().build()]
         )

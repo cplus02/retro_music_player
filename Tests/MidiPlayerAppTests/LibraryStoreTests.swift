@@ -518,4 +518,51 @@ extension LibraryStoreTests {
         #expect(store.duration(forPath: newURL.path) == 10)
         #expect(store.segmentCount(forPath: newURL.path) == 1)
     }
+
+    /// Batch-4 F1 at the App layer: a file the inspector rejects with
+    /// invalidMIDIFormat (SMPTE ticksPerFrame 0) stays uninspected/
+    /// unplayable and does not stop the scan of later entries.
+    @Test func rejectedFileStaysUnplayableAndScanContinues() async throws {
+        let music = try makeMusicDir()
+        let bad = music.appendingPathComponent("fuzz-smpte-zero-ticks-per-frame.mid")
+        try Data(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .appendingPathComponent(
+                    "../MidiEngineKitTests/Fixtures/fuzz-smpte-zero-ticks-per-frame.mid")
+        )
+        .write(to: bad)
+        let good = music.appendingPathComponent("good.mid")
+        try minimalMIDI().write(to: good)
+        let store = LibraryStore(
+            directory: try makeLibraryDir(),
+            inspector: { url in
+                if url.lastPathComponent.hasPrefix("fuzz-smpte") {
+                    throw EngineError.invalidMIDIFormat("SMPTE ticks per frame 0")
+                }
+                return SongMetadata(
+                    title: url.lastPathComponent, url: url,
+                    formatDescription: "SMF Type 0", container: .smf,
+                    durationSeconds: 12.5, segmentCount: 1, trackCount: 1, standards: [.gm1])
+            },
+            persists: false)
+        store.add(urls: [bad, good])
+        // Poll the good entry only: the rejected one never becomes inspected,
+        // so waitForInspection (all entries) would time out by design.
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if store.entries.first(where: { $0.item.fallbackPath == good.path })?.inspected == true
+            {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(
+            store.entries.first(where: { $0.item.fallbackPath == good.path })?.inspected == true)
+        #expect(
+            store.entries.first(where: { $0.item.fallbackPath == bad.path })?.inspected == false)
+        #expect(store.duration(forPath: bad.path) == nil)
+        #expect(store.segmentCount(forPath: bad.path) == nil)
+        #expect(store.duration(forPath: good.path) == 12.5)
+    }
 }

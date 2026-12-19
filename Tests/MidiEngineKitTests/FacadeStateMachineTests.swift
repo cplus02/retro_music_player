@@ -544,6 +544,24 @@ private final class PumpDriver: Sendable {
         }
     }
 
+    @Test func smpteZeroTicksPerFrameRejectedCleanly() async throws {
+        // Batch-4 F1 regression: SMPTE division with ticksPerFrame 0 must
+        // throw invalidMIDIFormat at the parse boundary, never trap in
+        // TempoMap (Int of inf/NaN) via inspect or load.
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/fuzz-smpte-zero-ticks-per-frame.mid")
+        await #expect(throws: EngineError.invalidMIDIFormat("SMPTE ticks per frame 0")) {
+            _ = try await MIDIPlayerEngine.inspectSong(url: fixture)
+        }
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        await #expect(throws: EngineError.invalidMIDIFormat("SMPTE ticks per frame 0")) {
+            try await engine.load(url: fixture)
+        }
+    }
+
     // MARK: - Latest-wins revocation (deterministic via the prepare gate)
 
     @Test func newerLoadRevokesGatedLoad() async throws {

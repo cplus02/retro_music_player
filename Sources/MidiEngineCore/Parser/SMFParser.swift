@@ -266,7 +266,11 @@ private final class Worker {
             default:
                 throw EngineError.invalidMIDIFormat("bad SMPTE fps \(fps)")
             }
-            division = .smpte(fps: rate, ticksPerFrame: UInt8(divisionRaw & 0xFF))
+            let ticksPerFrame = UInt8(divisionRaw & 0xFF)
+            guard ticksPerFrame != 0 else {
+                throw EngineError.invalidMIDIFormat("SMPTE ticks per frame 0")
+            }
+            division = .smpte(fps: rate, ticksPerFrame: ticksPerFrame)
         }
         var pos = min(h + 8 + Int(headerLength), n)
         let (listBytes, listOverflow) = trackCount.multipliedReportingOverflow(by: 16)
