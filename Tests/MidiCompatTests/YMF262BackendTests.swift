@@ -496,3 +496,28 @@ private func makeSynthWOPL(fourOperator: Bool = false, operatorAVEKF: UInt8 = 0x
     let restored = ymfRender(backend, seconds: 0.2, rate: 48_000)
     #expect(ymfRMS(restored.l[...]) > loudRMS / 2)
 }
+
+@Test func polyPressureDetunesSoundingVoice() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
+    try backend.configure(sampleRate: 48_000)
+    func measuredHz() -> Double {
+        let audio = ymfRender(backend, seconds: 0.3, rate: 48_000)
+        var crossings = 0
+        for i in 1..<audio.l.count where audio.l[i - 1] < 0 && audio.l[i] >= 0 {
+            crossings += 1
+        }
+        return Double(crossings) / (Double(audio.l.count) / 48_000)
+    }
+    ymfSend(backend, [ymfTimed(.noteOn(note: 69, velocity: 127))])
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    #expect(abs(measuredHz() - 440) / 440 < 0.025)
+    // Max poly pressure: +100 cents -> 466.16 Hz.
+    ymfSend(backend, [ymfTimed(.polyPressure(note: 69, pressure: 127))])
+    _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(abs(measuredHz() - 466.16) / 466.16 < 0.025)
+    // Pressure on a different note does not affect this voice.
+    ymfSend(backend, [ymfTimed(.polyPressure(note: 70, pressure: 127))])
+    _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(abs(measuredHz() - 466.16) / 466.16 < 0.025)
+}

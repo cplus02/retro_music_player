@@ -66,6 +66,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         var tlPatchBytes: [UInt8]
         /// Velocity attenuation captured at note-on (live CC7/CC11).
         var velocityAtten: Int
+        /// MIDI note number (poly-pressure routing).
+        var note: UInt8
+        /// Poly-pressure detune in cents (0...100, [INFERENCE] mapping).
+        var polyCents: Double = 0
     }
 
     private var chips: [OpaquePointer] = []
@@ -355,8 +359,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 channelStates[Int(ch)].program = program
             case .setDrumChannel(let isDrum):
                 channelStates[Int(ch)].drum = isDrum
-            case .polyPressure,
-                .selectPreset, .channelFineTuning,
+            case .polyPressure(let note, let pressure):
+                applyPolyPressure(ch, note: note, pressure: pressure)
+            case .selectPreset, .channelFineTuning,
                 .channelCoarseTuning, .modDepthRange,
                 .drumKeyParameter, .sysEx,
                 .tuningSelect, .sf2Generator, .awe32Parameter, .nativeParametersClear:
@@ -477,7 +482,35 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         }
         for slot in voiceScanScratch {
             guard var voice = liveVoices[slot] else { continue }
-            let p = OPL3RegisterPlan.pitch(midiNote: voice.baseTarget + bend)
+            let p = OPL3RegisterPlan.pitch(midiNote: voice.baseTarget + bend + voice.polyCents / 100)
+            voice.block = p.block
+            voice.fnum = p.fnum
+            liveVoices[slot] = voice
+            let chip = chips[slot.chip]
+            for w in OPL3RegisterPlan.keyOnWrites(
+                channel: slot.channel, block: p.block, fnum: p.fnum)
+            {
+                writeReg(chip, UInt16(w.address), w.data)
+            }
+        }
+    }
+
+    /// Poly pressure -> per-voice detune (max +100 cents).
+    /// [INFERENCE] OPL3 has no per-voice LFO depth register (spec \u00a75
+    /// "mod depth \u5fae\u8abf"); a static detune is the closest audible
+    /// mapping without per-voice LFOs.
+    private func applyPolyPressure(_ ch: UInt8, note: UInt8, pressure: UInt8) {
+        voiceScanScratch.removeAll(keepingCapacity: true)
+        for (slot, voice) in liveVoices where voice.midiChannel == ch && voice.note == note {
+            voiceScanScratch.append(slot)
+        }
+        for slot in voiceScanScratch {
+            guard var voice = liveVoices[slot] else { continue }
+            voice.polyCents = Double(pressure) / 127 * 100
+            liveVoices[slot] = voice
+            let bend = channelStates[Int(ch)].bendSemitones
+            let p = OPL3RegisterPlan.pitch(
+                midiNote: voice.baseTarget + bend + voice.polyCents / 100)
             voice.block = p.block
             voice.fnum = p.fnum
             liveVoices[slot] = voice
@@ -568,7 +601,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         liveVoices[alloc.slot] = LiveVoice(
             block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
             midiChannel: ch, baseTarget: targetNote,
-            tlPatchBytes: masterPatchBytes, velocityAtten: velAtten)
+            tlPatchBytes: masterPatchBytes, velocityAtten: velAtten, note: note)
         for w in OPL3RegisterPlan.keyOnWrites(
             channel: alloc.slot.channel, block: p.block, fnum: p.fnum)
         {
@@ -580,7 +613,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 levelRegisters: levelRegisters(channel: partner.channel, fourOperator: false),
                 midiChannel: ch, baseTarget: targetNote,
                 tlPatchBytes: [instrument.ops[3].kslTl, instrument.ops[2].kslTl],
-                velocityAtten: velAtten)
+                velocityAtten: velAtten, note: note)
             for w in OPL3RegisterPlan.keyOnWrites(
                 channel: partner.channel, block: p.block, fnum: p.fnum)
             {
