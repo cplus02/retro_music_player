@@ -276,6 +276,11 @@ public struct SeekPackage: Sendable {
 /// Fixed backend refs (see `SequencerEngine.backends`).
 private struct BackendSlots {
     private var slots: [any MIDISinkBackend?] = [nil, nil, nil, nil]
+    // Capability existentials cached at adoption (`setAll`) so RT paths
+    // (flush/pacing/fan-out) never pay a protocol cast per block/event.
+    private var pacingSlots: [any PacingBackend?] = [nil, nil, nil, nil]
+    private var hardwareSlots: [any HardwareMIDIBackend?] = [nil, nil, nil, nil]
+    private(set) var primarySongClock: (any SongClockBackend)?
     private(set) var count = 0
     var isEmpty: Bool { count == 0 }
     subscript(_ index: Int) -> any MIDISinkBackend {
@@ -289,14 +294,27 @@ private struct BackendSlots {
         }
     }
 
+    func pacing(_ index: Int) -> (any PacingBackend)? {
+        index < count ? pacingSlots[index] : nil
+    }
+
+    func hardware(_ index: Int) -> (any HardwareMIDIBackend)? {
+        index < count ? hardwareSlots[index] : nil
+    }
+
     mutating func setAll(_ list: [any MIDISinkBackend]) {
         precondition(list.count <= 4, "E13 supports ≤ 4 backends")
         for i in 0..<list.count {
             slots[i] = list[i]
+            pacingSlots[i] = list[i] as? any PacingBackend
+            hardwareSlots[i] = list[i] as? any HardwareMIDIBackend
         }
+        primarySongClock = list.first as? any SongClockBackend
         // Release stale refs (MIDIPlayerEngine-retained — no RT dealloc by protocol).
         for i in list.count..<4 {
             slots[i] = nil
+            pacingSlots[i] = nil
+            hardwareSlots[i] = nil
         }
         count = list.count
     }
@@ -602,7 +620,7 @@ public final class SequencerEngine: @unchecked Sendable {
             // Pacing diffs begin on RT (ordered with the chase application,
             // never raced from control-side): the target rides in the package.
             if b < package.pacingRestores.count,
-                let pacing = backends[b] as? PacingBackend
+                let pacing = backends.pacing(b)
             {
                 let plan = package.pacingRestores[b]
                 pacing.beginDiff(
@@ -984,7 +1002,7 @@ public final class SequencerEngine: @unchecked Sendable {
         func flush(from: Int, to: Int) {
             for b in 0..<backends.count {
                 if !sendBuffers[b].isEmpty {
-                    if let hw = backends[b] as? HardwareMIDIBackend,
+                    if let hw = backends.hardware(b),
                         let htc = hostClock
                     {
                         // Scheduled: the sub-block cut frame carries the time
@@ -1007,7 +1025,7 @@ public final class SequencerEngine: @unchecked Sendable {
             let timing = segment.tempoMap.effectTiming(
                 at: songNow - segment.startSeconds + spf * 0.999999, scale: scale)
             for b in 0..<backends.count { backends[b].setEffectBeat(timing.beat) }
-            if !tailActive, backends.count > 0, let clock = backends[0] as? SongClockBackend {
+            if !tailActive, backends.count > 0, let clock = backends.primarySongClock {
                 clock.controls(muted: soloCount > 0 ? ~soloBits[0] : muteBits[0], transpose: transpose)
                 clock.synchronize(seconds: songNow, secondsPerFrame: spf)
             }
@@ -1021,7 +1039,7 @@ public final class SequencerEngine: @unchecked Sendable {
             if tailActive, !awaitingPacing {
                 var pacingPending = false
                 for b in 0..<backends.count {
-                    if let pacing = backends[b] as? PacingBackend,
+                    if let pacing = backends.pacing(b),
                         !pacing.isDrained
                     {
                         pacingPending = true
@@ -1264,7 +1282,7 @@ public final class SequencerEngine: @unchecked Sendable {
             handleOutput(
                 backend: b, output: compatOutput,
                 srcPort: srcPort, srcChannel: UInt8(ch), sourceKey: 0, pre66: 0,
-                dropSysExSend: skipSetupSend && backends[b] is PacingBackend
+                dropSysExSend: skipSetupSend && backends.pacing(b) != nil
             )
         }
     }
@@ -1389,7 +1407,7 @@ public final class SequencerEngine: @unchecked Sendable {
         let applies = song.loopApplies[segPos]
         var sawPacing = false
         for b in 0..<min(backends.count, applies.count) {
-            guard let pacing = backends[b] as? PacingBackend else { continue }
+            guard let pacing = backends.pacing(b) else { continue }
             sawPacing = true
             guard let plan = applies[b].pacingRestore, plan.isCleanFold,
                 !plan.cleanNeedsPreload || song.setupSysExPreloaded,
@@ -1409,7 +1427,7 @@ public final class SequencerEngine: @unchecked Sendable {
         let applies = song.loopApplies[segPos]
         var freeze = false
         for b in 0..<min(backends.count, applies.count) {
-            if let pacing = backends[b] as? PacingBackend {
+            if let pacing = backends.pacing(b) {
                 let plan = applies[b].pacingRestore
                 freeze =
                     pacing.beginFold(

@@ -518,67 +518,60 @@ public final class EngineRenderCore: @unchecked Sendable {
         return update
     }
 
-    /// Bit i is set when slots[i] conforms to BackendParameterConfigurable.
-    /// Refreshed only when a slot is adopted, so applying a parameter or
-    /// polling failures never casts for backends without the capability.
-    private var parameterSlotMask: UInt8 = 0
-    /// Bit i is set when slots[i] conforms to RuntimeFailureReportingBackend
-    /// (same adoption-time caching as `parameterSlotMask` above).
-    private var failureSlotMask: UInt8 = 0
-    /// Bit i is set when slots[i] conforms to PeakReportingBackend
-    /// (same adoption-time caching as `parameterSlotMask` above).
-    private var peakSlotMask: UInt8 = 0
+    /// Adopted-slot capability existentials, cached in `refreshSlotCasts`
+    /// (adoption time only) so per-block paths (`copyPeaks`,
+    /// `pollBackendFailures`) never pay a protocol cast / dyld lookup.
+    private var parameterSlots: [(any BackendParameterConfigurable)?] = [nil, nil, nil, nil]
+    private var failureSlots: [(any RuntimeFailureReportingBackend)?] = [nil, nil, nil, nil]
+    private var peakSlots: [(any PeakReportingBackend)?] = [nil, nil, nil, nil]
+    private var hasPeakReporters = false
+    private var hasFailureReporters = false
+    /// Bit i set when slots[i] conforms to SongClockBackend (bit test only
+    /// on RT paths — no cast needed there).
     private var clockSlotMask: UInt8 = 0
 
     private func refreshSlotCasts() {
-        var parameterMask: UInt8 = 0
-        var failureMask: UInt8 = 0
         clockSlotMask = 0
-        var peakMask: UInt8 = 0
+        hasPeakReporters = false
+        hasFailureReporters = false
         for i in 0..<adoptedCount {
-            guard let slot = slots[i] else { continue }
-            if slot is any BackendParameterConfigurable { parameterMask |= UInt8(1) << i }
-            if slot is any RuntimeFailureReportingBackend { failureMask |= UInt8(1) << i }
+            guard let slot = slots[i] else {
+                parameterSlots[i] = nil
+                failureSlots[i] = nil
+                peakSlots[i] = nil
+                continue
+            }
+            parameterSlots[i] = slot as? any BackendParameterConfigurable
+            failureSlots[i] = slot as? any RuntimeFailureReportingBackend
+            peakSlots[i] = slot as? any PeakReportingBackend
+            if failureSlots[i] != nil { hasFailureReporters = true }
+            if peakSlots[i] != nil { hasPeakReporters = true }
             if slot is any SongClockBackend { clockSlotMask |= UInt8(1) << i }
-            if slot is any PeakReportingBackend { peakMask |= UInt8(1) << i }
         }
-        parameterSlotMask = parameterMask
-        failureSlotMask = failureMask
-        peakSlotMask = peakMask
+        for i in adoptedCount..<Self.maxBackends {
+            parameterSlots[i] = nil
+            failureSlots[i] = nil
+            peakSlots[i] = nil
+        }
     }
 
-    /// Live backend parameters. Only masked slots cast, and only when a
-    /// command arrives, not per sample.
+    /// Live backend parameters (cached existentials; command-time only).
     private func applyBackendParameter(key: UInt8, value: Float) {
-        var mask = parameterSlotMask
-        var b = 0
-        while mask != 0 {
-            if mask & 1 != 0, let slot = slots[b],
-                let configurable = slot as? any BackendParameterConfigurable
-            {
-                configurable.setBackendParameter(key: key, value: value)
-            }
-            mask >>= 1
-            b += 1
+        for i in 0..<adoptedCount {
+            parameterSlots[i]?.setBackendParameter(key: key, value: value)
         }
     }
 
     /// One diagnostic the first time a backend reports a runtime failure.
     /// Later renders are already silence. The view model switches engines.
     private func pollBackendFailures() {
-        if failureSlotMask == 0 { return }
-        var mask = failureSlotMask
-        var b = 0
-        while mask != 0 {
-            if mask & 1 != 0, let slot = slots[b],
-                let reporter = slot as? any RuntimeFailureReportingBackend,
-                reporter.consumeRuntimeFailure()
-            {
-                _ = diagnostics.post(
-                    DiagnosticEvent(code: reporter.runtimeFailureDiagnostic, tick: nil))
+        if hasFailureReporters {
+            for i in 0..<adoptedCount {
+                if let reporter = failureSlots[i], reporter.consumeRuntimeFailure() {
+                    _ = diagnostics.post(
+                        DiagnosticEvent(code: reporter.runtimeFailureDiagnostic, tick: nil))
+                }
             }
-            mask >>= 1
-            b += 1
         }
     }
 
@@ -999,15 +992,12 @@ public final class EngineRenderCore: @unchecked Sendable {
     }
 
     private func copyPeaks() {
-        // Cached at adoption (peakSlotMask): FluidSynth-only blocks never cast.
-        if peakSlotMask != 0 {
+        // Reporters cached at adoption (peakSlots): FluidSynth-only blocks
+        // never cast; the walk below is nil checks only.
+        if hasPeakReporters {
             let back = peaks.backBuffer()
-            var mask = peakSlotMask
-            var b = 0
-            while mask != 0 {
-                if mask & 1 != 0, let slot = slots[b],
-                    let reporter = slot as? any PeakReportingBackend
-                {
+            for b in 0..<adoptedCount {
+                if let reporter = peakSlots[b] {
                     // Peak-reporting backends fill per-destination-channel
                     // peaks; the rest leave zeros.
                     let parked = clockSlotMask & (UInt8(1) << b) != 0
@@ -1025,8 +1015,6 @@ public final class EngineRenderCore: @unchecked Sendable {
                         }
                     }
                 }
-                mask >>= 1
-                b += 1
             }
         }
         peaks.publish()
