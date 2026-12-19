@@ -573,12 +573,15 @@ public final class EngineRenderCore: @unchecked Sendable {
     private var failureSlots: [(any RuntimeFailureReportingBackend)?] = [nil, nil, nil, nil]
     private var peakSlots: [(any PeakReportingBackend)?] = [nil, nil, nil, nil]
     private var hasPeakReporters = false
+    private var droppedVoiceSlots: [(any DroppedVoiceCountingBackend)?] = [nil, nil, nil, nil]
+    private var hasDroppedVoiceReporters = false
     private var hasFailureReporters = false
     /// Bit i set when slots[i] conforms to SongClockBackend (bit test only
     /// on RT paths — no cast needed there).
     private var clockSlotMask: UInt8 = 0
 
     private func refreshSlotCasts() {
+        hasDroppedVoiceReporters = false
         clockSlotMask = 0
         hasPeakReporters = false
         hasFailureReporters = false
@@ -587,6 +590,7 @@ public final class EngineRenderCore: @unchecked Sendable {
                 parameterSlots[i] = nil
                 failureSlots[i] = nil
                 peakSlots[i] = nil
+                droppedVoiceSlots[i] = nil
                 continue
             }
             parameterSlots[i] = slot as? any BackendParameterConfigurable
@@ -594,12 +598,15 @@ public final class EngineRenderCore: @unchecked Sendable {
             peakSlots[i] = slot as? any PeakReportingBackend
             if failureSlots[i] != nil { hasFailureReporters = true }
             if peakSlots[i] != nil { hasPeakReporters = true }
+            droppedVoiceSlots[i] = slot as? any DroppedVoiceCountingBackend
+            if droppedVoiceSlots[i] != nil { hasDroppedVoiceReporters = true }
             if slot is any SongClockBackend { clockSlotMask |= UInt8(1) << i }
         }
         for i in adoptedCount..<Self.maxBackends {
             parameterSlots[i] = nil
             failureSlots[i] = nil
             peakSlots[i] = nil
+            droppedVoiceSlots[i] = nil
         }
     }
 
@@ -618,6 +625,18 @@ public final class EngineRenderCore: @unchecked Sendable {
                 if let reporter = failureSlots[i], reporter.consumeRuntimeFailure() {
                     _ = diagnostics.post(
                         DiagnosticEvent(code: reporter.runtimeFailureDiagnostic, tick: nil))
+                }
+            }
+        }
+        if hasDroppedVoiceReporters {
+            for i in 0..<adoptedCount {
+                if let reporter = droppedVoiceSlots[i] {
+                    let dropped = reporter.consumeDroppedVoiceCount()
+                    if dropped > 0 {
+                        _ = diagnostics.post(
+                            DiagnosticEvent(
+                                code: reporter.droppedVoiceDiagnostic, tick: Int64(dropped)))
+                    }
                 }
             }
         }

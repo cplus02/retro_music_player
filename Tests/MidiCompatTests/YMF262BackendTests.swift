@@ -301,3 +301,18 @@ private func makeSynthWOPL(fourOperator: Bool = false) -> Data {
     let measured = Double(crossings) / (Double(audio.l.count - skip) / 48_000)
     #expect(abs(measured - 440) / 440 < 0.025, "measured \(measured) Hz")
 }
+
+@Test func droppedVoiceCounterStaysZeroWhileStealingIsPossible() throws {
+    // The allocator always finds a voice to steal, so the dropped-note
+    // counter stays at zero even past capacity (73 notes on 4 chips = 72
+    // voices); it only counts a nil allocation.
+    let backend = try makeBackend()
+    #expect(backend.consumeDroppedVoiceCount() == 0)
+    for key in 0..<73 {
+        ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+    }
+    #expect(backend.consumeDroppedVoiceCount() == 0)
+    backend.allSoundOff(port: 0)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 60, velocity: 100))])
+    #expect(backend.consumeDroppedVoiceCount() == 0)
+}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Single-FM-engine backend shell (WP2b-1): ymfm YMF262 chips behind the
-// same surface as ADLMIDIBackend/OPL3Backend. Not registered anywhere
-// yet (WP2b-2). Data layer (WOPLBank / OPL3RegisterPlan /
+// Single-FM-engine backend (WP2b): ymfm YMF262 chips behind the same
+// surface as ADLMIDIBackend/OPL3Backend, registered as BackendID.ymf262
+// in WP2b-2. Data layer (WOPLBank / OPL3RegisterPlan /
 // OPL3VoiceAllocator) does parsing, register planning and allocation;
 // this file owns chip instances, event handling and rendering.
 //
@@ -14,8 +14,11 @@ import Foundation
 import MidiAudio
 import MidiCompat
 import MidiEngineCore
+import Synchronization
 
-public final class YMF262Backend: PeakReportingBackend, @unchecked Sendable {
+public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBackend,
+    @unchecked Sendable
+{
     public static let defaultNumChips = 4
     public static let minNumChips = 1
     public static let maxNumChips = 6
@@ -258,6 +261,16 @@ public final class YMF262Backend: PeakReportingBackend, @unchecked Sendable {
         lastAllocationOutcome
     }
 
+    /// Note-ons dropped for lack of a voice, since the last consume.
+    /// Written on the send path, drained on the render thread.
+    private let droppedVoiceCount = Atomic<UInt32>(0)
+
+    public func consumeDroppedVoiceCount() -> UInt32 {
+        droppedVoiceCount.exchange(0, ordering: .acquiring)
+    }
+
+    public var droppedVoiceDiagnostic: DiagnosticCode { .ymf262VoiceDropped }
+
     // MARK: - RT side (SequencerEngine / MIDIPlayerEngine-RT)
 
     public func reset(port: UInt8, standard: MIDIStandard) {
@@ -421,7 +434,10 @@ public final class YMF262Backend: PeakReportingBackend, @unchecked Sendable {
         guard let instrument else { return }
         let kind: OPL3VoiceAllocator.Kind =
             instrument.kind == .fourOperator ? .fourOperator : .twoOperator
-        guard let alloc = allocator.noteOn(channel: ch, key: note, kind: kind) else { return }
+        guard let alloc = allocator.noteOn(channel: ch, key: note, kind: kind) else {
+            droppedVoiceCount.wrappingAdd(1, ordering: .relaxed)
+            return
+        }
         for evicted in alloc.evicted {
             keyOff(evicted)
             liveVoices[evicted] = nil

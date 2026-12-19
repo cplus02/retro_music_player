@@ -94,6 +94,9 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     /// dropped (AudioUnit backend; e.g. a black-MIDI burst landing on one
     /// tick). Playback continues; dropped events are lost for that burst.
     case midiQueueOverflow
+    /// The ymfm OPL3 driver (ymf262) had no available voice; the note-on
+    /// was dropped. Playback continues.
+    case ymf262VoiceDropped
     /// A live note-on overflowed its scan-sized ActiveNoteTracker FIFO;
     /// the oldest same-key record was evicted (diagnosed once per load).
     /// Playback continues; the evicted note's later Off takes the orphan
