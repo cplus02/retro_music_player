@@ -124,6 +124,14 @@ struct LiveBackendFactory: BackendFactory {
                 backend: made.backend, catalogs: [:], mt32ROMSet: nil,
                 resolvedID: made.fellBack ? .adlmidi : .opl3,
                 fmNotice: made.fellBack ? OPL3Backend.fallbackNotice : nil)
+        case .ymf262:
+            // No fallback: build failure throws (the .opl3 fallback to
+            // libADLMIDI is legacy design WP3 removes).
+            let backend = YMF262Backend()
+            try backend.configure(sampleRate: 48_000)
+            return BuiltBackend(
+                backend: backend, catalogs: [:], mt32ROMSet: nil,
+                resolvedID: .ymf262, fmNotice: nil)
         case .mu2000:
             return BuiltBackend(backend: MU2000Backend(), catalogs: [:], mt32ROMSet: nil,
                                 resolvedID: .mu2000, fmNotice: nil)
