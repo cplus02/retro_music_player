@@ -107,6 +107,69 @@ private func makeSynthWOPL(
     return out
 }
 
+
+/// Rhythm probe bank (Glimma probe4 parameters): short-decay drums at
+/// keys 36/38/41/42/49 with rhythm flags; optionally sustained (EGT=1,
+/// RR=15) for release tests.
+private func makeRhythmBank(sustained: Bool = false) -> Data {
+    let kinds: [UInt8: (UInt8, UInt8)] = [
+        36: (0x08, 45),  // bass drum
+        38: (0x10, 57),  // snare
+        41: (0x18, 50),  // tom tom
+        42: (0x28, 69),  // hi-hat
+        49: (0x20, 76),  // cymbal
+    ]
+    var out = Data("WOPL3-BANK".utf8)
+    out.append(0)
+    out.append(contentsOf: [2, 0])
+    out.append(contentsOf: [0, 1])
+    out.append(contentsOf: [0, 1])
+    out.append(0)
+    out.append(1)
+    for _ in 0..<2 {
+        out.append(contentsOf: [UInt8](repeating: 0, count: 32))
+        out.append(contentsOf: [0, 0])
+    }
+    for _ in 0..<128 { out.append(contentsOf: [UInt8](repeating: 0, count: 62)) }
+    for key: UInt8 in 0...127 {
+        var inst = [UInt8](repeating: 0, count: 62)
+        if let (flags, fixed) = kinds[key] {
+            inst[38] = fixed
+            inst[39] = flags
+            for i in 0..<4 {
+                let base = 42 + i * 5
+                inst[base] = sustained ? 0x21 : 0x01  // EGT(bit5) + multiple 1
+                inst[base + 1] = 0x08
+                inst[base + 2] = 0xFA  // AR 15, DR 10
+                inst[base + 3] = sustained ? 0x0F : 0xC3  // SR/SL/RR
+            }
+        }
+        out.append(contentsOf: inst)
+    }
+    return out
+}
+
+private func makeRhythmBackend(sustained: Bool = false) throws -> YMF262Backend {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeRhythmBank(sustained: sustained))
+    try backend.configure(sampleRate: 48_000)
+    ymfSend(backend, [ymfTimed(.setDrumChannel(true), channel: 9)])
+    _ = ymfRender(backend, seconds: 0.1, rate: 48_000)
+    return backend
+}
+
+@discardableResult
+private func rhythmHit(
+    _ backend: YMF262Backend, key: UInt8, settle: Double = 0.6
+) -> Double {
+    ymfSend(backend, [ymfTimed(.noteOn(note: key, velocity: 127), channel: 9)])
+    let burst = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    ymfSend(backend, [ymfTimed(.noteOff(note: key, velocity: 0), channel: 9)])
+    _ = ymfRender(backend, seconds: settle, rate: 48_000)
+    return Double(ymfRMS(burst.l[...]))
+}
+
 @Test func silentBeforeNoteOnSoundAfter() throws {
     let backend = try makeBackend()
     let before = ymfRender(backend, seconds: 0.1, rate: 48_000)
@@ -577,7 +640,92 @@ private func makeSynthWOPL(
     #expect(ymfRMS(drum.l[...]) > 0.001)
     let bdWrites = backend.recordedRegisterWrites().filter { $0.address == 0xBD }
     #expect(bdWrites.contains { ($0.data & 0x30) == 0x30 })  // rhythmEnable | BD trigger
+    let b6Writes = backend.recordedRegisterWrites().filter { $0.address == 0xB6 }
+    #expect(!b6Writes.isEmpty && b6Writes.allSatisfy { $0.data & 0x20 == 0 })
     ymfSend(backend, [ymfTimed(.noteOn(note: 69, velocity: 127))])
     let melodic = ymfRender(backend, seconds: 0.15, rate: 48_000)
     #expect(ymfRMS(melodic.l[...]) > 0.001)
+}
+
+@Test func rhythmDrumsRepeatEveryHit() throws {
+    let backend = try makeRhythmBackend()
+    for key: UInt8 in [36, 38, 41, 42, 49] {
+        let hits = [rhythmHit(backend, key: key), rhythmHit(backend, key: key), rhythmHit(backend, key: key)]
+        for (index, rms) in hits.enumerated() {
+            #expect(rms > 0.001, "key \(key) hit \(index + 1) RMS \(rms)")
+        }
+        let spread = (hits.max() ?? 0) / max(hits.min() ?? 1, 1e-9)
+        #expect(spread < 1.122, "key \(key) hit spread \(spread) (>1 dB)")
+    }
+}
+
+@Test func rhythmDrumsInterleavedSharedChannel() throws {
+    let backend = try makeRhythmBackend()
+    for key: UInt8 in [36, 42, 36, 42, 36, 42, 36, 42, 36, 42] {
+        let rms = rhythmHit(backend, key: key, settle: 0.3)
+        #expect(rms > 0.001, "interleaved key \(key) RMS \(rms)")
+    }
+}
+
+@Test func rhythmSharedChannelDrumsSoundAsFirstHit() throws {
+    let hh = try makeRhythmBackend()
+    #expect(rhythmHit(hh, key: 42) > 0.001)
+    let cym = try makeRhythmBackend()
+    #expect(rhythmHit(cym, key: 49) > 0.001)
+}
+
+@Test func rhythmSustainedDrumReleasesOnNoteOff() throws {
+    let backend = try makeRhythmBackend(sustained: true)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 42, velocity: 127), channel: 9)])
+    let held = ymfRender(backend, seconds: 0.3, rate: 48_000)
+    #expect(ymfRMS(held.l[...]) > 0.001)
+    ymfSend(backend, [ymfTimed(.noteOff(note: 42, velocity: 0), channel: 9)])
+    // RR=15: envelope closes fast; within 100 ms of audio all zero.
+    let tail = ymfRender(backend, seconds: 0.1, rate: 48_000)
+    #expect(tail.l[2400...].allSatisfy { $0 == 0 })
+}
+
+@Test func rhythmSharedChannelDrumsSoundTogether() throws {
+    let backend = try makeRhythmBackend(sustained: true)
+    func heldRMS(keys: [UInt8]) -> Float {
+        backend.allSoundOff(port: 0)
+        _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
+        for key in keys {
+            ymfSend(backend, [ymfTimed(.noteOn(note: key, velocity: 127), channel: 9)])
+        }
+        let audio = ymfRender(backend, seconds: 0.3, rate: 48_000)
+        for key in keys {
+            ymfSend(backend, [ymfTimed(.noteOff(note: key, velocity: 0), channel: 9)])
+        }
+        return ymfRMS(audio.l[4800...])
+    }
+    let sd = heldRMS(keys: [38])
+    let hh = heldRMS(keys: [42])
+    let both = heldRMS(keys: [38, 42])
+    #expect(both > max(sd, hh), "SD+HH \(both) vs SD \(sd) HH \(hh)")
+    let bd = heldRMS(keys: [36])
+    let bdSd = heldRMS(keys: [36, 38])
+    #expect(bdSd > max(bd, sd), "BD+SD \(bdSd) vs BD \(bd) SD \(sd)")
+}
+
+@Test func rhythmWritesOnlyOwnOperatorsWithoutKeyOnBit() throws {
+    let backend = try makeRhythmBackend()
+    backend.setRegisterRecordingEnabled(true)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 38, velocity: 127), channel: 9)])
+    let writes = backend.recordedRegisterWrites()
+    let addresses = Set(writes.map(\.address))
+    // Snare = op16 only: character/level/attack/sustain/wave at 0x34 family.
+    for expected: UInt16 in [0x34, 0x54, 0x74, 0x94, 0xF4] {
+        #expect(addresses.contains(expected), "missing \(String(format: "%02X", expected))")
+    }
+    // Hi-hat operator op13 (0x31 family) untouched by the snare hit.
+    for forbidden: UInt16 in [0x31, 0x51, 0x71, 0x91, 0xF1] {
+        #expect(!addresses.contains(forbidden), "unexpected \(String(format: "%02X", forbidden))")
+    }
+    // No key-on bit on rhythm physical channels' B registers.
+    for addr: UInt16 in [0xB6, 0xB7, 0xB8] {
+        for w in writes where w.address == addr {
+            #expect(w.data & 0x20 == 0, "B\(addr) has key-on bit: \(w.data)")
+        }
+    }
 }

@@ -174,6 +174,22 @@ enum OPL3RegisterPlan {
         ]
     }
 
+    /// Rhythm-mode operator assignment (libADLMIDI g_operatorsMap):
+    /// each drum uses only its own operator(s); the other operator(s) of
+    /// the shared physical channel must not be touched. `woplIndex` is
+    /// the WOPL ops[] index feeding that operator (carrier-first pairs).
+    static func rhythmOperatorSpecs(
+        _ kind: OPL3RhythmKind
+    ) -> [(opnum: Int, woplIndex: Int, isCarrier: Bool)] {
+        switch kind {
+        case .bassDrum: return [(12, 1, false), (15, 0, true)]
+        case .snare: return [(16, 0, true)]
+        case .tomTom: return [(14, 1, false)]
+        case .cymbal: return [(17, 0, true)]
+        case .hiHat: return [(13, 1, false)]
+        }
+    }
+
     /// BD (0xBD): bit7 deep tremolo, bit6 deep vibrato, bit5 rhythm mode,
     /// bits 4-0 per-kind key bits.
     static func rhythmWrites(

@@ -72,6 +72,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         var polyCents: Double = 0
         /// Rhythm-mode voice: BD-triggered, never key-off'd via B0.
         var isRhythm: Bool = false
+        var rhythm: OPL3RhythmKind? = nil
+        /// Carrier flags parallel to `levelRegisters` (live CC7/CC11).
+        var tlIsCarrier: [Bool] = []
     }
 
     private var chips: [OpaquePointer] = []
@@ -80,6 +83,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     /// Rhythm mode (chip 0 BD/SD/HH/TOM/TOP): on when the loaded bank has
     /// any rhythm-classified percussion instrument (decision C).
     private var rhythmEnabled = false
+    /// BD trigger bits currently held (libADLMIDI m_regBD equivalent).
+    private var rhythmKeyBits: UInt8 = 0
     private var channelStates: [ChannelState]
     private var numChips = YMF262Backend.defaultNumChips
     private var deviceSampleRate: Double = 0
@@ -288,7 +293,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
 
     private func writeDeepBits() {
         for (index, chip) in chips.enumerated() {
-            writeReg(chip, 0xBD, bdByte(chipIndex: index))
+            // Chip 0 re-writes the held rhythm bits so deep/mod changes
+            // do not key-off sounding drums.
+            let held: UInt8 = index == 0 ? rhythmKeyBits : 0
+            writeReg(chip, 0xBD, bdByte(chipIndex: index, trigger: held))
         }
     }
 
@@ -399,7 +407,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     public func allNotesOff(port: UInt8?) {
         guard configured, port == nil || port == 0 else { return }
         for slot in allocator.allNotesOff(channel: nil) {
-            keyOff(slot)
+            releaseSlot(slot)
         }
         clearTracking()
     }
@@ -499,7 +507,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         }
         for slot in voiceScanScratch {
             guard var voice = liveVoices[slot] else { continue }
-            let p = OPL3RegisterPlan.pitch(midiNote: voice.baseTarget + bend + voice.polyCents / 100)
+            let p = OPL3RegisterPlan.pitch(
+                midiNote: voice.baseTarget + bend + voice.polyCents / 100)
             voice.block = p.block
             voice.fnum = p.fnum
             liveVoices[slot] = voice
@@ -552,11 +561,39 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     }
 
     private func keyOff(_ slot: OPL3VoiceAllocator.Slot) {
-        guard let live = liveVoices[slot], !live.isRhythm else { return }
+        guard let live = liveVoices[slot] else { return }
         let chip = chips[slot.chip]
         let b0 = UInt16(0xB0 + OPL3RegisterPlan.channelOffset(slot.channel))
         writeReg(
             chip, b0, UInt8(((live.block & 7) << 2) | ((live.fnum >> 8) & 0x03)))
+    }
+
+    /// BD trigger with explicit retrigger: if the bit is already held,
+    /// clear it first (ymfm restarts envelopes only on off->on edges).
+    private func rhythmTrigger(_ kind: OPL3RhythmKind) {
+        let bit = kind.bdBit
+        if rhythmKeyBits & bit != 0 {
+            writeReg(chips[0], 0xBD, bdByte(chipIndex: 0, trigger: rhythmKeyBits & ~bit))
+        }
+        rhythmKeyBits |= bit
+        writeReg(chips[0], 0xBD, bdByte(chipIndex: 0, trigger: rhythmKeyBits))
+    }
+
+    private func rhythmRelease(_ kind: OPL3RhythmKind) {
+        guard rhythmKeyBits & kind.bdBit != 0 else { return }
+        rhythmKeyBits &= ~kind.bdBit
+        writeReg(chips[0], 0xBD, bdByte(chipIndex: 0, trigger: rhythmKeyBits))
+    }
+
+    /// Release one voice: rhythm voices clear their BD bit; melodic
+    /// voices take the B0 key-off path.
+    private func releaseSlot(_ slot: OPL3VoiceAllocator.Slot) {
+        if let live = liveVoices[slot], let kind = live.rhythm {
+            rhythmRelease(kind)
+            liveVoices[slot] = nil
+        } else {
+            keyOff(slot)
+        }
     }
 
     private func noteOn(_ ch: UInt8, _ note: UInt8, _ velocity: UInt8) {
@@ -591,10 +628,17 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             return
         }
         for evicted in alloc.evicted {
-            keyOff(evicted)
+            releaseSlot(evicted)
             liveVoices[evicted] = nil
         }
         let chip = chips[alloc.slot.chip]
+        if let rhythmKind {
+            noteOnRhythm(
+                kind: rhythmKind, alloc: alloc, chip: chip, instrument: instrument,
+                state: ast, channel: ch, note: note, velocity: velocity)
+            lastAllocationOutcome = alloc.outcome
+            return
+        }
         let useFour =
             kind == .fourOperator
             && !alloc.outcome.contains(.degradedToTwoOperator)
@@ -633,15 +677,11 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
             midiChannel: ch, baseTarget: targetNote,
             tlPatchBytes: masterPatchBytes, velocityAtten: velAtten, note: note,
-            isRhythm: rhythmKind != nil)
+            tlIsCarrier: useFour ? [false, true, false, true] : [false, true])
         for w in OPL3RegisterPlan.keyOnWrites(
             channel: alloc.slot.channel, block: p.block, fnum: p.fnum)
         {
             writeReg(chip, UInt16(w.address), w.data)
-        }
-        if let rhythmKind {
-            // BD trigger starts the drum envelope (chip 0, this kind's bit).
-            writeReg(chips[0], 0xBD, bdByte(chipIndex: 0, trigger: rhythmKind.bdBit))
         }
         if let partner = alloc.partner {
             liveVoices[partner] = LiveVoice(
@@ -649,7 +689,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 levelRegisters: levelRegisters(channel: partner.channel, fourOperator: false),
                 midiChannel: ch, baseTarget: targetNote,
                 tlPatchBytes: [instrument.ops[3].kslTl, instrument.ops[2].kslTl],
-                velocityAtten: velAtten, note: note)
+                velocityAtten: velAtten, note: note, tlIsCarrier: [false, true])
             for w in OPL3RegisterPlan.keyOnWrites(
                 channel: partner.channel, block: p.block, fnum: p.fnum)
             {
@@ -662,6 +702,75 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         }
         markActive(ch, note)
         lastAllocationOutcome = alloc.outcome
+    }
+
+    /// Rhythm voice: write only this drum's own operator(s), pitch
+    /// without the key-on bit, then BD-trigger. The shared channel's
+    /// other drum's operators are never touched.
+    private func noteOnRhythm(
+        kind rhythmKind: OPL3RhythmKind, alloc: OPL3VoiceAllocator.Allocation,
+        chip: OpaquePointer, instrument: WOPLInstrument, state: ChannelState,
+        channel ch: UInt8, note: UInt8, velocity: UInt8
+    ) {
+        let velAtten = velocityAttenuation(for: instrument, velocity: velocity)
+        let term = channelTerm(for: state)
+        let specs = OPL3RegisterPlan.rhythmOperatorSpecs(rhythmKind)
+        var levelRegs: [Int] = []
+        var patchBytes: [UInt8] = []
+        var carrierFlags: [Bool] = []
+        for spec in specs {
+            let op = instrument.ops[spec.woplIndex]
+            let offset = spec.isCarrier ? velAtten + term : term
+            let tl = min(63, max(0, Int(op.kslTl & 0x3F) + offset))
+            let fields: [(OPL3RegisterPlan.RegKind, UInt8)] = [
+                (.character, op.avekf),
+                (.level, (op.kslTl & 0xC0) | UInt8(tl)),
+                (.attackDecay, op.atdec),
+                (.sustainRelease, op.susrel),
+                (.waveform, op.wave),
+            ]
+            for (regKind, value) in fields {
+                let reg = OPL3RegisterPlan.register(opnum: spec.opnum, kind: regKind)
+                writeReg(chip, UInt16(reg), value)
+                if regKind == .level {
+                    levelRegs.append(reg)
+                    patchBytes.append(op.kslTl)
+                    carrierFlags.append(spec.isCarrier)
+                }
+            }
+        }
+        let pan = panOutputs(for: state.pan)
+        let outputBits: UInt8 = (pan.left ? 0x10 : 0) | (pan.right ? 0x20 : 0)
+        // Pan/output bits live in the physical channel's C register;
+        // unwritten (0) mutes the channel, so every drum writes its own.
+        switch rhythmKind {
+        case .bassDrum:
+            writeReg(
+                chip, UInt16(0xC0 + OPL3RegisterPlan.channelOffset(6)),
+                (instrument.fbConn1 & 0x0F) | outputBits)
+        case .snare, .hiHat:
+            writeReg(chip, UInt16(0xC0 + OPL3RegisterPlan.channelOffset(7)), outputBits)
+        case .tomTom, .cymbal:
+            writeReg(chip, UInt16(0xC0 + OPL3RegisterPlan.channelOffset(8)), outputBits)
+        }
+        let baseNote: Double =
+            (state.drum || instrument.isFixedPitch) && instrument.fixedNote > 0
+            ? Double(min(instrument.fixedNote, 127)) : Double(note)
+        let targetNote = baseNote + Double(instrument.noteOffset1)
+        let p = OPL3RegisterPlan.pitch(midiNote: targetNote + state.bendSemitones)
+        for w in OPL3RegisterPlan.keyOffWrites(
+            channel: alloc.slot.channel, block: p.block, fnum: p.fnum)
+        {
+            writeReg(chip, UInt16(w.address), w.data)
+        }
+        liveVoices[alloc.slot] = LiveVoice(
+            block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
+            midiChannel: ch, baseTarget: targetNote, tlPatchBytes: patchBytes,
+            velocityAtten: velAtten, note: note, isRhythm: true, rhythm: rhythmKind,
+            tlIsCarrier: carrierFlags)
+        rhythmTrigger(rhythmKind)
+        allocator.setLevelHint(slot: alloc.slot, Double(velocity) / 127)
+        markActive(ch, note)
     }
 
     private func levelRegisters(channel: Int, fourOperator: Bool) -> [Int] {
@@ -713,7 +822,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             let chip = chips[slot.chip]
             for (i, reg) in voice.levelRegisters.enumerated() {
                 let patch = voice.tlPatchBytes[i]
-                let isCarrier = i % 2 == 1  // levelRegisters order: mod, carrier, ...
+                let isCarrier =
+                    i < voice.tlIsCarrier.count ? voice.tlIsCarrier[i] : i % 2 == 1
                 let extra = term + (isCarrier ? voice.velocityAtten : 0)
                 let tl = min(63, max(0, Int(patch & 0x3F) + extra))
                 writeReg(chip, UInt16(reg), (patch & 0xC0) | UInt8(tl))
@@ -731,7 +841,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
 
     private func releaseNote(_ ch: UInt8, _ note: UInt8) {
         for slot in allocator.noteOff(channel: ch, key: note) {
-            keyOff(slot)
+            releaseSlot(slot)
         }
         clearActive(ch, note)
     }
@@ -772,7 +882,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             applyBend(ch)
         case 123:
             for slot in allocator.allNotesOff(channel: ch) {
-                keyOff(slot)
+                releaseSlot(slot)
             }
             for key in 0..<Self.keyCount {
                 clearActive(ch, UInt8(key))
@@ -793,6 +903,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             cymf262_write(chip, 0x105, 0x01)  // restore OPL3 new mode
         }
         fouropBytes = Array(repeating: 0, count: chips.count)
+        rhythmKeyBits = 0
         writeDeepBits()  // rhythm bits cleared by reset; deep bits restored
         allocator.allSoundOff()
         liveVoices.removeAll()
