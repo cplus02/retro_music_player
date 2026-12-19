@@ -109,6 +109,26 @@ private final class Harness {
             durationSec: nil)
     }
 
+    /// 零軌 Type 2 檔（檔頭宣告 0 軌）：segmentCount == 0、不可播放。
+    func zeroTrackItem(_ name: String) throws -> PlaylistItem {
+        let url = root.appendingPathComponent(name)
+        try Data([
+            0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 2, 0, 0, 0x01, 0xe0,
+        ]).write(to: url)
+        return PlaylistItem(
+            id: UUID(), title: name, bookmark: Data(), fallbackPath: url.path,
+            durationSec: nil)
+    }
+
+    /// 零軌 Type 2 檔的 URL（playNow／拖入路徑用）。
+    func zeroTrackURL(_ name: String) throws -> URL {
+        let url = root.appendingPathComponent(name)
+        try Data([
+            0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 2, 0, 0, 0x01, 0xe0,
+        ]).write(to: url)
+        return url
+    }
+
     func loadCurrentAndPlay(_ index: Int) async throws {
         player.queueCoordinator.queue.play(at: index)
         player.queueCoordinator.syncQueueState()
@@ -1292,5 +1312,220 @@ private final class LoadRecorder {
         #expect(qc.queue.currentIndex == 1)
         #expect(h.player.hasSong)
         #expect(h.player.songTitle == "cc")
+    }
+}
+
+/// rig for zero-track tests: static probe + loaded-song recheck both key on
+/// the file's last path component.
+@MainActor
+private func rigZeroTrackSegmentProbes(_ qc: QueueCoordinator, zeroNames: Set<String>) {
+    qc.inspectSegmentCountAction = { url in
+        zeroNames.contains(url.lastPathComponent) ? 0 : 1
+    }
+    qc.currentSongSegmentCountProvider = { [weak qc] in
+        guard let name = qc?.currentSongURLProvider()?.lastPathComponent else { return nil }
+        return zeroNames.contains(name) ? 0 : 1
+    }
+}
+
+// MARK: - Zero-track silent skip
+
+@Suite(.serialized) struct ZeroTrackSkipPlaybackTests {
+    @Test @MainActor func autoAdvanceSkipsZeroTrackWhenShortSkipDisabled() async throws {
+        let h = try Harness(library: { root in
+            makeNoDurationLibrary(at: root.appendingPathComponent("lib"))
+        })
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        rigZeroTrackSegmentProbes(qc, zeroNames: ["zt.mid"])
+        let long0 = try h.item("z0.mid", beats: 40, duration: 20.0)
+        let zero = try h.zeroTrackItem("zt.mid")
+        let long1 = try h.item("z1.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([long0, zero, long1])
+        qc.syncQueueState()
+        try await h.loadCurrentAndPlay(0)
+        let toastsBefore = h.player.toasts.toasts.map(\.text)
+        await qc.autoAdvance()
+        #expect(qc.queue.currentIndex == 2)
+        try await waitFor(h.player.hasSong, message: "lands on long1")
+        #expect(h.player.songTitle == "z1")
+        #expect(h.player.toasts.toasts.map(\.text) == toastsBefore)
+    }
+
+    @Test @MainActor func autoAdvanceSkipsZeroTrackWhenShortSkipEnabled() async throws {
+        let h = try Harness(library: { root in
+            makeNoDurationLibrary(at: root.appendingPathComponent("lib"))
+        })
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        rigZeroTrackSegmentProbes(qc, zeroNames: ["zt.mid"])
+        qc.setShortTrackSkipEnabled(true)
+        let long0 = try h.item("z0.mid", beats: 40, duration: 20.0)
+        let zero = try h.unknownItem("zt.mid", beats: 2)
+        let long1 = try h.item("z1.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([long0, zero, long1])
+        qc.syncQueueState()
+        try await h.loadCurrentAndPlay(0)
+        let toastsBefore = h.player.toasts.toasts.map(\.text)
+        await qc.autoAdvance()
+        #expect(qc.queue.currentIndex == 2)
+        try await waitFor(h.player.hasSong, message: "lands on long1")
+        #expect(h.player.toasts.toasts.map(\.text) == toastsBefore)
+        #expect(
+            !h.player.toasts.toasts.contains {
+                $0.text == L10n.tr("shortSkip.noneLonger", Int64(10))
+            })
+    }
+
+    @Test @MainActor func loadFirstQualifiedTrackSkipsLeadingZeroTrack() async throws {
+        let h = try Harness(library: { root in
+            makeNoDurationLibrary(at: root.appendingPathComponent("lib"))
+        })
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        rigZeroTrackSegmentProbes(qc, zeroNames: ["zt.mid"])
+        let zero = try h.zeroTrackItem("zt.mid")
+        let long = try h.item("z9.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([zero, long])
+        qc.syncQueueState()
+        let toastsBefore = h.player.toasts.toasts.map(\.text)
+        let loaded = await qc.loadFirstQualifiedTrack(autoPlay: true)
+        #expect(loaded)
+        #expect(qc.queue.currentIndex == 1)
+        try await waitFor(h.player.hasSong, message: "long track loaded")
+        #expect(h.player.toasts.toasts.map(\.text) == toastsBefore)
+    }
+
+    @Test @MainActor func autoAdvanceAllZeroTracksEndsSilently() async throws {
+        for mode in ["off", "all", "shuffle"] {
+            let h = try Harness(library: { root in
+                makeNoDurationLibrary(at: root.appendingPathComponent("lib"))
+            })
+            defer { h.tearDown() }
+            let qc = h.player.queueCoordinator
+            rigZeroTrackSegmentProbes(qc, zeroNames: ["zt1.mid", "zt2.mid"])
+            let long = try h.item("z0.mid", beats: 40, duration: 20.0)
+            let z1 = try h.zeroTrackItem("zt1.mid")
+            let z2 = try h.zeroTrackItem("zt2.mid")
+            qc.queue.appendItems([long, z1, z2])
+            if mode == "all" { qc.queue.cycleRepeat() }
+            if mode == "shuffle" {
+                qc.queue.cycleRepeat()
+                qc.toggleShuffle()
+            }
+            qc.syncQueueState()
+            try await h.loadCurrentAndPlay(0)
+            let toastsBefore = h.player.toasts.toasts.map(\.text)
+            await qc.autoAdvance()
+            #expect(qc.queue.currentIndex == 0, "mode \(mode)")
+            #expect(h.player.hasSong, "mode \(mode)")
+            #expect(h.player.toasts.toasts.map(\.text) == toastsBefore, "mode \(mode)")
+        }
+    }
+
+    @Test @MainActor func directPlayOnlyZeroTrackKeepsCurrentSong() async throws {
+        let h = try Harness(library: { root in
+            makeNoDurationLibrary(at: root.appendingPathComponent("lib"))
+        })
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        rigZeroTrackSegmentProbes(qc, zeroNames: ["zt.mid", "zt2.mid", "zt3.mid"])
+        let long = try h.item("z0.mid", beats: 40, duration: 20.0)
+        let zero = try h.zeroTrackItem("zt.mid")
+        qc.queue.appendItems([long, zero])
+        qc.syncQueueState()
+        try await h.loadCurrentAndPlay(0)
+        let toastsBefore = h.player.toasts.toasts.map(\.text)
+        await qc.playQueueItem(at: 1)
+        #expect(qc.queue.currentIndex == 0)
+        #expect(h.player.hasSong)
+        #expect(h.player.songTitle == "z0")
+        await h.player.playNow(url: try h.zeroTrackURL("zt2.mid"))
+        #expect(qc.queue.currentIndex == 0)
+        #expect(qc.queue.queue.count == 2)
+        #expect(h.player.hasSong)
+        _ = await qc.handleSystemOpen(urls: [try h.zeroTrackURL("zt3.mid")])
+        #expect(qc.queue.currentIndex == 0)
+        #expect(qc.queue.queue.count == 2)
+        #expect(h.player.hasSong)
+        #expect(h.player.toasts.toasts.map(\.text) == toastsBefore)
+    }
+
+    @Test @MainActor func zeroSecondButSegmentedTrackStillPlays() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        // 0-second file with one real segment (EOT only): not zero-track,
+        // must stay playable with short-skip disabled (real inspector rig).
+        let item = try h.zeroItem("zs.mid")
+        qc.queue.appendItems([item])
+        qc.syncQueueState()
+        let played = await qc.playQueueItem(at: 0)
+        #expect(played)
+        #expect(qc.queue.currentIndex == 0)
+        #expect(h.player.hasSong)
+    }
+
+    @Test @MainActor func stepAndAvailabilityExcludeKnownZeroTracks() async throws {
+        let h = try Harness(library: { root in
+            LibraryStore(
+                directory: root.appendingPathComponent("lib"),
+                inspector: { url in
+                    let zero = url.lastPathComponent.hasPrefix("zt")
+                    return SongMetadata(
+                        title: url.lastPathComponent, url: url,
+                        formatDescription: "SMF Type 2", container: .smf,
+                        durationSeconds: zero ? 0 : 20,
+                        segmentCount: zero ? 0 : 1, trackCount: zero ? 0 : 1,
+                        standards: [.gm1])
+                },
+                persists: false)
+        })
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        let long0 = try h.item("z0.mid", beats: 40, duration: 20.0)
+        let zero = try h.zeroTrackItem("zt.mid")
+        let long1 = try h.item("z1.mid", beats: 40, duration: 20.0)
+        qc.queue.appendItems([long0, zero, long1])
+        qc.syncQueueState()
+        #expect(await qc.library.waitForInspection())
+        #expect(qc.library.segmentCountLookup()(zero) == 0)
+        try await h.loadCurrentAndPlay(0)
+        // 下一首可用性越過零軌看到 long1；實際步進也落在 long1。
+        #expect(qc.canStepNextConsideringShortSkip)
+        let toastsBefore = h.player.toasts.toasts.map(\.text)
+        #expect(await qc.stepNext())
+        #expect(qc.queue.currentIndex == 2)
+        try await waitFor(h.player.hasSong, message: "stepped to long1")
+        #expect(h.player.toasts.toasts.map(\.text) == toastsBefore)
+        // 上一首方向只剩零軌：不可用且步進無候選、不動位置。
+        let h2 = try Harness(library: { root in
+            LibraryStore(
+                directory: root.appendingPathComponent("lib"),
+                inspector: { url in
+                    let zero = url.lastPathComponent.hasPrefix("zt")
+                    return SongMetadata(
+                        title: url.lastPathComponent, url: url,
+                        formatDescription: "SMF Type 2", container: .smf,
+                        durationSeconds: zero ? 0 : 20,
+                        segmentCount: zero ? 0 : 1, trackCount: zero ? 0 : 1,
+                        standards: [.gm1])
+                },
+                persists: false)
+        })
+        defer { h2.tearDown() }
+        let qc2 = h2.player.queueCoordinator
+        let zeroFirst = try h2.zeroTrackItem("zt.mid")
+        let longSecond = try h2.item("z1.mid", beats: 40, duration: 20.0)
+        qc2.queue.appendItems([zeroFirst, longSecond])
+        qc2.syncQueueState()
+        #expect(await qc2.library.waitForInspection())
+        try await h2.loadCurrentAndPlay(1)
+        #expect(!qc2.canStepPreviousConsideringShortSkip)
+        let toastsBefore2 = h2.player.toasts.toasts.map(\.text)
+        let outcome = await qc2.stepPreviousOutcome(toastIfNoCandidate: true)
+        #expect(outcome == .noCandidate(skippedShort: false))
+        #expect(qc2.queue.currentIndex == 1)
+        #expect(h2.player.toasts.toasts.map(\.text) == toastsBefore2)
     }
 }

@@ -550,6 +550,9 @@ public final class PlayerViewModel {
         self.queueCoordinator.currentSongDurationProvider = { [weak self] in
             self?.durationSeconds
         }
+        self.queueCoordinator.currentSongSegmentCountProvider = { [weak self] in
+            self?.songMetadata?.segmentCount
+        }
         self.queueCoordinator.resetSongStateAction = { [weak self] in self?.resetSongState() }
         self.queueCoordinator.clearVoicesAction = { [weak self] in self?.clearVoices() }
         self.queueCoordinator.syncPlaylistStandardsAction = { [weak self] in
@@ -764,6 +767,15 @@ public final class PlayerViewModel {
     /// Plays one file immediately (main-panel drop, recent file ▶). An empty
     /// queueCoordinator.queue adopts it as a one-song queueCoordinator.queue; otherwise the queueCoordinator.queue is untouched.
     public func playNow(url: URL) async {
+        // 零軌檔靜默略過：不入佇列、不載入；直接跳到目前曲目之後第一首
+        // 可播曲（無下一首則維持播放中歌曲原狀），不提示任何錯誤。
+        if await queueCoordinator.isZeroTrackFile(url) {
+            if let next = await queueCoordinator.firstPlayableIndexAfterCurrentSkippingZeroTracks()
+            {
+                await queueCoordinator.playQueueItem(at: next)
+            }
+            return
+        }
         library.add(urls: [url])
         let item = playlistStore.makeItem(for: url)
         if queueCoordinator.queue.queue.isEmpty {
@@ -865,8 +877,16 @@ public final class PlayerViewModel {
             nowPlaying.sync(forceElapsedResync: true)
         } catch {
             // The defer drops the card when this was the only load in
-            // flight (nothing else keeps it alive).
-            report(error)
+            // flight (nothing else keeps it alive). Zero-track files fail
+            // load with invalidSequenceIndex; the queue paths already skip
+            // them silently, so never surface that error to the user.
+            var suppressZeroTrackError = false
+            if let engineError = error as? EngineError,
+                case .invalidSequenceIndex(_) = engineError
+            {
+                suppressZeroTrackError = await queueCoordinator.isZeroTrackFile(url)
+            }
+            if !suppressZeroTrackError { report(error) }
         }
     }
 

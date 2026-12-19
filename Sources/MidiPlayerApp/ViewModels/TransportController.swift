@@ -94,6 +94,18 @@ public final class TransportController {
         abs(tempoScale - 1.0) >= SongPreferencesStore.defaultTempoTolerance
     }
 
+    /// 零軌檔在引擎層回 `invalidSequenceIndex`（第一批修正保留）；App 佇列
+    /// 路徑已靜默略過零軌，這裡僅抑制殘餘競態下同類錯誤顯示給使用者。
+    private func reportTransportError(_ error: Error) {
+        if let engineError = error as? EngineError,
+            case .invalidSequenceIndex(_) = engineError,
+            currentSongMetadata()?.segmentCount == 0
+        {
+            return
+        }
+        reportErrorAction?(error)
+    }
+
     public func play() async {
         // Queue/engine sync (清空後加歌仍播舊歌)：沒有載入歌曲但佇列有歌時，
         // 先載入起點的合格曲目再播（啟用短曲跳過時跳過起點短曲），避免
@@ -109,7 +121,7 @@ public final class TransportController {
         do {
             try await engine.play()
         } catch {
-            reportErrorAction?(error)
+            reportTransportError(error)
         }
     }
 
@@ -136,7 +148,7 @@ public final class TransportController {
             // telemetry sweep can report it (sweeps only run while playing).
             clearVoicesAction?()
         } catch {
-            reportErrorAction?(error)
+            reportTransportError(error)
         }
     }
 
@@ -157,7 +169,7 @@ public final class TransportController {
             }
             onSeekCompleted?(reported)
         } catch {
-            reportErrorAction?(error)
+            reportTransportError(error)
         }
     }
 

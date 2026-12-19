@@ -16,6 +16,10 @@ public struct LibraryEntry: Sendable, Codable, Equatable, Identifiable {
     /// scan, or for rows scanned by an older inspector generation).
     public var container: SongContainer?
     public var durationSeconds: Double?
+    /// Segment count from the latest inspection (nil = unscanned by an
+    /// inspector generation that did not record it). 0 = zero-track file
+    /// (no playable segments): queue logic skips it silently.
+    public var segmentCount: Int?
     /// Detected standards as raw values (`mt32`, `gs`, `xg`, `gm2`, `gm1`).
     public var standards: [String]
     public var addedAt: Date
@@ -24,7 +28,7 @@ public struct LibraryEntry: Sendable, Codable, Equatable, Identifiable {
     public init(
         id: UUID = UUID(), item: PlaylistItem, folderName: String,
         formatDescription: String? = nil, container: SongContainer? = nil,
-        durationSeconds: Double? = nil,
+        durationSeconds: Double? = nil, segmentCount: Int? = nil,
         standards: [String] = [], addedAt: Date = Date(), inspected: Bool = false
     ) {
         self.id = id
@@ -32,6 +36,7 @@ public struct LibraryEntry: Sendable, Codable, Equatable, Identifiable {
         self.folderName = folderName
         self.formatDescription = formatDescription
         self.container = container
+        self.segmentCount = segmentCount
         self.durationSeconds = durationSeconds
         self.standards = standards
         self.addedAt = addedAt
@@ -83,6 +88,12 @@ public final class LibraryStore {
         var revision = -1
     }
     private let durationCache = DurationTableCache()
+    /// Cached path→segmentCount table (same revision keying as durations).
+    private final class SegmentTableCache {
+        var table: [String: Int]?
+        var revision = -1
+    }
+    private let segmentCache = SegmentTableCache()
 
     public private(set) var entries: [LibraryEntry] = []
     /// Bumps on every change of the index (add / remove / scan result), so a
@@ -228,6 +239,42 @@ public final class LibraryStore {
         durationTable()[Self.normalizedKey(path)]
     }
 
+    /// Cached path→segmentCount table (inspected rows that recorded one;
+    /// 0 = zero-track file). Same dual-keying and revision cache as
+    /// `durationTable()`.
+    private func segmentTable() -> [String: Int] {
+        if segmentCache.table == nil || segmentCache.revision != revision {
+            var table: [String: Int] = [:]
+            table.reserveCapacity(entries.count * 2)
+            for entry in entries where entry.inspected {
+                guard let count = entry.segmentCount else { continue }
+                table[Self.normalizedKey(entry.item.fallbackPath)] = count
+            }
+            for entry in entries where entry.inspected {
+                guard let count = entry.segmentCount else { continue }
+                if let url = BookmarkResolver.resolve(entry.item).url {
+                    let key = Self.normalizedKey(url.path)
+                    if table[key] == nil { table[key] = count }
+                }
+            }
+            segmentCache.table = table
+            segmentCache.revision = revision
+        }
+        return segmentCache.table ?? [:]
+    }
+
+    /// 以佇列項目查已掃描出的 segmentCount（建一次查表、每項 O(1)）。
+    /// nil = 未知（未掃描或舊掃描未記錄），交由靜態探測／載入複檢判定。
+    public func segmentCountLookup() -> (PlaylistItem) -> Int? {
+        let table = segmentTable()
+        return { item in table[Self.normalizedKey(item.fallbackPath)] }
+    }
+
+    /// 以已解析路徑直接查 segmentCount（與 `duration(forPath:)` 同一第二鍵）。
+    public func segmentCount(forPath path: String) -> Int? {
+        segmentTable()[Self.normalizedKey(path)]
+    }
+
     /// Forces a fresh background scan of these files: known rows are marked
     /// unscanned, unknown files are added (and scanned). Files are never touched.
     public func reinspect(urls: [URL]) {
@@ -330,6 +377,7 @@ public final class LibraryStore {
             entry.formatDescription = meta.formatDescription
             entry.container = meta.container
             entry.durationSeconds = meta.durationSeconds
+            entry.segmentCount = meta.segmentCount
             entry.standards = meta.standards.map(\.rawValue)
             var item = entry.item
             item.durationSec = meta.durationSeconds
