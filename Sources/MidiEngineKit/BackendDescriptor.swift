@@ -61,6 +61,11 @@ public struct BackendDescriptor: Sendable, Equatable {
                 id: id, nameKey: .fm, hasMenuTitle: false, menuRowID: .adlmidi,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
                 usesROMSetTitle: false, isFMEngine: true, canLowerOwnReverb: false)
+        case .ymf262:
+            self.init(
+                id: id, nameKey: .fm, hasMenuTitle: false, menuRowID: .adlmidi,
+                channelPeakKind: .mixedPeak, usesSoundFontStack: false,
+                usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
         case .mt32:
             self.init(
                 id: id, nameKey: .mt32, hasMenuTitle: true, menuRowID: .mt32,

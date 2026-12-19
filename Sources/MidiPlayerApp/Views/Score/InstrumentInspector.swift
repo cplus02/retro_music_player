@@ -516,7 +516,7 @@ struct InstrumentInspectorView: View {
         let isXG = fluidStandard == .xg
         // Both resolved FM engine IDs share the FM section; the
         // two-engine switch verification belongs to instrument inspector.
-        let isFM = backend == .adlmidi || backend == .opl3
+        let isFM = backend == .adlmidi || backend == .opl3 || backend == .ymf262
         let isOPNA = backend == .opna
         let unknown = L10n.tr("insp.value.unknown")
         let noLive = L10n.tr("insp.reason.noSnapshot")

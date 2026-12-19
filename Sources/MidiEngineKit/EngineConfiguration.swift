@@ -22,6 +22,8 @@ public enum BackendID: String, Sendable, Equatable, Hashable, CaseIterable {
     /// In-house OPL3. The sound-source menu still shows one OPL3 row;
     /// this id is the second FM engine behind that row.
     case opl3
+    /// ymfm OPL3; becomes the only FM engine in WP3.
+    case ymf262
     case mt32
     case mu2000
     /// PLAY5 (.M) songs on an emulated YM2203. Chosen by the format under
