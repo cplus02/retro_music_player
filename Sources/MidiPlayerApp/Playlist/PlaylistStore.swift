@@ -185,7 +185,9 @@ public final class PlaylistStore {
         } catch {
             health.record(.playlists, error)
         }
-        refreshLibrary()
+        // No refreshLibrary(): the preference is not part of the summary
+        // (name/count/modifiedAt all unchanged), so summaries already match
+        // what a full rescan would produce.
     }
 
     public func loadDocument(id: UUID) -> PlaylistDocument? {
@@ -202,15 +204,41 @@ public final class PlaylistStore {
         doc.schemaVersion = 1
         doc.modifiedAt = Date()
         let url = fileURL(for: doc.id)
+        var wrote = false
         do {
             let data = try JSONEncoder().encode(doc)
             try atomicWrite(data, to: url)
             health.recordSuccess(.playlists)
+            wrote = true
         } catch {
             // Never crash on save failure; record for UI banner and keep old copy.
             health.record(.playlists, error)
         }
-        refreshLibrary()
+        // Own-change fast path: update only this list's summary (a full
+        // refreshLibrary() would re-read and re-decode every other list —
+        // the measured dominant cost of every mutation). On write failure
+        // the on-disk copy is still the old one, so the existing summary
+        // stays correct untouched.
+        if wrote { upsertSummary(for: doc) }
+    }
+
+    /// Replaces (or inserts) one list's summary and re-applies the sidebar
+    /// order — the same result `refreshLibrary()` would compute for this
+    /// list, without touching any other file. A previously unreadable
+    /// summary for this id (random UUID, keyed by file stem) is superseded.
+    private func upsertSummary(for doc: PlaylistDocument) {
+        summaries.removeAll { $0.isUnreadable && $0.name == doc.id.uuidString }
+        corruptNames.removeAll { $0 == doc.id.uuidString }
+        needsUpdateNames.removeAll { $0 == doc.name }
+        let summary = PlaylistSummary(
+            id: doc.id, name: doc.name, count: doc.items.count,
+            modifiedAt: doc.modifiedAt)
+        if let idx = summaries.firstIndex(where: { $0.id == doc.id }) {
+            summaries[idx] = summary
+        } else {
+            summaries.append(summary)
+        }
+        summaries = applyingCustomOrder(to: summaries)
     }
 
     /// Renames a list. Whitespace is trimmed; an empty result is ignored.
@@ -235,13 +263,15 @@ public final class PlaylistStore {
     @discardableResult
     public func delete(id: UUID) -> PlaylistDocument? {
         guard let doc = loadDocument(id: id) else { return nil }
+        var removed = false
         do {
             try FileManager.default.removeItem(at: fileURL(for: id))
             health.recordSuccess(.playlists)
+            removed = true
         } catch {
             health.record(.playlists, error)
         }
-        refreshLibrary()
+        if removed { summaries.removeAll { $0.id == id } }
         return doc
     }
 

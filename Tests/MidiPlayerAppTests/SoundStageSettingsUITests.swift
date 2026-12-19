@@ -211,12 +211,16 @@ struct SoundStagePersistenceTests {
         let expected = first.soundStage
         #expect(expected.headphoneCrossfeed)
         #expect(SettingsStore(defaults: defaults).soundStage == expected)
-        try await waitFor { await firstEngine.soundStageSettings == expected }
+        try await waitFor("first engine applies the coalesced soundStage push") {
+            await firstEngine.soundStageSettings == expected
+        }
 
         // "Restart": a new view model + engine on the same defaults.
         let (second, secondEngine) = makePlayer()
         #expect(second.soundStage == expected)
-        try await waitFor { await secondEngine.soundStageSettings == expected }
+        try await waitFor("restarted engine restores persisted soundStage") {
+            await secondEngine.soundStageSettings == expected
+        }
 
         // 原音 switch keeps every setting.
         second.updateSoundStage { $0.enabled = false }
@@ -246,15 +250,18 @@ struct SoundStagePersistenceTests {
 }
 
 @MainActor
+/// Polls an async condition until it holds. The timeout is a generous
+/// failure bound for loaded machines, not the synchronization mechanism:
+/// the condition itself (engine state reached) is the event being awaited.
 private func waitFor(
-    timeout: Double = 3, _ condition: @escaping () async -> Bool
+    _ what: String, timeout: Double = 30, _ condition: @escaping () async -> Bool
 ) async throws {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
         if await condition() { return }
         try await Task.sleep(for: .milliseconds(20))
     }
-    #expect(await condition(), "condition not met within \(timeout) s")
+    #expect(await condition(), "timed out after \(timeout) s waiting for: \(what)")
 }
 
 @Test @MainActor func localizedSoundStageControlsFit() throws {

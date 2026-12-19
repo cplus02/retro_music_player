@@ -316,7 +316,8 @@ private func packed(_ channel: UInt8 = 0, _ key: UInt8 = 60) -> UInt32 {
     )
     let plain = try ActiveNoteTracker.scan(events: direct, routing: routing1to1(), budget: &budget)
     #expect(plain.capacity(packed: packed()) == 1)
-    // A reset SysEx ends the pairing epoch: pre-reset unmatched never joins.
+    // Batch-4 F2: live dispatch never discards records at a reset SysEx, so
+    // scan must not clear either — depth accumulates across the reset (3).
     var arena = PayloadArena()
     let reset = sysExEvent(gsReset, tick: 5, arena: &arena)
     let epoch = mergeFixture(
@@ -332,7 +333,37 @@ private func packed(_ channel: UInt8 = 0, _ key: UInt8 = 60) -> UInt32 {
         arena: arena
     )
     let split = try ActiveNoteTracker.scan(events: epoch, routing: routing1to1(), budget: &budget)
-    #expect(split.capacity(packed: packed()) == 2)
+    #expect(split.capacity(packed: packed()) == 3)
+}
+
+@Test func trackerOverflowEvictsOldestAndUnseenDrops() throws {
+    var budget = MemoryBudget()
+    let merged = mergeFixture(
+        [
+            track([
+                voice(.noteOn, tick: 0, channel: 0, data1: 60, data2: 90),
+                voice(.noteOn, tick: 1, channel: 0, data1: 60, data2: 90),
+            ])
+        ],
+        arena: PayloadArena()
+    )
+    var tracker = try ActiveNoteTracker.scan(
+        events: merged, routing: routing1to1(), budget: &budget)
+    #expect(tracker.capacity(packed: packed()) == 2)
+    #if !DEBUG
+        // Deliberate overflow/unseen trips the debug-only assert by design;
+        // the degradation itself is verified in release-configuration runs.
+        #expect(tracker.noteOn(packed: packed(), sentPitch: 70) == .recorded)
+        #expect(tracker.noteOn(packed: packed(), sentPitch: 71) == .recorded)
+        // Overflow: oldest record (70) evicted, new record kept — no trap.
+        #expect(tracker.noteOn(packed: packed(), sentPitch: 72) == .overflowEvictedOldest)
+        #expect(tracker.noteOff(packed: packed()) == .send(pitch: 71))
+        #expect(tracker.noteOff(packed: packed()) == .send(pitch: 72))
+        #expect(tracker.noteOff(packed: packed()) == .orphan)
+        // Unseen key: dropped from tracking, its Off takes the orphan path.
+        #expect(tracker.noteOn(packed: packed(0, 61), sentPitch: 61) == .unseenKeyDropped)
+        #expect(tracker.noteOff(packed: packed(0, 61)) == .orphan)
+    #endif
 }
 
 @Test func trackerLimitExceeded() {

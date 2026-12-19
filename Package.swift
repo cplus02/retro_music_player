@@ -133,7 +133,9 @@ let package = Package(
         // Tests (backend/audio tests consolidate here per plan convention).
         .testTarget(
             name: "MidiEngineCoreTests",
-            dependencies: ["MidiEngineCore"]
+            dependencies: ["MidiEngineCore"],
+            // Binary blobs are read source-relative (#filePath); not resources.
+            exclude: ["Fixtures/fuzz-play5-note-code-15.mid"]
         ),
         .testTarget(
             name: "MidiCompatTests",
@@ -156,6 +158,11 @@ let package = Package(
             dependencies: [
                 "MidiEngineKit", "MidiEngineCore", "MidiBackends", "MidiSequencer",
                 "MidiCompat", "MidiAudio",
+            ],
+            // Fuzz repro fixtures are read source-relative (#filePath); not resources.
+            exclude: [
+                "Fixtures/fuzz-smpte-zero-ticks-per-frame.mid",
+                "Fixtures/fuzz-active-note-tracker-fifo-overflow.mid",
             ]
         ),
         .testTarget(

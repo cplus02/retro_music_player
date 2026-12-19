@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // pre-sized same-key overlap accounting (ENGINE_SPEC §6.2.1).
 //
-// Load-time `scan` walks the merged stream once (modeling sustain-held Offs
-// and per-reset pairing epochs) to size one flat slot array; the render loop
-// then pushes/pops ring records with zero allocation. Muted/skipped notes
-// still consume slots (their late Offs must find a record to consume), so
-// the scan counts every On/Off including muted ones. Depths never evict:
-// capacity is the true worst case, and overflow is a precondition failure
-// (MIDIPlayerEngine must recompute on §7.4 route changes before the new route goes live).
+// Load-time `scan` walks the merged stream once (modeling sustain-held
+// Offs) to size one flat slot array; the render loop then pushes/pops ring
+// records with zero allocation. Muted/skipped notes still consume slots
+// (their late Offs must find a record to consume), so the scan counts every
+// On/Off including muted ones. Depths model the LIVE record lifetime:
+// records leave a FIFO only on a matching Off (count > 0) or
+// `releaseAllSounding` (segment end / loop fold / stop / seek), so scan
+// never clears unmatched/held/pedals at SysEx resets — live dispatch does
+// not either (batch-4 F2: the old epoch-clearing scan undercounted depth
+// and overflowed at runtime). Sustainability-held modeling may overcount
+// slightly (live pops at Off time), which is safe. As a safety net for any
+// residual scan/live divergence, `noteOn` degrades instead of trapping:
+// overflow evicts the oldest same-key record, unseen keys are dropped
+// (their Off takes the orphan path), each diagnosed once per load.
 
 import MidiEngineCore
 
@@ -43,6 +50,18 @@ public struct ActiveNoteTracker: Sendable {
         case consume
         /// No record (orphan Off): caller sends the raw Off + diagnoses.
         case orphan
+    }
+
+    public enum NoteOnOutcome: Sendable, Equatable {
+        /// Recorded normally.
+        case recorded
+        /// FIFO was full: the oldest same-key record was evicted (no Off
+        /// sent for it — the new On already covers that source key) and
+        /// the new record took its place.
+        case overflowEvictedOldest
+        /// Key was never sized by the load-time scan (route changed without
+        /// recompute, or scan/live divergence): nothing recorded.
+        case unseenKeyDropped
     }
 
     private struct FIFO: Sendable {
@@ -117,11 +136,9 @@ public struct ActiveNoteTracker: Sendable {
                         }
                     }
                 }
-            case .sysEx where merged.priority == 0:
-                // Pairing epoch ends (SequencerEngine clears live state on resets too).
-                unmatched.removeAll(keepingCapacity: true)
-                held.removeAll(keepingCapacity: true)
-                pedals.removeAll(keepingCapacity: true)
+            // NOTE: no SysEx epoch clear — live dispatch never discards
+            // tracker records on resets (only releaseAllSounding does), so
+            // scan depths must accumulate across resets to bound live depth.
             default:
                 break
             }
@@ -138,7 +155,8 @@ public struct ActiveNoteTracker: Sendable {
             total += depths[packed]!
         }
         // Slots (4 bytes each) + FIFO headers + dictionary internals (generous).
-        try budget.reserve(total * MemoryLayout<Slot>.stride + fifos.count * 96, context: "ActiveNoteTracker.scan")
+        try budget.reserve(
+            total * MemoryLayout<Slot>.stride + fifos.count * 96, context: "ActiveNoteTracker.scan")
         let channels = Set(depths.keys.map { prefix($0) }).count
         try budget.reserve(channels * (128 * MemoryLayout<Int>.stride + 96), context: "drum keys")
         return ActiveNoteTracker(
@@ -152,18 +170,38 @@ public struct ActiveNoteTracker: Sendable {
         guard let at = index[packed] else { return 0 }
         return fifos[at].capacity
     }
-
-    /// Pushes a sent (`0...127`) or skipped (`-1`) record. Keys unseen at
-    /// load and over-capacity pushes are MIDIPlayerEngine recompute bugs: fail fast.
+    /// Pushes a sent (`0...127`) or skipped (`-1`) record. Scan/live
+    /// divergence degrades instead of trapping (file content must never
+    /// terminate the render thread): overflow evicts the oldest same-key
+    /// record, unseen keys are dropped (their Off takes the orphan path).
+    /// The `assert`s keep the fail-fast signal in debug builds only.
+    @discardableResult
     public mutating func noteOn(
         packed: UInt32, sentPitch: Int8, mappedDrum: Bool = false, velocity: UInt8 = 0
-    ) {
+    ) -> NoteOnOutcome {
         guard let at = index[packed] else {
-            preconditionFailure("note key unseen at load (route changed without recompute?)")
+            assert(false, "note key unseen at load (route changed without recompute?)")
+            return .unseenKeyDropped
         }
         var fifo = fifos[at]
-        precondition(
-            fifo.count < fifo.capacity, "note FIFO overflow (route changed without recompute?)")
+        guard fifo.capacity > 0 else {
+            assert(false, "note key unseen at load (route changed without recompute?)")
+            return .unseenKeyDropped
+        }
+        var outcome: NoteOnOutcome = .recorded
+        if fifo.count >= fifo.capacity {
+            assert(false, "note FIFO overflow (route changed without recompute?)")
+            let evictPosition = fifo.start + fifo.head
+            if slots[evictPosition].sentPitch >= 0,
+                let base = drumBase[Self.prefix(packed)]
+            {
+                let key = base + Int(slots[evictPosition].sentPitch)
+                if drumSlots[key] == evictPosition { drumSlots[key] = -1 }
+            }
+            fifo.head = (fifo.head + 1) % fifo.capacity
+            fifo.count -= 1
+            outcome = .overflowEvictedOldest
+        }
         let position = fifo.start + (fifo.head + fifo.count) % fifo.capacity
         if mappedDrum, sentPitch >= 0, let base = drumBase[Self.prefix(packed)] {
             let key = base + Int(sentPitch)
@@ -176,6 +214,7 @@ public struct ActiveNoteTracker: Sendable {
         )
         fifo.count += 1
         fifos[at] = fifo
+        return outcome
     }
 
     /// Pops the oldest record: sent + unreleased notes fire immediately,

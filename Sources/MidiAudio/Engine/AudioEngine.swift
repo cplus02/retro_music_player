@@ -41,6 +41,10 @@ public final class AudioEngine: @unchecked Sendable {
     private var avEngine: AVAudioEngine?
     private var sourceNode: AVAudioSourceNode?
     private var observers: [NSObjectProtocol] = []
+    /// Configuration-change observer, rebound to each new `avEngine` in
+    /// `buildGraph` (object: engine) so other engines in the process can
+    /// never trigger this instance's rebuild.
+    private var configurationObserver: NSObjectProtocol?
     private var running = false
     private var lastStartError: String?
 
@@ -55,6 +59,9 @@ public final class AudioEngine: @unchecked Sendable {
     deinit {
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
+        }
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
         }
     }
 
@@ -179,6 +186,16 @@ public final class AudioEngine: @unchecked Sendable {
         engine.prepare()
         self.avEngine = engine
         self.sourceNode = node
+        // Bind the configuration-change observer to THIS engine instance
+        // (rebuilt on every device change): remove the previous binding first.
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+        }
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            self?.handleConfigurationChange()
+        }
     }
     private func updateLatency() {
         // Device latency + limiter delay feed the playback clock (§7.2).
@@ -192,14 +209,9 @@ public final class AudioEngine: @unchecked Sendable {
     // MARK: - Device & system events (notification threads → commands)
 
     private func observeDeviceEvents() {
+        // Sleep/wake are process-wide (object: nil). The configuration-change
+        // observer binds to the live engine instance in `buildGraph`.
         let center = NotificationCenter.default
-        observers.append(
-            center.addObserver(
-                forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil
-            ) { [weak self] _ in
-                self?.handleConfigurationChange()
-            }
-        )
         observers.append(
             center.addObserver(
                 forName: NSWorkspace.willSleepNotification, object: nil, queue: nil

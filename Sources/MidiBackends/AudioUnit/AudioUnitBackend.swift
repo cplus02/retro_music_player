@@ -25,7 +25,9 @@ import Foundation
 import MidiCompat
 import MidiEngineCore
 
-public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
+public final class AudioUnitBackend: PeakReportingBackend, RuntimeFailureReportingBackend,
+    @unchecked Sendable
+{
     public static let maxBlockFrames = 4096
     // Worst single-producer burst: a full-port chase (≈16 ch × ~150 =
     // ~2.4k: drum + selection + RPN + all controllers) plus a block's
@@ -76,7 +78,16 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
     private var useLegacyMIDI = false
     private var supportsGSRhythmPart = false
     private var currentSampleRate: Double = 48_000
-    private var queue: [QueuedMIDI] = []
+    /// Main queue slots (≤ capacity physical). Overflow admissions
+    /// tombstone victims to nil; `compactQueueForFlush` restores a dense
+    /// live prefix at flush. See `enqueue`.
+    private var queue: [QueuedMIDI?] = []
+    /// Note-off-like events admitted past a full queue, in arrival order.
+    /// Bounded by the victim count (≤ capacity), pre-reserved: no realloc.
+    private var overflowOffs: [QueuedMIDI] = []
+    private var liveMainCount = 0
+    private var evictableCount = 0
+    private var evictCursor = 0
     private var umpRaw: UnsafeMutableRawPointer
     private var umpList: UnsafeMutablePointer<MIDIEventList>
     private var ablRaw: UnsafeMutableRawPointer
@@ -87,6 +98,10 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
     private var activeCounts: [UInt8]
     private var mixPeak: (l: Float, r: Float) = (0, 0)
     private var sampleTimeBase: Int64 = 0
+    /// Latched when the MIDI queue overflows (see `enqueue`); reported once
+    /// via `consumeRuntimeFailure` as `.midiQueueOverflow`.
+    private var overflowLatched = false
+    private var droppedMIDIEvents = 0
 
     public init(
         selection: AudioUnitSelection = .default, preferLegacyMIDI: Bool = false
@@ -94,6 +109,7 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
         self.selection = selection
         self.preferLegacyMIDI = preferLegacyMIDI
         queue.reserveCapacity(Self.queueCapacity)
+        overflowOffs.reserveCapacity(Self.queueCapacity)
         umpRaw = UnsafeMutableRawPointer.allocate(
             byteCount: Self.umpListBytes, alignment: 16
         )
@@ -181,10 +197,16 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
             && component.componentSubType == kAudioUnitSubType_DLSSynth
         currentSampleRate = sampleRate
         queue.removeAll(keepingCapacity: true)
+        overflowOffs.removeAll(keepingCapacity: true)
+        liveMainCount = 0
+        evictableCount = 0
+        evictCursor = 0
         masterVol = LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
         activeCounts = [UInt8](repeating: 0, count: Self.channelCount)
         mixPeak = (0, 0)
         sampleTimeBase = 0
+        overflowLatched = false
+        droppedMIDIEvents = 0
     }
 
     /// Test seams (scalars only; safe anywhere).
@@ -198,11 +220,24 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
     /// DLSMusicDevice; every other AU receives Bank/Program untouched).
     func appliesGSRhythmPartForTesting() -> Bool { supportsGSRhythmPart }
 
+    /// Dropped-event count since `configure` (control-side test seam).
+    func droppedMIDIEventsForTesting() -> Int { droppedMIDIEvents }
+
+    /// True only the first time after a queue overflow (render thread).
+    public func consumeRuntimeFailure() -> Bool {
+        guard overflowLatched else { return false }
+        overflowLatched = false
+        return true
+    }
+
+    public var runtimeFailureDiagnostic: DiagnosticCode { .midiQueueOverflow }
+
     /// Wire bytes of the not-yet-rendered queue (control-side test seam;
     /// allocates, never call from the render thread). GS DT1 is returned as
     /// the full SysEx frame.
     func queuedBytesForTesting() -> [[UInt8]] {
-        queue.map { item in
+        let live = queue.compactMap { $0 } + overflowOffs
+        return live.map { item in
             switch item.message {
             case .voice(let length, let bytes):
                 return Array([bytes.0, bytes.1, bytes.2].prefix(Int(length)))
@@ -459,10 +494,57 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
     }
 
     private func enqueue(offset: Int32, message: MIDIMessage) {
-        precondition(
-            queue.count < Self.queueCapacity, "MIDI queue overflow (E24 bug)"
-        )
-        queue.append(QueuedMIDI(offset: offset, message: message))
+        if queue.count < Self.queueCapacity {
+            queue.append(QueuedMIDI(offset: offset, message: message))
+            liveMainCount += 1
+            if !Self.isNoteOffLike(message) { evictableCount += 1 }
+            return
+        }
+        // Queue full (e.g. a black-MIDI burst on one tick): never trap, and
+        // never scan/remove quadratically. Note-off-like messages are still
+        // admitted — tombstoning (nil) the next evictable slot at/after the
+        // monotonic `evictCursor` and appending to the pre-reserved
+        // overflow buffer — so a burst cannot strand a sounding note.
+        // Admissions are bounded by the victim count (≤ capacity), the
+        // cursor only moves forward, and `evictableCount == 0` rejects in
+        // O(1): every overflow event costs amortized O(1) (≤ one lap of
+        // capacity simple checks worst case), zero allocation. Flush order
+        // is live main slots in original order, then overflow arrivals.
+        // Anything not admitted drops; either loss latches a one-shot
+        // `.midiQueueOverflow` diagnostic.
+        overflowLatched = true
+        droppedMIDIEvents += 1
+        if Self.isNoteOffLike(message), evictableCount > 0 {
+            admitOverflowNoteOff(QueuedMIDI(offset: offset, message: message))
+        }
+    }
+
+    /// Tombstones the first evictable slot at/after `evictCursor` (wrapping
+    /// at most one lap) and appends the admitted note-off. Callers gate on
+    /// `evictableCount > 0`, so a victim exists.
+    private func admitOverflowNoteOff(_ entry: QueuedMIDI) {
+        let count = queue.count
+        var scanned = 0
+        while scanned < count {
+            if evictCursor >= count { evictCursor = 0 }
+            let slot = evictCursor
+            evictCursor += 1
+            scanned += 1
+            if let victim = queue[slot], !Self.isNoteOffLike(victim.message) {
+                queue[slot] = nil
+                liveMainCount -= 1
+                evictableCount -= 1
+                overflowOffs.append(entry)
+                return
+            }
+        }
+    }
+
+    private static func isNoteOffLike(_ message: MIDIMessage) -> Bool {
+        guard case .voice(_, let bytes) = message else { return false }
+        let kind = bytes.0 & 0xF0
+        return kind == 0x80 || (kind == 0x90 && bytes.2 == 0)
+            || (kind == 0xB0 && (bytes.1 == 120 || bytes.1 == 123))
     }
 
     private func markActive(_ channel: UInt8) {
@@ -476,17 +558,42 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
     }
 
     private func flushMIDI() {
+        compactQueueForFlush()
         if useLegacyMIDI {
             flushLegacy()
         } else {
             flushEventLists()
         }
         queue.removeAll(keepingCapacity: true)
+        liveMainCount = 0
+        evictableCount = 0
+        evictCursor = 0
+    }
+
+    /// Restores the dense live prefix the flush walks expect: live main
+    /// entries in original order, then overflow arrivals. In place, zero
+    /// alloc (overflow count ≤ tombstone count ≤ physical slots).
+    private func compactQueueForFlush() {
+        guard liveMainCount < queue.count || !overflowOffs.isEmpty else { return }
+        var write = 0
+        for read in 0..<queue.count {
+            if let entry = queue[read] {
+                queue[write] = entry
+                write += 1
+            }
+        }
+        for entry in overflowOffs {
+            queue[write] = entry
+            write += 1
+        }
+        overflowOffs.removeAll(keepingCapacity: true)
+        if write < queue.count { queue.removeLast(queue.count - write) }
     }
 
     private func flushLegacy() {
         guard let eventBlock else { return }
-        for entry in queue {
+        for slot in queue {
+            guard let entry = slot else { continue }
             let time = sampleTimeBase + Int64(entry.offset)
             switch entry.message {
             case .voice(let length, let bytes):
@@ -511,9 +618,9 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
         guard listBlock != nil else { return }
         var runStart = 0
         while runStart < queue.count {
-            let offset = queue[runStart].offset
+            let offset = queue[runStart]!.offset
             var runEnd = runStart + 1
-            while runEnd < queue.count && queue[runEnd].offset == offset {
+            while runEnd < queue.count && queue[runEnd]!.offset == offset {
                 runEnd += 1
             }
             flushOneList(from: runStart, to: runEnd, time: sampleTimeBase + Int64(offset))
@@ -532,7 +639,7 @@ public final class AudioUnitBackend: PeakReportingBackend, @unchecked Sendable {
             var budget = 400
             var packet = MIDIEventListInit(umpList, ._1_0)
             packets: while index < to && budget > 0 {
-                switch queue[index].message {
+                switch queue[index]!.message {
                 case .voice(_, let bytes):
                     var word = umpWord(status: bytes.0, data1: bytes.1, data2: bytes.2)
                     packet = withUnsafePointer(to: &word) {

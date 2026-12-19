@@ -345,6 +345,63 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
         #expect(rig.renders.allSatisfy { $0.g0 == 1 && $0.g1 == 1 })
     }
 
+    /// Batch-4 F2 regression: the minimized fixture pattern (same-key
+    /// note-ons straddling a GS reset SysEx, no note-offs) must play through
+    /// the pump without trapping and without an overflow diagnostic — the
+    /// scan now models live record lifetimes (SysEx never clears records).
+    @Test func leakedNotesAcrossSysExResetDoNotOverflowTracker() throws {
+        let rig = Rig()
+        var arena = PayloadArena()
+        let reset = RawMIDIEvent(
+            tick: 1, kind: .sysEx, channel: 0, port: 0, data1: 0, data2: 0,
+            payload: .arena(
+                arena.append([0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x00, 0x41, 0xF7])))
+        let song = makeSong([makeSegment(index: 0, endTick: 48000)])
+        try rig.load(
+            song: song,
+            streams: [
+                scheduled([
+                    voice(.noteOn, tick: 0, channel: 9, data1: 0, data2: 1),
+                    reset,
+                    voice(.noteOn, tick: 2, channel: 9, data1: 0, data2: 127),
+                ])
+            ]
+        )
+        _ = rig.advance(48000)
+        _ = rig.advance(48000)
+        #expect(countOns(rig.backend.calls, pitch: 0) == 2)
+        #expect(!rig.diagnostics.contains(.noteTrackerOverflow))
+        #expect(!rig.diagnostics.contains(.noteTrackerUnseenKey))
+    }
+
+    /// Batch-4 F2 loop: leaked same-key note-ons inside a loop region fold
+    /// 5 rounds without overflowing (foldback releases records each round).
+    @Test func leakedNotesLoopFiveRoundsWithoutOverflow() throws {
+        let rig = Rig()
+        let loop = LoopRange(startTick: 0, endTick: 100, enabled: true)
+        let song = makeSong([makeSegment(index: 0, endTick: 200, loop: loop)])
+        try rig.load(
+            song: song,
+            streams: [
+                scheduled([
+                    voice(.noteOn, tick: 0, channel: 0, data1: 60, data2: 90),
+                    voice(.noteOn, tick: 10, channel: 0, data1: 60, data2: 90),
+                    voice(.noteOn, tick: 20, channel: 0, data1: 60, data2: 90),
+                ])
+            ]
+        )
+        rig.engine.applyLoopMode(.count(5, fadeOutSeconds: 0))
+        var update = rig.advance(48000)
+        var guard_ = 0
+        while !update.reachedEnd, guard_ < 20 {
+            update = rig.advance(48000)
+            guard_ += 1
+        }
+        #expect(update.reachedEnd)
+        #expect(countOns(rig.backend.calls, pitch: 60) == 15)
+        #expect(!rig.diagnostics.contains(.noteTrackerOverflow))
+    }
+
     /// §9.2: Type 2 +1 rule — seg1 tick 0 renders one frame after the EOT
     /// instant, at gain 1.0 (fades never carry across segments).
     @Test func type2SegmentEntryObeysPlusOneRule() throws {

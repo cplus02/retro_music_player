@@ -66,11 +66,14 @@ private final class Harness {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.queueCoordinator.appendToQueue(urls: try ["a.mid", "b.mid", "c.mid", "d.mid"].map { try h.song($0) })
+        p.queueCoordinator.appendToQueue(
+            urls: try ["a.mid", "b.mid", "c.mid", "d.mid"].map { try h.song($0) })
         p.queueCoordinator.queue.play(at: 1)
         p.queueCoordinator.playNext(at: 3)
         #expect(p.queueCoordinator.queue.queue.map(\.title) == ["a", "b", "d", "c"])
-        #expect(p.queueCoordinator.queue.currentIndex == 1 && p.queueCoordinator.queue.currentItem?.title == "b")
+        #expect(
+            p.queueCoordinator.queue.currentIndex == 1
+                && p.queueCoordinator.queue.currentItem?.title == "b")
         #expect(p.queueCoordinator.queue.isDirty)
         #expect(p.queueCoordinator.queueIndex == 2 && p.queueCoordinator.queueCount == 4)
     }
@@ -86,13 +89,23 @@ private final class Harness {
             })
         p.queueCoordinator.queue.play(at: 2)  // "track 2"
         p.queueCoordinator.sortQueue(ascending: true)
-        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["apple", "Banana", "Cherry", "track 2", "track 10"])
-        #expect(p.queueCoordinator.queue.currentItem?.title == "track 2" && p.queueCoordinator.queue.currentIndex == 3)
+        #expect(
+            p.queueCoordinator.queue.queue.map(\.title) == [
+                "apple", "Banana", "Cherry", "track 2", "track 10",
+            ])
+        #expect(
+            p.queueCoordinator.queue.currentItem?.title == "track 2"
+                && p.queueCoordinator.queue.currentIndex == 3)
         #expect(p.queueCoordinator.queue.isDirty)
         #expect(p.queueCoordinator.queueIndex == 4 && p.queueCoordinator.queueCount == 5)
         p.queueCoordinator.sortQueue(ascending: false)
-        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["track 10", "track 2", "Cherry", "Banana", "apple"])
-        #expect(p.queueCoordinator.queue.currentItem?.title == "track 2" && p.queueCoordinator.queue.currentIndex == 1)
+        #expect(
+            p.queueCoordinator.queue.queue.map(\.title) == [
+                "track 10", "track 2", "Cherry", "Banana", "apple",
+            ])
+        #expect(
+            p.queueCoordinator.queue.currentItem?.title == "track 2"
+                && p.queueCoordinator.queue.currentIndex == 1)
     }
 
     @Test @MainActor func sortQueueAlreadySortedStaysCleanAndEmptyIsSafe() throws {
@@ -114,9 +127,12 @@ private final class Harness {
         #expect(p.settings.queueAutoSort == .ascending)
         p.queueCoordinator.appendToQueue(urls: try ["c.mid", "a.mid"].map { try h.song($0) })
         #expect(p.queueCoordinator.queue.queue.map(\.title) == ["a", "c"])
-        #expect(p.queueCoordinator.queue.currentIndex == 0 && p.queueCoordinator.queue.currentItem?.title == "a")  // 空清單加歌：目前曲目是排序後第一首
+        #expect(
+            p.queueCoordinator.queue.currentIndex == 0
+                && p.queueCoordinator.queue.currentItem?.title == "a")  // 空清單加歌：目前曲目是排序後第一首
         p.queueCoordinator.queue.play(at: 1)  // "c"
-        p.queueCoordinator.appendToQueue(urls: try ["b.mid", "10.mid", "2.mid"].map { try h.song($0) })
+        p.queueCoordinator.appendToQueue(
+            urls: try ["b.mid", "10.mid", "2.mid"].map { try h.song($0) })
         #expect(p.queueCoordinator.queue.queue.map(\.title) == ["2", "10", "a", "b", "c"])
         #expect(p.queueCoordinator.queue.currentItem?.title == "c")  // 正在播的歌位置跟著走
     }
@@ -126,7 +142,8 @@ private final class Harness {
         defer { h.tearDown() }
         let p = h.player
         p.queueCoordinator.setQueueAutoSort(.off)
-        p.queueCoordinator.appendToQueue(urls: try ["c.mid", "a.mid", "b.mid"].map { try h.song($0) })
+        p.queueCoordinator.appendToQueue(
+            urls: try ["c.mid", "a.mid", "b.mid"].map { try h.song($0) })
         #expect(p.queueCoordinator.queue.queue.map(\.title) == ["c", "a", "b"])
         p.queueCoordinator.setQueueAutoSort(.descending)  // 切換時立刻套用
         #expect(p.queueCoordinator.queue.queue.map(\.title) == ["c", "b", "a"])
@@ -310,7 +327,9 @@ private final class Harness {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.queueCoordinator.appendToQueue(urls: [try h.song("a.mid"), try h.song("b.mid"), try h.song("c.mid")])
+        p.queueCoordinator.appendToQueue(urls: [
+            try h.song("a.mid"), try h.song("b.mid"), try h.song("c.mid"),
+        ])
         p.queueCoordinator.queue.play(at: 0)
         let other = try h.song("other.mid")
 
@@ -390,7 +409,8 @@ private final class Harness {
         try #require(p.hasSong)
 
         // 全選刪除（不走清空鈕）也要卸載，否則加新歌後播放鍵續播舊歌。
-        p.queueCoordinator.removeQueue(at: IndexSet(integersIn: 0..<p.queueCoordinator.queue.queue.count))
+        p.queueCoordinator.removeQueue(
+            at: IndexSet(integersIn: 0..<p.queueCoordinator.queue.queue.count))
         #expect(p.queueCoordinator.queue.queue.isEmpty)
         #expect(!p.hasSong)
 
@@ -518,6 +538,11 @@ private final class Harness {
 
         // No rescan is needed (entries already inspected): lookups by
         // the new paths must hit through the resolved bookmark paths.
+        // P1: second keys come from the background resolution cache — after
+        // moving files on disk, explicitly refresh it (the foreground path
+        // production uses) and wait for it to land.
+        library.refreshMissingAsync()
+        #expect(await library.waitForResolutionRefresh(timeout: 10))
         let lookup = library.durationLookup()
         for item in newItems {
             #expect(lookup(item) != nil)

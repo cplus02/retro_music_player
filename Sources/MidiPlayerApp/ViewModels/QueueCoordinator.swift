@@ -45,12 +45,28 @@ public final class QueueCoordinator {
     var currentSongURLProvider: () -> URL? = { nil }
     /// 剛載入完成的實際曲長（1.0x）：未知時長曲目的載入後複檢保底用。
     var currentSongDurationProvider: () -> Double? = { nil }
-    /// 無副作用靜態探測：解析檔頭取得曲長，不觸碰現場引擎、不中斷原曲、
-    /// 不動 Now Playing 卡片（試載會把引擎與卡片切到候選短曲再卸載，
-    /// 造成停播與卡片閃跳）。預設走引擎的 static preflight。
-    var inspectDurationAction: (URL) async -> Double? = { url in
-        (try? await MIDIPlayerEngine.inspectSong(url: url))?.durationSeconds
+    /// 一次靜態探測的結果（同一次 `inspectSong` 解析同時取得曲長與段落數；
+    /// 兩者皆 nil = 探測失敗，交載入複檢保底）。無副作用：不觸碰現場引擎、
+    /// 不中斷原曲、不動 Now Playing 卡片（試載會把引擎與卡片切到候選短曲
+    /// 再卸載，造成停播與卡片閃跳）。預設走引擎的 static preflight。
+    public struct SongProbeResult: Sendable {
+        public var durationSeconds: Double?
+        public var segmentCount: Int?
+        public init(durationSeconds: Double? = nil, segmentCount: Int? = nil) {
+            self.durationSeconds = durationSeconds
+            self.segmentCount = segmentCount
+        }
     }
+
+    var inspectSongAction: (URL) async -> SongProbeResult = { url in
+        guard let meta = try? await MIDIPlayerEngine.inspectSong(url: url) else {
+            return SongProbeResult()
+        }
+        return SongProbeResult(
+            durationSeconds: meta.durationSeconds, segmentCount: meta.segmentCount)
+    }
+    /// 剛載入完成的實際 segmentCount：載入後複檢零軌用（0 = 零軌）。
+    var currentSongSegmentCountProvider: () -> Int? = { nil }
     var resetSongStateAction: () -> Void = {}
     var clearVoicesAction: () -> Void = {}
     var syncPlaylistStandardsAction: () -> Void = {}
@@ -125,6 +141,76 @@ public final class QueueCoordinator {
         return nil
     }
 
+    // MARK: - Zero-track silent skip (segmentCount == 0)
+
+    /// 已知 segmentCount：曲庫查表優先，未命中以已解析路徑第二鍵再查。
+    /// 與時長無關——0 秒但有段落的檔回傳 >0，不會被誤判零軌。
+    private func knownSegmentCount(
+        of item: PlaylistItem, url: URL?, lookup: (PlaylistItem) -> Int?
+    ) -> Int? {
+        if let known = lookup(item) { return known }
+        if let url, let byPath = library.segmentCount(forPath: url.path) { return byPath }
+        return nil
+    }
+
+    /// 該索引是否為「已知零軌」（唯讀，不探測；缺檔回 false）。
+    private func isKnownZeroTrack(at index: Int, _ segmentOf: (PlaylistItem) -> Int?) -> Bool {
+        guard queue.queue.indices.contains(index) else { return false }
+        let item = queue.queue[index]
+        if let known = segmentOf(item) { return known == 0 }
+        guard !item.bookmark.isEmpty, let url = BookmarkResolver.resolve(item).url,
+            let byPath = library.segmentCount(forPath: url.path)
+        else { return false }
+        return byPath == 0
+    }
+
+    /// 無副作用靜態探測是否為零軌（探測失敗回 false，交載入複檢）。
+    private func probeIsZeroTrack(_ url: URL) async -> Bool {
+        await inspectSongAction(url).segmentCount == 0
+    }
+
+    /// 載入複檢：目前已載入歌曲的 segmentCount 是否為 0。
+    private func loadedIsZeroTrack() -> Bool {
+        currentSongSegmentCountProvider() == 0
+    }
+
+    /// 已知或探測判定為零軌（缺檔回 false，保留既有缺檔行為）。
+    func isZeroTrackCandidate(at index: Int, segmentOf: (PlaylistItem) -> Int?) async -> Bool {
+        guard queue.queue.indices.contains(index) else { return false }
+        let item = queue.queue[index]
+        guard let url = BookmarkResolver.resolve(item).url else { return false }
+        if let known = knownSegmentCount(of: item, url: url, lookup: segmentOf) {
+            return known == 0
+        }
+        return await probeIsZeroTrack(url)
+    }
+
+    /// 直接點播檔案（尚未進佇列）是否為零軌：曲庫已知或探測判定。
+    func isZeroTrackFile(_ url: URL) async -> Bool {
+        if let known = library.segmentCount(forPath: url.path) { return known == 0 }
+        return await probeIsZeroTrack(url)
+    }
+
+    /// 目前曲目之後第一首可播曲的索引（順序鏈含 repeat 包回；缺檔與零軌
+    /// 都略過），整輪皆不可播回 nil。供直接點播零軌檔時跳轉。
+    func firstPlayableIndexAfterCurrentSkippingZeroTracks() async -> Int? {
+        let segmentOf = library.segmentCountLookup()
+        var visited = Set<Int>()
+        var cursor = queue.currentIndex
+        while let candidate = nextSequentialCandidate(after: cursor) {
+            guard visited.insert(candidate).inserted else { return nil }
+            cursor = candidate
+            let item = queue.queue[candidate]
+            guard let url = BookmarkResolver.resolve(item).url else { continue }
+            if let known = knownSegmentCount(of: item, url: url, lookup: segmentOf) {
+                if known > 0 { return candidate }
+                continue
+            }
+            if await !probeIsZeroTrack(url) { return candidate }
+        }
+        return nil
+    }
+
     /// 該索引是否為「已知短曲」（唯讀；可用性檢查用，不做任何探測）。
     /// 先走 O(1) 記憶體查表；僅未命中且項目帶有書籤時才解析書籤補查搬移路徑，
     /// 避免輪詢時在主執行緒無謂觸碰檔案系統。
@@ -158,14 +244,15 @@ public final class QueueCoordinator {
 
     private func canStepConsideringShortSkip(forward: Bool) -> Bool {
         let skip = effectiveShortTrackSkip
-        guard skip.enabled else {
-            return forward ? queue.canStepNext : queue.canStepPrevious
-        }
         let durationOf = library.durationLookup()
+        let segmentOf = library.segmentCountLookup()
+        // 短曲（啟用時）與已知零軌（恆排除）都不是可用候選；未知待探測算有。
+        func blocked(_ index: Int) -> Bool {
+            isKnownZeroTrack(at: index, segmentOf)
+                || (skip.enabled && isKnownShort(at: index, skip, durationOf))
+        }
         if forward, queue.shuffleEnabled {
-            return queue.shuffleRemainingCandidates.contains {
-                !isKnownShort(at: $0, skip, durationOf)
-            }
+            return queue.shuffleRemainingCandidates.contains { !blocked($0) }
         }
         var cursor = queue.currentIndex
         var visited = Set<Int>()
@@ -174,7 +261,7 @@ public final class QueueCoordinator {
         {
             guard visited.insert(candidate).inserted else { break }
             cursor = candidate
-            if !isKnownShort(at: candidate, skip, durationOf) { return true }
+            if !blocked(candidate) { return true }
         }
         return false
     }
@@ -248,15 +335,27 @@ public final class QueueCoordinator {
             startIndex.flatMap { queue.queue.indices.contains($0) ? $0 : nil }
             ?? queue.currentIndex ?? 0
         let skip = effectiveShortTrackSkip
-        guard skip.enabled else {
-            queue.play(at: start)
-            syncQueueState()
-            await loadQueueItem(queue.queue[start])
+        let segmentOf = library.segmentCountLookup()
+        if !skip.enabled {
+            // 零軌略過與短曲開關無關：起點為零軌（已知或探測）才落入下方
+            // 迴圈（短曲檢查在關閉時皆不觸發）；其餘維持直接載入起點。
+            let startIsZero = await isZeroTrackCandidate(at: start, segmentOf: segmentOf)
             guard generation == navigationGeneration else { return false }
-            if hasSongProvider(), autoPlay {
-                await playAction()
+            if !startIsZero {
+                queue.play(at: start)
+                syncQueueState()
+                await loadQueueItem(queue.queue[start])
+                guard generation == navigationGeneration else { return false }
+                if loadedIsZeroTrack() {
+                    await unloadTriedShortSong()
+                    if generation != navigationGeneration { return false }
+                } else {
+                    if hasSongProvider(), autoPlay {
+                        await playAction()
+                    }
+                    return hasSongProvider()
+                }
             }
-            return hasSongProvider()
         }
         let durationOf = library.durationLookup()
         var skippedShort = 0
@@ -272,16 +371,28 @@ public final class QueueCoordinator {
                 continue  // 缺檔：無法播放，略過
             }
             let known = knownDuration(of: item, url: url, lookup: durationOf)
+            let knownSegments = knownSegmentCount(of: item, url: url, lookup: segmentOf)
+            if knownSegments == 0 {
+                candidate = nextSequentialCandidate(after: index)
+                continue  // 已知零軌：靜默略過（不計數、不提示）
+            }
             if let known, skip.shouldSkip(durationSeconds: known) {
                 skippedShort += 1
                 candidate = nextSequentialCandidate(after: index)
                 continue  // 已知短曲：零載入略過
             }
-            // 未知時長：無副作用靜態探測（解析檔頭，不觸碰現場引擎）。
-            if known == nil {
-                let inspected = await inspectDurationAction(url)
+            // 未知時長或段落數：一次無副作用靜態探測同時取得兩者
+            // （解析檔頭，不觸碰現場引擎）。
+            if knownSegments == nil || known == nil {
+                let probed = await inspectSongAction(url)
                 guard generation == navigationGeneration else { return false }
-                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                if probed.segmentCount == 0 {
+                    candidate = nextSequentialCandidate(after: index)
+                    continue  // 探測零軌：靜默略過
+                }
+                if known == nil, let inspected = probed.durationSeconds,
+                    skip.shouldSkip(durationSeconds: inspected)
+                {
                     skippedShort += 1
                     candidate = nextSequentialCandidate(after: index)
                     continue  // 探測為短曲：零載入略過
@@ -293,6 +404,12 @@ public final class QueueCoordinator {
             let loadedOK =
                 hasSongProvider()
                 && currentSongURLProvider()?.standardizedFileURL == expected
+            if loadedOK, loadedIsZeroTrack() {
+                await unloadTriedShortSong()
+                if generation != navigationGeneration { return false }
+                candidate = nextSequentialCandidate(after: index)
+                continue  // 載入複檢零軌：卸載續跳（靜默）
+            }
             if loadedOK, skip.shouldSkip(durationSeconds: currentSongDurationProvider()) {
                 skippedShort += 1
                 await unloadTriedShortSong()  // expected 已比對：世代過期也不殘留短曲
@@ -391,21 +508,65 @@ public final class QueueCoordinator {
         library.add(urls: urls)
     }
 
-    public func playQueueItem(at index: Int) async {
+    /// 直接點播佇列項目：零軌項目靜默改播其後第一首可播曲（順序鏈）；
+    /// 全為零軌時不動 currentIndex、不卸載、不提示（原本播放不受影響）。
+    /// 缺檔沿用既有行為（loadQueueItem 提示並卸載）。回傳是否真的開始播放。
+    @discardableResult
+    public func playQueueItem(at index: Int) async -> Bool {
         navigationGeneration += 1
         let generation = navigationGeneration
-        queue.play(at: index)
-        syncQueueState()
-        guard let item = queue.currentItem else { return }
-        // 記下期望的 URL：載入失敗或缺檔時不續播舊歌（loadQueueItem 缺檔會先卸載）。
-        let expected = BookmarkResolver.resolve(item).url?.standardizedFileURL
-        await loadQueueItem(item)
-        if generation == navigationGeneration,
-            hasSongProvider(), let expected,
-            currentSongURLProvider()?.standardizedFileURL == expected
-        {
-            await playAction()
+        guard queue.queue.indices.contains(index) else { return false }
+        let originalIndex = queue.currentIndex
+        let segmentOf = library.segmentCountLookup()
+        var visited = Set<Int>()
+        var candidate: Int? = index
+        var movedPlayhead = false
+        while let idx = candidate {
+            guard visited.insert(idx).inserted, queue.queue.indices.contains(idx) else { break }
+            guard generation == navigationGeneration else { return false }
+            let item = queue.queue[idx]
+            guard let url = BookmarkResolver.resolve(item).url else {
+                queue.play(at: idx)
+                syncQueueState()
+                await loadQueueItem(item)
+                return false
+            }
+            let knownSegments = knownSegmentCount(of: item, url: url, lookup: segmentOf)
+            if knownSegments == 0 {
+                candidate = nextSequentialCandidate(after: idx)
+                continue
+            }
+            if knownSegments == nil {
+                let zero = await probeIsZeroTrack(url)
+                guard generation == navigationGeneration else { return false }
+                if zero {
+                    candidate = nextSequentialCandidate(after: idx)
+                    continue
+                }
+            }
+            queue.play(at: idx)
+            movedPlayhead = true
+            syncQueueState()
+            let expected = url.standardizedFileURL
+            await loadQueueItem(item)
+            guard generation == navigationGeneration else { return false }
+            if hasSongProvider(), currentSongURLProvider()?.standardizedFileURL == expected {
+                if loadedIsZeroTrack() {
+                    await unloadTriedShortSong()
+                    guard generation == navigationGeneration else { return false }
+                    candidate = nextSequentialCandidate(after: idx)
+                    continue
+                }
+                await playAction()
+                return true
+            }
+            return false
         }
+        if movedPlayhead, let originalIndex {
+            queue.play(at: originalIndex)
+            syncQueueState()
+        }
+        return false
     }
 
     /// 媒體鍵／按鈕共用的「下一首」。實際切到合格曲目回傳 true。
@@ -416,9 +577,23 @@ public final class QueueCoordinator {
         if effectiveShortTrackSkip.enabled {
             return await stepSkippingShort(forward: true, generation: generation) == .stepped
         }
-        guard let nxt = queue.nextIndex(auto: false) else { return false }
-        await playQueueItem(at: nxt)
-        return true
+        // 短曲跳過關閉：候選逐顆排除零軌（洗牌消耗袋、順序走序鏈），
+        // 命中可播才切；全零軌靜默停在原處。
+        let segmentOf = library.segmentCountLookup()
+        var visited = Set<Int>()
+        var cursor = queue.currentIndex
+        while true {
+            let candidate: Int? =
+                queue.shuffleEnabled
+                ? queue.nextIndex(auto: false) : nextSequentialCandidate(after: cursor)
+            guard let candidate, visited.insert(candidate).inserted else { return false }
+            guard generation == navigationGeneration else { return false }
+            cursor = candidate
+            let zero = await isZeroTrackCandidate(at: candidate, segmentOf: segmentOf)
+            guard generation == navigationGeneration else { return false }
+            if zero { continue }
+            return await playQueueItem(at: candidate)
+        }
     }
 
     public func stepPrevious() async {
@@ -442,11 +617,28 @@ public final class QueueCoordinator {
             return await stepSkippingShort(
                 forward: false, generation: generation, toastIfNoCandidate: toastIfNoCandidate)
         }
-        guard let prev = queue.previousIndex() else {
+        let segmentOf = library.segmentCountLookup()
+        guard var candidate = queue.previousIndex() else {
             return .noCandidate(skippedShort: false)
         }
-        await playQueueItem(at: prev)
-        return .stepped
+        var visited = Set<Int>()
+        while true {
+            guard generation == navigationGeneration else { return .superseded }
+            guard visited.insert(candidate).inserted else {
+                return .noCandidate(skippedShort: false)
+            }
+            let zero = await isZeroTrackCandidate(at: candidate, segmentOf: segmentOf)
+            guard generation == navigationGeneration else { return .superseded }
+            if zero {
+                guard let prev = previousCandidate(after: candidate) else {
+                    return .noCandidate(skippedShort: false)
+                }
+                candidate = prev
+                continue
+            }
+            let played = await playQueueItem(at: candidate)
+            return played ? .stepped : .noCandidate(skippedShort: false)
+        }
     }
 
     /// 跳過短曲的顯式切歌：往後／往前找第一首合格曲目。已知時長零載入
@@ -464,6 +656,7 @@ public final class QueueCoordinator {
         guard !queue.queue.isEmpty else { return .noCandidate(skippedShort: false) }
         let skip = effectiveShortTrackSkip
         let durationOf = library.durationLookup()
+        let segmentOf = library.segmentCountLookup()
         var visited = Set<Int>()
         var cursor = queue.currentIndex
         var skippedShort = 0
@@ -483,15 +676,20 @@ public final class QueueCoordinator {
                 continue  // 缺檔：無法播放，略過
             }
             let known = knownDuration(of: item, url: url, lookup: durationOf)
+            let knownSegments = knownSegmentCount(of: item, url: url, lookup: segmentOf)
+            if knownSegments == 0 { continue }  // 已知零軌：靜默略過（不計數）
             if let known, skip.shouldSkip(durationSeconds: known) {
                 skippedShort += 1
                 continue  // 已知短曲：零載入略過
             }
             // 未知時長：無副作用靜態探測（解析檔頭，不觸碰現場引擎）。
-            if known == nil {
-                let inspected = await inspectDurationAction(url)
+            if knownSegments == nil || known == nil {
+                let probed = await inspectSongAction(url)
                 guard generation == navigationGeneration else { return .superseded }
-                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                if probed.segmentCount == 0 { continue }  // 探測零軌：靜默略過
+                if known == nil, let inspected = probed.durationSeconds,
+                    skip.shouldSkip(durationSeconds: inspected)
+                {
                     skippedShort += 1
                     continue  // 探測為短曲：零載入略過，原曲不受打擾
                 }
@@ -502,6 +700,11 @@ public final class QueueCoordinator {
             let loadedOK =
                 hasSongProvider()
                 && currentSongURLProvider()?.standardizedFileURL == expected
+            if loadedOK, loadedIsZeroTrack() {
+                await unloadTriedShortSong()
+                if generation != navigationGeneration { return .superseded }
+                continue  // 載入複檢零軌：卸載續跳（靜默）
+            }
             if loadedOK, skip.shouldSkip(durationSeconds: currentSongDurationProvider()) {
                 skippedShort += 1
                 await unloadTriedShortSong()  // expected 已比對：世代過期也不殘留短曲
@@ -824,6 +1027,7 @@ public final class QueueCoordinator {
         let generation = navigationGeneration
         let skip = effectiveShortTrackSkip
         let durationOf = library.durationLookup()
+        let segmentOf = library.segmentCountLookup()
         var skipped = 0
         var skippedShort = 0
         var visited = Set<Int>()
@@ -852,15 +1056,21 @@ public final class QueueCoordinator {
             }
             let known = knownDuration(of: item, url: url, lookup: durationOf)
             // 已知短曲零載入略過（單曲循環重播目前曲目除外）。
+            let knownSegments = knownSegmentCount(of: item, url: url, lookup: segmentOf)
+            if knownSegments == 0 { continue }  // 已知零軌：靜默略過（不計 skipped 任何計數）
             if !repeatOneReplay, let known, skip.shouldSkip(durationSeconds: known) {
                 skippedShort += 1
                 continue
             }
             // 未知時長：無副作用靜態探測（不重啟已結束的現場、不閃卡片）。
-            if !repeatOneReplay, skip.enabled, known == nil {
-                let inspected = await inspectDurationAction(url)
+            if knownSegments == nil || (!repeatOneReplay && skip.enabled && known == nil) {
+                let probed = await inspectSongAction(url)
                 guard generation == navigationGeneration else { return }
-                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                if probed.segmentCount == 0 { continue }  // 探測零軌：靜默略過
+                if !repeatOneReplay, skip.enabled, known == nil,
+                    let inspected = probed.durationSeconds,
+                    skip.shouldSkip(durationSeconds: inspected)
+                {
                     skippedShort += 1
                     continue
                 }
@@ -872,6 +1082,11 @@ public final class QueueCoordinator {
                 && currentSongURLProvider()?.standardizedFileURL == expected
             // 未知時長載入複檢保底（僅探測無法判定時抵達）：實際曲長仍是
             // 短曲 → 不播，卸載重置續跳；expected 已比對，世代過期也不殘留。
+            if loadedOK, loadedIsZeroTrack() {
+                await unloadTriedShortSong()
+                if generation != navigationGeneration { return }
+                continue  // 載入複檢零軌：卸載續跳（靜默）
+            }
             if loadedOK, !repeatOneReplay,
                 skip.shouldSkip(durationSeconds: currentSongDurationProvider())
             {
@@ -1108,6 +1323,7 @@ public final class QueueCoordinator {
         navigationGeneration += 1
         let generation = navigationGeneration
         let durationOf = library.durationLookup()
+        let segmentOf = library.segmentCountLookup()
         var skippedShort = 0
         for index in queue.queue.indices {
             guard generation == navigationGeneration else { return }
@@ -1117,14 +1333,19 @@ public final class QueueCoordinator {
                 continue
             }
             let known = knownDuration(of: item, url: url, lookup: durationOf)
+            let knownSegments = knownSegmentCount(of: item, url: url, lookup: segmentOf)
+            if knownSegments == 0 { continue }  // 已知零軌：靜默略過
             if let known, skip.shouldSkip(durationSeconds: known) {
                 skippedShort += 1
                 continue
             }
-            if known == nil {
-                let inspected = await inspectDurationAction(url)
+            if knownSegments == nil || known == nil {
+                let probed = await inspectSongAction(url)
                 guard generation == navigationGeneration else { return }
-                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                if probed.segmentCount == 0 { continue }  // 探測零軌：靜默略過
+                if known == nil, let inspected = probed.durationSeconds,
+                    skip.shouldSkip(durationSeconds: inspected)
+                {
                     skippedShort += 1
                     continue
                 }
@@ -1134,6 +1355,11 @@ public final class QueueCoordinator {
             let loadedOK =
                 hasSongProvider()
                 && currentSongURLProvider()?.standardizedFileURL == expected
+            if loadedOK, loadedIsZeroTrack() {
+                await unloadTriedShortSong()
+                if generation != navigationGeneration { return }
+                continue  // 載入複檢零軌：卸載續跳（靜默）
+            }
             if loadedOK, skip.shouldSkip(durationSeconds: currentSongDurationProvider()) {
                 skippedShort += 1
                 await unloadTriedShortSong()  // expected 已比對：世代過期也不殘留
@@ -1254,15 +1480,25 @@ public final class QueueCoordinator {
     }
 
     private func performSystemOpen(supported: [URL], skipped: Int) async -> SystemOpenOutcome {
-        navigationGeneration += 1
-        let generation = navigationGeneration
         library.add(urls: supported)
         if supported.count == 1, let url = supported.first {
+            // 零軌單檔：靜默剔除，不入佇列、不載入、不提示、不計 skipped。
+            // 世代累加/捕捉在探測之後：開檔事件一律生效（探測期間的較新
+            // 導覽不使本次開檔過期；舊碼在載入前本就是同步取得世代）。
+            if await isZeroTrackFile(url) {
+                return .ignored(skipped: skipped)
+            }
+            navigationGeneration += 1
+            let generation = navigationGeneration
             let item = playlistStore.makeItem(for: url)
             queue.loadSingle(item)
             syncQueueState()
             await loadSongAction(url)
             guard generation == navigationGeneration else { return .openedSingle(url) }
+            if hasSongProvider(), loadedIsZeroTrack() {
+                await unloadTriedShortSong()
+                return .ignored(skipped: skipped)
+            }
             if hasSongProvider() {
                 await playAction()
                 if skipped > 0 { toasts.enqueue(L10n.tr("ui.4a8b5a6272", Int64(skipped))) }
@@ -1271,6 +1507,8 @@ public final class QueueCoordinator {
             toasts.enqueue(L10n.tr("ui.eb66ad9089"))
             return .ignored(skipped: skipped + 1)
         }
+        navigationGeneration += 1
+        let generation = navigationGeneration
         // Multi-file: append (then auto-sort) and start from the first
         // playable track so existing queue content is preserved. With
         // short-track skip enabled, known-short tracks are skipped without
@@ -1291,6 +1529,7 @@ public final class QueueCoordinator {
             .sorted { $0.index < $1.index }
         let skip = effectiveShortTrackSkip
         let durationOf = library.durationLookup()
+        let segmentOf = library.segmentCountLookup()
         var firstOK: URL?
         var firstOKIndex: Int?
         var failed = 0
@@ -1304,16 +1543,21 @@ public final class QueueCoordinator {
             let resolved = BookmarkResolver.resolve(item)
             let url = resolved.url ?? entry.url
             let known = knownDuration(of: item, url: url, lookup: durationOf)
+            let knownSegments = knownSegmentCount(of: item, url: url, lookup: segmentOf)
+            if knownSegments == 0 { continue }  // 已知零軌：靜默剔除（不計數）
             if skip.enabled, let known, skip.shouldSkip(durationSeconds: known) {
                 skippedShort += 1
                 continue
             }
-            if skip.enabled, known == nil {
-                let inspected = await inspectDurationAction(url)
+            if knownSegments == nil || (skip.enabled && known == nil) {
+                let probed = await inspectSongAction(url)
                 guard generation == navigationGeneration else {
                     return .ignored(skipped: skipped + failed + skippedShort)
                 }
-                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                if probed.segmentCount == 0 { continue }  // 探測零軌：靜默剔除
+                if skip.enabled, known == nil, let inspected = probed.durationSeconds,
+                    skip.shouldSkip(durationSeconds: inspected)
+                {
                     skippedShort += 1
                     continue
                 }
@@ -1324,6 +1568,13 @@ public final class QueueCoordinator {
                 hasSongProvider()
                 && currentSongURLProvider()?.standardizedFileURL == expected
             if loadedOK {
+                if loadedIsZeroTrack() {
+                    await unloadTriedShortSong()
+                    if generation != navigationGeneration {
+                        return .ignored(skipped: skipped + failed + skippedShort)
+                    }
+                    continue  // 載入複檢零軌：卸載續找（靜默）
+                }
                 if skip.enabled,
                     skip.shouldSkip(durationSeconds: currentSongDurationProvider())
                 {
@@ -1349,10 +1600,11 @@ public final class QueueCoordinator {
         guard let firstOK, let firstOKIndex else {
             if skippedShort > 0 {
                 toasts.enqueue(L10n.tr("shortSkip.noneLonger", Int64(skip.thresholdSeconds)))
-            } else {
+            } else if failed > 0 || skipped > 0 {
                 toasts.enqueue(L10n.tr("ui.8e43881879"))
             }
-            return .ignored(skipped: skipped + supported.count)
+            // 全數零軌：靜默結束，不提示也不計入 skipped。
+            return .ignored(skipped: skipped + failed)
         }
         queue.play(at: firstOKIndex)
         syncQueueState()

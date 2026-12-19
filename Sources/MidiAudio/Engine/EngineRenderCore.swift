@@ -218,6 +218,11 @@ public final class EngineRenderCore: @unchecked Sendable {
     private let lyrics: NotificationRing<LyricEvent>
     private let diagnostics: NotificationRing<DiagnosticEvent>
     private let displays: NotificationRing<HardwareDisplayEvent>
+    /// Render-exclusive gate (batch-6 R1): 0 idle, 1 rendering (callback
+    /// owns the core), 2 exclusive (control-side mutation in progress).
+    /// Callback acquires 0→1 with a single compare-exchange (never waits);
+    /// control-side `withExclusiveRender` acquires 0→2 (bounded spin).
+    private let renderGate = Atomic<UInt8>(0)
     private var slots: [any AudioSynthBackend?] = [nil, nil, nil, nil]
     private var adoptedCount = 0
     private var released: [Bool] = [false, false, false, false]
@@ -343,8 +348,36 @@ public final class EngineRenderCore: @unchecked Sendable {
         clock.setOutputLatency(seconds: seconds)
     }
 
-    /// First song (stopped, no callback yet — plain SequencerEngine.loadSong; later songs
-    /// arrive via `.commitSong` at block boundaries).
+    /// Runs `body` while no `render` block is in flight, so control-side
+    /// mutation of state `render` reads (stopped-side song prime, arena
+    /// swaps on adopted backends) cannot race the callback. Waits at most
+    /// ~200 ms (one block normally finishes in ~1 ms); on timeout it posts
+    /// `.renderGateTimeout` and runs `body` anyway (previous behavior —
+    /// never fails the load). Contract: `body` must not post/drain audio
+    /// commands (`runCommand`/`commands.post` would wait for a callback
+    /// that is muted while the gate is held) and must not be called from
+    /// the render thread itself.
+    public func withExclusiveRender<T>(_ body: () throws -> T) rethrows -> T {
+        var spins = 0
+        while spins < 2000 {
+            if renderGate.compareExchange(
+                expected: 0, desired: 2,
+                successOrdering: .acquiring, failureOrdering: .relaxed
+            ).exchanged {
+                defer { renderGate.store(0, ordering: .releasing) }
+                return try body()
+            }
+            Thread.sleep(forTimeInterval: 0.0001)
+            spins += 1
+        }
+        _ = diagnostics.post(DiagnosticEvent(code: .renderGateTimeout, tick: nil))
+        return try body()
+    }
+
+    /// Stopped-side first-song load (plain SequencerEngine.loadSong; later songs
+    /// arrive via `.commitSong` at block boundaries). The audio callback may
+    /// already be running (MIDIPlayerEngine starts it before the first load),
+    /// so the whole body runs under the exclusive-render gate.
     public func loadSongStopped(
         _ payload: SequencerSong,
         backends: [any AudioSynthBackend],
@@ -352,19 +385,21 @@ public final class EngineRenderCore: @unchecked Sendable {
         tracker: ActiveNoteTracker,
         router: PortRouting
     ) {
-        precondition(backends.count <= Self.maxBackends, "E17 supports ≤ 4 backends")
-        sequencer.loadSong(
-            payload,
-            backends: backends.map { $0 as any MIDISinkBackend },
-            engines: engines,
-            tracker: tracker
-        )
-        adoptSlots(backends)
-        applySongReverbScale(songReverbScale)
-        self.router = router
-        songLoaded = true
-        playing = false
-        resetTransport(position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
+        withExclusiveRender {
+            precondition(backends.count <= Self.maxBackends, "E17 supports ≤ 4 backends")
+            sequencer.loadSong(
+                payload,
+                backends: backends.map { $0 as any MIDISinkBackend },
+                engines: engines,
+                tracker: tracker
+            )
+            adoptSlots(backends)
+            applySongReverbScale(songReverbScale)
+            self.router = router
+            songLoaded = true
+            playing = false
+            resetTransport(position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
+        }
     }
 
     public var isPlaying: Bool { playing }
@@ -428,6 +463,19 @@ public final class EngineRenderCore: @unchecked Sendable {
     ) -> TransportUpdate? {
         precondition(frameCount <= Self.maxBlockFrames, "block exceeds 4096 (E17 contract)")
         guard frameCount > 0 else { return nil }
+        // Exclusive gate (batch-6 R1): never wait on the callback — if a
+        // control-side mutation holds the gate, this block is digital
+        guard
+            renderGate.compareExchange(
+                expected: 0, desired: 1,
+                successOrdering: .acquiring, failureOrdering: .relaxed
+            ).exchanged
+        else {
+            outL.initialize(repeating: 0, count: frameCount)
+            outR.initialize(repeating: 0, count: frameCount)
+            return nil
+        }
+        defer { renderGate.store(0, ordering: .releasing) }
         drainCommands()
         settleRelease()
         outL.initialize(repeating: 0, count: frameCount)
@@ -518,66 +566,60 @@ public final class EngineRenderCore: @unchecked Sendable {
         return update
     }
 
-    /// Bit i is set when slots[i] conforms to BackendParameterConfigurable.
-    /// Refreshed only when a slot is adopted, so applying a parameter or
-    /// polling failures never casts for backends without the capability.
-    private var parameterSlotMask: UInt8 = 0
-    /// Bit i is set when slots[i] conforms to RuntimeFailureReportingBackend
-    /// (same adoption-time caching as `parameterSlotMask` above).
-    private var failureSlotMask: UInt8 = 0
-    /// Bit i is set when slots[i] conforms to PeakReportingBackend
-    /// (same adoption-time caching as `parameterSlotMask` above).
-    private var peakSlotMask: UInt8 = 0
+    /// Adopted-slot capability existentials, cached in `refreshSlotCasts`
+    /// (adoption time only) so per-block paths (`copyPeaks`,
+    /// `pollBackendFailures`) never pay a protocol cast / dyld lookup.
+    private var parameterSlots: [(any BackendParameterConfigurable)?] = [nil, nil, nil, nil]
+    private var failureSlots: [(any RuntimeFailureReportingBackend)?] = [nil, nil, nil, nil]
+    private var peakSlots: [(any PeakReportingBackend)?] = [nil, nil, nil, nil]
+    private var hasPeakReporters = false
+    private var hasFailureReporters = false
+    /// Bit i set when slots[i] conforms to SongClockBackend (bit test only
+    /// on RT paths — no cast needed there).
     private var clockSlotMask: UInt8 = 0
 
     private func refreshSlotCasts() {
-        var parameterMask: UInt8 = 0
-        var failureMask: UInt8 = 0
         clockSlotMask = 0
-        var peakMask: UInt8 = 0
+        hasPeakReporters = false
+        hasFailureReporters = false
         for i in 0..<adoptedCount {
-            guard let slot = slots[i] else { continue }
-            if slot is any BackendParameterConfigurable { parameterMask |= UInt8(1) << i }
-            if slot is any RuntimeFailureReportingBackend { failureMask |= UInt8(1) << i }
+            guard let slot = slots[i] else {
+                parameterSlots[i] = nil
+                failureSlots[i] = nil
+                peakSlots[i] = nil
+                continue
+            }
+            parameterSlots[i] = slot as? any BackendParameterConfigurable
+            failureSlots[i] = slot as? any RuntimeFailureReportingBackend
+            peakSlots[i] = slot as? any PeakReportingBackend
+            if failureSlots[i] != nil { hasFailureReporters = true }
+            if peakSlots[i] != nil { hasPeakReporters = true }
             if slot is any SongClockBackend { clockSlotMask |= UInt8(1) << i }
-            if slot is any PeakReportingBackend { peakMask |= UInt8(1) << i }
         }
-        parameterSlotMask = parameterMask
-        failureSlotMask = failureMask
-        peakSlotMask = peakMask
+        for i in adoptedCount..<Self.maxBackends {
+            parameterSlots[i] = nil
+            failureSlots[i] = nil
+            peakSlots[i] = nil
+        }
     }
 
-    /// Live backend parameters. Only masked slots cast, and only when a
-    /// command arrives, not per sample.
+    /// Live backend parameters (cached existentials; command-time only).
     private func applyBackendParameter(key: UInt8, value: Float) {
-        var mask = parameterSlotMask
-        var b = 0
-        while mask != 0 {
-            if mask & 1 != 0, let slot = slots[b],
-                let configurable = slot as? any BackendParameterConfigurable
-            {
-                configurable.setBackendParameter(key: key, value: value)
-            }
-            mask >>= 1
-            b += 1
+        for i in 0..<adoptedCount {
+            parameterSlots[i]?.setBackendParameter(key: key, value: value)
         }
     }
 
     /// One diagnostic the first time a backend reports a runtime failure.
     /// Later renders are already silence. The view model switches engines.
     private func pollBackendFailures() {
-        if failureSlotMask == 0 { return }
-        var mask = failureSlotMask
-        var b = 0
-        while mask != 0 {
-            if mask & 1 != 0, let slot = slots[b],
-                let reporter = slot as? any RuntimeFailureReportingBackend,
-                reporter.consumeRuntimeFailure()
-            {
-                _ = diagnostics.post(DiagnosticEvent(code: .oplEngineFailed, tick: nil))
+        if hasFailureReporters {
+            for i in 0..<adoptedCount {
+                if let reporter = failureSlots[i], reporter.consumeRuntimeFailure() {
+                    _ = diagnostics.post(
+                        DiagnosticEvent(code: reporter.runtimeFailureDiagnostic, tick: nil))
+                }
             }
-            mask >>= 1
-            b += 1
         }
     }
 
@@ -793,21 +835,25 @@ public final class EngineRenderCore: @unchecked Sendable {
     /// Stopped-side first-song prime (MIDIPlayerEngine calls control-side before posting
     /// the first `.commitSong` — `loadSong` allocates, so it must never run in
     /// render; the RT commit then skips its adopt, buffers already primed).
-    /// Happens-before the commit post (queue release/acquire), so the
-    /// `stoppedPrimed` handoff is race-free.
+    /// The body runs under the exclusive-render gate: the audio callback may
+    /// already be pulling blocks (it starts before the first load), and it
+    /// goes silent instead of racing the prime. `stoppedPrimed` is then
+    /// consumed by the RT commit (queue release/acquire ordering).
     public func primeStoppedSong(_ payload: CommitSongPayload) {
-        sequencer.loadSong(
-            payload.song, backends: payload.midiBackends, engines: payload.engines,
-            tracker: payload.tracker
-        )
-        adoptSlotsForPrime(payload.midiBackends)
-        applySongReverbScale(songReverbScale)
-        rebuildMirror(from: payload.midiBackends)
-        router = payload.router
-        songLoaded = true
-        clearTap()
-        stoppedPrimed = true
-        resetTransport(position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
+        withExclusiveRender {
+            sequencer.loadSong(
+                payload.song, backends: payload.midiBackends, engines: payload.engines,
+                tracker: payload.tracker
+            )
+            adoptSlotsForPrime(payload.midiBackends)
+            applySongReverbScale(songReverbScale)
+            rebuildMirror(from: payload.midiBackends)
+            router = payload.router
+            songLoaded = true
+            clearTap()
+            stoppedPrimed = true
+            resetTransport(position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
+        }
     }
 
     private func adoptSlotsForPrime(_ backends: [any MIDISinkBackend]) {
@@ -998,18 +1044,16 @@ public final class EngineRenderCore: @unchecked Sendable {
     }
 
     private func copyPeaks() {
-        // Cached at adoption (peakSlotMask): FluidSynth-only blocks never cast.
-        if peakSlotMask != 0 {
+        // Reporters cached at adoption (peakSlots): FluidSynth-only blocks
+        // never cast; the walk below is nil checks only.
+        if hasPeakReporters {
             let back = peaks.backBuffer()
-            var mask = peakSlotMask
-            var b = 0
-            while mask != 0 {
-                if mask & 1 != 0, let slot = slots[b],
-                    let reporter = slot as? any PeakReportingBackend
-                {
+            for b in 0..<adoptedCount {
+                if let reporter = peakSlots[b] {
                     // Peak-reporting backends fill per-destination-channel
                     // peaks; the rest leave zeros.
-                    let parked = clockSlotMask & (UInt8(1) << b) != 0
+                    let parked =
+                        clockSlotMask & (UInt8(1) << b) != 0
                         && (!playing || !songLoaded || seekMuted)
                     for p in 0..<reporter.supportedPortCount {
                         for c in 0..<16 {
@@ -1018,14 +1062,14 @@ public final class EngineRenderCore: @unchecked Sendable {
                                     backend: b, port: UInt8(p), channel: UInt8(c)
                                 )
                             else { continue }
-                            let peak = parked ? (l: Float.zero, r: Float.zero)
+                            let peak =
+                                parked
+                                ? (l: Float.zero, r: Float.zero)
                                 : reporter.peak(port: UInt8(p), channel: UInt8(c))
                             back[index] = PeakEntry(peakL: peak.l, peakR: peak.r)
                         }
                     }
                 }
-                mask >>= 1
-                b += 1
             }
         }
         peaks.publish()

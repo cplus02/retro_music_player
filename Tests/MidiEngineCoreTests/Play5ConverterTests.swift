@@ -279,6 +279,42 @@ private enum Play5Fixture {
         #expect(Play5.midiNote(0x30) == 60)  // .M octave 3 → chip block 4, C4
         #expect(Play5.midiNote(0x25) == 53)  // quarter-tone F at octave 2
         #expect(Play5.midiNote(0x70) == 108)  // octave 7 → chip block 8 (wraps)
+        // Legal pitch codes 0...13 keep their exact mapping after F3 fix.
+        let expectedSemitones: [UInt8] = [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10, 11, 11]
+        for code in 0...13 {
+            #expect(Play5.midiNote(UInt8(0x30 + code)) == 60 + expectedSemitones[code])
+        }
+        #expect(Play5.semitone == expectedSemitones)
+    }
+
+    @Test func pitchCode15RejectedCleanly() throws {
+        // Batch-4 F3 regression: pitch codes with no entry in the driver's
+        // 14-entry pitch tables (low nibble 15, and low nibble 14 except the
+        // whole-byte rest 0x0E) must throw a descriptive invalidMIDIFormat
+        // instead of trapping in midiNote.
+        let empty = [[UInt8]](repeating: [0xF0], count: 5)
+        let cases: [[UInt8]] = [
+            [0x84, 0x1F, 0xF0],  // code 15
+            [0x84, 0x1E, 0xF0],  // low nibble 14 with octave bit: not a rest
+            [0x84, 0xE0, 0x1E, 0xF0],  // 0x1E with preceding slur marker
+            [0x84, 0x7E, 0xF0],  // low nibble 14 at top octave
+            [0x84, 0x7F, 0xF0],  // code 15 at top octave
+        ]
+        for track in cases {
+            let built = Play5Fixture.file(tracks: [track] + empty)
+            var budget = MemoryBudget(limit: 1 << 20)
+            #expect(throws: EngineError.invalidMIDIFormat("PLAY5 pitch code out of range")) {
+                _ = try SongIntake.parse(Data(built), budget: &budget)
+            }
+        }
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/fuzz-play5-note-code-15.mid")
+        let data = try Data(contentsOf: fixture)
+        var budget = MemoryBudget(limit: 1 << 20)
+        #expect(throws: EngineError.invalidMIDIFormat("PLAY5 pitch code out of range")) {
+            _ = try SongIntake.parse(data, budget: &budget)
+        }
     }
 
     @Test func delayHoldsLegatoAndRests() throws {

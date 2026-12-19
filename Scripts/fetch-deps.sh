@@ -65,7 +65,7 @@ need_tool() {
   command -v "$1" >/dev/null 2>&1 || die "required tool missing: $1"
 }
 need_tool curl; need_tool shasum; need_tool cmake; need_tool xcodebuild
-need_tool patch; need_tool unzip; need_tool otool; need_tool file
+need_tool patch; need_tool unzip; need_tool otool; need_tool file; need_tool nm
 need_tool sysctl; need_tool find; need_tool tar; need_tool ar
 
 # Hermetic builds: pkg-config must see ONLY our prefix (never /opt/homebrew).
@@ -315,9 +315,19 @@ build_adlmidi() {
   rm -rf "$stage"; mkdir -p "$stage"
   # Minimal emulator set (binary size; E22 uses Nuked only) + realtime API
   # (our engine does its own sequencing) + embedded banks (E22 bank switching).
+  # -exported_symbol,_adl*: export ONLY the adl_* C API from
+  # libADLMIDI. Without it the dylib re-exports its embedded ymfm (200+
+  # __ZN4ymfm symbols); at app link time OPNA's static libYMFM.a references
+  # to ymfm::ssg_engine then bind to libADLMIDI's copy instead of the
+  # static archive's — a cross-image type confusion. This is a linker-only
+  # change: no code changes, only the export list shrinks. The pattern is a
+  # wildcard ld accepts (verified against this toolchain's ld); if a future
+  # ld drops wildcard support, switch to -exported_symbols_list with the
+  # explicit _adl* names from `nm -gU` on the pre-fix dylib.
   cmake -S "$SRCROOT/adlmidi" -B "$BUILD/adlmidi" $(cmake_common) \
     -DCMAKE_INSTALL_PREFIX="$stage" \
     -DlibADLMIDI_SHARED=ON -DlibADLMIDI_STATIC=OFF \
+    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-exported_symbol,_adl*" \
     -DCMAKE_INSTALL_NAME_DIR="@rpath" \
     -DBUILD_TESTING=OFF -DWITH_UNIT_TESTS=OFF \
     -DUSE_DOSBOX_EMULATOR=OFF -DUSE_MAME_EMULATOR=OFF \
@@ -526,6 +536,22 @@ verify_artifacts() {
   done
   [ -f "$SOUNDFONTS/GeneralUser-GS.sf2" ] \
     || { err "missing $SOUNDFONTS/GeneralUser-GS.sf2"; fail=1; }
+  # ADLMIDI export gate: the dylib must export the adl_* C API only — no
+  # ymfm symbols (they would satisfy OPNA's static libYMFM.a references at
+  # app link time and bind OPNA to libADLMIDI's embedded ymfm copy).
+  local adl_dylib adl_ymfm adl_api
+  adl_dylib="$(find "$FRAMEWORKS/ADLMIDI.xcframework" -name '*.dylib' -type f | head -1)"
+  if [ -n "$adl_dylib" ]; then
+    adl_ymfm="$(nm -gU "$adl_dylib" | awk '$NF ~ /^__ZN4ymfm/ {n++} END{print n+0}')"
+    adl_api="$(nm -gU "$adl_dylib" | awk '$NF ~ /^_adl/ {n++} END{print n+0}')"
+    if [ "$adl_ymfm" != 0 ] || [ "$adl_api" = 0 ]; then
+      err "[adlmidi] export gate failed: $adl_dylib exports $adl_ymfm ymfm symbol(s) and $adl_api adl_* symbol(s) (expect 0 ymfm, >0 adl_*)."
+      err "  Cause: the dylib predates the -Wl,-exported_symbol,_adl* restriction in build_adlmidi (linker-level, no codegen change), or that flag stopped working."
+      err "  Fix: rebuild only ADLMIDI — rm Vendor/build/.stamps/adlmidi && bash Scripts/fetch-deps.sh"
+      err "  (stamps key on the deps.lock hash only, so a flag change alone does NOT rebuild the stamp; do NOT use --clean/--force — they rebuild and re-download everything.)"
+      fail=1
+    fi
+  fi
   [ "$fail" = 0 ] || return 1
   info "artifacts verified."
   info "linkage:"

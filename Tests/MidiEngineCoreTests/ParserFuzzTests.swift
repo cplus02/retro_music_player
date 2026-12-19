@@ -153,3 +153,22 @@ private func checkOne(_ input: Data) {
         checkOne(mutateOne(&rng, corpus))
     }
 }
+
+/// Long-run gate (batch 4): RMP_PARSER_FUZZ=1 runs 200k deterministic
+/// iterations (same seed stream as `parserFuzz`, continued). Normal test
+/// runs return immediately.
+@Test func parserFuzzLongRun() {
+    guard ProcessInfo.processInfo.environment["RMP_PARSER_FUZZ"] != nil else { return }
+    var rng = FuzzRNG(state: 0x5EED42)
+    let corpus = fuzzCorpus()
+    // Skip the base 2000 so the long run covers fresh inputs beyond it.
+    for _ in 0..<2000 {
+        _ = mutateOne(&rng, corpus)
+    }
+    for i in 0..<200_000 {
+        if i % 20_000 == 0 {
+            print("parserFuzzLongRun \(i)/200000")
+        }
+        checkOne(mutateOne(&rng, corpus))
+    }
+}

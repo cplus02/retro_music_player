@@ -113,4 +113,49 @@ struct SoundStageZeroAllocTests {
         )
         #expect(staged <= base)
     }
+
+    /// Batch-6 R1 deterministic gate regression: while the exclusive gate
+    /// is held, `render` must return nil with digital silence and touch no
+    /// backend; after release it resumes normal rendering.
+    @Test func renderGateSilencesBlockWhileExclusiveHeld() throws {
+        let tone = TestToneBackend()
+        let core = try makeCore(tone: tone)
+        var l = [Float](repeating: 1, count: 512)
+        var r = l
+        // Warm render: drains the .play command and starts the tone.
+        _ = core.render(
+            intoLeft: &l, intoRight: &r, frameCount: 512)
+        let rendersBefore = tone.renderCount
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let done = DispatchSemaphore(value: 0)
+        let holder = Thread {
+            core.withExclusiveRender {
+                entered.signal()
+                release.wait()
+            }
+            done.signal()
+        }
+        holder.start()
+        #expect(entered.wait(timeout: .now() + 5) == .success)
+        l = [Float](repeating: 1, count: 512)
+        r = l
+        let gatedUpdate = l.withUnsafeMutableBufferPointer { lp in
+            r.withUnsafeMutableBufferPointer { rp in
+                core.render(intoLeft: lp.baseAddress!, intoRight: rp.baseAddress!, frameCount: 512)
+            }
+        }
+        #expect(gatedUpdate == nil)
+        #expect(l.allSatisfy { $0 == 0 } && r.allSatisfy { $0 == 0 })
+        #expect(tone.renderCount == rendersBefore)
+        release.signal()
+        #expect(done.wait(timeout: .now() + 5) == .success)
+        let resumedUpdate = l.withUnsafeMutableBufferPointer { lp in
+            r.withUnsafeMutableBufferPointer { rp in
+                core.render(intoLeft: lp.baseAddress!, intoRight: rp.baseAddress!, frameCount: 512)
+            }
+        }
+        #expect(resumedUpdate != nil)
+        #expect(tone.renderCount > rendersBefore)
+    }
 }
