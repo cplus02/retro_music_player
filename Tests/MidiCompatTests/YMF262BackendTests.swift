@@ -240,3 +240,64 @@ private func makeSynthWOPL(fourOperator: Bool = false) -> Data {
     backend.allSoundOff(port: 0)
     backend.reset(port: 0, standard: .gm1)
 }
+
+@Test func growingChipsKeepsSoundingVoices() throws {
+    let backend = YMF262Backend()
+    backend.setNumChips(1)
+    try backend.configure(sampleRate: 48_000)
+    for key in 48..<66 {
+        ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+    }
+    let before = ymfRender(backend, seconds: 0.1, rate: 48_000)
+    #expect(ymfPeak(before.l[...]) > 0)
+    backend.setNumChips(6)
+    let after = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(ymfPeak(after.l[...]) > 0)  // held voices still sounding
+    // 90 more distinct notes fill the remaining slots without stealing.
+    for ch in 1...5 {
+        for key in 48..<66 {
+            ymfSend(
+                backend,
+                [ymfTimed(.noteOn(note: UInt8(key), velocity: 100), channel: UInt8(ch))])
+        }
+    }
+    #expect(!backend.lastAllocationOutcomeForTesting().contains(.stolen))
+    let full = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(ymfPeak(full.l[...]) > 0)
+}
+
+@Test func shrinkingChipsSilencesAndRebuilds() throws {
+    let backend = YMF262Backend()
+    backend.setNumChips(6)
+    try backend.configure(sampleRate: 48_000)
+    for key in 48..<67 {
+        ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+    }
+    let before = ymfRender(backend, seconds: 0.1, rate: 48_000)
+    #expect(ymfPeak(before.l[...]) > 0)
+    backend.setNumChips(1)
+    let silenced = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(silenced.l.allSatisfy { $0 == 0 } && silenced.r.allSatisfy { $0 == 0 })
+    for key in 48..<66 {
+        ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+    }
+    let after = ymfRender(backend, seconds: 0.1, rate: 48_000)
+    #expect(ymfPeak(after.l[...]) > 0)
+}
+
+@Test func shrinkWhileSilentKeepsPitch() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
+    backend.setNumChips(6)
+    try backend.configure(sampleRate: 48_000)
+    backend.setNumChips(2)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 69, velocity: 127))])
+    let audio = ymfRender(backend, seconds: 1.0, rate: 48_000)
+    let skip = Int(48_000 * 0.4)
+    var crossings = 0
+    for i in (skip + 1)..<audio.l.count where audio.l[i - 1] < 0 && audio.l[i] >= 0 {
+        crossings += 1
+    }
+    let measured = Double(crossings) / (Double(audio.l.count - skip) / 48_000)
+    #expect(abs(measured - 440) / 440 < 0.025, "measured \(measured) Hz")
+}

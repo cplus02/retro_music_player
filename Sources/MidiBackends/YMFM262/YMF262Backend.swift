@@ -141,17 +141,31 @@ public final class YMF262Backend: PeakReportingBackend, @unchecked Sendable {
         mixPeak = (0, 0)
     }
 
-    /// Chip count (clamped to 1...6; applied live when configured by
-    /// silencing and rebuilding — control-side only, never RT-safe).
+    /// Chip count (clamped to 1...6; control-side only, never RT-safe).
+    /// Growing appends fresh chips and leaves sounding voices untouched;
+    /// shrinking silences and rebuilds (voices on removed chips must stop).
     public func setNumChips(_ count: Int) {
         let clamped = clampedChips(count)
         guard clamped != numChips else { return }
+        let growing = clamped > numChips
         numChips = clamped
         guard configured else { return }
-        doAllSoundOff()
-        teardownChips()
-        makeChips(count: numChips)
-        allocator.setChipCount(numChips)
+        if growing {
+            for _ in 0..<(clamped - chips.count) {
+                let chip = cymf262_new(Self.masterClock)!
+                cymf262_reset(chip)
+                cymf262_write(chip, 0x105, 0x01)  // OPL3 new mode before any 0x1xx
+                chips.append(chip)
+                fouropBytes.append(0)
+            }
+            writeDeepBits()
+            allocator.setChipCount(clamped)
+        } else {
+            doAllSoundOff()
+            teardownChips()
+            makeChips(count: numChips)
+            allocator.setChipCount(numChips)
+        }
     }
 
     /// Parses and installs a WOPL bank. Throws `backendInitFailed` on any
