@@ -394,3 +394,110 @@ private func loadedCoordinator(count: Int, name: String = "L") -> (
         #expect(store.summaries.map(\.id) == [d.id] + moved)
     }
 }
+
+@Suite struct PlaylistStoreIncrementalSummaryTests {
+    /// Normalized comparison: unreadable summaries carry a random UUID and
+    /// `Date()` per scan, so compare name/count/flags for those.
+    private func normalized(_ summaries: [PlaylistSummary]) -> [[String]] {
+        summaries.map { s in
+            [
+                s.isUnreadable ? "unreadable" : s.id.uuidString, s.name,
+                String(s.count), String(s.needsUpdate), String(s.isUnreadable),
+                s.isUnreadable
+                    ? "x" : String(Int((s.modifiedAt.timeIntervalSince1970 * 1000).rounded())),
+            ]
+        }
+    }
+
+    @MainActor
+    private func assertMatchesFreshScan(
+        _ store: PlaylistStore, _ dir: URL, ignoringUnreadable: Bool = false
+    ) {
+        let fresh = PlaylistStore(baseDirectory: dir)
+        func filtered(_ summaries: [PlaylistSummary]) -> [[String]] {
+            normalized(summaries.filter { !ignoringUnreadable || !$0.isUnreadable })
+        }
+        #expect(filtered(store.summaries) == filtered(fresh.summaries))
+    }
+
+    @Test @MainActor func ownMutationsMatchFullRefresh() throws {
+        let dir = tempDir()
+        let music = tempDir()
+        let store = PlaylistStore(baseDirectory: dir)
+        let a = store.createPlaylist(
+            named: "A", items: (0..<3).map { makeItem(named: "a\($0).mid", in: music) })
+        let b = store.createPlaylist(
+            named: "B", items: (0..<2).map { makeItem(named: "b\($0).mid", in: music) })
+        let c = store.createPlaylist(named: "C")
+        assertMatchesFreshScan(store, dir)
+        // Custom sidebar order first, then edits must preserve it.
+        store.moveSummaries(from: IndexSet(0..<3), to: 3)
+        store.moveSummaries(
+            from: IndexSet(integer: store.summaries.firstIndex(where: { $0.id == c.id }) ?? 0),
+            to: 0)
+        assertMatchesFreshScan(store, dir)
+        store.rename(id: a.id, to: "A-renamed")
+        assertMatchesFreshScan(store, dir)
+        let bItems = try #require(store.loadDocument(id: b.id)?.items)
+        store.removeItems(ids: [bItems[0].id], from: b.id)
+        assertMatchesFreshScan(store, dir)
+        store.moveItems(from: IndexSet(integer: 0), to: 2, in: a.id)
+        assertMatchesFreshScan(store, dir)
+        store.updateShortTrackSkip(
+            ShortTrackSkipPreference(enabled: true, thresholdSeconds: 10), for: c.id)
+        assertMatchesFreshScan(store, dir)
+        store.updateShortTrackSkip(nil, for: c.id)
+        assertMatchesFreshScan(store, dir)
+        let duplicated = try #require(store.duplicate(id: a.id))
+        _ = duplicated
+        assertMatchesFreshScan(store, dir)
+        _ = store.delete(id: b.id)
+        assertMatchesFreshScan(store, dir)
+    }
+
+    @Test @MainActor func ownMutationsPreserveLinkedSiblingStates() throws {
+        let dir = tempDir()
+        // Sibling fixtures present before first launch: future schema +
+        // corrupt file. Init quarantines/flags them; own mutations must not
+        // disturb or lose those states.
+        let futureID = UUID()
+        let futurePayload: [String: Any] = [
+            "schemaVersion": 2, "id": futureID.uuidString, "name": "未來",
+            "createdAt": "2026-12-12T00:00:00.000Z",
+            "modifiedAt": "2026-12-12T00:00:00.000Z", "items": [],
+        ]
+        try JSONSerialization.data(withJSONObject: futurePayload)
+            .write(to: dir.appendingPathComponent("\(futureID.uuidString).json"))
+        try "not-json{{{".data(using: .utf8)?
+            .write(to: dir.appendingPathComponent("bad.json"))
+        let store = PlaylistStore(baseDirectory: dir)
+        let music = tempDir()
+        let mine = store.createPlaylist(
+            named: "Mine", items: [makeItem(named: "m.mid", in: music)])
+        // A fresh store no longer sees bad.json (already quarantined at
+        // first launch), so its unreadable summary is absent there; compare
+        // the remaining summaries and assert the quarantined state survives.
+        assertMatchesFreshScan(store, dir, ignoringUnreadable: true)
+        #expect(store.summaries.contains { $0.isUnreadable && $0.name == "bad" })
+        store.rename(id: mine.id, to: "Mine2")
+        assertMatchesFreshScan(store, dir, ignoringUnreadable: true)
+        #expect(store.summaries.contains { $0.isUnreadable && $0.name == "bad" })
+        #expect(store.needsUpdateNames.contains("未來"))
+        #expect(store.corruptNames.contains("bad"))
+
+    }
+    @Test @MainActor func updateShortTrackSkipKeepsModifiedOrder() throws {
+        let dir = tempDir()
+        let store = PlaylistStore(baseDirectory: dir)
+        let older = store.createPlaylist(named: "Older")
+        let newer = store.createPlaylist(named: "Newer")
+        // No custom order file: unranked sorts by modifiedAt desc (newer first).
+        #expect(store.summaries.map(\.id) == [newer.id, older.id])
+        let olderModified = store.summaries.first(where: { $0.id == older.id })?.modifiedAt
+        store.updateShortTrackSkip(
+            ShortTrackSkipPreference(enabled: false, thresholdSeconds: 3), for: older.id)
+        #expect(store.summaries.map(\.id) == [newer.id, older.id])
+        #expect(store.summaries.first(where: { $0.id == older.id })?.modifiedAt == olderModified)
+        assertMatchesFreshScan(store, dir)
+    }
+}
