@@ -306,7 +306,7 @@ private func pairsMatch(
 @Test func allocatorFourOperatorPairOccupancyAndRelease() {
     var a = OPL3VoiceAllocator(chipCount: 1)
     let first = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
-    #expect(first.outcome == .fresh)
+    #expect(first.outcome == [])
     #expect(first.partner?.channel == first.slot.channel + 3)
     #expect(a.isOccupied(first.slot))
     #expect(a.isOccupied(first.partner!))
@@ -318,10 +318,16 @@ private func pairsMatch(
 @Test func allocatorPairHalfOccupiedReleasesPartner() {
     var a = OPL3VoiceAllocator(chipCount: 1)
     let single = a.noteOn(channel: 0, key: 60, kind: .twoOperator)!
+    // Occupy the master channel of pair (0,3): first free channel is 0.
     #expect(single.slot.channel == 0)
     _ = a.noteOff(channel: 0, key: 60)  // master now releasing
-    let four = a.noteOn(channel: 0, key: 61, kind: .fourOperator)!
-    #expect(four.outcome == .pairPartnerReleased)
+    // Fill every other pair with sounding 4-op notes: pair (0,3) is the
+    // only category-eligible pair left (releasing, one half occupied).
+    for i in 0..<5 {
+        _ = a.noteOn(channel: 0, key: UInt8(61 + i), kind: .fourOperator)
+    }
+    let four = a.noteOn(channel: 0, key: 66, kind: .fourOperator)!
+    #expect(four.outcome == [.pairPartnerReleased])
     #expect(four.evicted == [single.slot])
     #expect(four.slot.channel == 0)
     #expect(four.partner?.channel == 3)
@@ -332,14 +338,14 @@ private func pairsMatch(
     // Occupy all six pairs with sounding 4-op notes (12 channels).
     for i in 0..<6 {
         let r = a.noteOn(channel: 0, key: UInt8(60 + i), kind: .fourOperator)
-        #expect(r != nil && r!.outcome == .fresh)
+        #expect(r != nil && r!.outcome == [])
     }
     // Fill the remaining six melodic channels with 2-op notes.
     for i in 0..<6 {
         _ = a.noteOn(channel: 0, key: UInt8(70 + i), kind: .twoOperator)
     }
     let degraded = a.noteOn(channel: 0, key: 80, kind: .fourOperator)
-    #expect(degraded?.outcome == .degradedToTwoOperator)
+    #expect(degraded?.outcome == [.degradedToTwoOperator, .stolen])
     #expect(degraded?.partner == nil)
     #expect((degraded?.evicted.count ?? 0) == 2)  // both halves of the broken pair
 }
@@ -348,7 +354,7 @@ private func pairsMatch(
     var a = OPL3VoiceAllocator(chipCount: 2)
     let first = a.noteOn(channel: 3, key: 64, kind: .twoOperator)!
     let again = a.noteOn(channel: 3, key: 64, kind: .twoOperator)!
-    #expect(again.outcome == .retrigger)
+    #expect(again.outcome == [.retrigger])
     #expect(again.slot == first.slot)
 }
 
@@ -365,7 +371,7 @@ private func pairsMatch(
     _ = a.noteOff(channel: 0, key: 1)
     a.markReleaseFinished(slot: slots[1])
     let stolen = a.noteOn(channel: 0, key: 100, kind: .twoOperator)!
-    #expect(stolen.outcome == .fresh)
+    #expect(stolen.outcome == [])
     #expect(stolen.slot == slots[0])  // releasing beats reusable per spec order
 }
 
@@ -377,7 +383,7 @@ private func pairsMatch(
     }
     a.setLevelHint(slot: slots[5], 0.1)
     let quiet = a.noteOn(channel: 0, key: 100, kind: .twoOperator)!
-    #expect(quiet.outcome == .stolen)
+    #expect(quiet.outcome == [.stolen])
     #expect(quiet.slot == slots[5])
     // Oldest sounding (slot 0, still sounding) is next when hints are equal.
     let oldest = a.noteOn(channel: 0, key: 101, kind: .twoOperator)!
@@ -405,7 +411,7 @@ private func pairsMatch(
     _ = a.noteOn(channel: 0, key: 50, kind: .twoOperator)
     a.allSoundOff()
     let fresh = a.noteOn(channel: 0, key: 50, kind: .twoOperator)!
-    #expect(fresh.outcome == .fresh)
+    #expect(fresh.outcome == [])
 }
 
 @Test func allocatorRhythmReservedExcludesChannelsAndAllocatesRhythm() {
@@ -437,4 +443,80 @@ private func pairsMatch(
     a.setChipCount(1)
     #expect(a.isOccupied(first.slot))
     #expect(a.melodicSlotCount == 18)
+}
+
+@Test func allocatorReusableOnlyHitsDirectly() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    var slots: [OPL3VoiceAllocator.Slot] = []
+    for key in 0..<18 {
+        slots.append(a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)!.slot)
+    }
+    _ = a.noteOff(channel: 0, key: 0)
+    a.markReleaseFinished(slot: slots[0])
+    let hit = a.noteOn(channel: 0, key: 100, kind: .twoOperator)!
+    #expect(hit.slot == slots[0])
+    #expect(hit.outcome == [])
+    #expect(hit.evicted == [slots[0]])
+}
+
+@Test func allocatorChipAffinityPrefersLastChip() {
+    var a = OPL3VoiceAllocator(chipCount: 2)
+    // Fill chip 0, then a ch5 note spills to chip 1 (its affinity).
+    for key in 0..<18 {
+        _ = a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)
+    }
+    let spill = a.noteOn(channel: 5, key: 60, kind: .twoOperator)!
+    #expect(spill.slot.chip == 1)
+    // Fill chip 1's remaining channels.
+    for key in 0..<17 {
+        _ = a.noteOn(channel: 0, key: UInt8(20 + key), kind: .twoOperator)
+    }
+    // Both chips now have exactly one reusable slot; ch5 affinity wins.
+    _ = a.noteOff(channel: 5, key: 60)
+    a.markReleaseFinished(slot: spill.slot)
+    let chip0Slot = a.noteOn(channel: 0, key: 100, kind: .twoOperator)!.slot
+    _ = a.noteOff(channel: 0, key: 100)
+    a.markReleaseFinished(slot: chip0Slot)
+    let hit = a.noteOn(channel: 5, key: 61, kind: .twoOperator)!
+    #expect(hit.slot == spill.slot)
+}
+
+@Test func allocatorFourOperatorRetriggerAndTwoOperatorConversion() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let four = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
+    let again = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
+    #expect(again.outcome == [.retrigger])
+    #expect(again.slot == four.slot)
+    #expect(again.partner == four.partner)
+    #expect(again.evicted.isEmpty)
+    // A 2-op retrigger of the master converts the pair to a single voice.
+    let converted = a.noteOn(channel: 0, key: 60, kind: .twoOperator)!
+    #expect(converted.outcome == [.retrigger])
+    #expect(converted.slot == four.slot)
+    #expect(converted.partner == nil)
+    #expect(converted.evicted == [four.partner!])
+    #expect(!a.isOccupied(four.partner!))
+}
+
+@Test func allocatorPairSearchCategoryOrder() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    // Pair (0,3) both halves releasing.
+    let p0 = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
+    _ = a.noteOff(channel: 0, key: 60)
+    // Pair (1,4): master occupied by a finished-release single.
+    let single = a.noteOn(channel: 0, key: 61, kind: .twoOperator)!
+    _ = a.noteOff(channel: 0, key: 61)
+    a.markReleaseFinished(slot: single.slot)
+    // Free pairs still win over both releasing and reusable pairs.
+    let free = a.noteOn(channel: 0, key: 62, kind: .fourOperator)!
+    #expect(free.slot.channel == 2)
+    #expect(free.outcome == [])
+    _ = a.noteOn(channel: 0, key: 63, kind: .fourOperator)  // takes (9,12)
+    _ = a.noteOn(channel: 0, key: 64, kind: .fourOperator)  // takes (10,13)
+    _ = a.noteOn(channel: 0, key: 65, kind: .fourOperator)  // takes (11,14)
+    // No free pairs left: releasing (0,3) beats reusable-containing (1,4).
+    let rel = a.noteOn(channel: 0, key: 66, kind: .fourOperator)!
+    #expect(rel.slot == p0.slot)
+    #expect(rel.outcome == [])
+    #expect(rel.evicted.count == 2)
 }

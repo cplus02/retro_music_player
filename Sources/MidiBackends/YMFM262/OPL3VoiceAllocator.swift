@@ -16,12 +16,16 @@ struct OPL3VoiceAllocator {
         var channel: Int  // physical channel 0...17
     }
 
-    enum Outcome: Equatable {
-        case fresh
-        case retrigger
-        case stolen
-        case degradedToTwoOperator
-        case pairPartnerReleased
+    /// Allocation outcome flags (combinable): an empty set is a fresh
+    /// allocation into a free slot. `.stolen` is set only when an evicted
+    /// slot was sounding; `.pairPartnerReleased` only when a single voice
+    /// occupying one half of the chosen pair was released for it.
+    struct Outcome: OptionSet, Equatable {
+        let rawValue: Int
+        static let retrigger = Outcome(rawValue: 1 << 0)
+        static let stolen = Outcome(rawValue: 1 << 1)
+        static let pairPartnerReleased = Outcome(rawValue: 1 << 2)
+        static let degradedToTwoOperator = Outcome(rawValue: 1 << 3)
     }
 
     struct Allocation: Equatable {
@@ -123,14 +127,13 @@ struct OPL3VoiceAllocator {
             state.order = stamp()
             rhythmVoices[kind] = state
             lastChipByChannel[channel] = 0
-            return Allocation(slot: slot, partner: nil, outcome: .retrigger, evicted: [])
+            return Allocation(slot: slot, partner: nil, outcome: [.retrigger], evicted: [])
         }
         var evicted: [Slot] = []
-        var outcome: Outcome = .fresh
+        var outcome: Outcome = []
         if let existing = rhythmVoices[kind] {
             evicted = [slot]
-            outcome = existing.phase == .sounding ? .stolen : .fresh
-            if existing.phase == .releasing { outcome = .fresh }
+            if existing.phase == .sounding { outcome.insert(.stolen) }
         }
         rhythmVoices[kind] = VoiceState(
             midiChannel: channel, key: key, kind: .rhythm(kind), phase: .sounding,
@@ -139,7 +142,6 @@ struct OPL3VoiceAllocator {
         lastChipByChannel[channel] = 0
         return Allocation(slot: slot, partner: nil, outcome: outcome, evicted: evicted)
     }
-
     private mutating func noteOnTwoOperator(
         channel: UInt8, key: UInt8, kind: Kind
     ) -> Allocation? {
@@ -149,21 +151,29 @@ struct OPL3VoiceAllocator {
                 guard var state = chips[chip][ch],
                     state.midiChannel == channel, state.key == key, state.phase == .sounding
                 else { continue }
-                if state.partner == nil || ch == state.partner?.channel ?? -1 {
-                    // retrigger master/single slots only (not the partner half)
-                }
-                if state.partner != nil, let p = state.partner, p.channel == ch {
-                    // found the master (partner pointer is stored both ways;
-                    // the master is the lower channel of the pair)
-                    let isMaster = Self.fourOperatorPairs.contains { $0.0 == ch }
-                    if !isMaster { continue }
+                if let partner = state.partner {
+                    // 4-op pair: only the master half may retrigger, and it
+                    // converts the pair to a single 2-op voice (partner
+                    // released). The partner half alone cannot retrigger.
+                    guard Self.fourOperatorPairs.contains(where: { $0.0 == ch }) else {
+                        continue
+                    }
+                    chips[partner.chip][partner.channel] = nil
+                    state.partner = nil
+                    state.kind = .twoOperator
+                    state.order = stamp()
+                    chips[chip][ch] = state
+                    lastChipByChannel[channel] = chip
+                    return Allocation(
+                        slot: Slot(chip: chip, channel: ch), partner: nil,
+                        outcome: [.retrigger], evicted: [partner])
                 }
                 state.order = stamp()
                 chips[chip][ch] = state
                 lastChipByChannel[channel] = chip
                 return Allocation(
-                    slot: Slot(chip: chip, channel: ch), partner: state.partner,
-                    outcome: .retrigger, evicted: [])
+                    slot: Slot(chip: chip, channel: ch), partner: nil,
+                    outcome: [.retrigger], evicted: [])
             }
         }
         guard let pick = pickSingleSlot(channel: channel, allowPairHalves: false) else {
@@ -186,35 +196,63 @@ struct OPL3VoiceAllocator {
                 return Allocation(
                     slot: Slot(chip: chip, channel: pair.0),
                     partner: Slot(chip: chip, channel: pair.1),
-                    outcome: .retrigger, evicted: [])
+                    outcome: [.retrigger], evicted: [])
             }
         }
-        // Free / reusable / releasing pairs in chip-affinity order.
+        // Pair search by category: both free → both releasing (oldest
+        // release first) → both reusable (release finished). A pair with
+        // any sounding half is ineligible here (degrade path below).
+        func pairClass(_ chip: Int, _ pair: (Int, Int)) -> (
+            rank: Int, key: UInt64, evicted: [Slot], singleHalf: Bool
+        )? {
+            let a = chips[chip][pair.0]
+            let b = chips[chip][pair.1]
+            if a?.phase == .sounding || b?.phase == .sounding { return nil }
+            let occupied = [a, b].compactMap { $0 }
+            if occupied.isEmpty { return (0, 0, [], false) }
+            let evicted = [
+                a != nil ? Slot(chip: chip, channel: pair.0) : nil,
+                b != nil ? Slot(chip: chip, channel: pair.1) : nil,
+            ].compactMap { $0 }
+            let singleHalf = occupied.count == 1 && occupied[0].partner == nil
+            if occupied.allSatisfy({ $0.phase == .releasing && !$0.releaseFinished }) {
+                let oldest = occupied.map(\.releaseOrder).min() ?? 0
+                return (1, oldest, evicted, evicted.count == 1 && singleHalf)
+            }
+            if occupied.allSatisfy({ $0.releaseFinished }) {
+                return (2, 0, evicted, evicted.count == 1 && singleHalf)
+            }
+            return nil
+        }
+        var best:
+            (
+                rank: Int, key: UInt64, chip: Int, pair: (Int, Int), evicted: [Slot],
+                outcome: Outcome
+            )?
         for chip in chipOrder(affinityFor: channel) {
             for pair in Self.fourOperatorPairs {
-                let a = chips[chip][pair.0]
-                let b = chips[chip][pair.1]
-                let aFree = a == nil
-                let bFree = b == nil
-                let aReusable = a?.releaseFinished == true
-                let bReusable = b?.releaseFinished == true
-                let aReleasing = a?.phase == .releasing && a?.releaseFinished == false
-                let bReleasing = b?.phase == .releasing && b?.releaseFinished == false
-                if (aFree || aReusable || aReleasing == true)
-                    && (bFree || bReusable || bReleasing == true)
-                {
-                    var evicted: [Slot] = []
-                    if a != nil { evicted.append(Slot(chip: chip, channel: pair.0)) }
-                    if b != nil { evicted.append(Slot(chip: chip, channel: pair.1)) }
-                    let outcome: Outcome =
-                        evicted.count == 1
-                        ? .pairPartnerReleased
-                        : (evicted.isEmpty ? .fresh : .stolen)
-                    return occupyPair(
-                        chip: chip, pair: pair, channel: channel, key: key,
-                        outcome: outcome, evicted: evicted)
+                guard let cls = pairClass(chip, pair) else { continue }
+                var outcome: Outcome = []
+                if cls.evicted.count == 1 && cls.singleHalf {
+                    outcome.insert(.pairPartnerReleased)
                 }
+                let candidate = (
+                    rank: cls.rank, key: cls.key, chip: chip, pair: pair, evicted: cls.evicted,
+                    outcome: outcome
+                )
+                if let current = best {
+                    let better =
+                        candidate.rank < current.rank
+                        || (candidate.rank == current.rank && candidate.key < current.key)
+                    if !better { continue }
+                }
+                best = candidate
             }
+        }
+        if let best {
+            return occupyPair(
+                chip: best.chip, pair: best.pair, channel: channel, key: key,
+                outcome: best.outcome, evicted: best.evicted)
         }
         // Degrade: serve as 2-op, allowing a pair half (occupySingle evicts
         // the picked slot and its partner).
@@ -222,7 +260,7 @@ struct OPL3VoiceAllocator {
             return nil
         }
         var result = occupySingle(pick, channel: channel, key: key, kind: .twoOperator)
-        result.outcome = .degradedToTwoOperator
+        result.outcome.insert(.degradedToTwoOperator)
         return result
     }
 
@@ -285,14 +323,16 @@ struct OPL3VoiceAllocator {
         _ pick: Pick, channel: UInt8, key: UInt8, kind: Kind
     ) -> Allocation {
         var evicted: [Slot] = []
-        var outcome: Outcome = .fresh
+        var outcome: Outcome = []
         if let existing = chips[pick.chip][pick.channel] {
             evicted = [Slot(chip: pick.chip, channel: pick.channel)]
-            outcome = existing.phase == .sounding ? .stolen : .fresh
+            var stolen = existing.phase == .sounding
             if let partner = existing.partner {
+                if chips[partner.chip][partner.channel]?.phase == .sounding { stolen = true }
                 chips[partner.chip][partner.channel] = nil
                 evicted.append(partner)
             }
+            if stolen { outcome.insert(.stolen) }
         }
         chips[pick.chip][pick.channel] = VoiceState(
             midiChannel: channel, key: key, kind: kind, phase: .sounding,
@@ -392,10 +432,9 @@ struct OPL3VoiceAllocator {
         rhythmVoices.removeAll()
         lastChipByChannel.removeAll()
     }
-
     /// Driver reports the envelope reached silence; the slot becomes reusable.
     mutating func markReleaseFinished(slot: Slot) {
-        if slot.chip == 0, rhythmReserved || true {
+        if slot.chip == 0 {
             for (kind, var state) in rhythmVoices
             where Self.rhythmPhysicalChannel(kind) == slot.channel {
                 state.releaseFinished = true
