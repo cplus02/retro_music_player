@@ -567,13 +567,26 @@ private func httpResponse(
         #expect(vm2.updates.activeBannerRelease == nil)
         #expect(vm2.updates.hasPendingIdlePrompt)
 
-        // Wait for real offline WAV export to complete -> idle -> banner presents once!
-        let deadline = Date().addingTimeInterval(10)
-        while vm2.exports.exportProgress != nil && Date() < deadline {
+        // Wait for the real offline WAV export to finish and the deferred
+        // idle prompt to present. This is condition polling (the events are
+        // exportProgress clearing and the banner appearing); the 120 s bound
+        // is only a failure bound for heavily loaded machines, not the
+        // synchronization mechanism.
+        let deadline = Date().addingTimeInterval(120)
+        while Date() < deadline {
+            if vm2.exports.exportProgress == nil,
+                vm2.updates.activeBannerRelease != nil
+            {
+                break
+            }
             try? await Task.sleep(for: .milliseconds(20))
         }
-        #expect(vm2.exports.exportProgress == nil)
-        let bannerRelease = try #require(vm2.updates.activeBannerRelease)
+        #expect(
+            vm2.exports.exportProgress == nil,
+            "export did not finish within 120 s (real offline render still running)")
+        let bannerRelease = try #require(
+            vm2.updates.activeBannerRelease,
+            "deferred idle prompt never presented after export finished")
         #expect(bannerRelease.version.canonicalString == "1.1.10")
 
         // View Update opens pinned project GitHub release page.
