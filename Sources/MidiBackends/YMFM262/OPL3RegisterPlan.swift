@@ -56,6 +56,18 @@ enum OPL3RegisterPlan {
         return (channel % 9) + 0x100 * (channel / 9)
     }
 
+    /// ymfm operator_map opnums for a channel: 2-op `[mod, mod+3]`;
+    /// 4-op chains the partner channel's pair as well.
+    static func operatorOpnums(channel: Int, fourOperator: Bool) -> [Int] {
+        precondition((0..<18).contains(channel))
+        let bankBase = (channel / 9) * 18
+        let within = channel % 9
+        let modBase = bankBase + within + 3 * (within / 3)
+        return fourOperator
+            ? [modBase, modBase + 3, modBase + 6, modBase + 9]
+            : [modBase, modBase + 3]
+    }
+
     static func register(opnum: Int, kind: RegKind) -> Int {
         kind.rawValue + operatorOffset(opnum)
     }
@@ -116,12 +128,7 @@ enum OPL3RegisterPlan {
         precondition((0..<18).contains(channel))
         // WOPL ops[] order is carrier-first per pair (bank.rs); ymfm
         // operator indices for a channel are [modulator, carrier] pairs:
-        // 2-op uses ymfm ops (base, base+3), 4-op chains (base, base+3,
-        // base+6, base+9) across the fixed pairing in the spec.
-        let ymfmOps: [Int] =
-            fourOperator
-            ? [channel, channel + 3, channel + 6, channel + 9]
-            : [channel, channel + 3]
+        let ymfmOps = operatorOpnums(channel: channel, fourOperator: fourOperator)
         let woplOps: [Int] = fourOperator ? [1, 0, 3, 2] : [1, 0]
         var writes: [(Int, UInt8)] = []
         for (slot, ymfmOp) in ymfmOps.enumerated() {

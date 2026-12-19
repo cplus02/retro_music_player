@@ -262,6 +262,32 @@ private func pairsMatch(
     #expect(!writes.contains { $0.address == 0x104 })
 }
 
+@Test func instrumentWritesChannelOperatorMappingBeyondChannel2() {
+    let inst = makePlanInstrument()
+    func chars(_ writes: [(address: Int, data: UInt8)]) -> [Int] {
+        writes.map(\.address).filter { (0x20...0x35).contains($0) || (0x120...0x135).contains($0) }
+    }
+    // ymfm operator_map: channel 3 -> opnums [6,9] (offsets 8,11);
+    // channel 6 -> [12,15] (offsets 16,19); channel 9 -> [18,21] (0x100-base).
+    let ch3 = OPL3RegisterPlan.instrumentWrites(
+        instrument: inst, channel: 3, fourOperator: false,
+        outputLeft: true, outputRight: true)
+    #expect(chars(ch3) == [0x28, 0x2B])
+    let ch6 = OPL3RegisterPlan.instrumentWrites(
+        instrument: inst, channel: 6, fourOperator: false,
+        outputLeft: true, outputRight: true)
+    #expect(chars(ch6) == [0x30, 0x33])
+    let ch9 = OPL3RegisterPlan.instrumentWrites(
+        instrument: inst, channel: 9, fourOperator: false,
+        outputLeft: true, outputRight: true)
+    #expect(chars(ch9) == [0x120, 0x123])
+    // Bank-1 four-operator master 9 chains [18,21,24,27].
+    let ch9Four = OPL3RegisterPlan.instrumentWrites(
+        instrument: inst, channel: 9, fourOperator: true,
+        outputLeft: true, outputRight: true)
+    #expect(chars(ch9Four) == [0x120, 0x123, 0x128, 0x12B])
+}
+
 @Test func fourOperatorBytePreservesOtherBits() {
     #expect(
         OPL3RegisterPlan.fourOperatorByte(current: 0x00, masterChannel: 0, enabled: true) == 0x01)
