@@ -316,7 +316,8 @@ extension LibraryStoreTests {
         store.add(urls: [try makeMusicDir()])
         #expect(await store.waitForInspection())
         let url = dir.appendingPathComponent("library.json")
-        var file = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var file = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         var entries = try #require(file["entries"] as? [[String: Any]])
         var item = try #require(entries[0]["item"] as? [String: Any])
         item["standard"] = "待辨識"
@@ -328,5 +329,193 @@ extension LibraryStoreTests {
         let entry = try #require(loaded.entries.first)
         #expect(entry.item.standard == nil)
         #expect(entry.primaryStandardLabel == "待辨識")
+    }
+
+    // MARK: - Resolution cache (P1: main thread never resolves bookmarks)
+
+    private final class ResolveCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _total = 0
+        private var _main = 0
+        func record() {
+            lock.lock()
+            _total += 1
+            if Thread.isMainThread { _main += 1 }
+            lock.unlock()
+        }
+        func reset() {
+            lock.lock()
+            _total = 0
+            _main = 0
+            lock.unlock()
+        }
+        var total: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return _total
+        }
+        var mainThread: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return _main
+        }
+    }
+
+    /// Fixture covering: moved file (second key), duplicate fallback rows,
+    /// missing file, unscanned row, and a resolved-key collision.
+    private func makeEquivalenceFixture() throws -> (store: LibraryStore, movedPath: String) {
+        let root = try makeLibraryDir()
+        let dirA = root.appendingPathComponent("A", isDirectory: true)
+        let dirB = root.appendingPathComponent("B", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        let fileA = dirA.appendingPathComponent("a.mid")
+        let fileMoved = dirB.appendingPathComponent("moved.mid")
+        let fileC = dirA.appendingPathComponent("c.mid")
+        let fileD = dirA.appendingPathComponent("d.mid")
+        let fileUnscanned = dirA.appendingPathComponent("unscanned.mid")
+        for url in [fileA, fileMoved, fileC, fileD, fileUnscanned] {
+            try minimalMIDI().write(to: url)
+        }
+        let bookmarkA = try BookmarkResolver.makeBookmark(for: fileA)
+        let bookmarkMoved = try BookmarkResolver.makeBookmark(for: fileMoved)
+        let bookmarkC = try BookmarkResolver.makeBookmark(for: fileC)
+        func entry(
+            _ fallback: URL, _ bookmark: Data, _ sec: Double?, _ seg: Int?, _ inspected: Bool
+        ) -> LibraryEntry {
+            LibraryEntry(
+                item: PlaylistItem(
+                    title: fallback.lastPathComponent, bookmark: bookmark,
+                    fallbackPath: fallback.path),
+                folderName: root.lastPathComponent,
+                durationSeconds: sec, segmentCount: seg, inspected: inspected)
+        }
+        let entries = [
+            entry(fileA, bookmarkA, 10, 1, true),
+            entry(fileA, bookmarkA, 20, 2, true),  // duplicate fallback: wins
+            entry(dirA.appendingPathComponent("moved.mid"), bookmarkMoved, 30, 0, true),
+            entry(dirA.appendingPathComponent("gone.mid"), Data(), 40, 3, true),
+            entry(fileUnscanned, Data(), nil, nil, false),
+            entry(fileC, bookmarkC, 50, 1, true),
+            entry(fileD, bookmarkA, 60, 1, true),  // resolved key collides with A's
+        ]
+        struct FixtureFile: Codable {
+            var schemaVersion = 1
+            var inspectorVersion = 4
+            var entries: [LibraryEntry]
+        }
+        let libDir = root.appendingPathComponent("lib", isDirectory: true)
+        try FileManager.default.createDirectory(at: libDir, withIntermediateDirectories: true)
+        try JSONEncoder().encode(FixtureFile(entries: entries))
+            .write(to: libDir.appendingPathComponent("library.json"))
+        let store = LibraryStore(
+            directory: libDir,
+            inspector: { url in
+                if url.lastPathComponent == "unscanned.mid" {
+                    throw NSError(domain: "bench", code: 1)
+                }
+                return SongMetadata(
+                    title: url.lastPathComponent, url: url,
+                    formatDescription: "SMF Type 1", container: .smf,
+                    durationSeconds: 99, segmentCount: 9, trackCount: 1, standards: [.gm1])
+            },
+            persists: true)
+        return (store, fileMoved.path)
+    }
+
+    /// Reference implementation of the PRE-P1 tables (resolve-everything).
+    private func referenceTables(_ entries: [LibraryEntry]) -> (
+        durations: [String: Double], segments: [String: Int], byPath: [String: UUID],
+        known: Set<String>
+    ) {
+        var durations: [String: Double] = [:]
+        var segments: [String: Int] = [:]
+        for entry in entries where entry.inspected {
+            let key = LibraryStore.normalizedKey(entry.item.fallbackPath)
+            if let sec = entry.durationSeconds, sec.isFinite, sec >= 0 { durations[key] = sec }
+            if let count = entry.segmentCount { segments[key] = count }
+        }
+        for entry in entries where entry.inspected {
+            let sec = entry.durationSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+            guard sec != nil || entry.segmentCount != nil else { continue }
+            if let url = BookmarkResolver.resolve(entry.item).url {
+                let key = LibraryStore.normalizedKey(url.path)
+                if let sec, durations[key] == nil { durations[key] = sec }
+                if let count = entry.segmentCount, segments[key] == nil { segments[key] = count }
+            }
+        }
+        var byPath: [String: UUID] = [:]
+        for entry in entries {
+            byPath[LibraryStore.normalizedKey(entry.item.fallbackPath)] = entry.id
+        }
+        for entry in entries {
+            if let url = BookmarkResolver.resolve(entry.item).url {
+                let key = LibraryStore.normalizedKey(url.path)
+                if byPath[key] == nil { byPath[key] = entry.id }
+            }
+        }
+        var known = Set<String>()
+        for entry in entries {
+            known.insert(LibraryStore.normalizedKey(entry.item.fallbackPath))
+            if let url = BookmarkResolver.resolve(entry.item).url {
+                known.insert(LibraryStore.normalizedKey(url.path))
+            }
+        }
+        return (durations, segments, byPath, known)
+    }
+
+    @Test func resolutionCacheMatchesImmediateResolveReference() async throws {
+        let (store, movedPath) = try makeEquivalenceFixture()
+        #expect(await store.waitForResolutionRefresh())
+        let ref = referenceTables(store.entries)
+        for (key, value) in ref.durations {
+            #expect(store.duration(forPath: key) == value)
+        }
+        for (key, value) in ref.segments {
+            #expect(store.segmentCount(forPath: key) == value)
+        }
+        #expect(store.duration(forPath: "/nonexistent/bogus.mid") == nil)
+        #expect(store.segmentCount(forPath: "/nonexistent/bogus.mid") == nil)
+        #expect(store.duration(forPath: movedPath) == 30)
+        #expect(store.segmentCount(forPath: movedPath) == 0)
+        let byPath = store.entriesByNormalizedPath().mapValues(\.id)
+        #expect(byPath == ref.byPath)
+        #expect(store.knownPaths() == ref.known)
+    }
+
+    @Test func mainThreadLookupsNeverResolveBookmarks() async throws {
+        let (store, _) = try makeEquivalenceFixture()
+        let counter = ResolveCounter()
+        store.resolveBookmarkAction = { item in
+            counter.record()
+            return BookmarkResolver.resolve(item)
+        }
+        store.refreshMissingAsync()
+        #expect(await store.waitForResolutionRefresh())
+        counter.reset()
+        _ = store.durationLookup()
+        _ = store.segmentCountLookup()
+        _ = store.entriesByNormalizedPath()
+        _ = store.knownPaths()
+        #expect(counter.total == 0)
+        #expect(counter.mainThread == 0)
+    }
+
+    @Test func resolutionRefreshLandsMovedFileSecondKey() async throws {
+        let (store, _) = try makeEquivalenceFixture()
+        #expect(await store.waitForResolutionRefresh())
+        // Entry "A" (duration 10) starts at its fallback path; move the real
+        // file, then a foreground refresh must land the new resolved key.
+        let entryA = try #require(store.entries.first { $0.durationSeconds == 10 })
+        let newURL = URL(fileURLWithPath: entryA.item.fallbackPath)
+            .deletingLastPathComponent().appendingPathComponent("relocated.mid")
+        try FileManager.default.moveItem(
+            at: URL(fileURLWithPath: entryA.item.fallbackPath), to: newURL)
+        let revisionBefore = store.revision
+        store.refreshMissingAsync()
+        #expect(await store.waitForResolutionRefresh())
+        #expect(store.revision > revisionBefore)
+        #expect(store.duration(forPath: newURL.path) == 10)
+        #expect(store.segmentCount(forPath: newURL.path) == 1)
     }
 }

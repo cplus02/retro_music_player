@@ -93,6 +93,27 @@ public final class LibraryStore {
     }
     private let metadataCache = MetadataTablesCache()
 
+    /// Background-resolved bookmark cache, keyed by entry id and validated
+    /// against the entry's current bookmark + fallbackPath. Main-thread
+    /// table builders read ONLY this cache — they never resolve on the main
+    /// actor. Filled by `refreshMissingAsync` and `runInspect` (both already
+    /// resolve off the critical path); landing bumps `revision` (which also
+    /// invalidates the metadata tables and `synthSignature` observers).
+    private struct ResolutionCacheEntry: Equatable {
+        var bookmark: Data
+        var fallbackPath: String
+        var fallbackKey: String
+        var resolvedKey: String?
+    }
+    private var resolutionCache: [UUID: ResolutionCacheEntry] = [:]
+    /// Injectable resolution (default `BookmarkResolver.resolve`). Tests
+    /// inject a counting wrapper to assert zero main-thread resolves.
+    var resolveBookmarkAction: @Sendable (PlaylistItem) -> ResolvedTrack = {
+        BookmarkResolver.resolve($0)
+    }
+    private var resolutionRefreshGeneration = 0
+    private var inspectGeneration = 0
+
     public private(set) var entries: [LibraryEntry] = []
     /// Bumps on every change of the index (add / remove / scan result), so a
     /// view can react without comparing whole entry arrays.
@@ -185,16 +206,61 @@ public final class LibraryStore {
     /// carrying the new path (fallback keys win on collision).
     public func entriesByNormalizedPath() -> [String: LibraryEntry] {
         var out: [String: LibraryEntry] = [:]
+        out.reserveCapacity(entries.count)
+        var seconds: [(key: String, entry: LibraryEntry)] = []
         for entry in entries {
-            out[Self.normalizedKey(entry.item.fallbackPath)] = entry
+            let cached = cachedResolution(for: entry)
+            let key = cached?.fallbackKey ?? Self.normalizedKey(entry.item.fallbackPath)
+            out[key] = entry
+            if let resolvedKey = cached?.resolvedKey, resolvedKey != key {
+                seconds.append((key: resolvedKey, entry: entry))
+            }
         }
-        for entry in entries {
-            if let url = BookmarkResolver.resolve(entry.item).url {
-                let key = Self.normalizedKey(url.path)
-                if out[key] == nil { out[key] = entry }
+        for candidate in seconds {
+            // An inspected entry's resolved path beats an uninspected
+            // fallback entry at the same key: after an external move, a
+            // sync/add in the stale-cache window can create such a duplicate
+            // row (its own scan fills it in later); the inspected row's
+            // metadata is the correct answer meanwhile. All-inspected
+            // collisions keep the original fallback-wins precedence.
+            if let existing = out[candidate.key] {
+                if !existing.inspected, candidate.entry.inspected {
+                    out[candidate.key] = candidate.entry
+                }
+            } else {
+                out[candidate.key] = candidate.entry
             }
         }
         return out
+    }
+
+    /// Valid cached resolution for an entry (bookmark + fallback unchanged
+    /// since the background resolve), else nil — never resolves here.
+    private func cachedResolution(for entry: LibraryEntry) -> ResolutionCacheEntry? {
+        guard let cached = resolutionCache[entry.id],
+            cached.bookmark == entry.item.bookmark,
+            cached.fallbackPath == entry.item.fallbackPath
+        else { return nil }
+        return cached
+    }
+
+    private func fallbackKey(for entry: LibraryEntry) -> String {
+        cachedResolution(for: entry)?.fallbackKey
+            ?? Self.normalizedKey(entry.item.fallbackPath)
+    }
+
+    /// Records one background resolution. Returns true when the cached
+    /// value changed (callers then bump revision to invalidate tables).
+    @discardableResult
+    private func storeResolution(id: UUID, item: PlaylistItem, resolved: ResolvedTrack) -> Bool {
+        let value = ResolutionCacheEntry(
+            bookmark: item.bookmark,
+            fallbackPath: item.fallbackPath,
+            fallbackKey: Self.normalizedKey(item.fallbackPath),
+            resolvedKey: resolved.url.map { Self.normalizedKey($0.path) })
+        let changed = resolutionCache[id] != value
+        resolutionCache[id] = value
+        return changed
     }
 
     /// Builds both metadata tables in a single pass: fallback-path keys
@@ -206,28 +272,33 @@ public final class LibraryStore {
         if metadataCache.durations == nil || metadataCache.revision != revision {
             var durations: [String: Double] = [:]
             var segments: [String: Int] = [:]
-            durations.reserveCapacity(entries.count * 2)
-            segments.reserveCapacity(entries.count * 2)
+            durations.reserveCapacity(entries.count)
+            segments.reserveCapacity(entries.count)
+            // One validation pass: fallback inserts now, resolved second-key
+            // candidates collected for the second phase (precedence: fallback
+            // last-wins first, then resolved first-wins). Unmoved files
+            // (resolvedKey == fallbackKey) skip the second phase entirely.
+            var seconds: [(key: String, sec: Double?, count: Int?)] = []
+            seconds.reserveCapacity(entries.count)
             for entry in entries where entry.inspected {
-                let key = Self.normalizedKey(entry.item.fallbackPath)
-                if let sec = entry.durationSeconds, sec.isFinite, sec >= 0 {
-                    durations[key] = sec
-                }
-                if let count = entry.segmentCount {
-                    segments[key] = count
+                let cached = cachedResolution(for: entry)
+                let key = cached?.fallbackKey ?? Self.normalizedKey(entry.item.fallbackPath)
+                let sec = entry.durationSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+                let count = entry.segmentCount
+                if let sec { durations[key] = sec }
+                if let count { segments[key] = count }
+                if sec != nil || count != nil, let resolvedKey = cached?.resolvedKey,
+                    resolvedKey != key
+                {
+                    seconds.append((key: resolvedKey, sec: sec, count: count))
                 }
             }
-            // Same moved-collection dual-keying as entriesByNormalizedPath:
-            // both tables must answer for the file's current path too.
-            for entry in entries where entry.inspected {
-                let sec =
-                    entry.durationSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
-                let count = entry.segmentCount
-                guard sec != nil || count != nil else { continue }
-                if let url = BookmarkResolver.resolve(entry.item).url {
-                    let key = Self.normalizedKey(url.path)
-                    if let sec, durations[key] == nil { durations[key] = sec }
-                    if let count, segments[key] == nil { segments[key] = count }
+            for candidate in seconds {
+                if let sec = candidate.sec, durations[candidate.key] == nil {
+                    durations[candidate.key] = sec
+                }
+                if let count = candidate.count, segments[candidate.key] == nil {
+                    segments[candidate.key] = count
                 }
             }
             metadataCache.durations = durations
@@ -306,6 +377,9 @@ public final class LibraryStore {
     public func remove(ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
         let before = entries.count
+        for entry in entries where ids.contains(entry.id) {
+            resolutionCache[entry.id] = nil
+        }
         entries.removeAll { ids.contains($0.id) }
         missingIDs.subtract(ids)
         if entries.count != before {
@@ -333,11 +407,17 @@ public final class LibraryStore {
     private func refreshMissingAsync(for items: [PlaylistItem]) {
         guard !items.isEmpty else { return }
         missingTask?.cancel()
+        resolutionRefreshGeneration += 1
         let snapshot = items
+        let resolver = resolveBookmarkAction
         missingTask = Task.detached(priority: .utility) { [weak self] in
             var missing = Set<UUID>()
-            for item in snapshot where BookmarkResolver.resolve(item).isMissing {
-                missing.insert(item.id)
+            var resolutions: [(item: PlaylistItem, resolved: ResolvedTrack)] = []
+            resolutions.reserveCapacity(snapshot.count)
+            for item in snapshot {
+                let resolved = resolver(item)
+                if resolved.isMissing { missing.insert(item.id) }
+                resolutions.append((item: item, resolved: resolved))
             }
             if Task.isCancelled { return }
             await MainActor.run {
@@ -345,6 +425,30 @@ public final class LibraryStore {
                 let ids = Set(snapshot.map(\.id))
                 self.missingIDs.subtract(ids)
                 self.missingIDs.formUnion(missing)
+                // Merge only this snapshot's resolutions; entries whose
+                // bookmark/fallback changed since the snapshot are skipped
+                // (a newer refresh will re-resolve them).
+                var changed = false
+                var indexByItemID: [UUID: Int] = [:]
+                indexByItemID.reserveCapacity(self.entries.count)
+                for (idx, entry) in self.entries.enumerated()
+                where indexByItemID[entry.item.id] == nil {
+                    indexByItemID[entry.item.id] = idx
+                }
+                for (item, resolved) in resolutions {
+                    guard let idx = indexByItemID[item.id] else { continue }
+                    let entry = self.entries[idx]
+                    guard entry.item.bookmark == item.bookmark,
+                        entry.item.fallbackPath == item.fallbackPath
+                    else { continue }
+                    if self.storeResolution(id: entry.id, item: entry.item, resolved: resolved) {
+                        changed = true
+                    }
+                }
+                if changed {
+                    self.revision += 1
+                    self.metadataCache.durations = nil
+                }
             }
         }
     }
@@ -356,55 +460,86 @@ public final class LibraryStore {
     /// holds no engine reference, so a playing song is never disturbed.
     public func scheduleInspect() {
         inspectTask?.cancel()
-        inspectTask = Task.detached(priority: .background) { [weak self] in
-            guard let self else { return }
-            await self.runInspect()
-        }
-    }
-
-    private func runInspect() async {
+        inspectGeneration += 1
         let inspector = self.inspector
-        let pending: [LibraryEntry] = entries.filter { !$0.inspected }
-        for var entry in pending {
-            if Task.isCancelled { return }
-            let resolved = BookmarkResolver.resolve(entry.item)
-            if resolved.isMissing {
-                missingIDs.insert(entry.id)
-            } else {
-                missingIDs.remove(entry.id)
+        let resolver = resolveBookmarkAction
+        let pending = entries.filter { !$0.inspected }
+        // The whole loop (resolve + inspect) runs detached; the main actor
+        // only merges each finished row (entry + resolution cache + missing
+        // flag + revision) one at a time. Previously `runInspect` was a
+        // MainActor-isolated method, so its per-entry bookmark resolves ran
+        // on the main thread between awaits.
+        inspectTask = Task.detached(priority: .background) { [weak self] in
+            for var entry in pending {
+                if Task.isCancelled { return }
+                let resolved = resolver(entry.item)
+                let url = resolved.url ?? URL(fileURLWithPath: entry.item.fallbackPath)
+                guard let meta = try? await inspector(url) else {
+                    await MainActor.run {
+                        guard let self else { return }
+                        if resolved.isMissing {
+                            self.missingIDs.insert(entry.id)
+                        } else {
+                            self.missingIDs.remove(entry.id)
+                        }
+                    }
+                    continue
+                }
+                if Task.isCancelled { return }
+                entry.formatDescription = meta.formatDescription
+                entry.container = meta.container
+                entry.durationSeconds = meta.durationSeconds
+                entry.segmentCount = meta.segmentCount
+                entry.standards = meta.standards.map(\.rawValue)
+                var item = entry.item
+                item.durationSec = meta.durationSeconds
+                let category =
+                    entry.container == .play5
+                    ? SynthCategory.play5 : SynthCategory.parse(entry.standards.first)
+                item.standard = category == .unidentified ? nil : category.rawValue
+                entry.item = item
+                entry.inspected = true
+                await MainActor.run {
+                    guard let self,
+                        let idx = self.entries.firstIndex(where: { $0.id == entry.id })
+                    else { return }
+                    if resolved.isMissing {
+                        self.missingIDs.insert(entry.id)
+                    } else {
+                        self.missingIDs.remove(entry.id)
+                    }
+                    self.entries[idx] = entry
+                    self.storeResolution(id: entry.id, item: entry.item, resolved: resolved)
+                    self.revision += 1
+                }
             }
-            let url = resolved.url ?? URL(fileURLWithPath: entry.item.fallbackPath)
-            guard let meta = try? await inspector(url) else { continue }
-            if Task.isCancelled { return }
-            entry.formatDescription = meta.formatDescription
-            entry.container = meta.container
-            entry.durationSeconds = meta.durationSeconds
-            entry.segmentCount = meta.segmentCount
-            entry.standards = meta.standards.map(\.rawValue)
-            var item = entry.item
-            item.durationSec = meta.durationSeconds
-            let category =
-                entry.container == .play5
-                ? SynthCategory.play5 : SynthCategory.parse(entry.standards.first)
-            item.standard = category == .unidentified ? nil : category.rawValue
-            entry.item = item
-            entry.inspected = true
-            if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
-                entries[idx] = entry
-                revision += 1
-            }
+            await MainActor.run { [weak self] in self?.save() }
         }
-        save()
     }
 
     /// Test hook: waits until every indexed row is inspected (or times out).
+
     public func waitForInspection(timeout: TimeInterval = 30) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if entries.allSatisfy(\.inspected) { return true }
-            try? await Task.sleep(for: .milliseconds(50))
+            let generation = inspectGeneration
+            if let task = inspectTask { await task.value }
+            if generation == inspectGeneration, entries.allSatisfy(\.inspected) { return true }
+            try? await Task.sleep(for: .milliseconds(10))
         }
         return entries.allSatisfy(\.inspected)
+    }
+    /// Test hook: waits until the latest background resolution refresh has
+    /// merged into the resolution cache (or times out).
+    public func waitForResolutionRefresh(timeout: TimeInterval = 30) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let generation = resolutionRefreshGeneration
+            if let task = missingTask { await task.value }
+            if generation == resolutionRefreshGeneration { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
     }
 
     // MARK: - Persistence
@@ -433,12 +568,12 @@ public final class LibraryStore {
         }
     }
 
-    private func knownPaths() -> Set<String> {
+    func knownPaths() -> Set<String> {
         var out = Set<String>()
         for e in entries {
-            out.insert(Self.normalizedKey(e.item.fallbackPath))
-            if let url = BookmarkResolver.resolve(e.item).url {
-                out.insert(Self.normalizedKey(url.path))
+            out.insert(fallbackKey(for: e))
+            if let key = cachedResolution(for: e)?.resolvedKey {
+                out.insert(key)
             }
         }
         return out

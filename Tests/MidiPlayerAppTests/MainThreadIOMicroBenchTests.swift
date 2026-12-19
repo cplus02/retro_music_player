@@ -67,9 +67,35 @@ private struct BenchLibraryFile: Codable {
     var entries: [LibraryEntry]
 }
 
+/// Counting bookmark resolver (records thread at call time; P1 gate must
+/// show zero main-thread resolves during measured sections).
+private final class BenchResolveCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _total = 0
+    private var _main = 0
+    func record() {
+        lock.lock()
+        _total += 1
+        if Thread.isMainThread { _main += 1 }
+        lock.unlock()
+    }
+    func reset() {
+        lock.lock()
+        _total = 0
+        _main = 0
+        lock.unlock()
+    }
+    var mainThread: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _main
+    }
+}
+
 /// N indexed rows with real bookmarks (files on disk), optionally pre-inspected.
+/// Returns the store directory so reps can share one expensive fixture.
 @MainActor
-private func makeLibraryBenchStore(count: Int, inspected: Bool) throws -> LibraryStore {
+private func makeLibraryBenchFixture(count: Int, inspected: Bool) throws -> URL {
     let root = try benchTempDir("c1")
     let music = root.appendingPathComponent("music", isDirectory: true)
     try FileManager.default.createDirectory(at: music, withIntermediateDirectories: true)
@@ -92,8 +118,15 @@ private func makeLibraryBenchStore(count: Int, inspected: Bool) throws -> Librar
     try FileManager.default.createDirectory(at: storeDir, withIntermediateDirectories: true)
     let data = try JSONEncoder().encode(BenchLibraryFile(entries: entries))
     try data.write(to: storeDir.appendingPathComponent("library.json"))
-    return LibraryStore(
-        directory: storeDir,
+    return storeDir
+}
+
+@MainActor
+private func makeLibraryBenchStore(directory: URL, counter: BenchResolveCounter? = nil)
+    -> LibraryStore
+{
+    let store = LibraryStore(
+        directory: directory,
         inspector: { url in
             // Simulate a real (slow-ish) static preflight so the background
             // scan paces like production and the view-side polls between
@@ -105,25 +138,36 @@ private func makeLibraryBenchStore(count: Int, inspected: Bool) throws -> Librar
                 durationSeconds: 12.5, segmentCount: 1, trackCount: 1, standards: [.gm1])
         },
         persists: true)
+    if let counter {
+        store.resolveBookmarkAction = { item in
+            counter.record()
+            return BookmarkResolver.resolve(item)
+        }
+    }
+    return store
 }
 
 @MainActor
-private func benchC1RebuildMs(count: Int) throws -> Double {
-    // One fresh store per rep so the metadata cache is cold each time;
-    // the first durationLookup() call rebuilds both tables.
+private func benchC1RebuildMs(directory: URL, counter: BenchResolveCounter) async throws -> Double {
+    // One fresh store per rep so the metadata cache is cold each time; wait
+    // for the background resolution cache to land first (otherwise the
+    // timed rebuild would measure an incomplete, cache-less table).
     var samples: [Double] = []
     for _ in 0..<5 {
-        let store = try makeLibraryBenchStore(count: count, inspected: true)
+        let store = makeLibraryBenchStore(directory: directory, counter: counter)
+        _ = await store.waitForResolutionRefresh()
+        counter.reset()
         samples.append(benchMeasureMs { _ = store.durationLookup() })
     }
     return benchMedianMs(samples)
 }
 
 @MainActor
-private func benchC1ScanSimulationMs(count: Int) async throws -> (
-    totalMs: Double, rebuilds: Int, resolvesEstimate: Int, wallMs: Double
+private func benchC1ScanSimulationMs(directory: URL, counter: BenchResolveCounter) async throws -> (
+    totalMs: Double, rebuilds: Int, resolvesEstimate: Int, wallMs: Double, mainResolves: Int
 ) {
-    let store = try makeLibraryBenchStore(count: count, inspected: false)
+    let store = makeLibraryBenchStore(directory: directory, counter: counter)
+    counter.reset()
     let wallStart = ContinuousClock.now
     var totalMs = 0.0
     var rebuilds = 0
@@ -135,8 +179,8 @@ private func benchC1ScanSimulationMs(count: Int) async throws -> (
             lastRevision = store.revision
             totalMs += benchMeasureMs { _ = store.durationLookup() }
             rebuilds += 1
-            // Each rebuild resolves bookmarks for every inspected entry
-            // that carries a duration/segment value (all of them here).
+            // Pre-P1 each rebuild resolved every inspected entry; post-P1
+            // it reads the background cache only (mainResolves must stay 0).
             resolvesEstimate += store.entries.count(where: \.inspected)
         }
         if Date() > deadline { break }
@@ -144,7 +188,7 @@ private func benchC1ScanSimulationMs(count: Int) async throws -> (
     }
     let wall = wallStart.duration(to: ContinuousClock.now)
     let wallMs = Double(wall.components.seconds) * 1000 + Double(wall.components.attoseconds) / 1e15
-    return (totalMs, rebuilds, resolvesEstimate, wallMs)
+    return (totalMs, rebuilds, resolvesEstimate, wallMs, counter.mainThread)
 }
 
 @Suite(.serialized) struct MainThreadIOMicroBenchTests {
@@ -152,16 +196,42 @@ private func benchC1ScanSimulationMs(count: Int) async throws -> (
         guard benchEnabled() else { return }
         benchPrint("BENCH C1 LibraryStore metadata tables (median of 5 unless noted)")
         var rebuildByCount: [Int: Double] = [:]
+        var fixtures: [Int: URL] = [:]
+        let counter = BenchResolveCounter()
         for count in [1000, 5000, 20000] {
-            let ms = try benchC1RebuildMs(count: count)
+            let fixture = try makeLibraryBenchFixture(count: count, inspected: true)
+            fixtures[count] = fixture
+            let ms = try await benchC1RebuildMs(directory: fixture, counter: counter)
             rebuildByCount[count] = ms
             benchPrint(
-                "BENCH C1a N=\(count) durationLookupRebuildMs=\(String(format: "%.3f", ms)) median5 resolvesPerRebuild=\(count)"
+                "BENCH C1a N=\(count) durationLookupRebuildMs=\(String(format: "%.3f", ms)) median5 mainResolves=\(counter.mainThread) resolvesPerRebuild=\(count)"
             )
         }
-        let full = try await benchC1ScanSimulationMs(count: 1000)
+        if let fixture20000 = fixtures[20000] {
+            for label in ["entriesByNormalizedPath", "knownPaths"] {
+                var samples: [Double] = []
+                for _ in 0..<5 {
+                    let store = makeLibraryBenchStore(directory: fixture20000, counter: counter)
+                    _ = await store.waitForResolutionRefresh()
+                    counter.reset()
+                    samples.append(
+                        benchMeasureMs {
+                            if label == "entriesByNormalizedPath" {
+                                _ = store.entriesByNormalizedPath()
+                            } else {
+                                _ = store.knownPaths()
+                            }
+                        })
+                }
+                benchPrint(
+                    "BENCH C1c N=20000 \(label)Ms=\(String(format: "%.3f", benchMedianMs(samples))) median5 mainResolves=\(counter.mainThread)"
+                )
+            }
+        }
+        let scanFixture = try makeLibraryBenchFixture(count: 1000, inspected: false)
+        let full = try await benchC1ScanSimulationMs(directory: scanFixture, counter: counter)
         benchPrint(
-            "BENCH C1b N=1000 scanTotalLookupMs=\(String(format: "%.3f", full.totalMs)) rebuilds=\(full.rebuilds) resolvesEst=\(full.resolvesEstimate) wallMs=\(String(format: "%.3f", full.wallMs))"
+            "BENCH C1b N=1000 scanTotalLookupMs=\(String(format: "%.3f", full.totalMs)) rebuilds=\(full.rebuilds) resolvesEst=\(full.resolvesEstimate) mainResolves=\(full.mainResolves) wallMs=\(String(format: "%.3f", full.wallMs))"
         )
         // Larger scans are projected from the measured linear rebuild cost
         // (average inspected rows during a scan ≈ N/2): running the literal
@@ -174,9 +244,11 @@ private func benchC1ScanSimulationMs(count: Int) async throws -> (
                 "BENCH C1b N=\(count) extrapolatedScanLookupMs=\(String(format: "%.3f", projected)) resolvesEst=\(resolves) (from C1a linearity; not run literally)"
             )
         }
-        #expect((rebuildByCount[20000] ?? .infinity) < 60_000)
-    }
+        #expect((rebuildByCount[20000] ?? .infinity) < 200)
+        #expect(full.totalMs < 5000)
+        #expect(full.mainResolves == 0)
 
+    }
     @Test @MainActor func benchC2PlaylistStoreSyncIO() async throws {
         guard benchEnabled() else { return }
         benchPrint("BENCH C2 PlaylistStore synchronous IO (median of 5)")
@@ -228,18 +300,17 @@ private func benchC1ScanSimulationMs(count: Int) async throws -> (
                 })
             benchPrint(
                 "BENCH C2 P=\(p) N=\(n) op=rename ms=\(String(format: "%.3f", renameMs)) median5")
-            // removeItems: remove one fresh tail item per rep.
-            var removeCursor = n - 1
+            // removeItems: remove one fresh tail item per rep (ids captured
+            // up front so the timed section is the operation itself).
+            let tailIDs = (store.loadDocument(id: target)?.items.suffix(5) ?? []).map(\.id)
+            var tailIndex = tailIDs.count - 1
             let removeMs = medianOp(
                 (0..<5).map { _ in
                     {
-                        // Re-read ids cheaply from the loaded document each rep.
-                        if let doc = store.loadDocument(id: target),
-                            doc.items.indices.contains(removeCursor)
-                        {
-                            store.removeItems(ids: [doc.items[removeCursor].id], from: target)
+                        if tailIDs.indices.contains(tailIndex) {
+                            store.removeItems(ids: [tailIDs[tailIndex]], from: target)
                         }
-                        removeCursor -= 1
+                        tailIndex -= 1
                     }
                 })
             benchPrint(
