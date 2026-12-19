@@ -64,6 +64,20 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     private var activeCounts: [UInt8]
     private var mixPeak: (l: Float, r: Float) = (0, 0)
     private var liveVoices: [OPL3VoiceAllocator.Slot: LiveVoice] = [:]
+    /// Smoothed count of held notes (key down) driving the calibration
+    /// gain law in `render`.
+    private var smoothedVoices: Float = 0
+    /// Calibration law: gain = G * max(smoothedVoices, 0.5)^alpha,
+    /// clamped. Chip outputs are summed WITHOUT dividing by chip count
+    /// (sum energy is chip-count invariant; dividing would make level
+    /// depend on the configured chip count). The held-note term
+    /// cancels part of the density dependence libADLMIDI's volume
+    /// model exhibits. Constants minimax-fitted on the 7 licensed
+    /// reference tracks (WP2c); alpha < 0.
+    private static let calibrationGain: Float = 0.35
+    private static let calibrationExponent: Float = -0.23
+    private static let calibrationMinGain: Float = 0.1
+    private static let calibrationMaxGain: Float = 0.5
     private var chipMixL = [Int32](repeating: 0, count: 4096)
     private var chipMixR = [Int32](repeating: 0, count: 4096)
     private var chipOutL = [Int32](repeating: 0, count: 4096)
@@ -384,12 +398,24 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         if producedR < frameCount {
             (right + producedR).initialize(repeating: 0, count: frameCount - producedR)
         }
+        // Calibration gain from the smoothed audible-voice count
+        // (~1 s one-pole), applied on top of the master volume.
+        let blockSeconds = Float(frameCount) / Float(max(deviceSampleRate, 1))
+        let smoothing = 1 - Foundation.exp(-blockSeconds)
+        let heldVoices = Float(activeCounts.reduce(0) { $0 + Int($1) })
+        smoothedVoices += (heldVoices - smoothedVoices) * smoothing
+        let calibration = min(
+            max(
+                Self.calibrationGain
+                    * Foundation.pow(max(smoothedVoices, 0.5), Self.calibrationExponent),
+                Self.calibrationMinGain),
+            Self.calibrationMaxGain)
         var peakL: Float = 0
         var peakR: Float = 0
         for i in 0..<frameCount {
             peakL = max(peakL, abs(left[i]))
             peakR = max(peakR, abs(right[i]))
-            let gain = masterVol.next()
+            let gain = masterVol.next() * calibration
             left[i] *= gain
             right[i] *= gain
         }
@@ -565,6 +591,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         liveVoices.removeAll()
         clearTracking()
         mixPeak = (0, 0)
+        smoothedVoices = 0
         // Flush resampler history so no pre-silence samples ring out.
         resamplerL?.reset()
         resamplerR?.reset()

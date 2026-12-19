@@ -353,3 +353,27 @@ private func makeSynthWOPL(fourOperator: Bool = false) -> Data {
     let audio = ymfRender(backend, seconds: 0.05, rate: 48_000)
     #expect(audio.l.allSatisfy { $0.isFinite } && audio.r.allSatisfy { $0.isFinite })
 }
+
+@Test func calibrationGainIsChipCountInvariant() throws {
+    // Same moderate-density pattern on 1 vs 6 chips: summed output RMS
+    // must match (the gain law has no chip-count term).
+    func renderPattern(chips: Int) throws -> Float {
+        let backend = YMF262Backend()
+        backend.setNumChips(chips)
+        try backend.configure(sampleRate: 48_000)
+        for ch in 0..<4 {
+            for key in [48, 55, 62, 67] {
+                ymfSend(
+                    backend,
+                    [ymfTimed(.noteOn(note: UInt8(key), velocity: 90), channel: UInt8(ch))])
+            }
+        }
+        let audio = ymfRender(backend, seconds: 0.5, rate: 48_000)
+        return ymfRMS(audio.l[...])
+    }
+    let one = try renderPattern(chips: 1)
+    let six = try renderPattern(chips: 6)
+    #expect(one > 0 && six > 0)
+    let db = abs(20 * Foundation.log10(one / six))
+    #expect(db < 1.0, "1-chip vs 6-chip RMS diff \(db) dB")
+}
