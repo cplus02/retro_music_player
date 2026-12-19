@@ -132,17 +132,20 @@ public struct KeyframeIndex: Sendable, Equatable {
                 if lastSnapshotPorts == nil || ports != lastSnapshotPorts! {
                     do {
                         try budget.reserve(snapshotBytes, context: "KeyframeIndex.snapshot")
+                        keyframes.append(
+                            Keyframe(
+                                tick: tick, songSeconds: seconds, nextEventIndex: end,
+                                snapshot: SongControlSnapshot(ports: ports)
+                            ))
+                        lastSnapshotSeconds = seconds
+                        lastSnapshotPorts = ports
                     } catch {
+                        // Budget exhausted: double the cadence and abandon this
+                        // tick's snapshot. Fall through to `index = end` — the
+                        // tick's events must never be re-fed (pacing log would
+                        // duplicate, and first-snapshot failure would spin).
                         interval *= 2
-                        continue
                     }
-                    keyframes.append(
-                        Keyframe(
-                            tick: tick, songSeconds: seconds, nextEventIndex: end,
-                            snapshot: SongControlSnapshot(ports: ports)
-                        ))
-                    lastSnapshotSeconds = seconds
-                    lastSnapshotPorts = ports
                 }
             }
             index = end

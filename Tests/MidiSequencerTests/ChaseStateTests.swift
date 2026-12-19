@@ -188,6 +188,92 @@ private func livePorts(
     #expect(target.ports == live)
 }
 
+/// Exactly-once resume guard for the build-timeout race below.
+private final class BuildResumeBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resumed = false
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if resumed { return false }
+        resumed = true
+        return true
+    }
+}
+
+/// Runs `KeyframeIndex.build` off-thread with a 10 s ceiling so a
+/// non-terminating build fails this test instead of hanging the suite.
+private func buildKeyframesWithinTimeout(
+    events: [MergedEvent], tempoMap: TempoMap, arena: PayloadArena, budgetLimit: Int
+) async throws -> (index: KeyframeIndex, used: Int) {
+    struct BuildTimedOut: Error {}
+    let box = BuildResumeBox()
+    let task = Task.detached {
+        var budget = MemoryBudget(limit: budgetLimit)
+        let index = try KeyframeIndex.build(
+            events: events, tempoMap: tempoMap, routing: routing1to1(), arena: arena,
+            baseEngine: makeBase(), loop: .disabled, budget: &budget
+        )
+        return (index: index, used: budget.used)
+    }
+    return try await withCheckedThrowingContinuation { cont in
+        _ = Task {
+            try? await Task.sleep(for: .seconds(10))
+            if box.claim() { cont.resume(throwing: BuildTimedOut()) }
+        }
+        _ = Task {
+            do {
+                let value = try await task.value
+                if box.claim() { cont.resume(returning: value) }
+            } catch {
+                if box.claim() { cont.resume(throwing: error) }
+            }
+        }
+    }
+}
+
+@Test func keyframeFirstSnapshotBudgetFailureTerminates() async throws {
+    var arena = PayloadArena()
+    let (events, _) = richSong(arena: &arena)
+    let tempoMap = TempoMap(events: events, division: .ppq(480), endTick: 19200)
+    var full = MemoryBudget()
+    let dense = try KeyframeIndex.build(
+        events: events, tempoMap: tempoMap, routing: routing1to1(), arena: arena,
+        baseEngine: makeBase(), loop: .disabled, budget: &full
+    )
+    #expect(!dense.pacingLog.isEmpty)
+    // Full-run charges: scratch engine + 2 snapshots + pacing log.
+    let snapshotBytes = 16 * MemoryLayout<ChannelState>.stride + 1024 + 1024
+    let pacingBytes = full.used - snapshotBytes * 3
+    // Scratch engine and the pacing log fit; the very first snapshot does not.
+    let starved = try await buildKeyframesWithinTimeout(
+        events: events, tempoMap: tempoMap, arena: arena,
+        budgetLimit: snapshotBytes + pacingBytes
+    )
+    #expect(starved.index.keyframes.isEmpty)
+    #expect(starved.index.pacingLog == dense.pacingLog)
+}
+
+@Test func keyframeLaterSnapshotBudgetFailureKeepsPacingLog() async throws {
+    var arena = PayloadArena()
+    let (events, _) = richSong(arena: &arena)
+    let tempoMap = TempoMap(events: events, division: .ppq(480), endTick: 19200)
+    var full = MemoryBudget()
+    let dense = try KeyframeIndex.build(
+        events: events, tempoMap: tempoMap, routing: routing1to1(), arena: arena,
+        baseEngine: makeBase(), loop: .disabled, budget: &full
+    )
+    let snapshotBytes = 16 * MemoryLayout<ChannelState>.stride + 1024 + 1024
+    // Exactly one snapshot short of the full run: the second snapshot's
+    // reserve fails and must be skipped without re-feeding its tick.
+    let starved = try await buildKeyframesWithinTimeout(
+        events: events, tempoMap: tempoMap, arena: arena,
+        budgetLimit: full.used - snapshotBytes
+    )
+    #expect(starved.index.keyframes.count == 1)
+    #expect(starved.index.pacingLog == dense.pacingLog)
+}
+
 // MARK: - Chase consistency (the §9.2 == property)
 
 @Test func chaseMatchesLiveCatalog() throws {
