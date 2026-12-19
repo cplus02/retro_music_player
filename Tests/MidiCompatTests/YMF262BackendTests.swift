@@ -58,7 +58,7 @@ private func makeBackend(rate: Double = 48_000) throws -> YMF262Backend {
 
 /// Minimal v2 WOPL: one melodic bank, 128 identical pure-sine instruments
 /// (modulator TL 63 silent, carrier TL 0) unless `fourOperator`.
-private func makeSynthWOPL(fourOperator: Bool = false) -> Data {
+private func makeSynthWOPL(fourOperator: Bool = false, operatorAVEKF: UInt8 = 0x01) -> Data {
     var out = Data("WOPL3-BANK".utf8)
     out.append(0)
     out.append(contentsOf: [2, 0])  // version 2 LE
@@ -74,7 +74,7 @@ private func makeSynthWOPL(fourOperator: Bool = false) -> Data {
         // ops start at 42, 5 bytes each: modulator TL 0x3F for odd indices.
         for i in 0..<4 {
             let base = 42 + i * 5
-            inst[base] = 0x01  // multiple 1
+            inst[base] = operatorAVEKF  // multiple 1 (+AM/VIB enables if set)
             inst[base + 1] = i % 2 == 1 ? 0x3F : 0x00  // TL
             inst[base + 2] = 0xF0  // attack 15, decay 0
             inst[base + 3] = 0x77  // sustain 7, release 7
@@ -438,4 +438,34 @@ private func makeSynthWOPL(fourOperator: Bool = false) -> Data {
         }
     }
     #expect(decayed)
+}
+
+@Test func modWheelAddsAudibleVibratoTremolo() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL(operatorAVEKF: 0xC1))
+    try backend.configure(sampleRate: 48_000)
+    func windowRMSVariation() -> Double {
+        // Coefficient of variation of 50 ms window RMS over 1.5 s.
+        let audio = ymfRender(backend, seconds: 1.5, rate: 48_000)
+        let win = 2400
+        var rmsValues: [Double] = []
+        for start in stride(from: 0, to: audio.l.count - win, by: win) {
+            rmsValues.append(Double(ymfRMS(audio.l[start..<(start + win)])))
+        }
+        let mean = rmsValues.reduce(0, +) / Double(rmsValues.count)
+        let variance =
+            rmsValues.reduce(0) { $0 + ($1 - mean) * ($1 - mean) }
+            / Double(rmsValues.count)
+        return variance.squareRoot() / mean
+    }
+    backend.setRegisterRecordingEnabled(true)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 69, velocity: 127))])
+    _ = ymfRender(backend, seconds: 1.5, rate: 48_000)  // settle gain law
+    let calm = windowRMSVariation()
+    ymfSend(backend, [ymfTimed(.controlChange(controller: 1, value: 127))])
+    let wobbly = windowRMSVariation()
+    #expect(calm < 0.08, "steady tone CV \(calm)")
+    #expect(wobbly > calm * 2, "mod wheel wobble CV \(wobbly) vs calm \(calm)")
+    let bdWrites = backend.recordedRegisterWrites().filter { $0.address == 0xBD }
+    #expect(bdWrites.contains { ($0.data & 0xC0) == 0xC0 })
 }

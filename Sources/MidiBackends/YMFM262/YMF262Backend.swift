@@ -50,6 +50,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 * (Double(bendRangeSemitones) + Double(bendRangeCents) / 100)
         }
         var sustainPedal: Bool = false  // CC64
+        var modWheel: UInt8 = 0  // CC1
+        var channelPressure: UInt8 = 0
     }
 
     private struct LiveVoice {
@@ -252,10 +254,16 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         writeDeepBits()
     }
 
+    /// BD byte = bank deep bits, plus AM/VIB depth bits while any
+    /// channel's mod wheel or channel pressure is active. BD is
+    /// chip-global: wheel/pressure from any channel affects all chips
+    /// (documented side effect, spec §5).
     private func writeDeepBits() {
         var bd: UInt8 = 0
         if bankSet.deepTremolo { bd |= 0x80 }
         if bankSet.deepVibrato { bd |= 0x40 }
+        let modActive = channelStates.contains { $0.modWheel > 0 || $0.channelPressure > 0 }
+        if modActive { bd |= 0xC0 }
         for chip in chips { writeReg(chip, 0xBD, bd) }
     }
 
@@ -328,6 +336,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             case .pitchBend(let value):
                 channelStates[Int(ch)].bendValue = value
                 applyBend(ch)
+            case .channelPressure(let pressure):
+                channelStates[Int(ch)].channelPressure = pressure
+                writeDeepBits()
             case .pitchBendRange(let semitones, let cents):
                 channelStates[Int(ch)].bendRangeSemitones = semitones
                 channelStates[Int(ch)].bendRangeCents = cents
@@ -340,7 +351,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 channelStates[Int(ch)].program = program
             case .setDrumChannel(let isDrum):
                 channelStates[Int(ch)].drum = isDrum
-            case .channelPressure, .polyPressure,
+            case .polyPressure,
                 .selectPreset, .channelFineTuning,
                 .channelCoarseTuning, .modDepthRange,
                 .drumKeyParameter, .sysEx,
@@ -631,6 +642,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             channelStates[Int(ch)].volume = value
         case 11:
             channelStates[Int(ch)].expression = value
+        case 1:
+            channelStates[Int(ch)].modWheel = value
+            writeDeepBits()
         case 10:
             channelStates[Int(ch)].pan = value
         case 120:
