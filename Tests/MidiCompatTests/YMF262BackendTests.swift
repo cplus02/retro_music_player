@@ -562,3 +562,22 @@ private func makeSynthWOPL(
     let measured = Double(crossings) / (Double(audio.l.count) / 48_000)
     #expect(abs(measured - 440) / 440 < 0.025, "measured \(measured) Hz")
 }
+
+@Test func rhythmDrumSoundsViaBDTrigger() throws {
+    // Percussion patch flagged bass-drum rhythm (0x08): with a rhythm bank
+    // loaded, rhythm mode turns on, the drum triggers via BD bit 4, and
+    // melodic voices still sound on the same backend.
+    let backend = YMF262Backend()
+    try backend.loadBank(
+        makeSynthWOPL(percussionBanks: 1, percussionFixedNote: 45, percussionFlags: 0x08))
+    try backend.configure(sampleRate: 48_000)
+    backend.setRegisterRecordingEnabled(true)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 36, velocity: 127), channel: 9)])
+    let drum = ymfRender(backend, seconds: 0.15, rate: 48_000)
+    #expect(ymfRMS(drum.l[...]) > 0.001)
+    let bdWrites = backend.recordedRegisterWrites().filter { $0.address == 0xBD }
+    #expect(bdWrites.contains { ($0.data & 0x30) == 0x30 })  // rhythmEnable | BD trigger
+    ymfSend(backend, [ymfTimed(.noteOn(note: 69, velocity: 127))])
+    let melodic = ymfRender(backend, seconds: 0.15, rate: 48_000)
+    #expect(ymfRMS(melodic.l[...]) > 0.001)
+}

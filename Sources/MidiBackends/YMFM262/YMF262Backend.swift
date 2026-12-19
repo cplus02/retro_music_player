@@ -70,11 +70,16 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         var note: UInt8
         /// Poly-pressure detune in cents (0...100, [INFERENCE] mapping).
         var polyCents: Double = 0
+        /// Rhythm-mode voice: BD-triggered, never key-off'd via B0.
+        var isRhythm: Bool = false
     }
 
     private var chips: [OpaquePointer] = []
     private var bankSet: WOPLBankSet
     private var allocator = OPL3VoiceAllocator(chipCount: YMF262Backend.defaultNumChips)
+    /// Rhythm mode (chip 0 BD/SD/HH/TOM/TOP): on when the loaded bank has
+    /// any rhythm-classified percussion instrument (decision C).
+    private var rhythmEnabled = false
     private var channelStates: [ChannelState]
     private var numChips = YMF262Backend.defaultNumChips
     private var deviceSampleRate: Double = 0
@@ -139,6 +144,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             bankSet = try! WOPLBankParser.parse(bundled)
         }
         _ = bundled
+        rhythmEnabled = bankSet.hasRhythmInstruments
+        allocator = OPL3VoiceAllocator(
+            chipCount: numChips, rhythmReserved: rhythmEnabled)
     }
 
     deinit {
@@ -179,7 +187,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         deviceSampleRate = sampleRate
         makeChips(count: numChips)
         makeResamplers(outputRate: sampleRate)
-        allocator = OPL3VoiceAllocator(chipCount: numChips)
+        allocator = OPL3VoiceAllocator(chipCount: numChips, rhythmReserved: rhythmEnabled)
         channelStates = Self.defaultChannelStates()
         masterVol = LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
         clearTracking()
@@ -225,6 +233,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             throw EngineError.backendInitFailed("ymf262: bank rejected (\(error))")
         }
         bankSet = parsed
+        rhythmEnabled = bankSet.hasRhythmInstruments
+        allocator = OPL3VoiceAllocator(chipCount: numChips, rhythmReserved: rhythmEnabled)
         if configured {
             doAllSoundOff()
             writeDeepBits()
@@ -266,13 +276,20 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     /// channel's mod wheel or channel pressure is active. BD is
     /// chip-global: wheel/pressure from any channel affects all chips
     /// (documented side effect, spec §5).
-    private func writeDeepBits() {
+    private func bdByte(chipIndex: Int, trigger: UInt8 = 0) -> UInt8 {
         var bd: UInt8 = 0
         if bankSet.deepTremolo { bd |= 0x80 }
         if bankSet.deepVibrato { bd |= 0x40 }
         let modActive = channelStates.contains { $0.modWheel > 0 || $0.channelPressure > 0 }
         if modActive { bd |= 0xC0 }
-        for chip in chips { writeReg(chip, 0xBD, bd) }
+        if rhythmEnabled && chipIndex == 0 { bd |= 0x20 }
+        return bd | trigger
+    }
+
+    private func writeDeepBits() {
+        for (index, chip) in chips.enumerated() {
+            writeReg(chip, 0xBD, bdByte(chipIndex: index))
+        }
     }
 
     private func makeResamplers(outputRate: Double) {
@@ -535,7 +552,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     }
 
     private func keyOff(_ slot: OPL3VoiceAllocator.Slot) {
-        guard let live = liveVoices[slot] else { return }
+        guard let live = liveVoices[slot], !live.isRhythm else { return }
         let chip = chips[slot.chip]
         let b0 = UInt16(0xB0 + OPL3RegisterPlan.channelOffset(slot.channel))
         writeReg(
@@ -555,8 +572,20 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 .instrument(program: ast.program)
         }
         guard let instrument else { return }
+        let rhythmKind: OPL3RhythmKind? =
+            (rhythmEnabled && ast.drum)
+            ? instrument.rhythmKind.map { wopl in
+                switch wopl {
+                case .bassDrum: return .bassDrum
+                case .snare: return .snare
+                case .tomTom: return .tomTom
+                case .cymbal: return .cymbal
+                case .hiHat: return .hiHat
+                }
+            } : nil
         let kind: OPL3VoiceAllocator.Kind =
-            instrument.kind == .fourOperator ? .fourOperator : .twoOperator
+            rhythmKind.map { .rhythm($0) }
+            ?? (instrument.kind == .fourOperator ? .fourOperator : .twoOperator)
         guard let alloc = allocator.noteOn(channel: ch, key: note, kind: kind) else {
             droppedVoiceCount.wrappingAdd(1, ordering: .relaxed)
             return
@@ -603,11 +632,16 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         liveVoices[alloc.slot] = LiveVoice(
             block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
             midiChannel: ch, baseTarget: targetNote,
-            tlPatchBytes: masterPatchBytes, velocityAtten: velAtten, note: note)
+            tlPatchBytes: masterPatchBytes, velocityAtten: velAtten, note: note,
+            isRhythm: rhythmKind != nil)
         for w in OPL3RegisterPlan.keyOnWrites(
             channel: alloc.slot.channel, block: p.block, fnum: p.fnum)
         {
             writeReg(chip, UInt16(w.address), w.data)
+        }
+        if let rhythmKind {
+            // BD trigger starts the drum envelope (chip 0, this kind's bit).
+            writeReg(chips[0], 0xBD, bdByte(chipIndex: 0, trigger: rhythmKind.bdBit))
         }
         if let partner = alloc.partner {
             liveVoices[partner] = LiveVoice(
