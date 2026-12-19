@@ -316,3 +316,40 @@ private func makeSynthWOPL(fourOperator: Bool = false) -> Data {
     ymfSend(backend, [ymfTimed(.noteOn(note: 60, velocity: 100))])
     #expect(backend.consumeDroppedVoiceCount() == 0)
 }
+
+@Test func concurrentRenderAndSendDoesNotCrash() throws {
+    // Render thread + send thread hammering the same backend (TSan
+    // evidence for WP2b-2): must not crash and must stay finite.
+    let backend = try makeBackend()
+    let group = DispatchGroup()
+    let renderQueue = DispatchQueue(label: "ymf262-test-render")
+    let sendQueue = DispatchQueue(label: "ymf262-test-send")
+    group.enter()
+    renderQueue.async {
+        for _ in 0..<200 {
+            var left = [Float](repeating: 0, count: 512)
+            var right = [Float](repeating: 0, count: 512)
+            left.withUnsafeMutableBufferPointer { lp in
+                right.withUnsafeMutableBufferPointer { rp in
+                    backend.render(left: lp.baseAddress!, right: rp.baseAddress!, frameCount: 512)
+                }
+            }
+        }
+        group.leave()
+    }
+    group.enter()
+    sendQueue.async {
+        for i in 0..<200 {
+            let note = UInt8(48 + (i % 24))
+            if i % 2 == 0 {
+                ymfSend(backend, [ymfTimed(.noteOn(note: note, velocity: 100))])
+            } else {
+                ymfSend(backend, [ymfTimed(.noteOff(note: note, velocity: 0))])
+            }
+        }
+        group.leave()
+    }
+    #expect(group.wait(timeout: .now() + 60) == .success)
+    let audio = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(audio.l.allSatisfy { $0.isFinite } && audio.r.allSatisfy { $0.isFinite })
+}
