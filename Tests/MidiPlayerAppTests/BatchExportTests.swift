@@ -3,6 +3,7 @@
 // mid-batch cancel, and missing-file skip.
 
 import Foundation
+import MidiAudio
 import MidiEngineKit
 @_spi(Testing) import MidiEngineKit
 import Testing
@@ -148,7 +149,8 @@ private final class ExportHarness {
         #expect(targets.count == 4)
         let outDir = h.root.appendingPathComponent("cancelOut", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-        p.exports.exportWAV(targets: targets, to: outDir, format: .float32, rounds: 99, fade: 0, limit: 120)
+        p.exports.exportWAV(
+            targets: targets, to: outDir, format: .float32, rounds: 99, fade: 0, limit: 120)
         p.exports.cancelExport()
         await h.waitForExportIdle()
         #expect(p.exports.exportProgress == nil)
@@ -177,12 +179,58 @@ private final class ExportHarness {
         #expect(targets.count == 2)
         let outDir = h.root.appendingPathComponent("skipOut", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-        p.exports.exportWAV(targets: targets, to: outDir, format: .pcm16, rounds: 1, fade: 0, limit: 1)
+        p.exports.exportWAV(
+            targets: targets, to: outDir, format: .pcm16, rounds: 1, fade: 0, limit: 1)
         await h.waitForExportIdle()
         #expect(
             FileManager.default.fileExists(atPath: outDir.appendingPathComponent("good1.wav").path))
         #expect(
             FileManager.default.fileExists(atPath: outDir.appendingPathComponent("good2.wav").path))
         #expect(p.toasts.toasts.contains { $0.text.contains("批次匯出完成") })
+    }
+
+    /// Batch-5 app-export gate: driven by Scripts/fuzz-run.py via env
+    /// (RMP_FUZZ_EXPORT=1, RMP_FUZZ_EXPORT_LIST=<listfile>). Returns immediately
+    /// without the env vars. Walks the full ExportCoordinator.exportMedia
+    /// pipeline (all formats incl. mp4Video, periodic cancelExport) per file;
+    /// handled export errors surface as toasts and are only printed here —
+    /// a crash in this process is the finding.
+    @Test @MainActor func fuzzAppExportGate() async throws {
+        guard ProcessInfo.processInfo.environment["RMP_FUZZ_EXPORT"] != nil,
+            let listPath = ProcessInfo.processInfo.environment["RMP_FUZZ_EXPORT_LIST"]
+        else { return }
+        let paths = try String(contentsOfFile: listPath, encoding: .utf8)
+            .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let h = try ExportHarness()
+        defer { h.tearDown() }
+        let p = h.player
+        let outDir = h.root.appendingPathComponent("fuzz-out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        let formats: [ExportMediaFormat] = [.wav, .flac, .m4aAAC, .alac, .aiff, .mp4Video]
+        for (i, path) in paths.enumerated() {
+            let url = URL(fileURLWithPath: path)
+            let target = ExportTarget(title: url.lastPathComponent, url: url)
+            let fmt = formats[i % formats.count]
+            let dest = outDir.appendingPathComponent("f\(i).\(fmt.fileExtension)")
+            if i % 4 == 3 {
+                p.exports.exportMedia(
+                    targets: [target], to: dest, mediaFormat: fmt,
+                    quality: ExportQuality(), rounds: 99, fade: 0, limit: 600)
+                try? await Task.sleep(for: .milliseconds(30))
+                p.exports.cancelExport()
+                await h.waitForExportIdle(timeout: 120)
+                print(
+                    "APPEXPORT-CANCEL \(i) \(fmt.rawValue) progressNil=\(p.exports.exportProgress == nil)"
+                )
+                continue
+            }
+            p.exports.exportMedia(
+                targets: [target], to: dest, mediaFormat: fmt,
+                quality: ExportQuality(), rounds: 1, fade: 0, limit: 30)
+            await h.waitForExportIdle(timeout: 120)
+            let exists = FileManager.default.fileExists(atPath: dest.path)
+            print("APPEXPORT \(i) \(fmt.rawValue) exists=\(exists)")
+        }
     }
 }
