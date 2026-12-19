@@ -585,8 +585,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         for w in writes {
             writeReg(chip, UInt16(w.address), w.data)
         }
+        // Rust engine alignment (engine.rs:804): on the drum channel the
+        // patch's fixed note wins even without the fixed-pitch flag.
         let baseNote: Double =
-            instrument.isFixedPitch && instrument.fixedNote > 0
+            (ast.drum || instrument.isFixedPitch) && instrument.fixedNote > 0
             ? Double(min(instrument.fixedNote, 127)) : Double(note)
         let targetNote = baseNote + Double(instrument.noteOffset1)
         let p = OPL3RegisterPlan.pitch(midiNote: targetNote + ast.bendSemitones)
@@ -619,6 +621,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             {
                 writeReg(chip, UInt16(w.address), w.data)
             }
+        }
+        allocator.setLevelHint(slot: alloc.slot, Double(velocity) / 127)
+        if let partner = alloc.partner {
+            allocator.setLevelHint(slot: partner, Double(velocity) / 127)
         }
         markActive(ch, note)
         lastAllocationOutcome = alloc.outcome

@@ -58,16 +58,22 @@ private func makeBackend(rate: Double = 48_000) throws -> YMF262Backend {
 
 /// Minimal v2 WOPL: one melodic bank, 128 identical pure-sine instruments
 /// (modulator TL 63 silent, carrier TL 0) unless `fourOperator`.
-private func makeSynthWOPL(fourOperator: Bool = false, operatorAVEKF: UInt8 = 0x01) -> Data {
+private func makeSynthWOPL(
+    fourOperator: Bool = false, operatorAVEKF: UInt8 = 0x01,
+    percussionBanks: Int = 0, percussionFixedNote: UInt8 = 0, percussionFlags: UInt8 = 0
+) -> Data {
     var out = Data("WOPL3-BANK".utf8)
     out.append(0)
     out.append(contentsOf: [2, 0])  // version 2 LE
     out.append(contentsOf: [0, 1])  // melodic count BE = 1
-    out.append(contentsOf: [0, 0])  // percussion count BE = 0
+    out.append(contentsOf: [0, UInt8(percussionBanks)])  // percussion count BE
     out.append(0)  // flags
     out.append(1)  // volume model
-    out.append(contentsOf: [UInt8](repeating: 0, count: 32))  // bank name
-    out.append(contentsOf: [0, 0])  // lsb, msb
+    // All bank headers first (layout per wopl_file.c), then instruments.
+    for _ in 0..<(1 + percussionBanks) {
+        out.append(contentsOf: [UInt8](repeating: 0, count: 32))  // bank name
+        out.append(contentsOf: [0, 0])  // lsb, msb
+    }
     for _ in 0..<128 {
         var inst = [UInt8](repeating: 0, count: 62)
         inst[39] = fourOperator ? 0x01 : 0x00  // flags: four-operator
@@ -81,6 +87,22 @@ private func makeSynthWOPL(fourOperator: Bool = false, operatorAVEKF: UInt8 = 0x
             inst[base + 4] = 0x00
         }
         out.append(contentsOf: inst)
+    }
+    for _ in 0..<percussionBanks {
+        for _ in 0..<128 {
+            var inst = [UInt8](repeating: 0, count: 62)
+            inst[38] = percussionFixedNote
+            inst[39] = percussionFlags
+            for i in 0..<4 {
+                let base = 42 + i * 5
+                inst[base] = operatorAVEKF
+                inst[base + 1] = i % 2 == 1 ? 0x3F : 0x00
+                inst[base + 2] = 0xF0
+                inst[base + 3] = 0x77
+                inst[base + 4] = 0x00
+            }
+            out.append(contentsOf: inst)
+        }
     }
     return out
 }
@@ -349,7 +371,9 @@ private func makeSynthWOPL(fourOperator: Bool = false, operatorAVEKF: UInt8 = 0x
         }
         group.leave()
     }
-    #expect(group.wait(timeout: .now() + 600) == .success)
+    let finished = group.wait(timeout: .now() + 600) == .success
+    #expect(finished)
+    guard finished else { return }  // never render alongside the bg thread
     let audio = ymfRender(backend, seconds: 0.05, rate: 48_000)
     #expect(audio.l.allSatisfy { $0.isFinite } && audio.r.allSatisfy { $0.isFinite })
 }
@@ -520,4 +544,21 @@ private func makeSynthWOPL(fourOperator: Bool = false, operatorAVEKF: UInt8 = 0x
     ymfSend(backend, [ymfTimed(.polyPressure(note: 70, pressure: 127))])
     _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
     #expect(abs(measuredHz() - 466.16) / 466.16 < 0.025)
+}
+
+@Test func drumChannelForcesFixedNote() throws {
+    // Percussion bank: every patch fixed at note 69. Key 36 on the drum
+    // channel (9) must sound at 440 Hz, not 65.4 Hz.
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL(percussionBanks: 1, percussionFixedNote: 69))
+    try backend.configure(sampleRate: 48_000)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 36, velocity: 127), channel: 9)])
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    let audio = ymfRender(backend, seconds: 0.3, rate: 48_000)
+    var crossings = 0
+    for i in 1..<audio.l.count where audio.l[i - 1] < 0 && audio.l[i] >= 0 {
+        crossings += 1
+    }
+    let measured = Double(crossings) / (Double(audio.l.count) / 48_000)
+    #expect(abs(measured - 440) / 440 < 0.025, "measured \(measured) Hz")
 }
