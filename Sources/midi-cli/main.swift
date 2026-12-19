@@ -45,7 +45,7 @@ import MidiSequencer
             midi-cli — MidiEngineKit acceptance tool
             Usage:
               midi-cli inspect <file.mid>
-              midi-cli play <file.mid> [--backend auto|fluidsynth|adlmidi|opl3|mt32|au|mu2000|opna]
+              midi-cli play <file.mid> [--backend auto|fluidsynth|adlmidi|opl3|ymf262|mt32|au|mu2000|opna]
                 [--fm-engine adlmidi|opl3]
                 [--sf2 <path[|path...]>] [--standard auto|gm|gm2|gs|xg|mt32] [--au <name>]
                 [--mt32-rom <dir>] [--mt32-machine <id>]
@@ -53,7 +53,7 @@ import MidiSequencer
                 [--loop-count N] [--fade-out S]
               midi-cli render <file.mid> -o out.wav [--format pcm16|pcm24|float32]
                 [--loop-count N] [--fade-out S] [--max-seconds S] [--sequence <index>|all]
-                [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|adlmidi|opl3|mt32|au|mu2000|opna]
+                [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|adlmidi|opl3|ymf262|mt32|au|mu2000|opna]
                 [--fm-engine adlmidi|opl3]
                 [--sf2 <path[|path...]>] [--au <name>] [--mt32-rom <dir>] [--mt32-machine <id>]
               midi-cli fuzz-one <inspect|loadseek|render> <file> [--backend X] [--out wav]
@@ -102,6 +102,7 @@ enum CLIFlags {
         case "fluidsynth": return .fixed(.fluidsynth)
         case "adlmidi": return .fixed(.adlmidi)
         case "opl3": return .fixed(.opl3)
+        case "ymf262": return .fixed(.ymf262)
         case "mt32": return .fixed(.mt32)
         case "mu2000": return .fixed(.mu2000)
         case "opna": return .fixed(.opna)
