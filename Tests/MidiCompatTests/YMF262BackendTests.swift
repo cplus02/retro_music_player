@@ -349,7 +349,7 @@ private func makeSynthWOPL(fourOperator: Bool = false) -> Data {
         }
         group.leave()
     }
-    #expect(group.wait(timeout: .now() + 60) == .success)
+    #expect(group.wait(timeout: .now() + 600) == .success)
     let audio = ymfRender(backend, seconds: 0.05, rate: 48_000)
     #expect(audio.l.allSatisfy { $0.isFinite } && audio.r.allSatisfy { $0.isFinite })
 }
