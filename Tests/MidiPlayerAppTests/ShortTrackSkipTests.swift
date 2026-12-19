@@ -1317,6 +1317,32 @@ private final class LoadRecorder {
 
 /// rig for zero-track tests: static probe + loaded-song recheck both key on
 /// the file's last path component.
+private final class ProbeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Int?, Never>?
+    private var _entered = false
+    var entered: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _entered
+    }
+    func wait() async -> Int? {
+        await withCheckedContinuation { cont in
+            lock.lock()
+            continuation = cont
+            _entered = true
+            lock.unlock()
+        }
+    }
+    func release(_ value: Int?) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(returning: value)
+    }
+}
+
 @MainActor
 private func rigZeroTrackSegmentProbes(_ qc: QueueCoordinator, zeroNames: Set<String>) {
     qc.inspectSegmentCountAction = { url in
@@ -1527,5 +1553,80 @@ private func rigZeroTrackSegmentProbes(_ qc: QueueCoordinator, zeroNames: Set<St
         #expect(outcome == .noCandidate(skippedShort: false))
         #expect(qc2.queue.currentIndex == 1)
         #expect(h2.player.toasts.toasts.map(\.text) == toastsBefore2)
+    }
+
+    @Test @MainActor func autoAdvanceSupersededDuringZeroProbeDoesNotLoadStaleCandidate()
+        async throws
+    {
+        let h = try Harness(library: { root in
+            makeNoDurationLibrary(at: root.appendingPathComponent("lib"))
+        })
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        let gate = ProbeGate()
+        qc.inspectSegmentCountAction = { url in
+            url.lastPathComponent == "g1.mid" ? await gate.wait() : 1
+        }
+        qc.currentSongSegmentCountProvider = { 1 }
+        var recordedLoads: [String] = []
+        let originalLoad = qc.loadSongAction
+        qc.loadSongAction = { url in
+            recordedLoads.append(url.lastPathComponent)
+            await originalLoad(url)
+        }
+        qc.queue.appendItems([
+            try h.item("g0.mid", beats: 40, duration: 20.0),
+            try h.item("g1.mid", beats: 40, duration: 20.0),
+            try h.item("g2.mid", beats: 40, duration: 20.0),
+        ])
+        qc.syncQueueState()
+        try await h.loadCurrentAndPlay(0)
+        recordedLoads.removeAll()
+        let advanceTask = Task { await qc.autoAdvance() }
+        try await waitFor(gate.entered, message: "autoAdvance probe reached gate")
+        await qc.playQueueItem(at: 2)
+        try await waitFor(h.player.songTitle == "g2", message: "newer navigation plays g2")
+        let loadsBeforeRelease = recordedLoads
+        gate.release(1)
+        await advanceTask.value
+        #expect(qc.queue.currentIndex == 2)
+        #expect(h.player.songTitle == "g2")
+        #expect(recordedLoads == loadsBeforeRelease)
+        #expect(!recordedLoads.contains("g1.mid"))
+    }
+
+    @Test @MainActor func loadFirstSupersededDuringZeroProbeDoesNotLoadStaleStart() async throws {
+        let h = try Harness(library: { root in
+            makeNoDurationLibrary(at: root.appendingPathComponent("lib"))
+        })
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        let gate = ProbeGate()
+        qc.inspectSegmentCountAction = { url in
+            url.lastPathComponent == "g1.mid" ? await gate.wait() : 1
+        }
+        qc.currentSongSegmentCountProvider = { 1 }
+        var recordedLoads: [String] = []
+        let originalLoad = qc.loadSongAction
+        qc.loadSongAction = { url in
+            recordedLoads.append(url.lastPathComponent)
+            await originalLoad(url)
+        }
+        qc.queue.appendItems([
+            try h.item("g1.mid", beats: 40, duration: 20.0),
+            try h.item("g2.mid", beats: 40, duration: 20.0),
+        ])
+        qc.syncQueueState()
+        let loadTask = Task { await qc.loadFirstQualifiedTrack(autoPlay: true) }
+        try await waitFor(gate.entered, message: "loadFirst probe reached gate")
+        await qc.playQueueItem(at: 1)
+        try await waitFor(h.player.songTitle == "g2", message: "newer navigation plays g2")
+        let loadsBeforeRelease = recordedLoads
+        gate.release(1)
+        _ = await loadTask.value
+        #expect(qc.queue.currentIndex == 1)
+        #expect(h.player.songTitle == "g2")
+        #expect(recordedLoads == loadsBeforeRelease)
+        #expect(!recordedLoads.contains("g1.mid"))
     }
 }

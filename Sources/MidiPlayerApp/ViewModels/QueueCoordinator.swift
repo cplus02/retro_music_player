@@ -329,7 +329,9 @@ public final class QueueCoordinator {
         if !skip.enabled {
             // 零軌略過與短曲開關無關：起點為零軌（已知或探測）才落入下方
             // 迴圈（短曲檢查在關閉時皆不觸發）；其餘維持直接載入起點。
-            if await !isZeroTrackCandidate(at: start, segmentOf: segmentOf) {
+            let startIsZero = await isZeroTrackCandidate(at: start, segmentOf: segmentOf)
+            guard generation == navigationGeneration else { return false }
+            if !startIsZero {
                 queue.play(at: start)
                 syncQueueState()
                 await loadQueueItem(queue.queue[start])
@@ -370,10 +372,13 @@ public final class QueueCoordinator {
                 continue  // 已知短曲：零載入略過
             }
             // 未知時長：無副作用靜態探測（解析檔頭，不觸碰現場引擎）。
-            if knownSegments == nil, await probeIsZeroTrack(url) {
+            if knownSegments == nil {
+                let zero = await probeIsZeroTrack(url)
                 guard generation == navigationGeneration else { return false }
-                candidate = nextSequentialCandidate(after: index)
-                continue  // 探測零軌：靜默略過
+                if zero {
+                    candidate = nextSequentialCandidate(after: index)
+                    continue  // 探測零軌：靜默略過
+                }
             }
             if known == nil {
                 let inspected = await inspectDurationAction(url)
@@ -517,16 +522,18 @@ public final class QueueCoordinator {
                 await loadQueueItem(item)
                 return false
             }
-            if let known = knownSegmentCount(of: item, url: url, lookup: segmentOf), known == 0 {
+            let knownSegments = knownSegmentCount(of: item, url: url, lookup: segmentOf)
+            if knownSegments == 0 {
                 candidate = nextSequentialCandidate(after: idx)
                 continue
             }
-            if knownSegmentCount(of: item, url: url, lookup: segmentOf) == nil,
-                await probeIsZeroTrack(url)
-            {
+            if knownSegments == nil {
+                let zero = await probeIsZeroTrack(url)
                 guard generation == navigationGeneration else { return false }
-                candidate = nextSequentialCandidate(after: idx)
-                continue
+                if zero {
+                    candidate = nextSequentialCandidate(after: idx)
+                    continue
+                }
             }
             queue.play(at: idx)
             movedPlayhead = true
@@ -573,10 +580,9 @@ public final class QueueCoordinator {
             guard let candidate, visited.insert(candidate).inserted else { return false }
             guard generation == navigationGeneration else { return false }
             cursor = candidate
-            if await isZeroTrackCandidate(at: candidate, segmentOf: segmentOf) {
-                guard generation == navigationGeneration else { return false }
-                continue
-            }
+            let zero = await isZeroTrackCandidate(at: candidate, segmentOf: segmentOf)
+            guard generation == navigationGeneration else { return false }
+            if zero { continue }
             return await playQueueItem(at: candidate)
         }
     }
@@ -612,8 +618,9 @@ public final class QueueCoordinator {
             guard visited.insert(candidate).inserted else {
                 return .noCandidate(skippedShort: false)
             }
-            if await isZeroTrackCandidate(at: candidate, segmentOf: segmentOf) {
-                guard generation == navigationGeneration else { return .superseded }
+            let zero = await isZeroTrackCandidate(at: candidate, segmentOf: segmentOf)
+            guard generation == navigationGeneration else { return .superseded }
+            if zero {
                 guard let prev = previousCandidate(after: candidate) else {
                     return .noCandidate(skippedShort: false)
                 }
@@ -667,9 +674,10 @@ public final class QueueCoordinator {
                 continue  // 已知短曲：零載入略過
             }
             // 未知時長：無副作用靜態探測（解析檔頭，不觸碰現場引擎）。
-            if knownSegments == nil, await probeIsZeroTrack(url) {
+            if knownSegments == nil {
+                let zero = await probeIsZeroTrack(url)
                 guard generation == navigationGeneration else { return .superseded }
-                continue  // 探測零軌：靜默略過
+                if zero { continue }  // 探測零軌：靜默略過
             }
             if known == nil {
                 let inspected = await inspectDurationAction(url)
@@ -1048,9 +1056,10 @@ public final class QueueCoordinator {
                 continue
             }
             // 未知時長：無副作用靜態探測（不重啟已結束的現場、不閃卡片）。
-            if knownSegments == nil, await probeIsZeroTrack(url) {
+            if knownSegments == nil {
+                let zero = await probeIsZeroTrack(url)
                 guard generation == navigationGeneration else { return }
-                continue  // 探測零軌：靜默略過
+                if zero { continue }  // 探測零軌：靜默略過
             }
             if !repeatOneReplay, skip.enabled, known == nil {
                 let inspected = await inspectDurationAction(url)
@@ -1324,9 +1333,10 @@ public final class QueueCoordinator {
                 skippedShort += 1
                 continue
             }
-            if knownSegments == nil, await probeIsZeroTrack(url) {
+            if knownSegments == nil {
+                let zero = await probeIsZeroTrack(url)
                 guard generation == navigationGeneration else { return }
-                continue  // 探測零軌：靜默略過
+                if zero { continue }  // 探測零軌：靜默略過
             }
             if known == nil {
                 let inspected = await inspectDurationAction(url)
@@ -1466,15 +1476,16 @@ public final class QueueCoordinator {
     }
 
     private func performSystemOpen(supported: [URL], skipped: Int) async -> SystemOpenOutcome {
-        navigationGeneration += 1
-        let generation = navigationGeneration
         library.add(urls: supported)
         if supported.count == 1, let url = supported.first {
             // 零軌單檔：靜默剔除，不入佇列、不載入、不提示、不計 skipped。
+            // 世代累加/捕捉在探測之後：開檔事件一律生效（探測期間的較新
+            // 導覽不使本次開檔過期；舊碼在載入前本就是同步取得世代）。
             if await probeIsZeroTrack(url) {
-                guard generation == navigationGeneration else { return .ignored(skipped: skipped) }
                 return .ignored(skipped: skipped)
             }
+            navigationGeneration += 1
+            let generation = navigationGeneration
             let item = playlistStore.makeItem(for: url)
             queue.loadSingle(item)
             syncQueueState()
@@ -1492,6 +1503,8 @@ public final class QueueCoordinator {
             toasts.enqueue(L10n.tr("ui.eb66ad9089"))
             return .ignored(skipped: skipped + 1)
         }
+        navigationGeneration += 1
+        let generation = navigationGeneration
         // Multi-file: append (then auto-sort) and start from the first
         // playable track so existing queue content is preserved. With
         // short-track skip enabled, known-short tracks are skipped without
@@ -1532,11 +1545,12 @@ public final class QueueCoordinator {
                 skippedShort += 1
                 continue
             }
-            if knownSegments == nil, await probeIsZeroTrack(url) {
+            if knownSegments == nil {
+                let zero = await probeIsZeroTrack(url)
                 guard generation == navigationGeneration else {
                     return .ignored(skipped: skipped + failed + skippedShort)
                 }
-                continue  // 探測零軌：靜默剔除
+                if zero { continue }  // 探測零軌：靜默剔除
             }
             if skip.enabled, known == nil {
                 let inspected = await inspectDurationAction(url)
