@@ -156,6 +156,11 @@ let package = Package(
             dependencies: [
                 "MidiEngineKit", "MidiEngineCore", "MidiBackends", "MidiSequencer",
                 "MidiCompat", "MidiAudio",
+            ],
+            // Fuzz repro fixtures are read source-relative (#filePath); not resources.
+            exclude: [
+                "Fixtures/fuzz-smpte-zero-ticks-per-frame.mid",
+                "Fixtures/fuzz-active-note-tracker-fifo-overflow.mid",
             ]
         ),
         .testTarget(
