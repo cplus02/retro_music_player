@@ -103,6 +103,11 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     /// it was dropped from tracking (diagnosed once per load) and its Off
     /// takes the orphan path.
     case noteTrackerUnseenKey
+    /// The exclusive-render gate timed out (~200 ms) waiting for an
+    /// in-flight render block; a control-side mutation proceeded without
+    /// exclusivity (previous behavior). Indicates a render block far
+    /// slower than normal, or a render thread stuck.
+    case renderGateTimeout
     /// A PLAY5 (.M) sequence was converted at load. OPNA reproduces the
     /// original driver; any other backend plays plain MIDI notes.
     case play5Sequence
