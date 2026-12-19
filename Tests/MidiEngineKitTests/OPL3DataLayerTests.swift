@@ -149,3 +149,131 @@ private func makeV2File(melodic: Int, percussion: Int, flags: UInt8 = 0) -> Data
         }
     }
 }
+
+// MARK: - OPL3RegisterPlan
+
+@Test func operatorAndChannelOffsetsMatchYmfmFormulas() {
+    let expectedOps: [Int] = [
+        0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21,
+        256, 257, 258, 259, 260, 261, 264, 265, 266, 267, 268, 269,
+        272, 273, 274, 275, 276, 277,
+    ]
+    #expect(expectedOps.count == 36)
+    for opnum in 0..<36 {
+        #expect(OPL3RegisterPlan.operatorOffset(opnum) == expectedOps[opnum])
+    }
+    // Channel 0's four-operator chain: ymfm opnums 0/3/6/9 at register
+    // offsets 0/3/8/11 (character bank).
+    #expect(
+        [0, 3, 6, 9].map { OPL3RegisterPlan.register(opnum: $0, kind: .character) } == [
+            0x20, 0x23, 0x28, 0x2B,
+        ])
+    #expect(OPL3RegisterPlan.channelOffset(0) == 0)
+    #expect(OPL3RegisterPlan.channelOffset(8) == 8)
+    #expect(OPL3RegisterPlan.channelOffset(9) == 0x100)
+    #expect(OPL3RegisterPlan.channelOffset(17) == 0x108)
+    #expect(OPL3RegisterPlan.fourOperatorBit(masterChannel: 0) == 0)
+    #expect(OPL3RegisterPlan.fourOperatorBit(masterChannel: 2) == 2)
+    #expect(OPL3RegisterPlan.fourOperatorBit(masterChannel: 9) == 3)
+    #expect(OPL3RegisterPlan.fourOperatorBit(masterChannel: 11) == 5)
+}
+
+@Test func pitchConversionIsMonotonicAndClamped() {
+    var previous = -1
+    for note in stride(from: -12.0, through: 140.0, by: 0.5) {
+        let p = OPL3RegisterPlan.pitch(midiNote: note)
+        let encoded = (p.block << 9) | p.fnum
+        #expect(encoded >= previous)
+        #expect((0...7).contains(p.block))
+        #expect((0...511).contains(p.fnum))
+        previous = encoded
+    }
+    #expect(OPL3RegisterPlan.pitch(midiNote: 69) == (block: 3, fnum: 290))
+    #expect(OPL3RegisterPlan.pitch(midiNote: -10) == OPL3RegisterPlan.pitch(midiNote: 0))
+    #expect(OPL3RegisterPlan.pitch(midiNote: 200) == OPL3RegisterPlan.pitch(midiNote: 127))
+    #expect(OPL3RegisterPlan.pitch(midiNote: 127).block == 7)
+    #expect(OPL3RegisterPlan.pitch(midiNote: 127).fnum == 511)
+    #expect(OPL3RegisterPlan.pitch(midiNote: .nan) == (block: 0, fnum: 0))
+    #expect(OPL3RegisterPlan.pitch(midiNote: .infinity) == (block: 0, fnum: 0))
+}
+
+private func makePlanInstrument(
+    fb1: UInt8 = 0x2C, fb2: UInt8 = 0x12
+) -> WOPLInstrument {
+    let ops: [WOPLOpRegs] = [
+        WOPLOpRegs(avekf: 0x10, kslTl: 0xC1, atdec: 0xA0, susrel: 0x50, wave: 0),
+        WOPLOpRegs(avekf: 0x11, kslTl: 0xC2, atdec: 0xA1, susrel: 0x51, wave: 1),
+        WOPLOpRegs(avekf: 0x12, kslTl: 0xC3, atdec: 0xA2, susrel: 0x52, wave: 2),
+        WOPLOpRegs(avekf: 0x13, kslTl: 0xC4, atdec: 0xA3, susrel: 0x53, wave: 3),
+    ]
+    return WOPLInstrument(
+        name: "t", noteOffset1: 0, noteOffset2: 0, velocityOffset: 0, detune: 0,
+        fixedNote: 0, flags: 0, fbConn1: fb1, fbConn2: fb2,
+        ops: ops,
+        delayOnMs: 0, delayOffMs: 0)
+}
+
+private func pairsMatch(
+    _ lhs: [(address: Int, data: UInt8)], _ rhs: [(Int, UInt8)]
+) -> Bool {
+    lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { $0.address == $1.0 && $0.data == $1.1 }
+}
+
+@Test func instrumentWritesTwoOperatorLayout() {
+    let inst = makePlanInstrument()
+    let writes = OPL3RegisterPlan.instrumentWrites(
+        instrument: inst, channel: 0, fourOperator: false,
+        outputLeft: true, outputRight: false, tlOffsets: [4, 0, 0, 0])
+    // Modulator (WOPL op1 -> ymfm op0) first, then carrier (WOPL op0 -> ymfm op3).
+    #expect(writes.count == 11)
+    #expect(writes[0] == (address: 0x20, data: 0x11))  // op1 avekf at ymfm op0
+    #expect(writes[1] == (address: 0x40, data: 0xC0 | 2))  // op1 TL 2 + offset 0 (tlOffsets[1]=0)
+    #expect(writes[5] == (address: 0x23, data: 0x10))  // op0 avekf at ymfm op3
+    #expect(writes[6] == (address: 0x43, data: 0xC0 | 5))  // op0 TL 1 + tlOffsets[0]=4
+    #expect(writes[10] == (address: 0xC0, data: 0x1C))  // (0x2C & 0x0F) | CHA
+    // Determinism.
+    let again = OPL3RegisterPlan.instrumentWrites(
+        instrument: inst, channel: 0, fourOperator: false,
+        outputLeft: true, outputRight: false, tlOffsets: [4, 0, 0, 0])
+    #expect(again.map { "\($0.address):\($0.data)" } == writes.map { "\($0.address):\($0.data)" })
+}
+
+@Test func instrumentWritesFourOperatorIncludesPairing() {
+    let inst = makePlanInstrument()
+    let writes = OPL3RegisterPlan.instrumentWrites(
+        instrument: inst, channel: 0, fourOperator: true,
+        outputLeft: true, outputRight: true)
+    #expect(writes.count == 23)  // 4 ops*5 + C0 + partner C0 + 0x104
+    #expect(writes[writes.count - 3] == (address: 0xC0, data: 0x3C))
+    #expect(writes[writes.count - 2] == (address: 0xC3, data: 0x32))
+    #expect(writes[writes.count - 1] == (address: 0x104, data: 0x01))
+}
+
+@Test func keyAndRhythmWriteBits() {
+    #expect(
+        pairsMatch(
+            OPL3RegisterPlan.keyOnWrites(channel: 0, block: 4, fnum: 0x1AB),
+            [(0xA0, 0xAB), (0xB0, 0x31)]))
+    #expect(
+        pairsMatch(
+            OPL3RegisterPlan.keyOffWrites(channel: 0, block: 4, fnum: 0x1AB),
+            [(0xA0, 0xAB), (0xB0, 0x11)]))
+    #expect(
+        pairsMatch(
+            OPL3RegisterPlan.keyOnWrites(channel: 9, block: 0, fnum: 0),
+            [(0x1A0, 0x00), (0x1B0, 0x20)]))
+    #expect(
+        pairsMatch(
+            OPL3RegisterPlan.rhythmWrites(
+                rhythmEnabled: true, deepTremolo: true, deepVibrato: false,
+                triggers: [.bassDrum, .hiHat]),
+            [(0xBD, 0xB1)]))
+    #expect(
+        pairsMatch(
+            OPL3RegisterPlan.rhythmWrites(
+                rhythmEnabled: false, deepTremolo: false, deepVibrato: true, triggers: [.snare]),
+            [(0xBD, 0x40)]))
+    #expect(OPL3RhythmKind(woplFlags: 0x08) == .bassDrum)
+    #expect(OPL3RhythmKind(woplFlags: 0x28) == .hiHat)
+    #expect(OPL3RhythmKind(woplFlags: 0x00) == nil)
+}

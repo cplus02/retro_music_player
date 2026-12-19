@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Pure register-write planning for the YMF262 (OPL3). No chip calls here:
+// every function returns a deterministic [(address, data)] list the WP2b
+// driver feeds to cymf262_write in order.
+
+import Foundation
+
+enum OPL3RhythmKind: CaseIterable, Equatable {
+    case bassDrum
+    case snare
+    case tomTom
+    case cymbal
+    case hiHat
+
+    /// BD register key bit (bit 4...0, bass first).
+    var bdBit: UInt8 {
+        switch self {
+        case .bassDrum: return 0x10
+        case .snare: return 0x08
+        case .tomTom: return 0x04
+        case .cymbal: return 0x02
+        case .hiHat: return 0x01
+        }
+    }
+
+    init?(woplFlags: UInt8) {
+        switch woplFlags & 0x38 {
+        case 0x08: self = .bassDrum
+        case 0x10: self = .snare
+        case 0x18: self = .tomTom
+        case 0x20: self = .cymbal
+        case 0x28: self = .hiHat
+        default: return nil
+        }
+    }
+}
+
+enum OPL3RegisterPlan {
+    enum RegKind: Int {
+        case character = 0x20
+        case level = 0x40
+        case attackDecay = 0x60
+        case sustainRelease = 0x80
+        case waveform = 0xE0
+    }
+
+    /// ymfm `(opnum % 18) + 2 * ((opnum % 18) / 6) + 0x100 * (opnum / 18)`.
+    static func operatorOffset(_ opnum: Int) -> Int {
+        precondition((0..<36).contains(opnum))
+        return (opnum % 18) + 2 * ((opnum % 18) / 6) + 0x100 * (opnum / 18)
+    }
+
+    /// ymfm `(chnum % 9) + 0x100 * (chnum / 9)`.
+    static func channelOffset(_ channel: Int) -> Int {
+        precondition((0..<18).contains(channel))
+        return (channel % 9) + 0x100 * (channel / 9)
+    }
+
+    static func register(opnum: Int, kind: RegKind) -> Int {
+        kind.rawValue + operatorOffset(opnum)
+    }
+
+    /// MIDI note (fractional allowed) -> (block 0...7, F-number 0...511)
+    /// at the given master clock. F-number was chosen so
+    /// `freq ≈ fnum * 2^block * clock / (72 * 2^20)` lands in [256, 512)
+    /// whenever the ranges allow; out-of-range notes clamp (top notes
+    /// come out slightly sharp-clamped at fnum 511, block 7).
+    /// Non-finite input maps to (0, 0); finite input is clamped to
+    /// MIDI 0...127 first, so results are monotonic in the note value.
+    static func pitch(midiNote: Double, masterClock: Double = 14_318_180) -> (block: Int, fnum: Int)
+    {
+        guard midiNote.isFinite else { return (block: 0, fnum: 0) }
+        let clamped = min(max(midiNote, 0), 127)
+        let freq = 440.0 * pow(2.0, (clamped - 69) / 12)
+        let scaled = freq * 1_048_576.0 * 72.0 / masterClock
+        let block = min(7, max(0, Int(floor(log2(max(scaled, 1)))) - 8))
+        let fnum = min(511, max(0, Int((scaled / Double(1 << block)).rounded())))
+        return (block: block, fnum: fnum)
+    }
+
+    /// The `0x104` four-operator enable bit for a pair master channel
+    /// (pairs 0+3, 1+4, 2+5 → bits 0-2; 9+12, 10+13, 11+14 → bits 3-5).
+    static func fourOperatorBit(masterChannel: Int) -> Int {
+        precondition([0, 1, 2, 9, 10, 11].contains(masterChannel))
+        return masterChannel < 9 ? masterChannel : masterChannel - 6
+    }
+
+    /// Full register write sequence to program an instrument on a slot.
+    /// `tlOffsets` is indexed by WOPL operator index (0 = carrier of the
+    /// first pair, 1 = its modulator, 2/3 = second pair in 4-op mode);
+    /// missing entries count as 0. The emitted `0x104` write carries only
+    /// this pair's bit — the driver ORs it into the fourop byte.
+    static func instrumentWrites(
+        instrument: WOPLInstrument,
+        channel: Int,
+        fourOperator: Bool,
+        outputLeft: Bool,
+        outputRight: Bool,
+        tlOffsets: [Int] = []
+    ) -> [(address: Int, data: UInt8)] {
+        precondition((0..<18).contains(channel))
+        // WOPL ops[] order is carrier-first per pair (bank.rs); ymfm
+        // operator indices for a channel are [modulator, carrier] pairs:
+        // 2-op uses ymfm ops (base, base+3), 4-op chains (base, base+3,
+        // base+6, base+9) across the fixed pairing in the spec.
+        let ymfmOps: [Int] =
+            fourOperator
+            ? [channel, channel + 3, channel + 6, channel + 9]
+            : [channel, channel + 3]
+        let woplOps: [Int] = fourOperator ? [1, 0, 3, 2] : [1, 0]
+        var writes: [(Int, UInt8)] = []
+        for (slot, ymfmOp) in ymfmOps.enumerated() {
+            let woplIndex = woplOps[slot]
+            let op = instrument.ops[woplIndex]
+            let tlOffset = woplIndex < tlOffsets.count ? tlOffsets[woplIndex] : 0
+            let tl = min(63, max(0, Int(op.kslTl & 0x3F) + tlOffset))
+            writes.append((register(opnum: ymfmOp, kind: .character), op.avekf))
+            writes.append((register(opnum: ymfmOp, kind: .level), (op.kslTl & 0xC0) | UInt8(tl)))
+            writes.append((register(opnum: ymfmOp, kind: .attackDecay), op.atdec))
+            writes.append((register(opnum: ymfmOp, kind: .sustainRelease), op.susrel))
+            writes.append((register(opnum: ymfmOp, kind: .waveform), op.wave))
+        }
+        let outputBits: UInt8 = (outputLeft ? 0x10 : 0) | (outputRight ? 0x20 : 0)
+        writes.append(
+            (0xC0 + channelOffset(channel), (instrument.fbConn1 & 0x0F) | outputBits))
+        if fourOperator {
+            let partner = channel + 3
+            writes.append(
+                (0xC0 + channelOffset(partner), (instrument.fbConn2 & 0x0F) | outputBits))
+            writes.append((0x104, UInt8(1 << fourOperatorBit(masterChannel: channel))))
+        }
+        return writes
+    }
+
+    /// A0/B0 key-on: bit5 key-on, bits 4-2 block, bits 1-0 F-number high.
+    static func keyOnWrites(
+        channel: Int, block: Int, fnum: Int
+    ) -> [(address: Int, data: UInt8)] {
+        let base = channelOffset(channel)
+        return [
+            (0xA0 + base, UInt8(fnum & 0xFF)),
+            (0xB0 + base, UInt8(0x20 | ((block & 7) << 2) | ((fnum >> 8) & 0x03))),
+        ]
+    }
+
+    static func keyOffWrites(
+        channel: Int, block: Int, fnum: Int
+    ) -> [(address: Int, data: UInt8)] {
+        let base = channelOffset(channel)
+        return [
+            (0xA0 + base, UInt8(fnum & 0xFF)),
+            (0xB0 + base, UInt8(((block & 7) << 2) | ((fnum >> 8) & 0x03))),
+        ]
+    }
+
+    /// BD (0xBD): bit7 deep tremolo, bit6 deep vibrato, bit5 rhythm mode,
+    /// bits 4-0 per-kind key bits.
+    static func rhythmWrites(
+        rhythmEnabled: Bool, deepTremolo: Bool, deepVibrato: Bool,
+        triggers: Set<OPL3RhythmKind>
+    ) -> [(address: Int, data: UInt8)] {
+        var value: UInt8 = 0
+        if deepTremolo { value |= 0x80 }
+        if deepVibrato { value |= 0x40 }
+        if rhythmEnabled {
+            value |= 0x20
+            for kind in triggers { value |= kind.bdBit }
+        }
+        return [(0xBD, value)]
+    }
+}
