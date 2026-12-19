@@ -12,7 +12,9 @@
 import Foundation
 
 final class WindowedSincResampler {
-    /// Input samples per output sample (≥ 1).
+    /// Input samples per output sample (> 0; < 1 upsamples — the 0.45
+    /// cutoff term then limits by the input rate, which is the correct
+    /// anti-imaging low-pass for upsampling).
     let ratio: Double
     let taps: Int
     let phases: Int
@@ -35,7 +37,7 @@ final class WindowedSincResampler {
             return nil
         }
         ratio = inputRate / outputRate
-        guard ratio >= 1 else { return nil }
+        guard ratio > 0 else { return nil }
         self.taps = taps
         self.phases = phases
         // Passband edge at 0.8 × output Nyquist: a 320-tap design is deep in

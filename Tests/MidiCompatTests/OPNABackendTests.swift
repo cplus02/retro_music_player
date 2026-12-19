@@ -543,4 +543,42 @@ private func play5File(tracks custom: [[UInt8]]? = nil) -> Data {
         for index in 1..<body.count where body[index - 1] < 0 && body[index] >= 0 { crossings += 1 }
         #expect(abs(Double(crossings) - 1000) <= 1.5)
     }
+
+    @Test func upsamplesFromChipRateToDeviceRate() throws {
+        // Batch-6 WP2b-1: input rate below output rate (YMF262 native
+        // 49,715 -> 96,000 device) must construct and interpolate.
+        let resampler = try #require(
+            WindowedSincResampler(inputRate: 49_715, outputRate: 96_000, maxInputPerCall: 4096))
+        var input = [Int32](repeating: 0, count: 8192)
+        var producedTotal = 0
+        var output: [Float] = []
+        var phase = 0.0
+        while producedTotal < 9600 {
+            let needed = resampler.inputNeeded(forOutputs: 480)
+            for i in 0..<needed {
+                phase += 2 * Double.pi * 440 / 49_715
+                input[i] = Int32(sin(phase) * 16000)
+            }
+            var block = [Float](repeating: 0, count: 480)
+            let written = input.withUnsafeBufferPointer { src in
+                block.withUnsafeMutableBufferPointer { dst in
+                    resampler.process(
+                        src.baseAddress!, count: needed, into: dst.baseAddress!, capacity: 480)
+                }
+            }
+            block.removeLast(480 - written)
+            output.append(contentsOf: block)
+            producedTotal += written
+            if written == 0 { break }
+        }
+        #expect(producedTotal >= 9600 - 480)
+        let body = Array(output.dropFirst(4800))
+        let rmsValue =
+            (body.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(max(1, body.count)))
+            .squareRoot()
+        #expect(abs(rmsValue - 0.7071 * 16000 / 32768) < 0.03)
+        var crossings = 0
+        for index in 1..<body.count where body[index - 1] < 0 && body[index] >= 0 { crossings += 1 }
+        #expect(abs(Double(crossings) - 22) <= 1.5)
+    }
 }
