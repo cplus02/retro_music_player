@@ -60,21 +60,26 @@ enum OPL3RegisterPlan {
         kind.rawValue + operatorOffset(opnum)
     }
 
-    /// MIDI note (fractional allowed) -> (block 0...7, F-number 0...511)
-    /// at the given master clock. F-number was chosen so
-    /// `freq ≈ fnum * 2^block * clock / (72 * 2^20)` lands in [256, 512)
-    /// whenever the ranges allow; out-of-range notes clamp (top notes
-    /// come out slightly sharp-clamped at fnum 511, block 7).
-    /// Non-finite input maps to (0, 0); finite input is clamped to
-    /// MIDI 0...127 first, so results are monotonic in the note value.
+    /// MIDI note (fractional allowed) -> hardware register values:
+    /// block 0...7 (the B0 bit 2-4 field) and F-number 0...1023,
+    /// normalized so the F-number lands in [512, 1023] whenever the
+    /// block range allows (block 0 below that). Derivation: the YMF262
+    /// sounds at `f = fnum * 2^block * clock / (288 * 2^20)`, so with
+    /// `steps = freq * 288 * 2^20 / clock`, `block = clamp(floor(log2(steps)) - 9)`
+    /// and `fnum = clamp(round(steps / 2^block))`. At the default clock:
+    /// MIDI 0 -> (0, 172), 24 -> (0, 690), 60 -> (3, 690), 69 -> (4, 580),
+    /// 108 -> (7, 690), and >= ~115 saturates at (7, 1023) (~6,208 Hz,
+    /// the chip ceiling). Non-finite input maps to (0, 0); finite input
+    /// is clamped to MIDI 0...127 first, so results are monotonic in the
+    /// note value when read as `(block << 10) | fnum`.
     static func pitch(midiNote: Double, masterClock: Double = 14_318_180) -> (block: Int, fnum: Int)
     {
         guard midiNote.isFinite else { return (block: 0, fnum: 0) }
         let clamped = min(max(midiNote, 0), 127)
         let freq = 440.0 * pow(2.0, (clamped - 69) / 12)
-        let scaled = freq * 1_048_576.0 * 72.0 / masterClock
-        let block = min(7, max(0, Int(floor(log2(max(scaled, 1)))) - 8))
-        let fnum = min(511, max(0, Int((scaled / Double(1 << block)).rounded())))
+        let steps = freq * 1_048_576.0 * 288.0 / masterClock
+        let block = min(7, max(0, Int(floor(log2(max(steps, 1)))) - 9))
+        let fnum = min(1023, max(0, Int((steps / Double(1 << block)).rounded())))
         return (block: block, fnum: fnum)
     }
 

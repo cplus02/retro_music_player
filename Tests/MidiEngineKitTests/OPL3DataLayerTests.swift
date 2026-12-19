@@ -182,17 +182,21 @@ private func makeV2File(melodic: Int, percussion: Int, flags: UInt8 = 0) -> Data
     var previous = -1
     for note in stride(from: -12.0, through: 140.0, by: 0.5) {
         let p = OPL3RegisterPlan.pitch(midiNote: note)
-        let encoded = (p.block << 9) | p.fnum
+        let encoded = (p.block << 10) | p.fnum
         #expect(encoded >= previous)
         #expect((0...7).contains(p.block))
-        #expect((0...511).contains(p.fnum))
+        #expect((0...1023).contains(p.fnum))
         previous = encoded
     }
-    #expect(OPL3RegisterPlan.pitch(midiNote: 69) == (block: 3, fnum: 290))
+    #expect(OPL3RegisterPlan.pitch(midiNote: 0) == (block: 0, fnum: 172))
+    #expect(OPL3RegisterPlan.pitch(midiNote: 24) == (block: 0, fnum: 690))
+    #expect(OPL3RegisterPlan.pitch(midiNote: 60) == (block: 3, fnum: 690))
+    #expect(OPL3RegisterPlan.pitch(midiNote: 69) == (block: 4, fnum: 580))
+    #expect(OPL3RegisterPlan.pitch(midiNote: 108) == (block: 7, fnum: 690))
     #expect(OPL3RegisterPlan.pitch(midiNote: -10) == OPL3RegisterPlan.pitch(midiNote: 0))
     #expect(OPL3RegisterPlan.pitch(midiNote: 200) == OPL3RegisterPlan.pitch(midiNote: 127))
     #expect(OPL3RegisterPlan.pitch(midiNote: 127).block == 7)
-    #expect(OPL3RegisterPlan.pitch(midiNote: 127).fnum == 511)
+    #expect(OPL3RegisterPlan.pitch(midiNote: 127).fnum == 1023)
     #expect(OPL3RegisterPlan.pitch(midiNote: .nan) == (block: 0, fnum: 0))
     #expect(OPL3RegisterPlan.pitch(midiNote: .infinity) == (block: 0, fnum: 0))
 }
