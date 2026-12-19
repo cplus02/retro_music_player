@@ -49,6 +49,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             (Double(bendValue) - 8192) / 8192
                 * (Double(bendRangeSemitones) + Double(bendRangeCents) / 100)
         }
+        var sustainPedal: Bool = false  // CC64
     }
 
     private struct LiveVoice {
@@ -96,6 +97,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     private var chipMixR = [Int32](repeating: 0, count: 4096)
     private var chipOutL = [Int32](repeating: 0, count: 4096)
     private var chipOutR = [Int32](repeating: 0, count: 4096)
+    /// Notes held by the sustain pedal, per channel (16 x 128 flags).
+    private var heldNotes: [[Bool]] = (0..<16).map { _ in
+        [Bool](repeating: false, count: 128)
+    }
 
     // Register-write ring (test seam, control-side enabled; preallocated
     // so the RT path never allocates when recording).
@@ -490,6 +495,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     }
 
     private func noteOn(_ ch: UInt8, _ note: UInt8, _ velocity: UInt8) {
+        heldNotes[Int(ch)][Int(note)] = false
         let state = channelStates[Int(ch)]
         let ast = state
         let instrument: WOPLInstrument?
@@ -591,10 +597,25 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     }
 
     private func noteOff(_ ch: UInt8, _ note: UInt8) {
+        if channelStates[Int(ch)].sustainPedal {
+            heldNotes[Int(ch)][Int(note)] = true
+            return
+        }
+        releaseNote(ch, note)
+    }
+
+    private func releaseNote(_ ch: UInt8, _ note: UInt8) {
         for slot in allocator.noteOff(channel: ch, key: note) {
             keyOff(slot)
         }
         clearActive(ch, note)
+    }
+
+    private func releaseHeldNotes(_ ch: UInt8) {
+        for note in 0..<128 where heldNotes[Int(ch)][note] {
+            heldNotes[Int(ch)][note] = false
+            releaseNote(ch, UInt8(note))
+        }
     }
 
     private func controlChange(_ ch: UInt8, _ controller: UInt8, _ value: UInt8) {
@@ -603,6 +624,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             channelStates[Int(ch)].msb = value
         case 32:
             channelStates[Int(ch)].lsb = value
+        case 64:
+            channelStates[Int(ch)].sustainPedal = value >= 64
+            if value < 64 { releaseHeldNotes(ch) }
         case 7:
             channelStates[Int(ch)].volume = value
         case 11:
@@ -620,7 +644,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             for slot in allocator.allNotesOff(channel: ch) {
                 keyOff(slot)
             }
-            for key in 0..<Self.keyCount { clearActive(ch, UInt8(key)) }
+            for key in 0..<Self.keyCount {
+                clearActive(ch, UInt8(key))
+                heldNotes[Int(ch)][key] = false
+            }
         default:
             break
         }
@@ -642,6 +669,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         clearTracking()
         mixPeak = (0, 0)
         smoothedVoices = 0
+        for ch in 0..<16 {
+            for note in 0..<128 { heldNotes[ch][note] = false }
+        }
         // Flush resampler history so no pre-silence samples ring out.
         resamplerL?.reset()
         resamplerR?.reset()

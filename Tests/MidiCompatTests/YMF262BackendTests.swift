@@ -411,3 +411,31 @@ private func makeSynthWOPL(fourOperator: Bool = false) -> Data {
     _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
     #expect(abs(measuredHz() - 880) / 880 < 0.025)
 }
+
+@Test func sustainPedalHoldsReleasedNotes() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
+    try backend.configure(sampleRate: 48_000)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 69, velocity: 127))])
+    _ = ymfRender(backend, seconds: 0.15, rate: 48_000)
+    // Pedal down, then note-off: note must keep sounding.
+    ymfSend(
+        backend,
+        [
+            ymfTimed(.controlChange(controller: 64, value: 127)),
+            ymfTimed(.noteOff(note: 69, velocity: 0)),
+        ])
+    let held = ymfRender(backend, seconds: 0.3, rate: 48_000)
+    #expect(ymfRMS(held.l[7200...]) > 0.001)
+    // Pedal up releases the held note; it decays to zero.
+    ymfSend(backend, [ymfTimed(.controlChange(controller: 64, value: 0))])
+    var decayed = false
+    for _ in 0..<12 {
+        let block = ymfRender(backend, seconds: 0.25, rate: 48_000)
+        if block.l.allSatisfy({ $0 == 0 }) && block.r.allSatisfy({ $0 == 0 }) {
+            decayed = true
+            break
+        }
+    }
+    #expect(decayed)
+}
