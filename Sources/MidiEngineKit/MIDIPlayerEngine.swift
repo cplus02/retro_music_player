@@ -438,8 +438,13 @@ public actor MIDIPlayerEngine {
         }
         deviceDown = false  // fresh start; the next load re-probes
         if let song = current {
-            for backend in song.backends {
-                (backend as? ArenaConsumingBackend)?.setActiveArena(nil)
+            // RT `.unload` does not clear adopted slots (tails still ring on
+            // the paused path), so arena teardown runs under the exclusive
+            // gate like the commit-side swap.
+            audio.core.withExclusiveRender {
+                for backend in song.backends {
+                    (backend as? ArenaConsumingBackend)?.setActiveArena(nil)
+                }
             }
         }
         current = nil
@@ -580,8 +585,10 @@ public actor MIDIPlayerEngine {
         }
         current = song
         adoptPacingGate(for: song.backends)
-        for backend in song.backends {
-            (backend as? ArenaConsumingBackend)?.setActiveArena(song.arena)
+        audio.core.withExclusiveRender {
+            for backend in song.backends {
+                (backend as? ArenaConsumingBackend)?.setActiveArena(song.arena)
+            }
         }
         transition(to: .ready)
     }
@@ -643,6 +650,12 @@ public actor MIDIPlayerEngine {
                 try runCommand(.releaseBackend(index))
             }
             releasedOld = true
+            // Arena before acquire: the candidate has not been adopted or
+            // sounded yet, so flipping its mode/voices cannot race the
+            // render thread (batch-6 R2).
+            for backend in candidate.backends {
+                (backend as? ArenaConsumingBackend)?.setActiveArena(candidate.arena)
+            }
             try runCommand(.acquireBackend(0, backend: candidate.backends[0]))
             acquiredCandidate = true
             if pacingIsMT32, mt32HandoffFailure {
@@ -660,16 +673,10 @@ public actor MIDIPlayerEngine {
                     needsPacing: candidate.loopNeedsPacing,
                     setupSysExPreloaded: false
                 ))
-            for backend in candidate.backends {
-                (backend as? ArenaConsumingBackend)?.setActiveArena(candidate.arena)
-            }
             if pacingIsMT32 { adoptPacingGate(for: candidate.backends) }
             try await seekToSegment(
                 position.segment, tick: UInt32(max(0, position.tick)), song: candidate
             )
-            // Post-seek flag sync (K2TEST10_10): the seek chase restored full
-            // state on the fresh device (MT-32 seeks always gate + drain), so
-            // the live stream can now withhold tick-0 setup re-sends.
             // Recomputed, never inherited. Written back to the candidate so
             // the committed ActiveSong mirrors the device (later
             // adoptLoopData sends and song rebuilds read it from there).
@@ -2278,8 +2285,13 @@ extension MIDIPlayerEngine {
         switch selection {
         case .automatic:
             if isPLAY5 { return .opna }
-            if (manualStandard == .xg || (manualStandard == nil && !standards.isEmpty &&
-                standards.allSatisfy { $0 == .xg })) && MU2000Backend.available { return .mu2000 }
+            if (manualStandard == .xg
+                || (manualStandard == nil && !standards.isEmpty
+                    && standards.allSatisfy { $0 == .xg }))
+                && MU2000Backend.available
+            {
+                return .mu2000
+            }
             // A manual standard overrides the detected one; only MT-32 asks
             // for the emulator.
             let wantsMT32: Bool
