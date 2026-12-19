@@ -390,7 +390,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 .channelCoarseTuning, .modDepthRange,
                 .drumKeyParameter, .sysEx,
                 .tuningSelect, .sf2Generator, .awe32Parameter, .nativeParametersClear:
-                break  // WP2c: pressure/tuning pending.
+                break  // Tuning/sysex events remain ignored by design.
             }
         }
     }
@@ -502,7 +502,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     private func applyBend(_ ch: UInt8) {
         let bend = channelStates[Int(ch)].bendSemitones
         voiceScanScratch.removeAll(keepingCapacity: true)
-        for (slot, voice) in liveVoices where voice.midiChannel == ch {
+        for (slot, voice) in liveVoices
+        where voice.midiChannel == ch && isActive(voice.midiChannel, voice.note) {
             voiceScanScratch.append(slot)
         }
         for slot in voiceScanScratch {
@@ -527,13 +528,15 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     /// mapping without per-voice LFOs.
     private func applyPolyPressure(_ ch: UInt8, note: UInt8, pressure: UInt8) {
         voiceScanScratch.removeAll(keepingCapacity: true)
-        for (slot, voice) in liveVoices where voice.midiChannel == ch && voice.note == note {
+        for (slot, voice) in liveVoices
+        where voice.midiChannel == ch && voice.note == note
+            && isActive(voice.midiChannel, voice.note)
+        {
             voiceScanScratch.append(slot)
         }
         for slot in voiceScanScratch {
             guard var voice = liveVoices[slot] else { continue }
             voice.polyCents = Double(pressure) / 127 * 100
-            liveVoices[slot] = voice
             let bend = channelStates[Int(ch)].bendSemitones
             let p = OPL3RegisterPlan.pitch(
                 midiNote: voice.baseTarget + bend + voice.polyCents / 100)
@@ -875,11 +878,18 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             channelStates[Int(ch)].pan = value
         case 120:
             allSoundOff(port: 0)
-        case 121:  // reset controllers (drum assignment is CompatEngine's)
+        case 121:  // reset controllers (RP-015: RPN data values untouched;
+            // drum assignment is CompatEngine's, also preserved)
             let drum = channelStates[Int(ch)].drum
+            let rangeSemitones = channelStates[Int(ch)].bendRangeSemitones
+            let rangeCents = channelStates[Int(ch)].bendRangeCents
+            releaseHeldNotes(ch)
             channelStates[Int(ch)] = ChannelState()
             channelStates[Int(ch)].drum = drum
+            channelStates[Int(ch)].bendRangeSemitones = rangeSemitones
+            channelStates[Int(ch)].bendRangeCents = rangeCents
             applyBend(ch)
+            writeDeepBits()
         case 123:
             for slot in allocator.allNotesOff(channel: ch) {
                 releaseSlot(slot)
@@ -936,6 +946,11 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             activeBits[word] &= ~mask
             activeCounts[Int(channel)] = max(0, activeCounts[Int(channel)] - 1)
         }
+    }
+
+    private func isActive(_ channel: UInt8, _ note: UInt8) -> Bool {
+        let (word, mask) = bitIndex(channel, note)
+        return activeBits[word] & mask != 0
     }
 
     private func clearTracking() {

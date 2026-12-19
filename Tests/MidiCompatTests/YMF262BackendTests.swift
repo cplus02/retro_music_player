@@ -729,3 +729,65 @@ private func rhythmHit(
         }
     }
 }
+
+@Test func resetControllersReleasesPedalHeldNotes() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
+    try backend.configure(sampleRate: 48_000)
+    ymfSend(backend, [
+        ymfTimed(.noteOn(note: 69, velocity: 127)),
+        ymfTimed(.controlChange(controller: 64, value: 127)),
+        ymfTimed(.noteOff(note: 69, velocity: 0)),
+    ])
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    ymfSend(backend, [ymfTimed(.controlChange(controller: 121, value: 0))])
+    var decayed = false
+    for _ in 0..<12 {
+        let block = ymfRender(backend, seconds: 0.25, rate: 48_000)
+        if block.l.allSatisfy({ $0 == 0 }) && block.r.allSatisfy({ $0 == 0 }) {
+            decayed = true
+            break
+        }
+    }
+    #expect(decayed, "pedal-held note must release on CC121")
+}
+
+@Test func resetControllersClearsModDepthBits() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL(operatorAVEKF: 0xC1))
+    try backend.configure(sampleRate: 48_000)
+    backend.setRegisterRecordingEnabled(true)
+    ymfSend(backend, [
+        ymfTimed(.noteOn(note: 69, velocity: 127)),
+        ymfTimed(.controlChange(controller: 1, value: 127)),
+    ])
+    _ = ymfRender(backend, seconds: 0.3, rate: 48_000)
+    let beforeCount = backend.recordedRegisterWrites().count
+    ymfSend(backend, [ymfTimed(.controlChange(controller: 121, value: 0))])
+    let after = Array(backend.recordedRegisterWrites().dropFirst(beforeCount))
+    let bdAfter = after.filter { $0.address == 0xBD }
+    #expect(!bdAfter.isEmpty && bdAfter.allSatisfy { $0.data & 0xC0 == 0 })
+}
+
+@Test func resetControllersPreservesBendRange() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
+    try backend.configure(sampleRate: 48_000)
+    ymfSend(backend, [
+        ymfTimed(.pitchBendRange(semitones: 12, cents: 0)),
+        ymfTimed(.noteOn(note: 69, velocity: 127)),
+    ])
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    ymfSend(backend, [
+        ymfTimed(.controlChange(controller: 121, value: 0)),
+        ymfTimed(.pitchBend(value: 16_383)),
+    ])
+    let audio = ymfRender(backend, seconds: 0.3, rate: 48_000)
+    var crossings = 0
+    for i in 1..<audio.l.count where audio.l[i - 1] < 0 && audio.l[i] >= 0 {
+        crossings += 1
+    }
+    let measured = Double(crossings) / (Double(audio.l.count) / 48_000)
+    // Range still 12 semitones after CC121 -> full bend = A5 (880 Hz).
+    #expect(abs(measured - 880) / 880 < 0.025, "measured \(measured) Hz")
+}
