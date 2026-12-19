@@ -62,6 +62,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         var midiChannel: UInt8
         /// Effective note before pitch bend (fixed/noteOffset resolved).
         var baseTarget: Double
+        /// Patch KSL_TL bytes parallel to `levelRegisters` (live CC7/CC11).
+        var tlPatchBytes: [UInt8]
+        /// Velocity attenuation captured at note-on (live CC7/CC11).
+        var velocityAtten: Int
     }
 
     private var chips: [OpaquePointer] = []
@@ -553,11 +557,18 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             ? Double(min(instrument.fixedNote, 127)) : Double(note)
         let targetNote = baseNote + Double(instrument.noteOffset1)
         let p = OPL3RegisterPlan.pitch(midiNote: targetNote + ast.bendSemitones)
+        let velAtten = velocityAttenuation(for: instrument, velocity: velocity)
         let levelRegs = levelRegisters(
             channel: alloc.slot.channel, fourOperator: useFour)
+        // levelRegisters order is [mod, carrier, ...] (ymfm opnums);
+        // WOPL indices for those slots are [1, 0] (2op) / [1, 0, 3, 2] (4op).
+        let masterPatchBytes = (useFour ? [1, 0, 3, 2] : [1, 0]).map {
+            instrument.ops[$0].kslTl
+        }
         liveVoices[alloc.slot] = LiveVoice(
             block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
-            midiChannel: ch, baseTarget: targetNote)
+            midiChannel: ch, baseTarget: targetNote,
+            tlPatchBytes: masterPatchBytes, velocityAtten: velAtten)
         for w in OPL3RegisterPlan.keyOnWrites(
             channel: alloc.slot.channel, block: p.block, fnum: p.fnum)
         {
@@ -566,8 +577,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         if let partner = alloc.partner {
             liveVoices[partner] = LiveVoice(
                 block: p.block, fnum: p.fnum,
-                levelRegisters: levelRegisters(channel: partner.channel, fourOperator: true),
-                midiChannel: ch, baseTarget: targetNote)
+                levelRegisters: levelRegisters(channel: partner.channel, fourOperator: false),
+                midiChannel: ch, baseTarget: targetNote,
+                tlPatchBytes: [instrument.ops[3].kslTl, instrument.ops[2].kslTl],
+                velocityAtten: velAtten)
             for w in OPL3RegisterPlan.keyOnWrites(
                 channel: partner.channel, block: p.block, fnum: p.fnum)
             {
@@ -591,19 +604,47 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
 
     /// Per-WOPL-op TL offsets: carriers (0, 2) get velocity + channel
     /// terms; modulators (1, 3) get channel terms only.
-    private func tlOffsets(
-        for instrument: WOPLInstrument, velocity: UInt8, state: ChannelState
-    ) -> [Int] {
+    private func velocityAttenuation(for instrument: WOPLInstrument, velocity: UInt8) -> Int {
         let effectiveVelocity = min(
             127, max(1, Int(velocity) + Int(instrument.velocityOffset)))
         let v = Double(effectiveVelocity) / 127.0
-        let velocityAtten = Int(pow(1 - v, 2) * 24)
-        let channelTerm =
-            Int((1 - Double(state.volume) / 127) * 48)
+        return Int(pow(1 - v, 2) * 24)
+    }
+
+    private func channelTerm(for state: ChannelState) -> Int {
+        Int((1 - Double(state.volume) / 127) * 48)
             + Int((1 - Double(state.expression) / 127) * 48)
+    }
+
+    private func tlOffsets(
+        for instrument: WOPLInstrument, velocity: UInt8, state: ChannelState
+    ) -> [Int] {
+        let velocityAtten = velocityAttenuation(for: instrument, velocity: velocity)
+        let term = channelTerm(for: state)
         return (0..<4).map { i in
             let isCarrier = i % 2 == 0
-            return isCarrier ? velocityAtten + channelTerm : channelTerm
+            return isCarrier ? velocityAtten + term : term
+        }
+    }
+
+    /// Re-write TL registers of the channel's sounding voices after a
+    /// CC7/CC11 change (carriers keep their note-on velocity term).
+    private func applyChannelTerm(_ ch: UInt8) {
+        let term = channelTerm(for: channelStates[Int(ch)])
+        voiceScanScratch.removeAll(keepingCapacity: true)
+        for (slot, voice) in liveVoices where voice.midiChannel == ch {
+            voiceScanScratch.append(slot)
+        }
+        for slot in voiceScanScratch {
+            guard let voice = liveVoices[slot] else { continue }
+            let chip = chips[slot.chip]
+            for (i, reg) in voice.levelRegisters.enumerated() {
+                let patch = voice.tlPatchBytes[i]
+                let isCarrier = i % 2 == 1  // levelRegisters order: mod, carrier, ...
+                let extra = term + (isCarrier ? voice.velocityAtten : 0)
+                let tl = min(63, max(0, Int(patch & 0x3F) + extra))
+                writeReg(chip, UInt16(reg), (patch & 0xC0) | UInt8(tl))
+            }
         }
     }
 
@@ -640,8 +681,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             if value < 64 { releaseHeldNotes(ch) }
         case 7:
             channelStates[Int(ch)].volume = value
+            applyChannelTerm(ch)
         case 11:
             channelStates[Int(ch)].expression = value
+            applyChannelTerm(ch)
         case 1:
             channelStates[Int(ch)].modWheel = value
             writeDeepBits()

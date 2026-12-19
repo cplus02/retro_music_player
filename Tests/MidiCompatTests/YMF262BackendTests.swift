@@ -469,3 +469,30 @@ private func makeSynthWOPL(fourOperator: Bool = false, operatorAVEKF: UInt8 = 0x
     let bdWrites = backend.recordedRegisterWrites().filter { $0.address == 0xBD }
     #expect(bdWrites.contains { ($0.data & 0xC0) == 0xC0 })
 }
+
+@Test func channelVolumeAndExpressionUpdateSoundingVoices() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
+    try backend.configure(sampleRate: 48_000)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 69, velocity: 127))])
+    _ = ymfRender(backend, seconds: 0.3, rate: 48_000)
+    let loud = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    let loudRMS = ymfRMS(loud.l[...])
+    // CC7 to zero: carrier TL +48 (~-36 dB) -> RMS collapses.
+    ymfSend(backend, [ymfTimed(.controlChange(controller: 7, value: 0))])
+    let quiet = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    let quietRMS = ymfRMS(quiet.l[...])
+    #expect(loudRMS > 0 && quietRMS < loudRMS / 4, "loud \(loudRMS) quiet \(quietRMS)")
+    // CC7 back to full, then CC11 to zero: expression term +48 again.
+    ymfSend(
+        backend,
+        [
+            ymfTimed(.controlChange(controller: 7, value: 127)),
+            ymfTimed(.controlChange(controller: 11, value: 0)),
+        ])
+    let exprQuiet = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    #expect(ymfRMS(exprQuiet.l[...]) < loudRMS / 4)
+    ymfSend(backend, [ymfTimed(.controlChange(controller: 11, value: 127))])
+    let restored = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    #expect(ymfRMS(restored.l[...]) > loudRMS / 2)
+}
