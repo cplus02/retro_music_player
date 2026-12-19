@@ -45,15 +45,25 @@ public final class QueueCoordinator {
     var currentSongURLProvider: () -> URL? = { nil }
     /// 剛載入完成的實際曲長（1.0x）：未知時長曲目的載入後複檢保底用。
     var currentSongDurationProvider: () -> Double? = { nil }
-    /// 無副作用靜態探測：解析檔頭取得曲長，不觸碰現場引擎、不中斷原曲、
-    /// 不動 Now Playing 卡片（試載會把引擎與卡片切到候選短曲再卸載，
-    /// 造成停播與卡片閃跳）。預設走引擎的 static preflight。
-    var inspectDurationAction: (URL) async -> Double? = { url in
-        (try? await MIDIPlayerEngine.inspectSong(url: url))?.durationSeconds
+    /// 一次靜態探測的結果（同一次 `inspectSong` 解析同時取得曲長與段落數；
+    /// 兩者皆 nil = 探測失敗，交載入複檢保底）。無副作用：不觸碰現場引擎、
+    /// 不中斷原曲、不動 Now Playing 卡片（試載會把引擎與卡片切到候選短曲
+    /// 再卸載，造成停播與卡片閃跳）。預設走引擎的 static preflight。
+    public struct SongProbeResult: Sendable {
+        public var durationSeconds: Double?
+        public var segmentCount: Int?
+        public init(durationSeconds: Double? = nil, segmentCount: Int? = nil) {
+            self.durationSeconds = durationSeconds
+            self.segmentCount = segmentCount
+        }
     }
-    /// 同上探測的 segmentCount（零軌檔靜默略過用，與短曲跳過開關無關）。
-    var inspectSegmentCountAction: (URL) async -> Int? = { url in
-        (try? await MIDIPlayerEngine.inspectSong(url: url))?.segmentCount
+
+    var inspectSongAction: (URL) async -> SongProbeResult = { url in
+        guard let meta = try? await MIDIPlayerEngine.inspectSong(url: url) else {
+            return SongProbeResult()
+        }
+        return SongProbeResult(
+            durationSeconds: meta.durationSeconds, segmentCount: meta.segmentCount)
     }
     /// 剛載入完成的實際 segmentCount：載入後複檢零軌用（0 = 零軌）。
     var currentSongSegmentCountProvider: () -> Int? = { nil }
@@ -156,7 +166,7 @@ public final class QueueCoordinator {
 
     /// 無副作用靜態探測是否為零軌（探測失敗回 false，交載入複檢）。
     private func probeIsZeroTrack(_ url: URL) async -> Bool {
-        await inspectSegmentCountAction(url) == 0
+        await inspectSongAction(url).segmentCount == 0
     }
 
     /// 載入複檢：目前已載入歌曲的 segmentCount 是否為 0。
@@ -371,19 +381,18 @@ public final class QueueCoordinator {
                 candidate = nextSequentialCandidate(after: index)
                 continue  // 已知短曲：零載入略過
             }
-            // 未知時長：無副作用靜態探測（解析檔頭，不觸碰現場引擎）。
-            if knownSegments == nil {
-                let zero = await probeIsZeroTrack(url)
+            // 未知時長或段落數：一次無副作用靜態探測同時取得兩者
+            // （解析檔頭，不觸碰現場引擎）。
+            if knownSegments == nil || known == nil {
+                let probed = await inspectSongAction(url)
                 guard generation == navigationGeneration else { return false }
-                if zero {
+                if probed.segmentCount == 0 {
                     candidate = nextSequentialCandidate(after: index)
                     continue  // 探測零軌：靜默略過
                 }
-            }
-            if known == nil {
-                let inspected = await inspectDurationAction(url)
-                guard generation == navigationGeneration else { return false }
-                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                if known == nil, let inspected = probed.durationSeconds,
+                    skip.shouldSkip(durationSeconds: inspected)
+                {
                     skippedShort += 1
                     candidate = nextSequentialCandidate(after: index)
                     continue  // 探測為短曲：零載入略過
@@ -674,15 +683,13 @@ public final class QueueCoordinator {
                 continue  // 已知短曲：零載入略過
             }
             // 未知時長：無副作用靜態探測（解析檔頭，不觸碰現場引擎）。
-            if knownSegments == nil {
-                let zero = await probeIsZeroTrack(url)
+            if knownSegments == nil || known == nil {
+                let probed = await inspectSongAction(url)
                 guard generation == navigationGeneration else { return .superseded }
-                if zero { continue }  // 探測零軌：靜默略過
-            }
-            if known == nil {
-                let inspected = await inspectDurationAction(url)
-                guard generation == navigationGeneration else { return .superseded }
-                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                if probed.segmentCount == 0 { continue }  // 探測零軌：靜默略過
+                if known == nil, let inspected = probed.durationSeconds,
+                    skip.shouldSkip(durationSeconds: inspected)
+                {
                     skippedShort += 1
                     continue  // 探測為短曲：零載入略過，原曲不受打擾
                 }
@@ -1056,15 +1063,14 @@ public final class QueueCoordinator {
                 continue
             }
             // 未知時長：無副作用靜態探測（不重啟已結束的現場、不閃卡片）。
-            if knownSegments == nil {
-                let zero = await probeIsZeroTrack(url)
+            if knownSegments == nil || (!repeatOneReplay && skip.enabled && known == nil) {
+                let probed = await inspectSongAction(url)
                 guard generation == navigationGeneration else { return }
-                if zero { continue }  // 探測零軌：靜默略過
-            }
-            if !repeatOneReplay, skip.enabled, known == nil {
-                let inspected = await inspectDurationAction(url)
-                guard generation == navigationGeneration else { return }
-                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                if probed.segmentCount == 0 { continue }  // 探測零軌：靜默略過
+                if !repeatOneReplay, skip.enabled, known == nil,
+                    let inspected = probed.durationSeconds,
+                    skip.shouldSkip(durationSeconds: inspected)
+                {
                     skippedShort += 1
                     continue
                 }
@@ -1333,15 +1339,13 @@ public final class QueueCoordinator {
                 skippedShort += 1
                 continue
             }
-            if knownSegments == nil {
-                let zero = await probeIsZeroTrack(url)
+            if knownSegments == nil || known == nil {
+                let probed = await inspectSongAction(url)
                 guard generation == navigationGeneration else { return }
-                if zero { continue }  // 探測零軌：靜默略過
-            }
-            if known == nil {
-                let inspected = await inspectDurationAction(url)
-                guard generation == navigationGeneration else { return }
-                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                if probed.segmentCount == 0 { continue }  // 探測零軌：靜默略過
+                if known == nil, let inspected = probed.durationSeconds,
+                    skip.shouldSkip(durationSeconds: inspected)
+                {
                     skippedShort += 1
                     continue
                 }
@@ -1481,7 +1485,7 @@ public final class QueueCoordinator {
             // 零軌單檔：靜默剔除，不入佇列、不載入、不提示、不計 skipped。
             // 世代累加/捕捉在探測之後：開檔事件一律生效（探測期間的較新
             // 導覽不使本次開檔過期；舊碼在載入前本就是同步取得世代）。
-            if await probeIsZeroTrack(url) {
+            if await isZeroTrackFile(url) {
                 return .ignored(skipped: skipped)
             }
             navigationGeneration += 1
@@ -1545,19 +1549,15 @@ public final class QueueCoordinator {
                 skippedShort += 1
                 continue
             }
-            if knownSegments == nil {
-                let zero = await probeIsZeroTrack(url)
+            if knownSegments == nil || (skip.enabled && known == nil) {
+                let probed = await inspectSongAction(url)
                 guard generation == navigationGeneration else {
                     return .ignored(skipped: skipped + failed + skippedShort)
                 }
-                if zero { continue }  // 探測零軌：靜默剔除
-            }
-            if skip.enabled, known == nil {
-                let inspected = await inspectDurationAction(url)
-                guard generation == navigationGeneration else {
-                    return .ignored(skipped: skipped + failed + skippedShort)
-                }
-                if let inspected, skip.shouldSkip(durationSeconds: inspected) {
+                if probed.segmentCount == 0 { continue }  // 探測零軌：靜默剔除
+                if skip.enabled, known == nil, let inspected = probed.durationSeconds,
+                    skip.shouldSkip(durationSeconds: inspected)
+                {
                     skippedShort += 1
                     continue
                 }

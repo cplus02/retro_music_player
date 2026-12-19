@@ -102,7 +102,8 @@ public final class LibraryStore {
 
     /// Bump when the detection logic (PreScanner / SysEx rules) changes: rows
     /// scanned by an older generation are scanned again in the background.
-    public static let currentInspectorVersion = 3
+    /// 4: rows now also record segmentCount (zero-track files = 0).
+    public static let currentInspectorVersion = 4
 
     public let directory: URL
     private var fileURL: URL { directory.appendingPathComponent("library.json") }

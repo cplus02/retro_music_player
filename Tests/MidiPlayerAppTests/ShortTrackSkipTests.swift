@@ -480,7 +480,7 @@ private func waitFor(
         defer { h.tearDown() }
         let qc = h.player.queueCoordinator
         // 保底路徑專測：注入 nil 探測（探測器無法判定），強制走載入複檢。
-        qc.inspectDurationAction = { _ in nil }
+        qc.inspectSongAction = { _ in QueueCoordinator.SongProbeResult() }
         qc.setShortTrackSkipEnabled(true)
         // 未知時長曲（真未掃描）夾在兩首長曲之間：載入後複檢判短 →
         // 卸載續跳，落在第二首長曲。
@@ -502,7 +502,7 @@ private func waitFor(
         })
         defer { h.tearDown() }
         let qc = h.player.queueCoordinator
-        qc.inspectDurationAction = { _ in nil }  // 保底路徑：試載複檢
+        qc.inspectSongAction = { _ in QueueCoordinator.SongProbeResult() }  // 保底路徑：試載複檢
         qc.setShortTrackSkipEnabled(true)
         // 目前曲目用長曲（避免 1 秒短曲在 pump 下自然結束觸發真實
         // autoAdvance 與手動呼叫交錯），候選為已知短曲 + 恆未知短曲。
@@ -527,7 +527,7 @@ private func waitFor(
         })
         defer { h.tearDown() }
         let qc = h.player.queueCoordinator
-        qc.inspectDurationAction = { _ in nil }  // 保底路徑：試載複檢
+        qc.inspectSongAction = { _ in QueueCoordinator.SongProbeResult() }  // 保底路徑：試載複檢
         qc.setShortTrackSkipEnabled(true)
         let long = try h.item("v0.mid", beats: 40, duration: 20.0)
         let u1 = try h.unknownItem("v1.mid", beats: 2)
@@ -654,7 +654,7 @@ private func waitFor(
         })
         defer { h.tearDown() }
         let qc = h.player.queueCoordinator
-        qc.inspectDurationAction = { _ in nil }  // 保底路徑：試載複檢
+        qc.inspectSongAction = { _ in QueueCoordinator.SongProbeResult() }  // 保底路徑：試載複檢
         qc.setShortTrackSkipEnabled(true)
         // 目前曲目用長曲（避免自然結束競態），候選為恆未知短曲。
         let long = try h.item("u0.mid", beats: 40, duration: 20.0)
@@ -1091,16 +1091,18 @@ private func waitFor(
 
         // 第一次 ⏮ 停在靜態探測等待；期間使用者雙擊或連按第二次切歌使世代遞增，
         // 第一次醒來回傳 .superseded 時不得誤觸 seek(to: 0) 或誤彈 Toast。
-        var probeContinuation: CheckedContinuation<Double?, Never>?
+        var probeContinuation: CheckedContinuation<QueueCoordinator.SongProbeResult, Never>?
         var probeCalls = 0
-        qc.inspectDurationAction = { _ in
+        qc.inspectSongAction = { _ in
             probeCalls += 1
             if probeCalls == 1 {
-                return await withCheckedContinuation { cont in
-                    probeContinuation = cont
-                }
+                let suspended: QueueCoordinator.SongProbeResult =
+                    await withCheckedContinuation { cont in
+                        probeContinuation = cont
+                    }
+                return suspended
             }
-            return 1.0  // 短曲
+            return QueueCoordinator.SongProbeResult(durationSeconds: 1.0)  // 短曲
         }
 
         let firstTap = Task { await player.nowPlaying.handlePreviousTrack() }
@@ -1112,7 +1114,7 @@ private func waitFor(
         await player.transport.seek(to: 5.0)
         try await waitFor(player.displaySeconds >= 4.5, message: "long0 at 5s")
 
-        probeContinuation?.resume(returning: 1.0)
+        probeContinuation?.resume(returning: QueueCoordinator.SongProbeResult(durationSeconds: 1.0))
         await firstTap.value
 
         #expect(qc.queue.currentIndex == 0)
@@ -1166,7 +1168,7 @@ private func waitFor(
         })
         defer { h.tearDown() }
         let qc = h.player.queueCoordinator
-        qc.inspectDurationAction = { _ in nil }  // 走載入複檢保底
+        qc.inspectSongAction = { _ in QueueCoordinator.SongProbeResult() }  // 走載入複檢保底
         qc.setShortTrackSkipEnabled(true)
         let long0 = try h.item("fb0.mid", beats: 40, duration: 20.0)
         let unknownShort1 = try h.unknownItem("fb1.mid", beats: 2)
@@ -1345,8 +1347,9 @@ private final class ProbeGate: @unchecked Sendable {
 
 @MainActor
 private func rigZeroTrackSegmentProbes(_ qc: QueueCoordinator, zeroNames: Set<String>) {
-    qc.inspectSegmentCountAction = { url in
-        zeroNames.contains(url.lastPathComponent) ? 0 : 1
+    qc.inspectSongAction = { url in
+        QueueCoordinator.SongProbeResult(
+            segmentCount: zeroNames.contains(url.lastPathComponent) ? 0 : 1)
     }
     qc.currentSongSegmentCountProvider = { [weak qc] in
         guard let name = qc?.currentSongURLProvider()?.lastPathComponent else { return nil }
@@ -1564,8 +1567,9 @@ private func rigZeroTrackSegmentProbes(_ qc: QueueCoordinator, zeroNames: Set<St
         defer { h.tearDown() }
         let qc = h.player.queueCoordinator
         let gate = ProbeGate()
-        qc.inspectSegmentCountAction = { url in
-            url.lastPathComponent == "g1.mid" ? await gate.wait() : 1
+        qc.inspectSongAction = { url in
+            QueueCoordinator.SongProbeResult(
+                segmentCount: url.lastPathComponent == "g1.mid" ? await gate.wait() : 1)
         }
         qc.currentSongSegmentCountProvider = { 1 }
         var recordedLoads: [String] = []
@@ -1602,8 +1606,9 @@ private func rigZeroTrackSegmentProbes(_ qc: QueueCoordinator, zeroNames: Set<St
         defer { h.tearDown() }
         let qc = h.player.queueCoordinator
         let gate = ProbeGate()
-        qc.inspectSegmentCountAction = { url in
-            url.lastPathComponent == "g1.mid" ? await gate.wait() : 1
+        qc.inspectSongAction = { url in
+            QueueCoordinator.SongProbeResult(
+                segmentCount: url.lastPathComponent == "g1.mid" ? await gate.wait() : 1)
         }
         qc.currentSongSegmentCountProvider = { 1 }
         var recordedLoads: [String] = []

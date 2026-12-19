@@ -78,6 +78,41 @@ import Testing
         #expect(store.durationLookup()(stranger) == nil)
     }
 
+    /// v3 rows (inspected, no segmentCount recorded) are rescanned after the
+    /// version bump to 4, so segmentCountLookup learns their segment counts.
+    @Test func inspectorVersion3RowsRescanAndLearnSegmentCount() async throws {
+        let music = try makeMusicDir()
+        let dir = try makeLibraryDir()
+        let file = music.appendingPathComponent("one.mid")
+        let item = PlaylistItem(
+            id: UUID(), title: "one.mid", bookmark: Data(), fallbackPath: file.path,
+            durationSec: 12.5)
+        let entry = LibraryEntry(
+            item: item, folderName: music.lastPathComponent,
+            durationSeconds: 12.5, inspected: true)
+        #expect(entry.segmentCount == nil)
+        struct LibraryFileV3: Codable {
+            var schemaVersion = 1
+            var inspectorVersion = 3
+            var entries: [LibraryEntry]
+        }
+        let data = try JSONEncoder().encode(LibraryFileV3(entries: [entry]))
+        try data.write(to: dir.appendingPathComponent("library.json"))
+        let store = LibraryStore(
+            directory: dir,
+            inspector: { url in
+                SongMetadata(
+                    title: url.lastPathComponent, url: url, formatDescription: "SMF Type 0",
+                    container: .smf,
+                    durationSeconds: 12.5, segmentCount: 7, trackCount: 1, standards: [.gm1])
+            },
+            persists: true)
+        #expect(store.entries.first?.inspected == false)
+        #expect(await store.waitForInspection())
+        #expect(store.segmentCountLookup()(item) == 7)
+        #expect(store.segmentCount(forPath: file.path) == 7)
+    }
+
     @Test func deduplicatesByNormalizedPath() throws {
         let music = try makeMusicDir()
         let store = LibraryStore(directory: try makeLibraryDir())
