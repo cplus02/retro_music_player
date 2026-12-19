@@ -244,6 +244,18 @@ enum FuzzCommand {
         }
     }
 
+    /// Per-process temp directory for stage outputs (parallel scans must
+    /// never share a fixed path: concurrent processes deleting each
+    /// other's `fuzz-export.wav` was the batch-6 D2 contamination).
+    private static func uniqueTempDir(_ stage: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "fuzz-\(stage)-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)",
+                isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     private static func exportBody(
         engine: MIDIPlayerEngine, file: URL, backend: BackendSelection?,
         flags: [String: String]
@@ -257,9 +269,13 @@ enum FuzzCommand {
             default: .pcm16
             }
         let rounds = max(1, Int(flags["loop"] ?? "1") ?? 1)
+        let tempDir: URL? = flags["out"] == nil ? try uniqueTempDir("export") : nil
+        defer {
+            if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
+        }
         let out =
             flags["out"].map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.temporaryDirectory.appendingPathComponent("fuzz-export.wav")
+            ?? tempDir!.appendingPathComponent("out.wav")
         let exportOptions = ExportOptions(
             format: format, maxOutputSeconds: 120,
             loopMode: .count(rounds, fadeOutSeconds: 0), overwrite: true)
@@ -341,9 +357,13 @@ enum FuzzCommand {
             let engine = engine ?? makeEngine(flags: flags)
             var options = LoadOptions()
             options.backend = backend
+            let tempDir: URL? = flags["out"] == nil ? try uniqueTempDir("render") : nil
+            defer {
+                if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
+            }
             let out =
                 flags["out"].map { URL(fileURLWithPath: $0) }
-                ?? FileManager.default.temporaryDirectory.appendingPathComponent("fuzz-render.wav")
+                ?? tempDir!.appendingPathComponent("out.wav")
             let exportOptions = ExportOptions(
                 format: .pcm16, maxOutputSeconds: 1,
                 loopMode: .count(1, fadeOutSeconds: 0), overwrite: true)
@@ -355,9 +375,13 @@ enum FuzzCommand {
             var options = LoadOptions()
             options.backend = backend
             let infinite = flags["loop"] == "infinite"
+            let tempDir: URL? = flags["out"] == nil ? try uniqueTempDir("loop") : nil
+            defer {
+                if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
+            }
             let out =
                 flags["out"].map { URL(fileURLWithPath: $0) }
-                ?? FileManager.default.temporaryDirectory.appendingPathComponent("fuzz-loop.wav")
+                ?? tempDir!.appendingPathComponent("out.wav")
             let exportOptions = ExportOptions(
                 format: .pcm16, maxOutputSeconds: infinite ? 2 : 3,
                 loopMode: infinite ? .infinite : .count(3, fadeOutSeconds: 0.5),

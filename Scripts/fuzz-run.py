@@ -58,7 +58,7 @@ def isolate(cli, stage, files, backend, per_file_timeout, findings_dir, manifest
         if stage in ("live", "export-cancel"):
             cmd += ["--seed", str(seed0 + pos)]
         if stage == "render":
-            cmd += ["--out", "/tmp/fuzz-render-out.wav"]
+            cmd += ["--out", f"/tmp/fuzz-render-out-{os.getpid()}.wav"]
         rc, out = run(cmd, per_file_timeout)
         if rc == 0 or rc == 3:
             continue
@@ -97,9 +97,12 @@ def main() -> int:
     ap.add_argument("--chunk", type=int, default=200)
     ap.add_argument("--limit", type=int, default=0, help="0 = whole corpus")
     ap.add_argument("--start", type=int, default=0, help="skip first N files")
+    ap.add_argument("--app-export-scratch", default=None, help="swift --scratch-path for app-export (default: mkdtemp)")
     ap.add_argument("--findings", default="/tmp/fuzz-findings")
     ap.add_argument("--max-findings", type=int, default=10)
     args = ap.parse_args()
+    if args.app_export_scratch is None:
+        args.app_export_scratch = tempfile.mkdtemp(prefix="rmp-app-export-")
 
     files = sorted(str(p) for p in Path(args.corpus).glob("*") if p.is_file())
     files = files[args.start :]
@@ -201,7 +204,7 @@ def main() -> int:
             env = dict(os.environ, RMP_FUZZ_EXPORT="1", RMP_FUZZ_EXPORT_LIST=str(listfile))
             try:
                 rc, out = run(
-                    ["swift", "test", "--scratch-path", "/tmp/rmp-app-export-build", "--filter", "fuzzAppExportGate"],
+                    ["swift", "test", "--scratch-path", args.app_export_scratch, "--filter", "fuzzAppExportGate"],
                     timeout=600 + 120 * len(seg),
                     env=env,
                     cwd=args.repo,
