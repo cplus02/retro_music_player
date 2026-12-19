@@ -94,6 +94,15 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     /// dropped (AudioUnit backend; e.g. a black-MIDI burst landing on one
     /// tick). Playback continues; dropped events are lost for that burst.
     case midiQueueOverflow
+    /// A live note-on overflowed its scan-sized ActiveNoteTracker FIFO;
+    /// the oldest same-key record was evicted (diagnosed once per load).
+    /// Playback continues; the evicted note's later Off takes the orphan
+    /// path. Indicates scan/live depth divergence.
+    case noteTrackerOverflow
+    /// A live note-on arrived for a key the load-time scan never sized;
+    /// it was dropped from tracking (diagnosed once per load) and its Off
+    /// takes the orphan path.
+    case noteTrackerUnseenKey
     /// A PLAY5 (.M) sequence was converted at load. OPNA reproduces the
     /// original driver; any other backend plays plain MIDI notes.
     case play5Sequence

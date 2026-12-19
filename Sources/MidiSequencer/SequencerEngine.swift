@@ -347,6 +347,9 @@ public final class SequencerEngine: @unchecked Sendable {
     private var backends = BackendSlots()
     /// Union-scanned tracker, adopted with the song or a routing change.
     private var tracker: ActiveNoteTracker?
+    /// One-shot diagnostic latches for tracker degradation (reset on adopt).
+    private var trackerOverflowDiagnosed = false
+    private var trackerUnseenDiagnosed = false
 
     // MARK: - Transport (MIDIPlayerEngine-owned; preserved across songs, applied at blocks)
 
@@ -474,6 +477,8 @@ public final class SequencerEngine: @unchecked Sendable {
         backends.setAll(newBackends)
         engines = newEngines
         tracker = newTracker
+        trackerOverflowDiagnosed = false
+        trackerUnseenDiagnosed = false
         lyricCount = payload.prepared.segments.count
         for i in 0..<lyricCount {
             lyricCursors[i] = 0
@@ -527,6 +532,8 @@ public final class SequencerEngine: @unchecked Sendable {
         backends.setAll(newBackends)
         engines = newEngines
         tracker = newTracker
+        trackerOverflowDiagnosed = false
+        trackerUnseenDiagnosed = false
         lyricCount = payload.prepared.segments.count
         for i in 0..<lyricCount {
             lyricCursors[i] = 0
@@ -580,6 +587,8 @@ public final class SequencerEngine: @unchecked Sendable {
         releaseAllSounding()
         flushApplySends()
         tracker = newTracker
+        trackerOverflowDiagnosed = false
+        trackerUnseenDiagnosed = false
     }
 
     /// Loop-data change (at a block start): adopts rebuilt loop-start
@@ -1517,24 +1526,46 @@ public final class SequencerEngine: @unchecked Sendable {
         let packed = packedKey(
             backend: b, port: destPort, channel: destChannel, sourceKey: sourceKey
         )
+        func record(
+            _ packed: UInt32, _ sentPitch: Int8, mappedDrum: Bool = false, velocity: UInt8 = 0
+        ) {
+            switch tracker?.noteOn(
+                packed: packed, sentPitch: sentPitch, mappedDrum: mappedDrum,
+                velocity: velocity)
+            {
+            case .overflowEvictedOldest:
+                if !trackerOverflowDiagnosed {
+                    trackerOverflowDiagnosed = true
+                    onDiagnostic(.noteTrackerOverflow, nil)
+                }
+            case .unseenKeyDropped:
+                if !trackerUnseenDiagnosed {
+                    trackerUnseenDiagnosed = true
+                    onDiagnostic(.noteTrackerUnseenKey, nil)
+                }
+            case .recorded, nil:
+                break
+            }
+        }
+
         guard !muted else {
-            tracker?.noteOn(packed: packed, sentPitch: -1)
+            record(packed, -1)
             return
         }
         let drum =
             engines[b].channelState(port: destPort, channel: destChannel)?.isPercussion ?? false
-        let mapped = drum ? engines[b].generalUserDrumKey(
-            port: destPort, channel: destChannel, note: outputPitch) : nil
+        let mapped =
+            drum
+            ? engines[b].generalUserDrumKey(
+                port: destPort, channel: destChannel, note: outputPitch) : nil
         let pitched = drum ? Int(mapped ?? outputPitch) : Int(outputPitch) + Int(transpose)
         guard pitched >= 0, pitched <= 127 else {
             // Transposed out of range: consume the slot, send nothing (§6.5).
-            tracker?.noteOn(packed: packed, sentPitch: -1)
+            record(packed, -1)
             return
         }
         // Percussion is one-shot (velocity 0 = never re-struck after a pause).
-        tracker?.noteOn(
-            packed: packed, sentPitch: Int8(pitched), mappedDrum: mapped != nil,
-            velocity: drum ? 0 : velocity)
+        record(packed, Int8(pitched), mappedDrum: mapped != nil, velocity: drum ? 0 : velocity)
         sendBuffers[b].append(
             TimedBackendEvent(
                 sampleOffset: 0, port: destPort, channel: destChannel,
