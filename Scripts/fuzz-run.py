@@ -201,13 +201,15 @@ def main() -> int:
             env = dict(os.environ, RMP_FUZZ_EXPORT="1", RMP_FUZZ_EXPORT_LIST=str(listfile))
             try:
                 rc, out = run(
-                    ["swift", "test", "--filter", "fuzzAppExportGate"],
+                    ["swift", "test", "--scratch-path", "/tmp/rmp-app-export-build", "--filter", "fuzzAppExportGate"],
                     timeout=600 + 120 * len(seg),
                     env=env,
                     cwd=args.repo,
                 )
             finally:
                 listfile.unlink(missing_ok=True)
+            with open(findings_dir / "app-export-gate.log", "a") as log:
+                log.write(out + "\n")
             processed = sum(1 for line in out.splitlines() if line.startswith("APPEXPORT"))
             if rc == 0:
                 total_ok += processed or len(seg)
