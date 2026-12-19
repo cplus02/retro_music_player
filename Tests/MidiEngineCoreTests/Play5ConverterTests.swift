@@ -279,6 +279,31 @@ private enum Play5Fixture {
         #expect(Play5.midiNote(0x30) == 60)  // .M octave 3 → chip block 4, C4
         #expect(Play5.midiNote(0x25) == 53)  // quarter-tone F at octave 2
         #expect(Play5.midiNote(0x70) == 108)  // octave 7 → chip block 8 (wraps)
+        // Legal pitch codes 0...13 keep their exact mapping after F3 fix.
+        let expectedSemitones: [UInt8] = [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10, 11, 11]
+        for code in 0...13 {
+            #expect(Play5.midiNote(UInt8(0x30 + code)) == 60 + expectedSemitones[code])
+        }
+        #expect(Play5.semitone == expectedSemitones)
+    }
+
+    @Test func pitchCode15RejectedCleanly() throws {
+        // Batch-4 F3 regression: pitch code 15 (low nibble F) has no entry
+        // in the driver's 14-entry pitch tables; conversion must throw a
+        // descriptive invalidMIDIFormat instead of trapping in midiNote.
+        let empty = [[UInt8]](repeating: [0xF0], count: 5)
+        let built = Play5Fixture.file(tracks: [[0x84, 0x1F, 0xF0]] + empty)
+        var budget = MemoryBudget(limit: 1 << 20)
+        #expect(throws: EngineError.invalidMIDIFormat("PLAY5 pitch code 15 out of range")) {
+            _ = try SongIntake.parse(Data(built), budget: &budget)
+        }
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/fuzz-play5-note-code-15.mid")
+        let data = try Data(contentsOf: fixture)
+        #expect(throws: EngineError.invalidMIDIFormat("PLAY5 pitch code 15 out of range")) {
+            _ = try SongIntake.parse(data, budget: &budget)
+        }
     }
 
     @Test func delayHoldsLegatoAndRests() throws {

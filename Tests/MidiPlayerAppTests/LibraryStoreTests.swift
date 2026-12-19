@@ -565,4 +565,36 @@ extension LibraryStoreTests {
         #expect(store.segmentCount(forPath: bad.path) == nil)
         #expect(store.duration(forPath: good.path) == 12.5)
     }
+
+    /// Batch-4 F3 at the App layer with the REAL inspector: the synthesized
+    /// PLAY5 pitch-code-15 fixture is rejected by inspectSong, stays
+    /// uninspected, and the scan continues with the next file.
+    @Test func play5PitchCode15FixtureStaysUnplayableAndScanContinues() async throws {
+        let music = try makeMusicDir()
+        let bad = music.appendingPathComponent("fuzz-play5-note-code-15.mid")
+        try Data(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .appendingPathComponent(
+                    "../MidiEngineCoreTests/Fixtures/fuzz-play5-note-code-15.mid")
+        )
+        .write(to: bad)
+        let good = music.appendingPathComponent("good.mid")
+        try minimalMIDI().write(to: good)
+        let store = LibraryStore(directory: try makeLibraryDir(), persists: false)
+        store.add(urls: [bad, good])
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if store.entries.first(where: { $0.item.fallbackPath == good.path })?.inspected == true
+            {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(
+            store.entries.first(where: { $0.item.fallbackPath == good.path })?.inspected == true)
+        #expect(
+            store.entries.first(where: { $0.item.fallbackPath == bad.path })?.inspected == false)
+        #expect(store.duration(forPath: bad.path) == nil)
+    }
 }
