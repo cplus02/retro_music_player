@@ -90,11 +90,21 @@ enum OPL3RegisterPlan {
         return masterChannel < 9 ? masterChannel : masterChannel - 6
     }
 
+    /// Computes the next `0x104` four-operator byte: preserves every
+    /// other pair's bit, sets/clears only this master's bit. The driver
+    /// owns each chip's current byte and writes it (before the operator
+    /// registers) whenever a 4-op allocation changes.
+    static func fourOperatorByte(current: UInt8, masterChannel: Int, enabled: Bool) -> UInt8 {
+        let bit = UInt8(1 << fourOperatorBit(masterChannel: masterChannel))
+        return enabled ? current | bit : current & ~bit
+    }
+
     /// Full register write sequence to program an instrument on a slot.
     /// `tlOffsets` is indexed by WOPL operator index (0 = carrier of the
     /// first pair, 1 = its modulator, 2/3 = second pair in 4-op mode);
-    /// missing entries count as 0. The emitted `0x104` write carries only
-    /// this pair's bit — the driver ORs it into the fourop byte.
+    /// missing entries count as 0. The `0x104` fourop byte is NOT part of
+    /// this plan (it is chip-global state the driver maintains via
+    /// `fourOperatorByte(current:masterChannel:enabled:)`).
     static func instrumentWrites(
         instrument: WOPLInstrument,
         channel: Int,
@@ -132,7 +142,6 @@ enum OPL3RegisterPlan {
             let partner = channel + 3
             writes.append(
                 (0xC0 + channelOffset(partner), (instrument.fbConn2 & 0x0F) | outputBits))
-            writes.append((0x104, UInt8(1 << fourOperatorBit(masterChannel: channel))))
         }
         return writes
     }

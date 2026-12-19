@@ -247,10 +247,22 @@ private func pairsMatch(
     let writes = OPL3RegisterPlan.instrumentWrites(
         instrument: inst, channel: 0, fourOperator: true,
         outputLeft: true, outputRight: true)
-    #expect(writes.count == 23)  // 4 ops*5 + C0 + partner C0 + 0x104
-    #expect(writes[writes.count - 3] == (address: 0xC0, data: 0x3C))
-    #expect(writes[writes.count - 2] == (address: 0xC3, data: 0x32))
-    #expect(writes[writes.count - 1] == (address: 0x104, data: 0x01))
+    // 4 ops*5 + C0 + partner C0; the 0x104 byte is driver-owned state now.
+    #expect(writes.count == 22)
+    #expect(writes[writes.count - 2] == (address: 0xC0, data: 0x3C))
+    #expect(writes[writes.count - 1] == (address: 0xC3, data: 0x32))
+    #expect(!writes.contains { $0.address == 0x104 })
+}
+
+@Test func fourOperatorBytePreservesOtherBits() {
+    #expect(
+        OPL3RegisterPlan.fourOperatorByte(current: 0x00, masterChannel: 0, enabled: true) == 0x01)
+    #expect(
+        OPL3RegisterPlan.fourOperatorByte(current: 0xFF, masterChannel: 9, enabled: false) == 0xF7)
+    #expect(
+        OPL3RegisterPlan.fourOperatorByte(current: 0x3C, masterChannel: 2, enabled: true) == 0x3C)
+    #expect(
+        OPL3RegisterPlan.fourOperatorByte(current: 0x3C, masterChannel: 11, enabled: false) == 0x1C)
 }
 
 @Test func keyAndRhythmWriteBits() {
