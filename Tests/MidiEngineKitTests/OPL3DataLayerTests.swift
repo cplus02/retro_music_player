@@ -41,6 +41,14 @@ private struct SplitMix64 {
     #expect(set.volumeModelId == 6)
     #expect(set.melodicBank(msb: 0, lsb: 0)?.instruments.count == 128)
     #expect(set.melodicBank(msb: 99, lsb: 88)?.name == set.melodicBanks[0].name)
+    // Layout pin: headers for both kinds come before all instruments;
+    // program 0's operator bytes must land at their file offsets.
+    let inst0 = set.melodicBanks[0].instruments[0]
+    #expect(
+        inst0.ops[0] == WOPLOpRegs(avekf: 0x01, kslTl: 0x06, atdec: 0xF2, susrel: 0xF7, wave: 0))
+    #expect(
+        inst0.ops[1] == WOPLOpRegs(avekf: 0x01, kslTl: 0x8F, atdec: 0xF2, susrel: 0xF4, wave: 0))
+    #expect(inst0.fbConn1 == 0x08)
 }
 
 /// Minimal v2 file builder (62-byte instruments, named banks).

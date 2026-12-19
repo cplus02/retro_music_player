@@ -223,11 +223,13 @@ enum WOPLBankParser {
                     delayOnMs: delayOn,
                     delayOffMs: delayOff)
             }
-            func parseBanks(count: Int, percussion: Bool) throws -> [WOPLBank] {
+            // Layout (wopl.rs write_v3): ALL bank headers (melodic then
+            // percussion) first, then every bank's instruments in order.
+            func parseHeaders(count: Int, percussion: Bool) throws -> [WOPLBank] {
                 var banks: [WOPLBank] = []
                 banks.reserveCapacity(count)
-                if version >= 2 {
-                    for _ in 0..<count {
+                for _ in 0..<count {
+                    if version >= 2 {
                         let name = cstr(at, 32)
                         let lsb = try readU8(at + 32)
                         let msb = try readU8(at + 33)
@@ -236,15 +238,16 @@ enum WOPLBankParser {
                             WOPLBank(
                                 name: name, msb: msb, lsb: lsb, percussion: percussion,
                                 instruments: []))
-                    }
-                } else {
-                    for _ in 0..<count {
+                    } else {
                         banks.append(
                             WOPLBank(
                                 name: "", msb: 0, lsb: 0, percussion: percussion,
                                 instruments: []))
                     }
                 }
+                return banks
+            }
+            func parseInstruments(_ banks: inout [WOPLBank]) {
                 for bi in banks.indices {
                     var instruments: [WOPLInstrument] = []
                     instruments.reserveCapacity(instrumentsPerBank)
@@ -254,10 +257,11 @@ enum WOPLBankParser {
                     }
                     banks[bi].instruments = instruments
                 }
-                return banks
             }
-            let melodic = try parseBanks(count: melodicCount, percussion: false)
-            let percussion = try parseBanks(count: percussionCount, percussion: true)
+            var melodic = try parseHeaders(count: melodicCount, percussion: false)
+            var percussion = try parseHeaders(count: percussionCount, percussion: true)
+            parseInstruments(&melodic)
+            parseInstruments(&percussion)
             return WOPLBankSet(
                 version: version,
                 melodicBanks: melodic,
