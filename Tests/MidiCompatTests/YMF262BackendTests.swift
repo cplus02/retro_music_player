@@ -377,3 +377,37 @@ private func makeSynthWOPL(fourOperator: Bool = false) -> Data {
     let db = abs(20 * Foundation.log10(one / six))
     #expect(db < 1.0, "1-chip vs 6-chip RMS diff \(db) dB")
 }
+
+@Test func pitchBendShiftsSoundingNote() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
+    try backend.configure(sampleRate: 48_000)
+    func measuredHz() -> Double {
+        let audio = ymfRender(backend, seconds: 0.3, rate: 48_000)
+        var crossings = 0
+        for i in 1..<audio.l.count where audio.l[i - 1] < 0 && audio.l[i] >= 0 {
+            crossings += 1
+        }
+        return Double(crossings) / (Double(audio.l.count) / 48_000)
+    }
+    ymfSend(backend, [ymfTimed(.noteOn(note: 69, velocity: 127))])
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)  // settle attack
+    #expect(abs(measuredHz() - 440) / 440 < 0.025)
+    // Full bend at default range 2 semitones -> B4 (493.88 Hz).
+    ymfSend(backend, [ymfTimed(.pitchBend(value: 16_383))])
+    _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(abs(measuredHz() - 493.88) / 493.88 < 0.025)
+    // Center bend restores pitch.
+    ymfSend(backend, [ymfTimed(.pitchBend(value: 8192))])
+    _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(abs(measuredHz() - 440) / 440 < 0.025)
+    // Range 12 semitones: full bend -> A5 (880 Hz).
+    ymfSend(
+        backend,
+        [
+            ymfTimed(.pitchBendRange(semitones: 12, cents: 0)),
+            ymfTimed(.pitchBend(value: 16_383)),
+        ])
+    _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    #expect(abs(measuredHz() - 880) / 880 < 0.025)
+}

@@ -41,12 +41,24 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         var expression: UInt8 = 127  // CC11 default
         var pan: UInt8 = 64  // CC10 default (center)
         var drum: Bool = false
+        var bendValue: UInt16 = 8192  // 14-bit pitch bend, center
+        var bendRangeSemitones: UInt8 = 2  // RPN 0 coarse (GM default)
+        var bendRangeCents: UInt8 = 0  // RPN 0 fine
+        /// Current bend offset in semitones.
+        var bendSemitones: Double {
+            (Double(bendValue) - 8192) / 8192
+                * (Double(bendRangeSemitones) + Double(bendRangeCents) / 100)
+        }
     }
 
     private struct LiveVoice {
         var block: Int
         var fnum: Int
         var levelRegisters: [Int]
+        /// MIDI channel that owns this voice (bend / CC7 / CC11 routing).
+        var midiChannel: UInt8
+        /// Effective note before pitch bend (fixed/noteOffset resolved).
+        var baseTarget: Double
     }
 
     private var chips: [OpaquePointer] = []
@@ -60,6 +72,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     private var fouropBytes: [UInt8] = Array(
         repeating: 0, count: YMF262Backend.defaultNumChips)
     private var masterVol = LinearSmoothedGain(value: 1.0, sampleRate: 48_000)
+    /// Reused snapshot buffer for per-channel voice scans (no alloc).
+    private var voiceScanScratch: [OPL3VoiceAllocator.Slot] = []
     private var activeBits: [UInt64]
     private var activeCounts: [UInt8]
     private var mixPeak: (l: Float, r: Float) = (0, 0)
@@ -306,6 +320,13 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 } else {
                     noteOn(ch, note, velocity)
                 }
+            case .pitchBend(let value):
+                channelStates[Int(ch)].bendValue = value
+                applyBend(ch)
+            case .pitchBendRange(let semitones, let cents):
+                channelStates[Int(ch)].bendRangeSemitones = semitones
+                channelStates[Int(ch)].bendRangeCents = cents
+                applyBend(ch)
             case .noteOff(let note, _):
                 noteOff(ch, note)
             case .controlChange(let controller, let value):
@@ -314,12 +335,12 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 channelStates[Int(ch)].program = program
             case .setDrumChannel(let isDrum):
                 channelStates[Int(ch)].drum = isDrum
-            case .pitchBend, .channelPressure, .polyPressure,
-                .selectPreset, .pitchBendRange, .channelFineTuning,
+            case .channelPressure, .polyPressure,
+                .selectPreset, .channelFineTuning,
                 .channelCoarseTuning, .modDepthRange,
                 .drumKeyParameter, .sysEx,
                 .tuningSelect, .sf2Generator, .awe32Parameter, .nativeParametersClear:
-                break  // WP2b-1 ignores these (WP2c controller completion).
+                break  // WP2c: pressure/tuning pending.
             }
         }
     }
@@ -427,6 +448,28 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         return activeCounts[Int(channel)] > 0 ? mixPeak : (0, 0)
     }
 
+    /// Re-apply the channel's current bend to its sounding voices.
+    private func applyBend(_ ch: UInt8) {
+        let bend = channelStates[Int(ch)].bendSemitones
+        voiceScanScratch.removeAll(keepingCapacity: true)
+        for (slot, voice) in liveVoices where voice.midiChannel == ch {
+            voiceScanScratch.append(slot)
+        }
+        for slot in voiceScanScratch {
+            guard var voice = liveVoices[slot] else { continue }
+            let p = OPL3RegisterPlan.pitch(midiNote: voice.baseTarget + bend)
+            voice.block = p.block
+            voice.fnum = p.fnum
+            liveVoices[slot] = voice
+            let chip = chips[slot.chip]
+            for w in OPL3RegisterPlan.keyOnWrites(
+                channel: slot.channel, block: p.block, fnum: p.fnum)
+            {
+                writeReg(chip, UInt16(w.address), w.data)
+            }
+        }
+    }
+
     // MARK: - Private RT helpers (zero-alloc)
 
     private func writeReg(_ chip: OpaquePointer, _ address: UInt16, _ data: UInt8) {
@@ -492,11 +535,12 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             instrument.isFixedPitch && instrument.fixedNote > 0
             ? Double(min(instrument.fixedNote, 127)) : Double(note)
         let targetNote = baseNote + Double(instrument.noteOffset1)
-        let p = OPL3RegisterPlan.pitch(midiNote: targetNote)
+        let p = OPL3RegisterPlan.pitch(midiNote: targetNote + ast.bendSemitones)
         let levelRegs = levelRegisters(
             channel: alloc.slot.channel, fourOperator: useFour)
         liveVoices[alloc.slot] = LiveVoice(
-            block: p.block, fnum: p.fnum, levelRegisters: levelRegs)
+            block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
+            midiChannel: ch, baseTarget: targetNote)
         for w in OPL3RegisterPlan.keyOnWrites(
             channel: alloc.slot.channel, block: p.block, fnum: p.fnum)
         {
@@ -505,7 +549,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         if let partner = alloc.partner {
             liveVoices[partner] = LiveVoice(
                 block: p.block, fnum: p.fnum,
-                levelRegisters: levelRegisters(channel: partner.channel, fourOperator: true))
+                levelRegisters: levelRegisters(channel: partner.channel, fourOperator: true),
+                midiChannel: ch, baseTarget: targetNote)
             for w in OPL3RegisterPlan.keyOnWrites(
                 channel: partner.channel, block: p.block, fnum: p.fnum)
             {
@@ -566,6 +611,11 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             channelStates[Int(ch)].pan = value
         case 120:
             allSoundOff(port: 0)
+        case 121:  // reset controllers (drum assignment is CompatEngine's)
+            let drum = channelStates[Int(ch)].drum
+            channelStates[Int(ch)] = ChannelState()
+            channelStates[Int(ch)].drum = drum
+            applyBend(ch)
         case 123:
             for slot in allocator.allNotesOff(channel: ch) {
                 keyOff(slot)
