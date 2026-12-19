@@ -1,7 +1,8 @@
 #!/bin/bash
-# Build Vendor/Frameworks/YMFM.xcframework: ymfm's YM2203 behind the C facade
-# in Scripts/ymfm/, as an arm64 static library. The OPNA backend (PLAY5 .M
-# playback) links it; nothing else does.
+# Build Vendor/Frameworks/YMFM.xcframework: ymfm's YM2203 and YMF262 behind
+# the C facades in Scripts/ymfm/, as an arm64 static library. The OPNA
+# backend (PLAY5 .M playback) links the YM2203; the single-FM-engine
+# driver (WP2) will link the YMF262.
 #
 # ymfm is BSD-3-Clause, (c) 2021 Aaron Giles. Source is pinned by commit and
 # verified by SHA-256. Day-to-day swift build does not need network: run this
@@ -40,7 +41,7 @@ BUILD="$STAGE/build"
 mkdir -p "$BUILD"
 # ymfm_opn.cpp instantiates the OPNA/OPNB classes too, which need the ADPCM
 # engine; the linker never reaches that code from ym2203.
-for tu in "$SRC/cym2203.cpp" "$YSRC/ymfm_opn.cpp" "$YSRC/ymfm_ssg.cpp" \
+for tu in "$SRC/cym2203.cpp" "$SRC/cymf262.cpp" "$YSRC/ymfm_opn.cpp" "$YSRC/ymfm_opl.cpp" "$YSRC/ymfm_pcm.cpp" "$YSRC/ymfm_ssg.cpp" \
     "$YSRC/ymfm_misc.cpp" "$YSRC/ymfm_adpcm.cpp"; do
     clang++ -std=c++17 -O2 -arch arm64 -mmacosx-version-min=27.0 -ffunction-sections -fdata-sections \
         -isystem "$YSRC" -I "$SRC" -c "$tu" -o "$BUILD/$(basename "${tu%.cpp}").o"
@@ -48,7 +49,7 @@ done
 libtool -static -no_warning_for_no_symbols -o "$BUILD/libymfm.a" "$BUILD"/*.o
 
 mkdir -p "$STAGE/headers"
-cp "$SRC/cym2203.h" "$STAGE/headers/cym2203.h"
+cp "$SRC/cym2203.h" "$SRC/cymf262.h" "$STAGE/headers/"
 
 rm -rf "$OUT"
 mkdir -p "$REPO/Vendor/Frameworks"
