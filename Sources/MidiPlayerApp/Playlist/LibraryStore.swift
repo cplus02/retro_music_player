@@ -80,20 +80,18 @@ func atomicWriteLibrary(_ data: Data, to url: URL) throws {
 @MainActor
 @Observable
 public final class LibraryStore {
-    /// Cached path→duration table. Rebuilt only when `revision` changes;
-    /// previously every playlist row called `durationLookup()` and rebuilt a
-    /// dictionary for all entries (the measured transient heap spike).
-    private final class DurationTableCache {
-        var table: [String: Double]?
+    /// Cached path→duration and path→segmentCount tables, built together in
+    /// one pass (each entry's bookmark resolved once) and rebuilt only when
+    /// `revision` changes; previously every playlist row called
+    /// `durationLookup()` and rebuilt a dictionary for all entries (the
+    /// measured transient heap spike), and each table resolved every
+    /// bookmark separately (2× the main-thread resolve cost per revision).
+    private final class MetadataTablesCache {
+        var durations: [String: Double]?
+        var segments: [String: Int]?
         var revision = -1
     }
-    private let durationCache = DurationTableCache()
-    /// Cached path→segmentCount table (same revision keying as durations).
-    private final class SegmentTableCache {
-        var table: [String: Int]?
-        var revision = -1
-    }
-    private let segmentCache = SegmentTableCache()
+    private let metadataCache = MetadataTablesCache()
 
     public private(set) var entries: [LibraryEntry] = []
     /// Bumps on every change of the index (add / remove / scan result), so a
@@ -199,32 +197,53 @@ public final class LibraryStore {
         return out
     }
 
+    /// Builds both metadata tables in a single pass: fallback-path keys
+    /// first, then one bookmark resolve per entry feeds both tables'
+    /// current-path second keys (only when that entry has a value for the
+    /// respective table). Semantics identical to the former pair of
+    /// builders — same keys, values, and first-wins precedence.
+    private func metadataTables() -> (durations: [String: Double], segments: [String: Int]) {
+        if metadataCache.durations == nil || metadataCache.revision != revision {
+            var durations: [String: Double] = [:]
+            var segments: [String: Int] = [:]
+            durations.reserveCapacity(entries.count * 2)
+            segments.reserveCapacity(entries.count * 2)
+            for entry in entries where entry.inspected {
+                let key = Self.normalizedKey(entry.item.fallbackPath)
+                if let sec = entry.durationSeconds, sec.isFinite, sec >= 0 {
+                    durations[key] = sec
+                }
+                if let count = entry.segmentCount {
+                    segments[key] = count
+                }
+            }
+            // Same moved-collection dual-keying as entriesByNormalizedPath:
+            // both tables must answer for the file's current path too.
+            for entry in entries where entry.inspected {
+                let sec =
+                    entry.durationSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+                let count = entry.segmentCount
+                guard sec != nil || count != nil else { continue }
+                if let url = BookmarkResolver.resolve(entry.item).url {
+                    let key = Self.normalizedKey(url.path)
+                    if let sec, durations[key] == nil { durations[key] = sec }
+                    if let count, segments[key] == nil { segments[key] = count }
+                }
+            }
+            metadataCache.durations = durations
+            metadataCache.segments = segments
+            metadataCache.revision = revision
+        }
+        return (metadataCache.durations ?? [:], metadataCache.segments ?? [:])
+    }
+
     /// Cached path→duration table (built once, O(1) per row). Only entries
     /// the inspector completed count: `inspected` with a finite duration.
     /// Zero-second files (pure SysEx / reset dumps) are real knowledge —
     /// they enter the table with 0.0 so the short-track skip can drop them
     /// without a load.
     private func durationTable() -> [String: Double] {
-        if durationCache.table == nil || durationCache.revision != revision {
-            var table: [String: Double] = [:]
-            table.reserveCapacity(entries.count * 2)
-            for entry in entries where entry.inspected {
-                guard let sec = entry.durationSeconds, sec.isFinite, sec >= 0 else { continue }
-                table[Self.normalizedKey(entry.item.fallbackPath)] = sec
-            }
-            // Same moved-collection dual-keying as entriesByNormalizedPath:
-            // durations must answer for the file's current path too.
-            for entry in entries where entry.inspected {
-                guard let sec = entry.durationSeconds, sec.isFinite, sec >= 0 else { continue }
-                if let url = BookmarkResolver.resolve(entry.item).url {
-                    let key = Self.normalizedKey(url.path)
-                    if table[key] == nil { table[key] = sec }
-                }
-            }
-            durationCache.table = table
-            durationCache.revision = revision
-        }
-        return durationCache.table ?? [:]
+        metadataTables().durations
     }
 
     /// 以檔案路徑查「已掃描出的時長」的查表函式（建一次、每列 O(1)）。
@@ -241,27 +260,9 @@ public final class LibraryStore {
     }
 
     /// Cached path→segmentCount table (inspected rows that recorded one;
-    /// 0 = zero-track file). Same dual-keying and revision cache as
-    /// `durationTable()`.
+    /// 0 = zero-track file). Same dual-keying and revision cache as durations.
     private func segmentTable() -> [String: Int] {
-        if segmentCache.table == nil || segmentCache.revision != revision {
-            var table: [String: Int] = [:]
-            table.reserveCapacity(entries.count * 2)
-            for entry in entries where entry.inspected {
-                guard let count = entry.segmentCount else { continue }
-                table[Self.normalizedKey(entry.item.fallbackPath)] = count
-            }
-            for entry in entries where entry.inspected {
-                guard let count = entry.segmentCount else { continue }
-                if let url = BookmarkResolver.resolve(entry.item).url {
-                    let key = Self.normalizedKey(url.path)
-                    if table[key] == nil { table[key] = count }
-                }
-            }
-            segmentCache.table = table
-            segmentCache.revision = revision
-        }
-        return segmentCache.table ?? [:]
+        metadataTables().segments
     }
 
     /// 以佇列項目查已掃描出的 segmentCount（建一次查表、每項 O(1)）。
