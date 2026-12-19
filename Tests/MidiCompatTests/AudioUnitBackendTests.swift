@@ -431,6 +431,74 @@ private func auSimilarity(_ a: [Float], _ b: [Float]) -> Float {
         #expect(fadeJump <= steadyJump * 1.2 + 0.005)
         auAllOff(backend)
     }
+
+    @Test func midiQueueOverflowDropsWithoutTrapping() throws {
+        let backend = AudioUnitBackend()
+        try backend.configure(sampleRate: 48_000)
+        // Queue capacity is 8192 (private); overflow the same-tick burst
+        // without rendering: excess note-ons drop, nothing traps.
+        let burst = (0..<(8192 + 100)).map { _ in
+            auTimed(.noteOn(note: 60, velocity: 100))
+        }
+        auSend(backend, burst)
+        #expect(backend.queuedBytesForTesting().count == 8192)
+        #expect(backend.droppedMIDIEventsForTesting() == 100)
+        #expect(backend.runtimeFailureDiagnostic == .midiQueueOverflow)
+        #expect(backend.consumeRuntimeFailure())
+        #expect(!backend.consumeRuntimeFailure())
+        // A note-off still lands (evicting the oldest queued note-on), so a
+        // burst cannot strand a sounding note.
+        auSend(backend, [auTimed(.noteOff(note: 60, velocity: 64))])
+        let queued = backend.queuedBytesForTesting()
+        #expect(queued.count == 8192)
+        #expect(queued.last == [0x80, 60, 64])
+        #expect(backend.droppedMIDIEventsForTesting() == 101)
+        // The retained queue still flushes through render without trapping.
+        _ = auRenderOne(backend, frames: 512)
+        #expect(backend.queuedBytesForTesting().isEmpty)
+    }
+
+    @Test func midiQueueOverflowBurstKeepsRetainedOrder() throws {
+        let backend = AudioUnitBackend()
+        try backend.configure(sampleRate: 48_000)
+        // Fill capacity: every 4th event is a note-off (retained forever);
+        // the 6144 note-ons are the evictable victims, in cursor order.
+        var fill: [TimedBackendEvent] = []
+        fill.reserveCapacity(8192)
+        for i in 0..<8192 {
+            if i % 4 == 3 {
+                fill.append(auTimed(.noteOff(note: UInt8(i % 128), velocity: 64)))
+            } else {
+                fill.append(auTimed(.noteOn(note: UInt8(i % 128), velocity: 100)))
+            }
+        }
+        auSend(backend, fill)
+        // 100k-event same-tick burst, half note-offs: admissions tombstone
+        // victims via the monotonic cursor (amortized O(1) each); once no
+        // evictable slot remains, further events drop in O(1).
+        var burst: [TimedBackendEvent] = []
+        burst.reserveCapacity(91_808)
+        for i in 0..<91_808 {
+            if i % 2 == 0 {
+                burst.append(auTimed(.noteOff(note: 60, velocity: 64)))
+            } else {
+                burst.append(auTimed(.noteOn(note: 61, velocity: 100)))
+            }
+        }
+        auSend(backend, burst)
+        let queued = backend.queuedBytesForTesting()
+        #expect(queued.count == 8192)
+        #expect(backend.droppedMIDIEventsForTesting() == 91_808)
+        let retained = (0..<8192).filter { $0 % 4 == 3 }.map { i in
+            [UInt8(0x80), UInt8(i % 128), UInt8(64)]
+        }
+        #expect(queued.prefix(retained.count) == ArraySlice(retained))
+        #expect(queued.dropFirst(retained.count).allSatisfy { $0 == [0x80, 60, 64] })
+        #expect(queued.dropFirst(retained.count).count == 6144)
+        #expect(backend.consumeRuntimeFailure())
+        _ = auRenderOne(backend, frames: 512)
+        #expect(backend.queuedBytesForTesting().isEmpty)
+    }
 }
 
 /// Release every key (this target already has several note-off helpers; a

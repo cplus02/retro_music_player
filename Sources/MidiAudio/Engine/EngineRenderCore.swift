@@ -574,7 +574,8 @@ public final class EngineRenderCore: @unchecked Sendable {
                 let reporter = slot as? any RuntimeFailureReportingBackend,
                 reporter.consumeRuntimeFailure()
             {
-                _ = diagnostics.post(DiagnosticEvent(code: .oplEngineFailed, tick: nil))
+                _ = diagnostics.post(
+                    DiagnosticEvent(code: reporter.runtimeFailureDiagnostic, tick: nil))
             }
             mask >>= 1
             b += 1

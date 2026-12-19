@@ -90,6 +90,10 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     /// thread. Playback falls back to libADLMIDI. Render after a panic is
     /// silence until that switch completes.
     case oplEngineFailed
+    /// A backend's pre-render MIDI queue overflowed and events were
+    /// dropped (AudioUnit backend; e.g. a black-MIDI burst landing on one
+    /// tick). Playback continues; dropped events are lost for that burst.
+    case midiQueueOverflow
     /// A PLAY5 (.M) sequence was converted at load. OPNA reproduces the
     /// original driver; any other backend plays plain MIDI notes.
     case play5Sequence

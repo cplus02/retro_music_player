@@ -489,7 +489,7 @@ public actor MIDIPlayerEngine {
                 setupSysExPreloaded: song.setupSysExPreloaded
             ),
             midiBackends: song.backends.map { $0 as any MIDISinkBackend },
-            engines: song.baseEngines.first ?? [], tracker: song.tracker,
+            engines: payloadEngines(for: song), tracker: song.tracker,
             router: song.routing
         )
         // Export backends need the song arena too (raw SysEx + MTS handles
@@ -515,6 +515,18 @@ public actor MIDIPlayerEngine {
         }
     }
 
+    /// Segment-0 engines for a commit payload. A degenerate empty song
+    /// (zero-track Type 2 concatenated) has no segments and thus no base
+    /// engines; fabricate one inert GM engine per backend so the
+    /// backends/engines alignment invariant holds (never called — the
+    /// sequencer's advance guard returns on empty segments).
+    private func payloadEngines(for song: ActiveSong) -> [CompatEngine] {
+        if let first = song.baseEngines.first { return first }
+        return song.backends.map { backend in
+            CompatEngine(profiles: [(.gm1, backend.capabilities, [:])])
+        }
+    }
+
     private func commit(_ song: ActiveSong) async throws {
         for case let mu as MU2000Backend in song.backends { mu.startStreaming() }
         // Land stopped (§2.3: every load ends in ready, never auto-playing —
@@ -531,7 +543,7 @@ public actor MIDIPlayerEngine {
                 setupSysExPreloaded: song.setupSysExPreloaded
             ),
             midiBackends: song.backends.map { $0 as any MIDISinkBackend },
-            engines: song.baseEngines.first ?? [], tracker: song.tracker,
+            engines: payloadEngines(for: song), tracker: song.tracker,
             router: song.routing
         )
         if current == nil {
@@ -814,6 +826,10 @@ public actor MIDIPlayerEngine {
     }
 
     private func playCurrent() throws {
+        // Degenerate empty song (zero-track Type 2): nothing to play.
+        if let song = current, song.prepared.segments.isEmpty {
+            throw EngineError.invalidSequenceIndex(0)
+        }
         do {
             try ensureAudio()
         } catch {
@@ -903,7 +919,9 @@ public actor MIDIPlayerEngine {
         guard let song = current else {
             throw EngineError.invalidStateTransition(from: "\(state)", action: "seek")
         }
-        let first = song.prepared.segments[0]
+        guard let first = song.prepared.segments.first else {
+            throw EngineError.invalidSequenceIndex(0)
+        }
         try await seekToSegment(first.index, tick: 0, song: song)
     }
 

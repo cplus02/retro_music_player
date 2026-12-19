@@ -523,6 +523,27 @@ private final class PumpDriver: Sendable {
         await #expect(throws: EngineError.self) { try await engine.stop() }
     }
 
+    @Test func zeroTrackType2TransportOperationsDoNotTrap() async throws {
+        // Zero-track Type 2 parses and loads with zero segments; transport
+        // operations must surface invalidSequenceIndex, never trap.
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let url = try writeTemp(SMF.file(tracks: [], format: 2), name: "zerotrack")
+        var options = LoadOptions()
+        options.sequenceMode = .concatenate
+        try await engine.load(url: url, options: options)
+        #expect(await engine.currentState() == .ready)
+        await #expect(throws: EngineError.invalidSequenceIndex(0)) { try await engine.stop() }
+        await #expect(throws: EngineError.invalidSequenceIndex(0)) { try await engine.play() }
+        await #expect(throws: EngineError.invalidSequenceIndex(0)) {
+            try await engine.seek(to: 1)
+        }
+        await #expect(throws: EngineError.invalidSequenceIndex(0)) {
+            try await engine.seek(segment: 0, tick: 0)
+        }
+    }
+
     // MARK: - Latest-wins revocation (deterministic via the prepare gate)
 
     @Test func newerLoadRevokesGatedLoad() async throws {

@@ -130,7 +130,7 @@ private func simpleTrack(withEOT: Bool = true) -> SMFBuilder.Track {
 // MARK: - stable surface pins (S04 types)
 
 @Test func stableTypeSurface() {
-    #expect(DiagnosticCode.allCases.count == 37)  // Updated after removing obsolete .xgVariationNotImplemented
+    #expect(DiagnosticCode.allCases.count == 38)  // Updated after removing obsolete .xgVariationNotImplemented, adding .midiQueueOverflow
     #expect(MIDIStandard.allCases.count == 5)
     let d = Diagnostic(severity: .warning, code: .missingEndOfTrack, message: "x")
     #expect(d.location == nil)

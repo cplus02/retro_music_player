@@ -112,7 +112,11 @@ public struct PreparedSong: Sendable, Equatable {
     /// Song position for 1.0x seconds (clamped to the song; exactly on a
     /// segment boundary selects the latter segment).
     public func positionForSongSeconds(_ seconds: Double) -> SongPosition {
-        precondition(!segments.isEmpty, "empty prepared song")
+        // Degenerate empty song (e.g. a zero-track Type 2 file under
+        // .concatenate): degrade to the zero position instead of trapping.
+        guard !segments.isEmpty else {
+            return SongPosition(segment: 0, tick: 0, songSeconds: 0)
+        }
         let clamped = min(max(seconds, 0), totalSeconds)
         var selected = 0
         for (position, segment) in segments.enumerated() {

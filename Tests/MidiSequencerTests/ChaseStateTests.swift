@@ -274,6 +274,13 @@ private func buildKeyframesWithinTimeout(
     #expect(starved.index.pacingLog == dense.pacingLog)
 }
 
+@Test func emptyPreparedSongPositionDegradesToZero() {
+    // Zero-track Type 2 under .concatenate builds no segments: position
+    // queries degrade to the zero position instead of trapping.
+    let song = PreparedSong(segments: [], mode: .concatenate, totalSeconds: 0)
+    #expect(song.positionForSongSeconds(3) == SongPosition(segment: 0, tick: 0, songSeconds: 0))
+}
+
 // MARK: - Chase consistency (the §9.2 == property)
 
 @Test func chaseMatchesLiveCatalog() throws {
