@@ -24,6 +24,10 @@ import MidiSequencer
             code = await PlayCommand.run(rest)
         case "render":
             code = await RenderCommand.run(rest)
+        case "fuzz-one":
+            code = await FuzzCommand.runOne(rest)
+        case "fuzz-batch":
+            code = await FuzzCommand.runBatch(rest)
         case "help", "--help", "-h":
             printUsage()
             code = 0
@@ -52,6 +56,8 @@ import MidiSequencer
                 [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|adlmidi|opl3|mt32|au|mu2000|opna]
                 [--fm-engine adlmidi|opl3]
                 [--sf2 <path[|path...]>] [--au <name>] [--mt32-rom <dir>] [--mt32-machine <id>]
+              midi-cli fuzz-one <inspect|loadseek|render> <file> [--backend X] [--out wav]
+              midi-cli fuzz-batch <inspect|loadseek|render> <listfile> [--backend X]  (dev fuzz, batch 4)
                 [--overwrite]
             """
         )
