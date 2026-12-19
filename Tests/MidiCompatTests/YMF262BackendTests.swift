@@ -791,3 +791,55 @@ private func rhythmHit(
     // Range still 12 semitones after CC121 -> full bend = A5 (880 Hz).
     #expect(abs(measured - 880) / 880 < 0.025, "measured \(measured) Hz")
 }
+
+@Test func portamentoGlidesBetweenLegatoNotes() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
+    try backend.configure(sampleRate: 48_000)
+    func measureHZ(seconds: Double) -> Double {
+        let audio = ymfRender(backend, seconds: seconds, rate: 48_000)
+        var crossings = 0
+        for i in 1..<audio.l.count where audio.l[i - 1] < 0 && audio.l[i] >= 0 {
+            crossings += 1
+        }
+        return Double(crossings) / (Double(audio.l.count) / 48_000)
+    }
+    ymfSend(backend, [
+        ymfTimed(.controlChange(controller: 65, value: 127)),
+        ymfTimed(.controlChange(controller: 5, value: 127)),
+        ymfTimed(.noteOn(note: 60, velocity: 127)),
+    ])
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    // Legato second note: glides 60 -> 72 over 0.8 s (CC5=127).
+    ymfSend(backend, [ymfTimed(.noteOn(note: 72, velocity: 127))])
+    let early = measureHZ(seconds: 0.2)
+    #expect(early > 270 && early < 500, "early glide freq \(early) Hz")
+    _ = ymfRender(backend, seconds: 1.2, rate: 48_000)
+    let settled = measureHZ(seconds: 0.3)
+    #expect(abs(settled - 523.25) / 523.25 < 0.025, "settled \(settled) Hz")
+}
+
+@Test func portamentoOffLandsImmediately() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
+    try backend.configure(sampleRate: 48_000)
+    ymfSend(backend, [
+        ymfTimed(.controlChange(controller: 65, value: 127)),
+        ymfTimed(.controlChange(controller: 5, value: 127)),
+        ymfTimed(.noteOn(note: 60, velocity: 127)),
+    ])
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    ymfSend(backend, [
+        ymfTimed(.controlChange(controller: 65, value: 0)),
+        ymfTimed(.noteOn(note: 72, velocity: 127)),
+    ])
+    let audio = ymfRender(backend, seconds: 0.3, rate: 48_000)
+    // Measure only the last 0.15 s (skip any boundary samples).
+    let tail = audio.l[7200...]
+    var crossings = 0
+    for i in 1..<tail.count where tail[tail.startIndex + i - 1] < 0 && tail[tail.startIndex + i] >= 0 {
+        crossings += 1
+    }
+    let measured = Double(crossings) / (Double(tail.count) / 48_000)
+    #expect(abs(measured - 523.25) / 523.25 < 0.025, "measured \(measured) Hz")
+}

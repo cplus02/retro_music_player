@@ -50,6 +50,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 * (Double(bendRangeSemitones) + Double(bendRangeCents) / 100)
         }
         var sustainPedal: Bool = false  // CC64
+        var portamento: Bool = false  // CC65
+        var portamentoTime: UInt8 = 0  // CC5 (0...127)
         var modWheel: UInt8 = 0  // CC1
         var channelPressure: UInt8 = 0
     }
@@ -75,6 +77,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         var rhythm: OPL3RhythmKind? = nil
         /// Carrier flags parallel to `levelRegisters` (live CC7/CC11).
         var tlIsCarrier: [Bool] = []
+        /// Portamento: current glide position (semitones, pre-bend) and
+        /// whether it is still travelling toward `baseTarget`.
+        var glideNow: Double = 0
+        var gliding: Bool = false
     }
 
     private var chips: [OpaquePointer] = []
@@ -93,6 +99,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     private var fouropBytes: [UInt8] = Array(
         repeating: 0, count: YMF262Backend.defaultNumChips)
     private var masterVol = LinearSmoothedGain(value: 1.0, sampleRate: 48_000)
+    /// Number of voices currently gliding (render skips the scan at 0).
+    private var glidingCount = 0
     /// Reused snapshot buffer for per-channel voice scans (no alloc).
     private var voiceScanScratch: [OPL3VoiceAllocator.Slot] = []
     private var activeBits: [UInt64]
@@ -417,6 +425,52 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         doAllSoundOff()
     }
 
+    /// Advance gliding voices by one block (Rust per-sample glide at
+    /// block rate): step = blockSeconds / max(seconds, 0.005) * 12
+    /// semitones, seconds = (CC5 / 127) * 0.8. Bend/poly apply on top
+    /// of the glide position every block.
+    private func stepGlides(frameCount: Int) {
+        let blockSeconds = Double(frameCount) / Double(max(deviceSampleRate, 1))
+        voiceScanScratch.removeAll(keepingCapacity: true)
+        for (slot, voice) in liveVoices where voice.gliding {
+            voiceScanScratch.append(slot)
+        }
+        for slot in voiceScanScratch {
+            guard var voice = liveVoices[slot] else { continue }
+            let state = channelStates[Int(voice.midiChannel)]
+            if !state.portamento || state.portamentoTime == 0 {
+                voice.gliding = false
+                voice.glideNow = voice.baseTarget
+                glidingCount -= 1
+            } else {
+                let seconds = max(Double(state.portamentoTime) / 127 * 0.8, 0.005)
+                let step = blockSeconds / seconds * 12
+                if voice.glideNow < voice.baseTarget {
+                    voice.glideNow = min(voice.baseTarget, voice.glideNow + step)
+                } else {
+                    voice.glideNow = max(voice.baseTarget, voice.glideNow - step)
+                }
+                if abs(voice.glideNow - voice.baseTarget) < 1e-9 {
+                    voice.gliding = false
+                    glidingCount -= 1
+                }
+            }
+            let effective = voice.glideNow + state.bendSemitones + voice.polyCents / 100
+            let p = OPL3RegisterPlan.pitch(midiNote: effective)
+            if p.block != voice.block || p.fnum != voice.fnum {
+                voice.block = p.block
+                voice.fnum = p.fnum
+                let chip = chips[slot.chip]
+                for w in OPL3RegisterPlan.keyOnWrites(
+                    channel: slot.channel, block: p.block, fnum: p.fnum)
+                {
+                    writeReg(chip, UInt16(w.address), w.data)
+                }
+            }
+            liveVoices[slot] = voice
+        }
+    }
+
     public func render(
         left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
         frameCount: Int
@@ -427,6 +481,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             left.initialize(repeating: 0, count: frameCount)
             right.initialize(repeating: 0, count: frameCount)
             return
+        }
+        if glidingCount > 0 {
+            stepGlides(frameCount: frameCount)
         }
         let needed = max(
             resamplerL.inputNeeded(forOutputs: frameCount),
@@ -498,6 +555,11 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         return activeCounts[Int(channel)] > 0 ? mixPeak : (0, 0)
     }
 
+    /// Pitch base before bend/poly: the glide position while gliding.
+    private func effectiveBase(_ voice: LiveVoice) -> Double {
+        voice.gliding ? voice.glideNow : voice.baseTarget
+    }
+
     /// Re-apply the channel's current bend to its sounding voices.
     private func applyBend(_ ch: UInt8) {
         let bend = channelStates[Int(ch)].bendSemitones
@@ -509,7 +571,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         for slot in voiceScanScratch {
             guard var voice = liveVoices[slot] else { continue }
             let p = OPL3RegisterPlan.pitch(
-                midiNote: voice.baseTarget + bend + voice.polyCents / 100)
+                midiNote: effectiveBase(voice) + bend + voice.polyCents / 100)
             voice.block = p.block
             voice.fnum = p.fnum
             liveVoices[slot] = voice
@@ -539,7 +601,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             voice.polyCents = Double(pressure) / 127 * 100
             let bend = channelStates[Int(ch)].bendSemitones
             let p = OPL3RegisterPlan.pitch(
-                midiNote: voice.baseTarget + bend + voice.polyCents / 100)
+                midiNote: effectiveBase(voice) + bend + voice.polyCents / 100)
             voice.block = p.block
             voice.fnum = p.fnum
             liveVoices[slot] = voice
@@ -595,8 +657,22 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             rhythmRelease(kind)
             liveVoices[slot] = nil
         } else {
+            if var live = liveVoices[slot], live.gliding {
+                live.gliding = false
+                liveVoices[slot] = live
+                glidingCount -= 1
+            }
             keyOff(slot)
         }
+    }
+
+    /// Highest currently held note on a channel (portamento source,
+    /// Rust channel_last_note semantics).
+    private func highestHeldNote(on ch: UInt8) -> UInt8? {
+        for note in stride(from: 127, through: 0, by: -1) where isActive(ch, UInt8(note)) {
+            return UInt8(note)
+        }
+        return nil
     }
 
     private func noteOn(_ ch: UInt8, _ note: UInt8, _ velocity: UInt8) {
@@ -667,7 +743,21 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             (ast.drum || instrument.isFixedPitch) && instrument.fixedNote > 0
             ? Double(min(instrument.fixedNote, 127)) : Double(note)
         let targetNote = baseNote + Double(instrument.noteOffset1)
-        let p = OPL3RegisterPlan.pitch(midiNote: targetNote + ast.bendSemitones)
+        // Portamento (Rust rules): glide from the channel's last held
+        // note; a retrigger keeps its current glide position.
+        var glideNow = targetNote
+        var gliding = false
+        if rhythmKind == nil, ast.portamento, ast.portamentoTime > 0 {
+            if alloc.outcome.contains(.retrigger),
+                let oldVoice = liveVoices[alloc.slot]
+            {
+                glideNow = oldVoice.gliding ? oldVoice.glideNow : oldVoice.baseTarget
+            } else if let from = highestHeldNote(on: ch) {
+                glideNow = Double(from)
+            }
+            gliding = abs(glideNow - targetNote) > 0.001
+        }
+        let p = OPL3RegisterPlan.pitch(midiNote: glideNow + ast.bendSemitones)
         let velAtten = velocityAttenuation(for: instrument, velocity: velocity)
         let levelRegs = levelRegisters(
             channel: alloc.slot.channel, fourOperator: useFour)
@@ -676,23 +766,33 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         let masterPatchBytes = (useFour ? [1, 0, 3, 2] : [1, 0]).map {
             instrument.ops[$0].kslTl
         }
+        if let oldVoice = liveVoices[alloc.slot], oldVoice.gliding {
+            glidingCount -= 1
+        }
+        if gliding { glidingCount += 1 }
         liveVoices[alloc.slot] = LiveVoice(
             block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
             midiChannel: ch, baseTarget: targetNote,
             tlPatchBytes: masterPatchBytes, velocityAtten: velAtten, note: note,
-            tlIsCarrier: useFour ? [false, true, false, true] : [false, true])
+            tlIsCarrier: useFour ? [false, true, false, true] : [false, true],
+            glideNow: glideNow, gliding: gliding)
         for w in OPL3RegisterPlan.keyOnWrites(
             channel: alloc.slot.channel, block: p.block, fnum: p.fnum)
         {
             writeReg(chip, UInt16(w.address), w.data)
         }
         if let partner = alloc.partner {
+            if let oldPartner = liveVoices[partner], oldPartner.gliding {
+                glidingCount -= 1
+            }
+            if gliding { glidingCount += 1 }
             liveVoices[partner] = LiveVoice(
                 block: p.block, fnum: p.fnum,
                 levelRegisters: levelRegisters(channel: partner.channel, fourOperator: false),
                 midiChannel: ch, baseTarget: targetNote,
                 tlPatchBytes: [instrument.ops[3].kslTl, instrument.ops[2].kslTl],
-                velocityAtten: velAtten, note: note, tlIsCarrier: [false, true])
+                velocityAtten: velAtten, note: note, tlIsCarrier: [false, true],
+                glideNow: glideNow, gliding: gliding)
             for w in OPL3RegisterPlan.keyOnWrites(
                 channel: partner.channel, block: p.block, fnum: p.fnum)
             {
@@ -874,6 +974,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         case 1:
             channelStates[Int(ch)].modWheel = value
             writeDeepBits()
+        case 5:
+            channelStates[Int(ch)].portamentoTime = value
+        case 65:
+            channelStates[Int(ch)].portamento = value >= 64
         case 10:
             channelStates[Int(ch)].pan = value
         case 120:
@@ -914,6 +1018,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         }
         fouropBytes = Array(repeating: 0, count: chips.count)
         rhythmKeyBits = 0
+        glidingCount = 0
         writeDeepBits()  // rhythm bits cleared by reset; deep bits restored
         allocator.allSoundOff()
         liveVoices.removeAll()
