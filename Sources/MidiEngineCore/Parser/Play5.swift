@@ -550,15 +550,17 @@ public enum Play5 {
             throw EngineError.invalidMIDIFormat(
                 "PLAY5 header present, but the sequence is malformed")
         }
-        // Pitch code 15 has no entry in the driver's 14-entry pitch tables
-        // (code 14 is the rest, handled in channelEvents and never pitched);
-        // reject the file rather than trap in midiNote (batch-4 F3).
+        // Legal tokens are the rest (whole byte 0x0E) and pitch codes
+        // 0...13 (low nibble), the only entries in the driver's 14-entry
+        // pitch tables. Low nibble 14 with a nonzero octave (0x1E...0x7E)
+        // is NOT a rest (isRest compares the whole byte) and low nibble 15
+        // has no entry either; both would trap in midiNote (batch-4 F3).
         guard
             song.tracks.allSatisfy({ track in
-                track.tokens.allSatisfy { ($0.code & 0x0F) != 15 }
+                track.tokens.allSatisfy { $0.code == 0x0E || ($0.code & 0x0F) <= 13 }
             })
         else {
-            throw EngineError.invalidMIDIFormat("PLAY5 pitch code 15 out of range")
+            throw EngineError.invalidMIDIFormat("PLAY5 pitch code out of range")
         }
         let tokenCount = song.tracks.reduce(0) { $0 + $1.tokens.count }
         let totalTicks = song.tracks.reduce(0) { $0 + $1.totalTicks }

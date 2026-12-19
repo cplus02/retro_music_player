@@ -288,20 +288,31 @@ private enum Play5Fixture {
     }
 
     @Test func pitchCode15RejectedCleanly() throws {
-        // Batch-4 F3 regression: pitch code 15 (low nibble F) has no entry
-        // in the driver's 14-entry pitch tables; conversion must throw a
-        // descriptive invalidMIDIFormat instead of trapping in midiNote.
+        // Batch-4 F3 regression: pitch codes with no entry in the driver's
+        // 14-entry pitch tables (low nibble 15, and low nibble 14 except the
+        // whole-byte rest 0x0E) must throw a descriptive invalidMIDIFormat
+        // instead of trapping in midiNote.
         let empty = [[UInt8]](repeating: [0xF0], count: 5)
-        let built = Play5Fixture.file(tracks: [[0x84, 0x1F, 0xF0]] + empty)
-        var budget = MemoryBudget(limit: 1 << 20)
-        #expect(throws: EngineError.invalidMIDIFormat("PLAY5 pitch code 15 out of range")) {
-            _ = try SongIntake.parse(Data(built), budget: &budget)
+        let cases: [[UInt8]] = [
+            [0x84, 0x1F, 0xF0],  // code 15
+            [0x84, 0x1E, 0xF0],  // low nibble 14 with octave bit: not a rest
+            [0x84, 0xE0, 0x1E, 0xF0],  // 0x1E with preceding slur marker
+            [0x84, 0x7E, 0xF0],  // low nibble 14 at top octave
+            [0x84, 0x7F, 0xF0],  // code 15 at top octave
+        ]
+        for track in cases {
+            let built = Play5Fixture.file(tracks: [track] + empty)
+            var budget = MemoryBudget(limit: 1 << 20)
+            #expect(throws: EngineError.invalidMIDIFormat("PLAY5 pitch code out of range")) {
+                _ = try SongIntake.parse(Data(built), budget: &budget)
+            }
         }
         let fixture = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .appendingPathComponent("Fixtures/fuzz-play5-note-code-15.mid")
         let data = try Data(contentsOf: fixture)
-        #expect(throws: EngineError.invalidMIDIFormat("PLAY5 pitch code 15 out of range")) {
+        var budget = MemoryBudget(limit: 1 << 20)
+        #expect(throws: EngineError.invalidMIDIFormat("PLAY5 pitch code out of range")) {
             _ = try SongIntake.parse(data, budget: &budget)
         }
     }
