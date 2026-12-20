@@ -32,9 +32,6 @@ enum BackendChoices {
                 let selection: BackendSelection
                 if raw == "auto" {
                     selection = .automatic
-                } else if raw == BackendID.adlmidi.rawValue {
-                    let id: BackendID = player.settings.fmEngine == .opl3 ? .opl3 : .adlmidi
-                    selection = .fixed(id)
                 } else {
                     selection = .fixed(BackendID(rawValue: raw) ?? .fluidsynth)
                 }

@@ -53,17 +53,17 @@ public struct BackendDescriptor: Sendable, Equatable {
                 usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: true)
         case .adlmidi:
             self.init(
-                id: id, nameKey: .fm, hasMenuTitle: true, menuRowID: .adlmidi,
+                id: id, nameKey: .fm, hasMenuTitle: false, menuRowID: .ymf262,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
-                usesROMSetTitle: false, isFMEngine: true, canLowerOwnReverb: false)
+                usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
         case .opl3:
             self.init(
-                id: id, nameKey: .fm, hasMenuTitle: false, menuRowID: .adlmidi,
+                id: id, nameKey: .fm, hasMenuTitle: false, menuRowID: .ymf262,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
-                usesROMSetTitle: false, isFMEngine: true, canLowerOwnReverb: false)
+                usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
         case .ymf262:
             self.init(
-                id: id, nameKey: .fm, hasMenuTitle: false, menuRowID: .adlmidi,
+                id: id, nameKey: .fm, hasMenuTitle: true, menuRowID: .ymf262,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
                 usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
         case .mt32:
