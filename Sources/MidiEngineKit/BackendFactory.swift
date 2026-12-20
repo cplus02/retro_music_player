@@ -128,6 +128,7 @@ struct LiveBackendFactory: BackendFactory {
             // No fallback: build failure throws (the .opl3 fallback to
             // libADLMIDI is legacy design WP3 removes).
             let backend = YMF262Backend()
+            backend.setNumChips(context.oplChips)
             try backend.configure(sampleRate: 48_000)
             return BuiltBackend(
                 backend: backend, catalogs: [:], mt32ROMSet: nil,

@@ -843,3 +843,15 @@ private func rhythmHit(
     let measured = Double(crossings) / (Double(tail.count) / 48_000)
     #expect(abs(measured - 523.25) / 523.25 < 0.025, "measured \(measured) Hz")
 }
+
+@Test func chipCountsOneFourSixBuildAndSound() throws {
+    for chips in [1, 4, 6] {
+        let backend = YMF262Backend()
+        backend.setNumChips(chips)
+        try backend.configure(sampleRate: 48_000)
+        #expect(backend.numChipsForTesting() == chips)
+        ymfSend(backend, [ymfTimed(.noteOn(note: 69, velocity: 127))])
+        let audio = ymfRender(backend, seconds: 0.2, rate: 48_000)
+        #expect(ymfRMS(audio.l[...]) > 0.001, "\(chips) chips silent")
+    }
+}
