@@ -97,6 +97,9 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     /// The ymfm OPL3 driver (ymf262) had no available voice; the note-on
     /// was dropped. Playback continues.
     case ymf262VoiceDropped
+    /// The ymfm OPL3 driver (ymf262) ran out of voices and replaced a
+    /// sounding note; playback continues.
+    case ymf262VoiceStolen
     /// A live note-on overflowed its scan-sized ActiveNoteTracker FIFO;
     /// the oldest same-key record was evicted (diagnosed once per load).
     /// Playback continues; the evicted note's later Off takes the orphan

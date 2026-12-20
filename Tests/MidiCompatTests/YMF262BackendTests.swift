@@ -397,14 +397,14 @@ private func rhythmHit(
 
 @Test func droppedVoiceCounterStaysZeroWhileStealingIsPossible() throws {
     // The allocator always finds a voice to steal, so the dropped-note
-    // counter stays at zero even past capacity (73 notes on 4 chips = 72
-    // voices); it only counts a nil allocation.
+    // count stays at zero even past capacity (73 notes on 4 chips = 72
+    // voices); consume now returns the stolen count instead (WP-steal).
     let backend = try makeBackend()
     #expect(backend.consumeDroppedVoiceCount() == 0)
     for key in 0..<73 {
         ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
     }
-    #expect(backend.consumeDroppedVoiceCount() == 0)
+    #expect(backend.consumeDroppedVoiceCount() == 1)  // the one steal; no drops
     backend.allSoundOff(port: 0)
     ymfSend(backend, [ymfTimed(.noteOn(note: 60, velocity: 100))])
     #expect(backend.consumeDroppedVoiceCount() == 0)
@@ -1023,4 +1023,67 @@ private func fatmanPath() -> String {
     #expect(after.contains { $0.address == 0xB3 && $0.data & 0x20 != 0 })
     let audio = ymfRender(backend, seconds: 0.1, rate: 48_000)
     #expect(ymfRMS(audio.l[...]) > 0.001)
+}
+
+@Test func stolenVoiceIsCountedAndDiagnosed() throws {
+    // 4 chips = 72 voices held; the 73rd steals a sounding voice.
+    // Poll order mirrors the core: consume first, then read diagnostic.
+    let backend = try makeBackend()
+    for key in 0..<72 {
+        ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+    }
+    #expect(backend.consumeDroppedVoiceCount() == 0)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 72, velocity: 100))])
+    #expect(backend.consumeDroppedVoiceCount() == 1)
+    #expect(backend.droppedVoiceDiagnostic == .ymf262VoiceStolen)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 73, velocity: 100))])
+    #expect(backend.consumeDroppedVoiceCount() == 1)
+    #expect(backend.droppedVoiceDiagnostic == .ymf262VoiceDropped)
+}
+
+@Test func noStealNoDiagnostic() throws {
+    let backend = try makeBackend()
+    for key in 0..<72 {
+        ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+    }
+    #expect(backend.consumeDroppedVoiceCount() == 0)  // within capacity
+    // Same-note retriggers never steal.
+    for _ in 0..<3 {
+        ymfSend(backend, [ymfTimed(.noteOn(note: 10, velocity: 100))])
+    }
+    #expect(backend.consumeDroppedVoiceCount() == 0)
+    // Reusing a finished (delayOff elapsed) voice is not a steal.
+    ymfSend(backend, [ymfTimed(.noteOff(note: 10, velocity: 0))])
+    _ = ymfRender(backend, seconds: 0.6, rate: 48_000)  // advance past fatman delayOff
+    ymfSend(backend, [ymfTimed(.noteOn(note: 72, velocity: 100))])
+    #expect(backend.consumeDroppedVoiceCount() == 0)
+    #expect(!backend.lastAllocationOutcomeForTesting().contains(.stolen))
+}
+
+@Test func stolenDiagnosticReportedOncePerSong() throws {
+    func fill(_ backend: YMF262Backend) {
+        for key in 0..<72 {
+            ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+        }
+    }
+    func steal(_ backend: YMF262Backend, key: UInt8) -> DiagnosticCode {
+        ymfSend(backend, [ymfTimed(.noteOn(note: key, velocity: 100))])
+        #expect(backend.consumeDroppedVoiceCount() == 1)
+        return backend.droppedVoiceDiagnostic
+    }
+    let backend = try makeBackend()
+    fill(backend)
+    #expect(steal(backend, key: 72) == .ymf262VoiceStolen)
+    // allSoundOff + reset do not clear the once-per-song flag.
+    backend.allSoundOff(port: 0)
+    backend.reset(port: 0, standard: .gm1)
+    fill(backend)
+    #expect(steal(backend, key: 72) == .ymf262VoiceDropped)
+    #expect(steal(backend, key: 73) == .ymf262VoiceDropped)
+    #expect(steal(backend, key: 74) == .ymf262VoiceDropped)
+    #expect(steal(backend, key: 75) == .ymf262VoiceDropped)
+    // A fresh instance (new song load) reports stolen again.
+    let fresh = try makeBackend()
+    fill(fresh)
+    #expect(steal(fresh, key: 72) == .ymf262VoiceStolen)
 }

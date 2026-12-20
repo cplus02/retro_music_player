@@ -351,15 +351,35 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         lastAllocationOutcome
     }
 
-    /// Note-ons dropped for lack of a voice, since the last consume.
-    /// Written on the send path, drained on the render thread.
+    /// Voices eaten since the last consume: dropped note-ons (no voice
+    /// at all) plus stolen sounding voices. Written on the send path,
+    /// drained on the render thread by EngineRenderCore's poll, which
+    /// reads `droppedVoiceDiagnostic` only when the total is > 0.
     private let droppedVoiceCount = Atomic<UInt32>(0)
+    private let stolenVoiceCount = Atomic<UInt32>(0)
+    /// Whether the current consume period contained a steal (set in
+    /// consume, read by droppedVoiceDiagnostic right after).
+    private let stolenThisPeriod = Atomic<UInt32>(0)
+    /// 1 once the one-per-song stolen diagnostic has been reported.
+    private let stolenVoiceReported = Atomic<UInt32>(0)
 
     public func consumeDroppedVoiceCount() -> UInt32 {
-        droppedVoiceCount.exchange(0, ordering: .acquiring)
+        let dropped = droppedVoiceCount.exchange(0, ordering: .acquiring)
+        let stolen = stolenVoiceCount.exchange(0, ordering: .acquiring)
+        stolenThisPeriod.store(stolen > 0 ? 1 : 0, ordering: .relaxed)
+        return dropped + stolen
     }
 
-    public var droppedVoiceDiagnostic: DiagnosticCode { .ymf262VoiceDropped }
+    public var droppedVoiceDiagnostic: DiagnosticCode {
+        if stolenThisPeriod.load(ordering: .relaxed) == 1,
+            stolenVoiceReported.compareExchange(
+                expected: 0, desired: 1, ordering: .acquiring
+            ).exchanged
+        {
+            return .ymf262VoiceStolen
+        }
+        return .ymf262VoiceDropped
+    }
 
     // MARK: - RT side (SequencerEngine / MIDIPlayerEngine-RT)
 
@@ -712,9 +732,11 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         let kind: OPL3VoiceAllocator.Kind =
             rhythmKind.map { .rhythm($0) }
             ?? (instrument.kind == .fourOperator ? .fourOperator : .twoOperator)
-        guard let alloc = withAllocator({
-            allocator.noteOn(channel: ch, key: note, kind: kind, instrumentKey: instrumentKey)
-        }) else {
+        guard
+            let alloc = withAllocator({
+                allocator.noteOn(channel: ch, key: note, kind: kind, instrumentKey: instrumentKey)
+            })
+        else {
             droppedVoiceCount.wrappingAdd(1, ordering: .relaxed)
             return
         }
@@ -728,8 +750,11 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 kind: rhythmKind, alloc: alloc, chip: chip, instrument: instrument,
                 state: ast, channel: ch, note: note, velocity: velocity)
             withAllocator { allocator.setInstrumentKey(slot: alloc.slot, instrumentKey) }
-        if let partner = alloc.partner {
-            allocator.setInstrumentKey(slot: partner, instrumentKey)
+            if let partner = alloc.partner {
+                allocator.setInstrumentKey(slot: partner, instrumentKey)
+            }
+            if alloc.outcome.contains(.stolen) {
+            stolenVoiceCount.wrappingAdd(1, ordering: .relaxed)
         }
         lastAllocationOutcome = alloc.outcome
             return
@@ -832,6 +857,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         if let partner = alloc.partner {
             withAllocator { allocator.setInstrumentKey(slot: partner, instrumentKey) }
         }
+        if alloc.outcome.contains(.stolen) {
+            stolenVoiceCount.wrappingAdd(1, ordering: .relaxed)
+        }
         lastAllocationOutcome = alloc.outcome
     }
 
@@ -898,7 +926,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         liveVoices[alloc.slot] = LiveVoice(
             block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
             midiChannel: ch, baseTarget: targetNote, tlPatchBytes: patchBytes,
-            effectiveVelocity: effVel, delayOffMs: instrument.delayOffMs, note: note, isRhythm: true,
+            effectiveVelocity: effVel, delayOffMs: instrument.delayOffMs, note: note,
+            isRhythm: true,
             rhythm: rhythmKind,
             tlScaled: carrierFlags)
         rhythmTrigger(rhythmKind)
