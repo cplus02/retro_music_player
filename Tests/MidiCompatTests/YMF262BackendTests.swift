@@ -60,11 +60,12 @@ private func makeBackend(rate: Double = 48_000) throws -> YMF262Backend {
 /// (modulator TL 63 silent, carrier TL 0) unless `fourOperator`.
 private func makeSynthWOPL(
     fourOperator: Bool = false, operatorAVEKF: UInt8 = 0x01,
-    percussionBanks: Int = 0, percussionFixedNote: UInt8 = 0, percussionFlags: UInt8 = 0
+    percussionBanks: Int = 0, percussionFixedNote: UInt8 = 0, percussionFlags: UInt8 = 0,
+    version: Int = 2, delayOffMs: UInt16 = 0
 ) -> Data {
     var out = Data("WOPL3-BANK".utf8)
     out.append(0)
-    out.append(contentsOf: [2, 0])  // version 2 LE
+    out.append(contentsOf: [UInt8(version), 0])  // version LE
     out.append(contentsOf: [0, 1])  // melodic count BE = 1
     out.append(contentsOf: [0, UInt8(percussionBanks)])  // percussion count BE
     out.append(0)  // flags
@@ -74,8 +75,9 @@ private func makeSynthWOPL(
         out.append(contentsOf: [UInt8](repeating: 0, count: 32))  // bank name
         out.append(contentsOf: [0, 0])  // lsb, msb
     }
+    let instSize = version >= 3 ? 66 : 62
     for _ in 0..<128 {
-        var inst = [UInt8](repeating: 0, count: 62)
+        var inst = [UInt8](repeating: 0, count: instSize)
         inst[39] = fourOperator ? 0x01 : 0x00  // flags: four-operator
         // ops start at 42, 5 bytes each: modulator TL 0x3F for odd indices.
         for i in 0..<4 {
@@ -86,11 +88,17 @@ private func makeSynthWOPL(
             inst[base + 3] = 0x77  // sustain 7, release 7
             inst[base + 4] = 0x00
         }
+        if version >= 3 {
+            inst[62] = 0
+            inst[63] = 0  // delayOn = 0 ms (BE)
+            inst[64] = UInt8(delayOffMs >> 8)
+            inst[65] = UInt8(delayOffMs & 0xFF)  // delayOff (BE)
+        }
         out.append(contentsOf: inst)
     }
     for _ in 0..<percussionBanks {
         for _ in 0..<128 {
-            var inst = [UInt8](repeating: 0, count: 62)
+            var inst = [UInt8](repeating: 0, count: instSize)
             inst[38] = percussionFixedNote
             inst[39] = percussionFlags
             for i in 0..<4 {
@@ -891,3 +899,82 @@ private func fatmanPath() -> String {
         .appendingPathComponent("Sources/MidiBackends/OPL3/fatman.wopl")
         .path
 }
+
+@Test func releaseProtectionBlocksReuseDuringDelayOff() throws {
+    // With free slots available, a note-on during delayOff goes to a
+    // free slot, not the still-releasing voice (upstream OffDelay:
+    // releasing channels score below free/finished ones).
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL(version: 3, delayOffMs: 5000))
+    backend.setNumChips(1)
+    try backend.configure(sampleRate: 48_000)
+    backend.setRegisterRecordingEnabled(true)
+    for key in [48, 49, 50] {
+        ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+    }
+    _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    ymfSend(backend, [ymfTimed(.noteOff(note: 48, velocity: 0))])
+    _ = ymfRender(backend, seconds: 0.05, rate: 48_000)  // 50 ms << 5 s
+    let before = backend.recordedRegisterWrites().count
+    ymfSend(backend, [ymfTimed(.noteOn(note: 51, velocity: 100))])
+    #expect(!backend.lastAllocationOutcomeForTesting().contains(.stolen))
+    let after = Array(backend.recordedRegisterWrites().dropFirst(before))
+    // Released slot was channel 0; the new noteOn keyed a free slot (3).
+    #expect(!after.contains { $0.address == 0xB0 && $0.data & 0x20 != 0 })
+    #expect(after.contains { $0.address == 0xB3 && $0.data & 0x20 != 0 })
+}
+
+@Test func releasedSlotReusableAfterDelayOffWithSameInstrumentPreference() throws {
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL(version: 3, delayOffMs: 100))
+    backend.setNumChips(1)
+    try backend.configure(sampleRate: 48_000)
+    backend.setRegisterRecordingEnabled(true)
+    // Fill all 18 slots: key 48 on program 0 (channel 0), keys 49-65 on
+    // program 1. Release the program-0 voice and one program-1 voice.
+    ymfSend(backend, [
+        ymfTimed(.noteOn(note: 48, velocity: 100)),
+        ymfTimed(.programChange(1)),
+    ])
+    for key in 49..<66 {
+        ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+    }
+    _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    ymfSend(backend, [
+        ymfTimed(.noteOff(note: 48, velocity: 0)),
+        ymfTimed(.noteOff(note: 49, velocity: 0)),
+    ])
+    _ = ymfRender(backend, seconds: 0.4, rate: 48_000)  // advance past 100 ms
+    let before = backend.recordedRegisterWrites().count
+    ymfSend(backend, [
+        ymfTimed(.programChange(0)),
+        ymfTimed(.noteOn(note: 66, velocity: 100)),
+    ])
+    #expect(!backend.lastAllocationOutcomeForTesting().contains(.stolen))
+    let after = Array(backend.recordedRegisterWrites().dropFirst(before))
+    // Same-instrument (program 0) finished slot channel 0 is reused.
+    #expect(after.contains { $0.address == 0xB0 && $0.data & 0x20 != 0 })
+    #expect(!after.contains { $0.address == 0xB1 && $0.data & 0x20 != 0 })
+}
+
+@Test func delayOffMaxDoesNotHardLock() throws {
+    // delayOffMs == 0xFFFF: the countdown is ~65.5 s of audio, not
+    // permanent (expiry itself is proven at allocator level in
+    // OPL3DataLayerTests). Here: with every slot sounding except the
+    // protected release, the releasing voice is reused before any
+    // sounding voice is stolen; once all slots sound, stealing resumes.
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL(version: 3, delayOffMs: 0xFFFF))
+    backend.setNumChips(1)
+    try backend.configure(sampleRate: 48_000)
+    for key in 48..<66 {
+        ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+    }
+    ymfSend(backend, [ymfTimed(.noteOff(note: 48, velocity: 0))])
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 66, velocity: 100))])
+    #expect(!backend.lastAllocationOutcomeForTesting().contains(.stolen))
+    ymfSend(backend, [ymfTimed(.noteOn(note: 67, velocity: 100))])
+    #expect(backend.lastAllocationOutcomeForTesting().contains(.stolen))
+}
+

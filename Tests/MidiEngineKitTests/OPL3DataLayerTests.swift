@@ -392,7 +392,7 @@ private func pairsMatch(
     #expect(again.slot == first.slot)
 }
 
-@Test func allocatorStealOrderReleasingBeforeReusable() {
+@Test func allocatorStealOrderFinishedBeforeReleasing() {
     var a = OPL3VoiceAllocator(chipCount: 1)
     // Fill all 18 channels with sounding notes.
     var slots: [OPL3VoiceAllocator.Slot] = []
@@ -400,13 +400,15 @@ private func pairsMatch(
         let r = a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)!
         slots.append(r.slot)
     }
-    // Release slot0 (oldest releasing) and slot1 (then finish its release).
+    // Release slot0 (still releasing) and slot1 (then finish its release).
+    // WP-timbre v2 order (upstream OffDelay scoring): finished releases
+    // are picked before still-releasing ones.
     _ = a.noteOff(channel: 0, key: 0)
     _ = a.noteOff(channel: 0, key: 1)
     a.markReleaseFinished(slot: slots[1])
     let stolen = a.noteOn(channel: 0, key: 100, kind: .twoOperator)!
     #expect(stolen.outcome == [])
-    #expect(stolen.slot == slots[0])  // releasing beats reusable per spec order
+    #expect(stolen.slot == slots[1])  // finished beats still-releasing
 }
 
 @Test func allocatorQuietestThenOldestSteal() {
@@ -584,4 +586,28 @@ private func pairsMatch(
     #expect(four.evicted == [single.slot])
     #expect(four.slot == single.slot)
     #expect(four.partner?.channel == 3)
+}
+
+@Test func koffCountdownExpiresIntoReusableFinishedSlot() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let first = a.noteOn(channel: 0, key: 60, kind: .twoOperator, instrumentKey: 7)!
+    a.setInstrumentKey(slot: first.slot, 7)
+    var slot61: OPL3VoiceAllocator.Slot?
+    for key in 61...77 {
+        let alloc = a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)!
+        if key == 61 { slot61 = alloc.slot }
+    }
+    _ = a.noteOff(channel: 0, key: 60)
+    a.setKoff(slot: first.slot, samples: 1000)  // protected: still releasing
+    _ = a.noteOff(channel: 0, key: 61)
+    a.setKoff(slot: slot61!, samples: 0)  // finished immediately
+    // Finished slot wins over the still-protected same-instrument one.
+    let next = a.noteOn(channel: 0, key: 80, kind: .twoOperator, instrumentKey: 7)!
+    #expect(next.slot == slot61!)
+    // After advance past the countdown, the protected slot is finished
+    // and (same instrument) is reused without stealing.
+    a.advance(byNativeSamples: 1000)
+    let next2 = a.noteOn(channel: 0, key: 81, kind: .twoOperator, instrumentKey: 7)!
+    #expect(next2.slot == first.slot)
+    #expect(!next2.outcome.contains(.stolen))
 }

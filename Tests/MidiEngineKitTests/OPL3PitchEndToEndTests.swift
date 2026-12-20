@@ -59,3 +59,14 @@ import Testing
             "MIDI \(Int(midiNote)): measured \(measured) Hz vs target \(target) Hz")
     }
 }
+
+@Test func nativeRateIsUpstreamRounded49716() {
+    // Upstream/native emulators use 49,716 (14,318,180 / 288 = 49,715.9);
+    // the facade truncates to 49,715, so allow <1 Hz of truncation.
+    #expect(YMF262Backend.nativeRate == 49_716)
+    let chip = cymf262_new(14_318_180)!
+    defer { cymf262_free(chip) }
+    let facadeRate = Double(cymf262_sample_rate(chip))
+    // Facade truncates 49,715.9… to 49,715; nativeRate rounds like upstream.
+    #expect(abs(facadeRate - Double(YMF262Backend.nativeRate)) <= 1.0)
+}

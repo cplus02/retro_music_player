@@ -50,6 +50,12 @@ struct OPL3VoiceAllocator {
         var releaseOrder: UInt64
         var levelHint: Double
         var partner: Slot?
+        /// Chip samples until this released voice may be reused
+        /// (upstream koff_time_until_neglible_us, from the patch's
+        /// delayOffMs). 0 = reusable now.
+        var koffRemaining: Int = 0
+        /// Patch identity for same-instrument reuse preference (-1 = unset).
+        var instrumentKey: Int = -1
     }
 
     private(set) var chipCount: Int
@@ -104,16 +110,21 @@ struct OPL3VoiceAllocator {
 
     // MARK: - noteOn
 
-    mutating func noteOn(channel: UInt8, key: UInt8, kind: Kind) -> Allocation? {
+    mutating func noteOn(
+        channel: UInt8, key: UInt8, kind: Kind, instrumentKey: Int = -1
+    ) -> Allocation? {
         if case .rhythm(let rhythmKind) = kind, rhythmReserved {
             return noteOnRhythm(channel: channel, key: key, kind: rhythmKind)
         }
         let effectiveKind: Kind = kind
         switch effectiveKind {
         case .fourOperator:
-            return noteOnFourOperator(channel: channel, key: key)
+            return noteOnFourOperator(
+                channel: channel, key: key, instrumentKey: instrumentKey)
         case .twoOperator, .rhythm:
-            return noteOnTwoOperator(channel: channel, key: key, kind: effectiveKind)
+            return noteOnTwoOperator(
+                channel: channel, key: key, kind: effectiveKind,
+                instrumentKey: instrumentKey)
         }
     }
 
@@ -143,7 +154,7 @@ struct OPL3VoiceAllocator {
         return Allocation(slot: slot, partner: nil, outcome: outcome, evicted: evicted)
     }
     private mutating func noteOnTwoOperator(
-        channel: UInt8, key: UInt8, kind: Kind
+        channel: UInt8, key: UInt8, kind: Kind, instrumentKey: Int = -1
     ) -> Allocation? {
         // 1. Same channel+key sounding (any slot, incl. 4-op master).
         for chip in chipOrder(affinityFor: channel) {
@@ -176,13 +187,18 @@ struct OPL3VoiceAllocator {
                     outcome: [.retrigger], evicted: [])
             }
         }
-        guard let pick = pickSingleSlot(channel: channel, allowPairHalves: false) else {
+        guard
+            let pick = pickSingleSlot(
+                channel: channel, allowPairHalves: false, instrumentKey: instrumentKey)
+        else {
             return nil
         }
         return occupySingle(pick, channel: channel, key: key, kind: kind)
     }
 
-    private mutating func noteOnFourOperator(channel: UInt8, key: UInt8) -> Allocation? {
+    private mutating func noteOnFourOperator(
+        channel: UInt8, key: UInt8, instrumentKey: Int = -1
+    ) -> Allocation? {
         // Retrigger of a sounding 4-op master with same channel+key.
         for chip in chipOrder(affinityFor: channel) {
             for pair in Self.fourOperatorPairs {
@@ -211,6 +227,7 @@ struct OPL3VoiceAllocator {
             let a = chips[chip][pair.0]
             let b = chips[chip][pair.1]
             if a?.phase == .sounding || b?.phase == .sounding { return nil }
+            if (a?.koffRemaining ?? 0) > 0 || (b?.koffRemaining ?? 0) > 0 { return nil }
             let occupied = [a, b].compactMap { $0 }
             if occupied.isEmpty { return (0, 0, [], false) }
             let evicted = [
@@ -256,7 +273,10 @@ struct OPL3VoiceAllocator {
         }
         // Degrade: serve as 2-op, allowing a pair half (occupySingle evicts
         // the picked slot and its partner).
-        guard let pick = pickSingleSlot(channel: channel, allowPairHalves: true) else {
+        guard
+            let pick = pickSingleSlot(
+                channel: channel, allowPairHalves: true, instrumentKey: instrumentKey)
+        else {
             return nil
         }
         var result = occupySingle(pick, channel: channel, key: key, kind: .twoOperator)
@@ -271,7 +291,9 @@ struct OPL3VoiceAllocator {
 
     /// Category order: free → releasing (oldest) → reusable → quietest → oldest.
     /// (Release-before-reusable mirrors the spec §3 order verbatim.)
-    private func pickSingleSlot(channel: UInt8, allowPairHalves: Bool) -> Pick? {
+    private func pickSingleSlot(
+        channel: UInt8, allowPairHalves: Bool, instrumentKey: Int = -1
+    ) -> Pick? {
         let order = chipOrder(affinityFor: channel)
         func usable(_ chip: Int, _ ch: Int) -> Bool {
             if isReserved(chip, ch) { return false }
@@ -280,13 +302,55 @@ struct OPL3VoiceAllocator {
             }
             return true
         }
+        // Upstream OffDelay scoring order (calculateChipChannelGoodness):
+        // free, finished (same instrument first), still-releasing
+        // (same instrument by remaining koff, then any oldest), steal.
         // Free.
         for chip in order {
             for ch in 0..<18 where usable(chip, ch) && chips[chip][ch] == nil {
                 return Pick(chip: chip, channel: ch)
             }
         }
-        // Releasing, oldest first.
+        // Finished releases (koff elapsed): same instrument first.
+        if instrumentKey >= 0 {
+            for chip in order {
+                for ch in 0..<18 where usable(chip, ch) {
+                    if let s = chips[chip][ch], s.releaseFinished,
+                        s.instrumentKey == instrumentKey
+                    {
+                        return Pick(chip: chip, channel: ch)
+                    }
+                }
+            }
+        }
+        for chip in order {
+            for ch in 0..<18 where usable(chip, ch) {
+                if let s = chips[chip][ch], s.releaseFinished {
+                    return Pick(chip: chip, channel: ch)
+                }
+            }
+        }
+        // Still releasing, same instrument first (smallest remaining koff).
+        if instrumentKey >= 0 {
+            var best: (koff: Int, order: UInt64, pick: Pick)?
+            for chip in order {
+                for ch in 0..<18 where usable(chip, ch) {
+                    if let s = chips[chip][ch], s.phase == .releasing,
+                        !s.releaseFinished, s.instrumentKey == instrumentKey
+                    {
+                        let cand: (koff: Int, order: UInt64, pick: Pick) =
+                            (s.koffRemaining, s.releaseOrder, Pick(chip: chip, channel: ch))
+                        if best == nil
+                            || (cand.koff, cand.order) < (best!.koff, best!.order)
+                        {
+                            best = cand
+                        }
+                    }
+                }
+            }
+            if let best { return best.pick }
+        }
+        // Still releasing, any instrument, oldest first.
         var releasing: [(order: UInt64, pick: Pick)] = []
         for chip in order {
             for ch in 0..<18 where usable(chip, ch) {
@@ -296,14 +360,6 @@ struct OPL3VoiceAllocator {
             }
         }
         if let first = releasing.min(by: { $0.order < $1.order }) { return first.pick }
-        // Reusable (release finished).
-        for chip in order {
-            for ch in 0..<18 where usable(chip, ch) {
-                if let s = chips[chip][ch], s.releaseFinished {
-                    return Pick(chip: chip, channel: ch)
-                }
-            }
-        }
         // Quietest sounding, then oldest sounding.
         var sounding: [(level: Double, order: UInt64, pick: Pick)] = []
         for chip in order {
@@ -443,6 +499,39 @@ struct OPL3VoiceAllocator {
         }
         guard chips.indices.contains(slot.chip), (0..<18).contains(slot.channel) else { return }
         chips[slot.chip][slot.channel]?.releaseFinished = true
+    }
+
+    /// Arm the release-protection countdown for a just-released slot
+    /// (upstream koff_time_until_negligible_us).
+    mutating func setKoff(slot: Slot, samples: Int) {
+        guard chips.indices.contains(slot.chip), (0..<18).contains(slot.channel),
+            chips[slot.chip][slot.channel] != nil
+        else { return }
+        chips[slot.chip][slot.channel]?.koffRemaining = max(0, samples)
+        if samples <= 0 {
+            chips[slot.chip][slot.channel]?.releaseFinished = true
+        }
+    }
+
+    /// Record which patch a slot is sounding (same-instrument reuse).
+    mutating func setInstrumentKey(slot: Slot, _ key: Int) {
+        guard chips.indices.contains(slot.chip), (0..<18).contains(slot.channel)
+        else { return }
+        chips[slot.chip][slot.channel]?.instrumentKey = key
+    }
+
+    /// Advance release-protection countdowns by chip samples; slots
+    /// reaching zero become reusable (releaseFinished).
+    mutating func advance(byNativeSamples samples: Int) {
+        guard samples > 0 else { return }
+        for chip in chips.indices {
+            for ch in 0..<18 {
+                guard var state = chips[chip][ch], state.koffRemaining > 0 else { continue }
+                state.koffRemaining = max(0, state.koffRemaining - samples)
+                if state.koffRemaining == 0 { state.releaseFinished = true }
+                chips[chip][ch] = state
+            }
+        }
     }
 
     mutating func setLevelHint(slot: Slot, _ level: Double) {

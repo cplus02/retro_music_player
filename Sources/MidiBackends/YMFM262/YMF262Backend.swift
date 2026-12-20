@@ -26,7 +26,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     private static let channelCount = 16
     private static let keyCount = 128
     private static let masterClock: UInt32 = 14_318_180
-    private static let nativeRate = 49_715  // 14_318_180 / 288
+    static let nativeRate = 49_716  // upstream rounding of 14_318_180 / 288
 
     public let id = "ymf262"
     public let displayName = "OPL3 (ymfm)"
@@ -68,6 +68,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         var tlPatchBytes: [UInt8]
         /// Effective velocity (offset applied) at note-on (live CC7/CC11).
         var effectiveVelocity: UInt8
+        /// Patch delayOff (ms): release-protection duration (koff).
+        var delayOffMs: UInt16 = 0
         /// MIDI note number (poly-pressure routing).
         var note: UInt8
         /// Poly-pressure detune in cents (0...100, [INFERENCE] mapping).
@@ -86,6 +88,17 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     private var chips: [OpaquePointer] = []
     private var bankSet: WOPLBankSet
     private var allocator = OPL3VoiceAllocator(chipCount: YMF262Backend.defaultNumChips)
+    /// Serializes allocator access between the send path and the render
+    /// path's advance(). Product playback is already serialized by the
+    /// EngineRenderCore gate; the lock keeps direct-backend callers
+    /// (tests) race-free too. Held only for O(slots) integer work.
+    private let allocatorLock = NSLock()
+
+    private func withAllocator<T>(_ body: () -> T) -> T {
+        allocatorLock.lock()
+        defer { allocatorLock.unlock() }
+        return body()
+    }
     /// Rhythm mode (chip 0 BD/SD/HH/TOM/TOP): on when the loaded bank has
     /// any rhythm-classified percussion instrument (decision C).
     private var rhythmEnabled = false
@@ -217,12 +230,12 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 fouropBytes.append(0)
             }
             writeDeepBits()
-            allocator.setChipCount(clamped)
+            withAllocator { allocator.setChipCount(clamped) }
         } else {
             doAllSoundOff()
             teardownChips()
             makeChips(count: numChips)
-            allocator.setChipCount(numChips)
+            withAllocator { allocator.setChipCount(numChips) }
         }
     }
 
@@ -409,7 +422,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
 
     public func allNotesOff(port: UInt8?) {
         guard configured, port == nil || port == 0 else { return }
-        for slot in allocator.allNotesOff(channel: nil) {
+        for slot in withAllocator({ allocator.allNotesOff(channel: nil) }) {
             releaseSlot(slot)
         }
         clearTracking()
@@ -476,6 +489,12 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             left.initialize(repeating: 0, count: frameCount)
             right.initialize(repeating: 0, count: frameCount)
             return
+        }
+        withAllocator {
+            allocator.advance(
+                byNativeSamples: max(
+                    resamplerL.inputNeeded(forOutputs: frameCount),
+                    resamplerR.inputNeeded(forOutputs: frameCount)))
         }
         if glidingCount > 0 {
             stepGlides(frameCount: frameCount)
@@ -641,6 +660,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             rhythmRelease(kind)
             liveVoices[slot] = nil
         } else {
+            if let live = liveVoices[slot] {
+                let samples = Int(live.delayOffMs) * Self.nativeRate / 1000
+                withAllocator { allocator.setKoff(slot: slot, samples: samples) }
+            }
             if var live = liveVoices[slot], live.gliding {
                 live.gliding = false
                 liveVoices[slot] = live
@@ -672,6 +695,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 .instrument(program: ast.program)
         }
         guard let instrument else { return }
+        let instrumentKey =
+            (ast.drum ? 0x20_0000 : 0) | (Int(ast.msb) << 14) | (Int(ast.lsb) << 7)
+            | Int(ast.drum ? note : ast.program)
         let rhythmKind: OPL3RhythmKind? =
             (rhythmEnabled && ast.drum)
             ? instrument.rhythmKind.map { wopl in
@@ -686,7 +712,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         let kind: OPL3VoiceAllocator.Kind =
             rhythmKind.map { .rhythm($0) }
             ?? (instrument.kind == .fourOperator ? .fourOperator : .twoOperator)
-        guard let alloc = allocator.noteOn(channel: ch, key: note, kind: kind) else {
+        guard let alloc = withAllocator({
+            allocator.noteOn(channel: ch, key: note, kind: kind, instrumentKey: instrumentKey)
+        }) else {
             droppedVoiceCount.wrappingAdd(1, ordering: .relaxed)
             return
         }
@@ -699,7 +727,11 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             noteOnRhythm(
                 kind: rhythmKind, alloc: alloc, chip: chip, instrument: instrument,
                 state: ast, channel: ch, note: note, velocity: velocity)
-            lastAllocationOutcome = alloc.outcome
+            withAllocator { allocator.setInstrumentKey(slot: alloc.slot, instrumentKey) }
+        if let partner = alloc.partner {
+            allocator.setInstrumentKey(slot: partner, instrumentKey)
+        }
+        lastAllocationOutcome = alloc.outcome
             return
         }
         let useFour =
@@ -764,8 +796,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         liveVoices[alloc.slot] = LiveVoice(
             block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
             midiChannel: ch, baseTarget: targetNote,
-            tlPatchBytes: masterPatchBytes, effectiveVelocity: effVel, note: note,
-            tlScaled: masterScaled,
+            tlPatchBytes: masterPatchBytes, effectiveVelocity: effVel,
+            delayOffMs: instrument.delayOffMs, note: note, tlScaled: masterScaled,
             glideNow: glideNow, gliding: gliding)
         for w in OPL3RegisterPlan.keyOnWrites(
             channel: alloc.slot.channel, block: p.block, fnum: p.fnum)
@@ -782,7 +814,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 levelRegisters: levelRegisters(channel: partner.channel, fourOperator: false),
                 midiChannel: ch, baseTarget: targetNote,
                 tlPatchBytes: [instrument.ops[3].kslTl, instrument.ops[2].kslTl],
-                effectiveVelocity: effVel, note: note,
+                effectiveVelocity: effVel, delayOffMs: instrument.delayOffMs, note: note,
                 tlScaled: [ail.scales[3], ail.scales[2]],
                 glideNow: glideNow, gliding: gliding)
             for w in OPL3RegisterPlan.keyOnWrites(
@@ -791,11 +823,15 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 writeReg(chip, UInt16(w.address), w.data)
             }
         }
-        allocator.setLevelHint(slot: alloc.slot, Double(velocity) / 127)
+        withAllocator { allocator.setLevelHint(slot: alloc.slot, Double(velocity) / 127) }
         if let partner = alloc.partner {
-            allocator.setLevelHint(slot: partner, Double(velocity) / 127)
+            withAllocator { allocator.setLevelHint(slot: partner, Double(velocity) / 127) }
         }
         markActive(ch, note)
+        withAllocator { allocator.setInstrumentKey(slot: alloc.slot, instrumentKey) }
+        if let partner = alloc.partner {
+            withAllocator { allocator.setInstrumentKey(slot: partner, instrumentKey) }
+        }
         lastAllocationOutcome = alloc.outcome
     }
 
@@ -862,10 +898,11 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         liveVoices[alloc.slot] = LiveVoice(
             block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
             midiChannel: ch, baseTarget: targetNote, tlPatchBytes: patchBytes,
-            effectiveVelocity: effVel, note: note, isRhythm: true, rhythm: rhythmKind,
+            effectiveVelocity: effVel, delayOffMs: instrument.delayOffMs, note: note, isRhythm: true,
+            rhythm: rhythmKind,
             tlScaled: carrierFlags)
         rhythmTrigger(rhythmKind)
-        allocator.setLevelHint(slot: alloc.slot, Double(velocity) / 127)
+        withAllocator { allocator.setLevelHint(slot: alloc.slot, Double(velocity) / 127) }
         markActive(ch, note)
     }
 
@@ -983,7 +1020,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     }
 
     private func releaseNote(_ ch: UInt8, _ note: UInt8) {
-        for slot in allocator.noteOff(channel: ch, key: note) {
+        for slot in withAllocator({ allocator.noteOff(channel: ch, key: note) }) {
             releaseSlot(slot)
         }
         clearActive(ch, note)
@@ -1035,7 +1072,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             applyBend(ch)
             writeDeepBits()
         case 123:
-            for slot in allocator.allNotesOff(channel: ch) {
+            for slot in withAllocator({ allocator.allNotesOff(channel: ch) }) {
                 releaseSlot(slot)
             }
             for key in 0..<Self.keyCount {
@@ -1060,7 +1097,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         rhythmKeyBits = 0
         glidingCount = 0
         writeDeepBits()  // rhythm bits cleared by reset; deep bits restored
-        allocator.allSoundOff()
+        withAllocator { allocator.allSoundOff() }
         liveVoices.removeAll()
         clearTracking()
         mixPeak = (0, 0)
