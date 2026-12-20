@@ -121,6 +121,7 @@ private func makeSynthWOPL(
 /// RR=15) for release tests.
 private func makeRhythmBank(sustained: Bool = false) -> Data {
     let kinds: [UInt8: (UInt8, UInt8)] = [
+        35: (0x08, 41),  // bass drum (second key, same voice)
         36: (0x08, 45),  // bass drum
         38: (0x10, 57),  // snare
         41: (0x18, 50),  // tom tom
@@ -1086,4 +1087,18 @@ private func fatmanPath() -> String {
     let fresh = try makeBackend()
     fill(fresh)
     #expect(steal(fresh, key: 72) == .ymf262VoiceStolen)
+}
+
+@Test func rhythmStealIsCountedOnce() throws {
+    // Held bass drum (key 36) then key 35 (also bass drum): the allocator
+    // steals the BD voice; the steal must count exactly once on the
+    // rhythm path (probe-steal-rhythm scenario).
+    let backend = try makeRhythmBackend()
+    _ = backend.consumeDroppedVoiceCount()
+    ymfSend(backend, [ymfTimed(.noteOn(note: 36, velocity: 100), channel: 9)])
+    _ = backend.consumeDroppedVoiceCount()
+    ymfSend(backend, [ymfTimed(.noteOn(note: 35, velocity: 100), channel: 9)])
+    #expect(backend.lastAllocationOutcomeForTesting().contains(.stolen))
+    #expect(backend.consumeDroppedVoiceCount() == 1)
+    #expect(backend.droppedVoiceDiagnostic == .ymf262VoiceStolen)
 }

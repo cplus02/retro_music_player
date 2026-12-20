@@ -751,9 +751,9 @@ import Testing
         #expect(fmRow(L10n.tr("insp.row.fmVibrato"))?.status == .unreported)
         #expect(fmRow(L10n.tr("insp.row.fmTremolo"))?.status == .unreported)
         #expect(fmRow(L10n.tr("insp.row.fmTremolo"))?.note == fmReason)
-        // No FM-engine row anymore (WP3-2a); the resolved backend
-        // stays on the base backend row.
-        #expect(fmRow(L10n.tr("insp.row.fmEngine")) == nil)
+        // No FM-engine row anymore (WP3-2a): the FM section holds
+        // exactly the seven readback rows.
+        #expect(section(L10n.tr("insp.section.fm"))?.rows.count == 7)
         // No other backend's section leaks into FM playback.
         #expect(section(L10n.tr("insp.section.gs")) == nil)
         #expect(section(L10n.tr("insp.section.gm")) == nil)
@@ -833,10 +833,12 @@ import Testing
             row(.source, label)
         }
         func assertTrimsAbsent() {
-            #expect(fmRow(L10n.tr("insp.row.fmEngine")) == nil)
-            #expect(fmRow(L10n.tr("insp.row.oplSmart")) == nil)
-            #expect(fmRow(L10n.tr("insp.row.oplHonky")) == nil)
-            #expect(fmRow(L10n.tr("insp.row.oplModTrem")) == nil)
+            // WP3-2a return: assert by section shape, not by looking up
+            // the deleted rows' labels (their keys are gone).
+            let fm = InstrumentInspectorView.sections(tab: .source, vm: vm, session: session)
+                .first { $0.title == L10n.tr("insp.section.fm") }
+            #expect(fm?.rows.count == 7)
+            #expect(fmRow(L10n.tr("insp.row.fmBank")) != nil)
         }
 
         // Fallback mismatch: the setting asks for the built-in engine
@@ -848,7 +850,6 @@ import Testing
         #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .unreported)
         #expect(
             fmRow(L10n.tr("insp.row.fmBank"))?.value == L10n.tr("insp.value.unknown"))
-        #expect(fmRow(L10n.tr("insp.row.fmEngine")) == nil)
         assertTrimsAbsent()
 
         // Actual built-in engine (snapshot key .opl3 proves the
@@ -868,7 +869,7 @@ import Testing
         // actual backend is still built-in — the applied bank follows
         // the snapshot key, not the setting.
         #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .applied)
-        #expect(fmRow(L10n.tr("insp.row.fmEngine")) == nil)
+        assertTrimsAbsent()
 
         // Switch back to libADLMIDI: every built-in-only row is gone.
         vm.channels = [adl.key: adl]

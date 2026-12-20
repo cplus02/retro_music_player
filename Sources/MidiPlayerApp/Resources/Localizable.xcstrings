@@ -18357,29 +18357,6 @@
         }
       }
     },
-    "insp.row.fmEngine": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "FM 引擎（設定）"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "FM engine (setting)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "FMエンジン（設定）"
-          }
-        }
-      }
-    },
     "insp.row.fmFeedback": {
       "extractionState": "manual",
       "localizations": {
@@ -18491,75 +18468,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "FM音色名"
-          }
-        }
-      }
-    },
-    "insp.row.oplHonky": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Honky 修剪（設定）"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Honky trim (setting)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ホンキートリム（設定）"
-          }
-        }
-      }
-    },
-    "insp.row.oplModTrem": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "調變顫音修剪（設定）"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mod/tremolo trim (setting)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "モッド/トレモロトリム（設定）"
-          }
-        }
-      }
-    },
-    "insp.row.oplSmart": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "智慧清晰度（設定）"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Smart clarity (setting)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "スマートクラリティ（設定）"
           }
         }
       }
