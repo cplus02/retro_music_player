@@ -4,6 +4,7 @@
 
 import MidiEngineKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct FMEngineSettings: View {
     @Environment(PlayerViewModel.self) private var player
@@ -11,8 +12,11 @@ struct FMEngineSettings: View {
     @State private var smartTask: Task<Void, Never>?
 
     static func isVisible(_ player: PlayerViewModel) -> Bool {
+        // Visible when the OPL3 menu row is the fixed selection (the row
+        // is represented by ymf262 since WP3-1; isFMEngine no longer
+        // identifies the row).
         if case .fixed(let id) = player.backendSelection {
-            return id.descriptor.isFMEngine
+            return id.descriptor.menuRowID == .ymf262
         }
         return false
     }
@@ -71,10 +75,37 @@ struct FMEngineSettings: View {
                     set: { on in Task { await player.setOplModTremoloTrim(on) } }
                 ))
         }
+        LabeledContent(L10n.tr("ui.oplBank.title")) {
+            HStack(spacing: DesignTokens.space8) {
+                Text(
+                    player.settings.oplBankPath.map {
+                        URL(fileURLWithPath: $0).lastPathComponent
+                    } ?? L10n.tr("ui.oplBank.bundled"))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Button(L10n.tr("ui.oplBank.choose")) { chooseBank() }
+                if player.settings.oplBankPath != nil {
+                    Button(L10n.tr("ui.oplBank.reset")) {
+                        Task { await player.clearOplBank() }
+                    }
+                }
+            }
+        }
+        .help(L10n.tr("ui.oplBank.help"))
         if let notice = player.fmFallbackNotice {
             Text(notice)
                 .font(DesignTokens.auxFont)
                 .foregroundStyle(Color.secondary)
         }
+    }
+
+    private func chooseBank() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        if let woplType = UTType(filenameExtension: "wopl") {
+            panel.allowedContentTypes = [woplType]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await player.setOplBank(url: url) }
     }
 }

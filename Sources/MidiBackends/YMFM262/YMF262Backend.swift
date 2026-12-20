@@ -337,6 +337,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     }
 
     func numChipsForTesting() -> Int { numChips }
+
+    func bankCountsForTesting() -> (melodic: Int, percussion: Int) {
+        (bankSet.melodicBanks.count, bankSet.percussionBanks.count)
+    }
     private var lastAllocationOutcome: OPL3VoiceAllocator.Outcome = []
 
     func lastAllocationOutcomeForTesting() -> OPL3VoiceAllocator.Outcome {

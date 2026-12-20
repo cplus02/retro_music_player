@@ -183,6 +183,8 @@ public actor MIDIPlayerEngine {
     private var savedOplModTrem = true
     /// Fixed at 4 virtual chips (72 voices); no user setting.
     private let savedOplChips = 4
+    /// User-selected WOPL bank for ymf262 (nil = bundled fatman).
+    private var savedOplBankPath: String?
     /// One line after OPL3 load failure. Cleared by a successful OPL3 build.
     private var fmFallbackNoticeStored: EngineMessage?
     /// Last fold-pacing freeze ID for which a resume waiter was spawned (§6.4).
@@ -323,6 +325,7 @@ public actor MIDIPlayerEngine {
         let mt32ROMDirectory = options.mt32ROMDirectory ?? savedMT32ROMDirectory
         let mt32MachineID = options.mt32MachineID ?? savedMT32MachineID
         let oplChips = savedOplChips
+        let oplBankPath = savedOplBankPath
         let oplSmart = savedOplSmart
         let oplHonky = savedOplHonky
         let oplTrem = savedOplModTrem
@@ -336,7 +339,8 @@ public actor MIDIPlayerEngine {
                 mt32ExplicitROMOverride: mt32ExplicitROMOverride,
                 backendFactory: backendFactory,
                 oplChips: oplChips, oplSmart: oplSmart,
-                oplHonkyTrim: oplHonky, oplModTremoloTrim: oplTrem
+                oplHonkyTrim: oplHonky, oplModTremoloTrim: oplTrem,
+                oplBankPath: oplBankPath
             )
             song.generation = myGeneration
             return song
@@ -377,7 +381,8 @@ public actor MIDIPlayerEngine {
                         mt32ExplicitROMOverride: mt32ExplicitROMOverride,
                         backendFactory: backendFactory,
                         oplChips: oplChips, oplSmart: oplSmart,
-                        oplHonkyTrim: oplHonky, oplModTremoloTrim: oplTrem
+                        oplHonkyTrim: oplHonky, oplModTremoloTrim: oplTrem,
+                        oplBankPath: oplBankPath
                     )
                     song.generation = myGeneration
                     reattempts += 1
@@ -480,7 +485,8 @@ public actor MIDIPlayerEngine {
                 loadOptions.mt32ROMDirectory != nil || loadOptions.mt32MachineID != nil,
             backendFactory: backendFactory,
             oplChips: savedOplChips, oplSmart: savedOplSmart,
-            oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem
+            oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem,
+            oplBankPath: savedOplBankPath
         )
         if case .fixed(.ymf262) = selection, song.backendIDs.first != .ymf262 {
             throw EngineError.backendInitFailed(DiagnosticCode.oplEngineFailed.rawValue)
@@ -1319,7 +1325,8 @@ public actor MIDIPlayerEngine {
                 stackPaths: wantedStack, dls: song.embeddedDLS, auUnit: song.auUnit,
                 mt32ROMDirectory: romDirectory, mt32MachineID: romMachine,
                 oplChips: savedOplChips, oplSmart: savedOplSmart,
-                oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem)
+                oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem,
+                oplBankPath: savedOplBankPath)
         )
         if let mu = built.backend as? MU2000Backend {
             var budget = MemoryBudget()
@@ -1615,6 +1622,12 @@ public actor MIDIPlayerEngine {
         savedOplSmart = Mixer.clampedOplSmart(smart)
         savedOplHonky = honky
         savedOplModTrem = modTremolo
+    }
+
+    /// User-selected WOPL bank path for ymf262 (nil = bundled fatman).
+    /// Stored only; the caller rebuilds the backend to apply it.
+    public func setOplBankPath(_ path: String?) {
+        savedOplBankPath = path
     }
 
     /// Live during playback. The engine slews a sounding note over about 30 ms.
@@ -2325,6 +2338,7 @@ extension MIDIPlayerEngine {
         backendFactory: any BackendFactory = LiveBackendFactory(),
         oplChips: Int = 4, oplSmart: Float = 0,
         oplHonkyTrim: Bool = true, oplModTremoloTrim: Bool = true,
+        oplBankPath: String? = nil,
         budgetLimit: Int? = nil
     ) async throws -> ActiveSong {
         await gate?()
@@ -2338,6 +2352,7 @@ extension MIDIPlayerEngine {
             backendFactory: backendFactory,
             oplChips: oplChips, oplSmart: oplSmart,
             oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim,
+            oplBankPath: oplBankPath,
             budgetLimit: budgetLimit)
     }
 

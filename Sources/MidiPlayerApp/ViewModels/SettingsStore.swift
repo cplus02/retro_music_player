@@ -48,6 +48,8 @@ public final class SettingsStore {
     private enum Key {
         static let backend = "backendSelection"
         static let sf2Stack = "soundFontStack"
+        static let oplBankPath = "oplBankPath"
+        static let oplBankBookmark = "oplBankBookmark"
         static let perStandard = "perStandardStacks"
         static let structuredStack = "soundFontEntriesV2"
         static let structuredPerStandard = "perStandardEntriesV2"
@@ -120,6 +122,55 @@ public final class SettingsStore {
             case .fixed(let id): backendRaw = id.rawValue
             }
         }
+    }
+
+    /// User-selected WOPL bank for ymf262 (nil = bundled fatman).
+    /// The plain path is the fallback; the bookmark (when present) is
+    /// resolved first so a moved file still loads when possible.
+    public var oplBankPath: String? {
+        get {
+            access(keyPath: \.oplBankPath)
+            return defaults.string(forKey: Key.oplBankPath)
+        }
+        set {
+            withMutation(keyPath: \.oplBankPath) {
+                if let newValue {
+                    defaults.set(newValue, forKey: Key.oplBankPath)
+                } else {
+                    defaults.removeObject(forKey: Key.oplBankPath)
+                }
+            }
+        }
+    }
+
+    public var oplBankBookmark: Data? {
+        get {
+            access(keyPath: \.oplBankBookmark)
+            return defaults.data(forKey: Key.oplBankBookmark)
+        }
+        set {
+            withMutation(keyPath: \.oplBankBookmark) {
+                if let newValue {
+                    defaults.set(newValue, forKey: Key.oplBankBookmark)
+                } else {
+                    defaults.removeObject(forKey: Key.oplBankBookmark)
+                }
+            }
+        }
+    }
+
+    /// Bookmark-resolved path when available, else the stored path.
+    public var resolvedOplBankPath: String? {
+        if let data = oplBankBookmark, !data.isEmpty {
+            var stale = false
+            if let url = try? URL(
+                resolvingBookmarkData: data, options: [], relativeTo: nil,
+                bookmarkDataIsStale: &stale)
+            {
+                return url.path
+            }
+        }
+        return oplBankPath
     }
 
     public var sf2Stack: [String] {

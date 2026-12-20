@@ -21,6 +21,8 @@ struct BackendBuildContext: Sendable {
     var oplSmart: Float = 0
     var oplHonkyTrim: Bool = true
     var oplModTremoloTrim: Bool = true
+    /// User-selected WOPL bank for ymf262 (nil = bundled fatman).
+    var oplBankPath: String? = nil
 }
 
 /// A built + configured backend, ready to go live on the control side.
@@ -129,10 +131,18 @@ struct LiveBackendFactory: BackendFactory {
             // libADLMIDI is legacy design WP3 removes).
             let backend = YMF262Backend()
             backend.setNumChips(context.oplChips)
+            var loadNotice: EngineMessage?
+            if let path = context.oplBankPath, !path.isEmpty {
+                do {
+                    try backend.loadBankFile(path: path)
+                } catch {
+                    loadNotice = .bankUnreadable(path)
+                }
+            }
             try backend.configure(sampleRate: 48_000)
             return BuiltBackend(
                 backend: backend, catalogs: [:], mt32ROMSet: nil,
-                resolvedID: .ymf262, fmNotice: nil)
+                resolvedID: .ymf262, fmNotice: loadNotice)
         case .mu2000:
             return BuiltBackend(backend: MU2000Backend(), catalogs: [:], mt32ROMSet: nil,
                                 resolvedID: .mu2000, fmNotice: nil)

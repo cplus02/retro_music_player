@@ -1064,6 +1064,23 @@ public final class PlayerViewModel {
         await setBackend(.fixed(target))
     }
 
+    /// User-selected WOPL bank for the ymfm engine: store bookmark +
+    /// path, push to the engine, rebuild the live backend to apply.
+    public func setOplBank(url: URL) async {
+        settings.oplBankBookmark = try? BookmarkResolver.makeBookmark(for: url)
+        settings.oplBankPath = url.path
+        await engine.setOplBankPath(settings.resolvedOplBankPath)
+        await setBackend(backendSelection)
+    }
+
+    /// Back to the bundled fatman bank.
+    public func clearOplBank() async {
+        settings.oplBankBookmark = nil
+        settings.oplBankPath = nil
+        await engine.setOplBankPath(nil)
+        await setBackend(backendSelection)
+    }
+
     public func setOplSmart(_ value: Double) async {
         settings.oplSmartClarity = value
         do { try await engine.setOplSmartClarity(Float(value)) } catch { report(error) }
@@ -1080,6 +1097,7 @@ public final class PlayerViewModel {
     }
 
     private func pushOplControls() async {
+        await engine.setOplBankPath(settings.resolvedOplBankPath)
         await engine.setOplControls(
             smart: Float(settings.oplSmartClarity),
             honky: settings.oplHonkyTrim,

@@ -36,6 +36,7 @@ enum SongPreparer {
         backendFactory: any BackendFactory = LiveBackendFactory(),
         oplChips: Int = 4, oplSmart: Float = 0,
         oplHonkyTrim: Bool = true, oplModTremoloTrim: Bool = true,
+        oplBankPath: String? = nil,
         budgetLimit: Int? = nil
     ) throws -> ActiveSong {
         var budget = MemoryBudget(limit: budgetLimit ?? (1 << 30))
@@ -212,7 +213,8 @@ enum SongPreparer {
                     stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
                     mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                     oplChips: oplChips, oplSmart: oplSmart,
-                    oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim)
+                    oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim,
+                    oplBankPath: oplBankPath)
             )
             backends = [built.backend]
             catalogs = built.catalogs
@@ -339,7 +341,8 @@ enum SongPreparer {
                         stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
                         mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                         oplChips: oplChips, oplSmart: oplSmart,
-                        oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim)
+                        oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim,
+                        oplBankPath: oplBankPath)
                 )
                 backends = [rebuilt.backend]
                 catalogs = rebuilt.catalogs
