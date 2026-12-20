@@ -978,3 +978,49 @@ private func fatmanPath() -> String {
     #expect(backend.lastAllocationOutcomeForTesting().contains(.stolen))
 }
 
+
+@Test func sameNoteOverlapRetriggersSingleVoice() throws {
+    // Deliberate semantic (spec section 3): same channel + same pitch
+    // still held, pressed again -> retrigger the one voice (unlike
+    // libADLMIDI general mode, which stacks a new voice).
+    let backend = try makeBackend()
+    backend.setRegisterRecordingEnabled(true)
+    ymfSend(backend, [ymfTimed(.noteOn(note: 60, velocity: 100))])
+    _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    let before = backend.recordedRegisterWrites().count
+    ymfSend(backend, [ymfTimed(.noteOn(note: 60, velocity: 100))])
+    let outcome = backend.lastAllocationOutcomeForTesting()
+    #expect(outcome.contains(.retrigger))
+    #expect(!outcome.contains(.stolen))
+    let after = Array(backend.recordedRegisterWrites().dropFirst(before))
+    let keyedChannels = Set(
+        after.filter { $0.data & 0x20 != 0 && (0xB0...0xB5).contains($0.address) }
+            .map(\.address))
+    #expect(keyedChannels == [0xB0])  // still exactly one sounding voice
+}
+
+@Test func releaseProtectionLeavesLowPolyphonyUntouched() throws {
+    // Bach-shaped regression: a few held notes, one released inside its
+    // delayOff window, one new note -> new note takes a free slot and
+    // the other held voices get no key-off writes (never stolen).
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL(version: 3, delayOffMs: 5000))
+    try backend.configure(sampleRate: 48_000)
+    backend.setRegisterRecordingEnabled(true)
+    for key in [48, 49, 50] {
+        ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+    }
+    _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    ymfSend(backend, [ymfTimed(.noteOff(note: 48, velocity: 0))])
+    _ = ymfRender(backend, seconds: 0.05, rate: 48_000)
+    let before = backend.recordedRegisterWrites().count
+    ymfSend(backend, [ymfTimed(.noteOn(note: 51, velocity: 100))])
+    #expect(!backend.lastAllocationOutcomeForTesting().contains(.stolen))
+    let after = Array(backend.recordedRegisterWrites().dropFirst(before))
+    // Held voices on channels 1/2 untouched: no writes to their B regs.
+    #expect(!after.contains { $0.address == 0xB1 || $0.address == 0xB2 })
+    // New note landed on the next free slot (channel 3).
+    #expect(after.contains { $0.address == 0xB3 && $0.data & 0x20 != 0 })
+    let audio = ymfRender(backend, seconds: 0.1, rate: 48_000)
+    #expect(ymfRMS(audio.l[...]) > 0.001)
+}
