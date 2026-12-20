@@ -106,6 +106,12 @@ public final class SettingsStore {
             guard backendRaw != "auto", let id = BackendID(rawValue: backendRaw) else {
                 return .automatic
             }
+            // WP3-1 migration: the old FM engines' saved selections now
+            // mean the ymfm engine (the OPL3 menu row's representative).
+            if id == .adlmidi || id == .opl3 {
+                defaults.set(BackendID.ymf262.rawValue, forKey: Key.backend)
+                return .fixed(.ymf262)
+            }
             return .fixed(id)
         }
         set {
@@ -473,11 +479,17 @@ public final class SettingsStore {
         }
     }
 
-    /// FM engine behind the OPL3 sound-source row. Default is libADLMIDI.
+    /// Legacy FM-engine choice. WP3-1 migration: a stored value is
+    /// discarded on first read (the key is removed and the default
+    /// returned); the picker no longer consults it. The key/UI remain
+    /// until WP3-2 removes the FM options block.
     public var fmEngine: FMEngineChoice {
         get {
             access(keyPath: \.fmEngine)
-            return FMEngineChoice(rawValue: defaults.string(forKey: Key.fmEngine) ?? "") ?? .adlmidi
+            if defaults.string(forKey: Key.fmEngine) != nil {
+                defaults.removeObject(forKey: Key.fmEngine)
+            }
+            return .adlmidi
         }
         set {
             withMutation(keyPath: \.fmEngine) {

@@ -102,12 +102,12 @@ private struct EphemeralDefaults {
         #expect(store.oplSmartClarity == 0)
         #expect(store.oplHonkyTrim)
         #expect(store.oplModTremoloTrim)
-        store.fmEngine = .opl3
+        store.fmEngine = .opl3  // WP3-1: legacy key, discarded on read
         store.oplSmartClarity = 0.4
         store.oplHonkyTrim = false
         store.oplModTremoloTrim = false
         let reloaded = SettingsStore(defaults: ephemeral.defaults)
-        #expect(reloaded.fmEngine == .opl3)
+        #expect(reloaded.fmEngine == .adlmidi)
         #expect(abs(reloaded.oplSmartClarity - 0.4) < 0.0001)
         #expect(!reloaded.oplHonkyTrim)
         #expect(!reloaded.oplModTremoloTrim)
@@ -247,5 +247,33 @@ private struct EphemeralDefaults {
         fired("updateNextRetryAt", \.updateNextRetryAt) {
             $0.updateNextRetryAt = Date(timeIntervalSince1970: 300)
         }
+    }
+
+    @Test @MainActor func legacySelectionsMigrateToYmf262() {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        for legacy in ["adlmidi", "opl3"] {
+            ephemeral.defaults.set(legacy, forKey: "backendSelection")
+            #expect(store.backendSelection == .fixed(.ymf262))
+            // Migration persisted: the stored raw is the new value.
+            #expect(ephemeral.defaults.string(forKey: "backendSelection") == "ymf262")
+        }
+        // Writing after migration stores the new value, never the legacy one.
+        store.backendSelection = .fixed(.ymf262)
+        #expect(ephemeral.defaults.string(forKey: "backendSelection") == "ymf262")
+        store.backendSelection = .fixed(.mt32)
+        #expect(store.backendSelection == .fixed(.mt32))
+        store.backendSelection = .automatic
+        #expect(store.backendSelection == .automatic)
+    }
+
+    @Test @MainActor func legacyFMEngineKeyIsDiscardedOnRead() {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        ephemeral.defaults.set("opl3", forKey: "fmEngine")
+        #expect(store.fmEngine == .adlmidi)
+        #expect(ephemeral.defaults.string(forKey: "fmEngine") == nil)
     }
 }

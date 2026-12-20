@@ -395,12 +395,12 @@ public actor MIDIPlayerEngine {
         guard myGeneration == generation else {
             throw EngineError.cancelled  // revoked while preparing (never resurrect)
         }
-        if case .fixed(.opl3) = selection, song.backendIDs.first != .opl3 {
+        if case .fixed(.ymf262) = selection, song.backendIDs.first != .ymf262 {
             fmFallbackNoticeStored =
                 song.diagnostics.last(where: { $0.code == .oplEngineFailed })?.engineMessage
                 ?? OPL3Backend.fallbackNotice
-            savedSelection = .fixed(.adlmidi)
-        } else if song.backendIDs.first == .opl3 {
+            savedSelection = .fixed(.ymf262)
+        } else if song.backendIDs.first == .ymf262 {
             fmFallbackNoticeStored = nil
         }
         // Commit awaits completions, which flow from render — the engine must
@@ -482,7 +482,7 @@ public actor MIDIPlayerEngine {
             oplChips: savedOplChips, oplSmart: savedOplSmart,
             oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem
         )
-        if case .fixed(.opl3) = selection, song.backendIDs.first != .opl3 {
+        if case .fixed(.ymf262) = selection, song.backendIDs.first != .ymf262 {
             throw EngineError.backendInitFailed(DiagnosticCode.oplEngineFailed.rawValue)
         }
         let payload = CommitSongPayload(
@@ -1621,21 +1621,24 @@ public actor MIDIPlayerEngine {
     public func setOplSmartClarity(_ amount: Float) throws {
         let clamped = Mixer.clampedOplSmart(amount)
         savedOplSmart = clamped
-        guard current?.backendIDs.contains(.opl3) == true, audio.isRunning else { return }
+        guard current?.backendIDs.contains(.opl3) == true
+            || current?.backendIDs.contains(.ymf262) == true, audio.isRunning else { return }
         try runCommand(
             .setBackendParameter(key: OPL3Backend.smartClarityParameterKey, value: clamped))
     }
 
     public func setOplHonkyTrim(_ enabled: Bool) throws {
         savedOplHonky = enabled
-        guard current?.backendIDs.contains(.opl3) == true, audio.isRunning else { return }
+        guard current?.backendIDs.contains(.opl3) == true
+            || current?.backendIDs.contains(.ymf262) == true, audio.isRunning else { return }
         try runCommand(
             .setBackendParameter(key: OPL3Backend.honkyTrimParameterKey, value: enabled ? 1 : 0))
     }
 
     public func setOplModTremoloTrim(_ enabled: Bool) throws {
         savedOplModTrem = enabled
-        guard current?.backendIDs.contains(.opl3) == true, audio.isRunning else { return }
+        guard current?.backendIDs.contains(.opl3) == true
+            || current?.backendIDs.contains(.ymf262) == true, audio.isRunning else { return }
         try runCommand(
             .setBackendParameter(
                 key: OPL3Backend.modTremoloTrimParameterKey, value: enabled ? 1 : 0))
