@@ -732,8 +732,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         let kind: OPL3VoiceAllocator.Kind =
             rhythmKind.map { .rhythm($0) }
             ?? (instrument.kind == .fourOperator ? .fourOperator : .twoOperator)
-        guard
-            let alloc = withAllocator({
+        guard let alloc = withAllocator({
                 allocator.noteOn(channel: ch, key: note, kind: kind, instrumentKey: instrumentKey)
             })
         else {
@@ -750,13 +749,6 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 kind: rhythmKind, alloc: alloc, chip: chip, instrument: instrument,
                 state: ast, channel: ch, note: note, velocity: velocity)
             withAllocator { allocator.setInstrumentKey(slot: alloc.slot, instrumentKey) }
-            if let partner = alloc.partner {
-                allocator.setInstrumentKey(slot: partner, instrumentKey)
-            }
-            if alloc.outcome.contains(.stolen) {
-            stolenVoiceCount.wrappingAdd(1, ordering: .relaxed)
-        }
-        lastAllocationOutcome = alloc.outcome
             return
         }
         let useFour =
