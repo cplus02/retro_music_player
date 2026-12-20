@@ -984,33 +984,7 @@ struct InstrumentInspectorView: View {
             } else {
                 fmBankRow = unreported(L10n.tr("insp.row.fmBank"), fmReason)
             }
-            var fmRows: [InspectorRowData] = [
-                fmBankRow,
-                InspectorRowData(
-                    label: L10n.tr("insp.row.fmEngine"),
-                    value: vm.settings.fmEngine == .opl3
-                        ? L10n.tr("insp.fm.engineBuiltIn")
-                        : L10n.tr("insp.fm.engineLib"),
-                    status: nil, note: nil),
-            ]
-            if backend == .opl3 {
-                let smart = vm.settings.oplSmartClarity
-                fmRows.append(contentsOf: [
-                    InspectorRowData(
-                        label: L10n.tr("insp.row.oplSmart"),
-                        value: smart == 0
-                            ? "0" : String(format: "%.2f", smart),
-                        status: nil, note: nil),
-                    InspectorRowData(
-                        label: L10n.tr("insp.row.oplHonky"),
-                        value: vm.settings.oplHonkyTrim ? yesText : noText,
-                        status: nil, note: nil),
-                    InspectorRowData(
-                        label: L10n.tr("insp.row.oplModTrem"),
-                        value: vm.settings.oplModTremoloTrim ? yesText : noText,
-                        status: nil, note: nil),
-                ])
-            }
+            var fmRows: [InspectorRowData] = [fmBankRow]
             fmRows.append(contentsOf: [
                 unreported(L10n.tr("insp.row.fmVoice"), fmReason),
                 unreported(L10n.tr("insp.row.fmAlgorithm"), fmReason),

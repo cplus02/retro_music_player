@@ -265,10 +265,6 @@ private struct SourceSettingsPage: View {
                 Text(L10n.tr("ui.1e8cea9ac7"))
                     .font(.caption)
             }
-            if FMEngineSettings.isVisible(player) {
-                LabeledContent(
-                    L10n.tr("ui.55e0858735"), value: player.settings.fmEngine == .opl3 ? L10n.tr("ui.ffd2b1e640") : L10n.tr("ui.b0f3117454"))
-            }
             Section(L10n.tr("ui.de96e2cccb")) {
                 LabeledContent(L10n.tr("ui.e1f87e2cf4"), value: "48 kHz")
                 LabeledContent(L10n.tr("ui.7755970e3a"), value: "512")
@@ -288,7 +284,7 @@ private struct FMSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                FMEngineSettings()
+                OPL3BankSettings()
             } header: {
                 Text(L10n.tr("ui.55e0858735"))
             } footer: {
@@ -297,7 +293,7 @@ private struct FMSettingsPage: View {
             }
             Section(L10n.tr("ui.53a6bd82a5")) {
                 LabeledContent(L10n.tr("ui.fecfa30d93"), value: currentSourceName)
-                if !FMEngineSettings.isVisible(player) {
+                if !OPL3BankSettings.isVisible(player) {
                     Text(L10n.tr("ui.5383cc8d4b"))
                         .font(.caption)
                         .foregroundStyle(.secondary)

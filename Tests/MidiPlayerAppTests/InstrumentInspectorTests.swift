@@ -751,16 +751,9 @@ import Testing
         #expect(fmRow(L10n.tr("insp.row.fmVibrato"))?.status == .unreported)
         #expect(fmRow(L10n.tr("insp.row.fmTremolo"))?.status == .unreported)
         #expect(fmRow(L10n.tr("insp.row.fmTremolo"))?.note == fmReason)
-        // Engine row is the user setting, never applied evidence; the
-        // resolved backend stays on the base backend row.
-        let expectedEngine: String
-        if vm.settings.fmEngine == .opl3 {
-            expectedEngine = L10n.tr("insp.fm.engineBuiltIn")
-        } else {
-            expectedEngine = L10n.tr("insp.fm.engineLib")
-        }
-        #expect(fmRow(L10n.tr("insp.row.fmEngine"))?.value == expectedEngine)
-        #expect(fmRow(L10n.tr("insp.row.fmEngine"))?.status != .applied)
+        // No FM-engine row anymore (WP3-2a); the resolved backend
+        // stays on the base backend row.
+        #expect(fmRow(L10n.tr("insp.row.fmEngine")) == nil)
         // No other backend's section leaks into FM playback.
         #expect(section(L10n.tr("insp.section.gs")) == nil)
         #expect(section(L10n.tr("insp.section.gm")) == nil)
@@ -840,15 +833,11 @@ import Testing
             row(.source, label)
         }
         func assertTrimsAbsent() {
+            #expect(fmRow(L10n.tr("insp.row.fmEngine")) == nil)
             #expect(fmRow(L10n.tr("insp.row.oplSmart")) == nil)
             #expect(fmRow(L10n.tr("insp.row.oplHonky")) == nil)
             #expect(fmRow(L10n.tr("insp.row.oplModTrem")) == nil)
         }
-
-        settings.fmEngine = .opl3
-        settings.oplSmartClarity = 0.5
-        settings.oplHonkyTrim = true
-        settings.oplModTremoloTrim = false
 
         // Fallback mismatch: the setting asks for the built-in engine
         // but the snapshot key is .adlmidi (OPL3Backend.make fell back
@@ -859,10 +848,7 @@ import Testing
         #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .unreported)
         #expect(
             fmRow(L10n.tr("insp.row.fmBank"))?.value == L10n.tr("insp.value.unknown"))
-        #expect(
-            fmRow(L10n.tr("insp.row.fmEngine"))?.value
-                == L10n.tr("insp.fm.engineBuiltIn"))
-        #expect(fmRow(L10n.tr("insp.row.fmEngine"))?.status != .applied)
+        #expect(fmRow(L10n.tr("insp.row.fmEngine")) == nil)
         assertTrimsAbsent()
 
         // Actual built-in engine (snapshot key .opl3 proves the
@@ -873,12 +859,7 @@ import Testing
         #expect(
             fmRow(L10n.tr("insp.row.fmBank"))?.value == L10n.tr("insp.fm.bankFatMan"))
         #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .applied)
-        #expect(fmRow(L10n.tr("insp.row.oplSmart"))?.value == "0.50")
-        #expect(fmRow(L10n.tr("insp.row.oplSmart"))?.status != .applied)
-        #expect(
-            fmRow(L10n.tr("insp.row.oplHonky"))?.value == L10n.tr("insp.value.yes"))
-        #expect(
-            fmRow(L10n.tr("insp.row.oplModTrem"))?.value == L10n.tr("insp.value.no"))
+        assertTrimsAbsent()
         #expect(fmRow(L10n.tr("insp.row.fmVoice"))?.status == .unreported)
         #expect(fmRow(L10n.tr("insp.row.fmOperators"))?.status == .unreported)
         #expect(row(.effects, L10n.tr("insp.row.chorusSend")) == nil)
@@ -886,11 +867,8 @@ import Testing
         // Reverse mismatch: setting back to libADLMIDI while the
         // actual backend is still built-in — the applied bank follows
         // the snapshot key, not the setting.
-        settings.fmEngine = .adlmidi
         #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .applied)
-        #expect(
-            fmRow(L10n.tr("insp.row.fmEngine"))?.value
-                == L10n.tr("insp.fm.engineLib"))
+        #expect(fmRow(L10n.tr("insp.row.fmEngine")) == nil)
 
         // Switch back to libADLMIDI: every built-in-only row is gone.
         vm.channels = [adl.key: adl]

@@ -78,7 +78,7 @@ enum FuzzCommand {
 
     private static func backendSelection(_ flags: [String: String]) -> BackendSelection? {
         if flags["backend"] != nil, CLIFlags.backend(flags) == nil { return nil }
-        return CLIFlags.applyingFMEngine(flags, to: CLIFlags.backend(flags))
+        return CLIFlags.backend(flags)
     }
 
     private static func makeEngine(flags: [String: String]) -> MIDIPlayerEngine {

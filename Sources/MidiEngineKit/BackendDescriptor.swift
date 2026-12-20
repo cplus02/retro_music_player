@@ -40,7 +40,6 @@ public struct BackendDescriptor: Sendable, Equatable {
     /// Labels show the loaded MT-32 ROM set's title instead of the bare name.
     public let usesROMSetTitle: Bool
     /// An FM engine selectable behind the shared OPL3 row.
-    public let isFMEngine: Bool
     /// Can lower its own reverb level (SoundStage reverb adjustment).
     public let canLowerOwnReverb: Bool
 
@@ -50,47 +49,47 @@ public struct BackendDescriptor: Sendable, Equatable {
             self.init(
                 id: id, nameKey: .gmGS, hasMenuTitle: true, menuRowID: .fluidsynth,
                 channelPeakKind: .perChannelPeak, usesSoundFontStack: true,
-                usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: true)
+                usesROMSetTitle: false, canLowerOwnReverb: true)
         case .adlmidi:
             self.init(
                 id: id, nameKey: .fm, hasMenuTitle: false, menuRowID: .ymf262,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
-                usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
+                usesROMSetTitle: false, canLowerOwnReverb: false)
         case .opl3:
             self.init(
                 id: id, nameKey: .fm, hasMenuTitle: false, menuRowID: .ymf262,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
-                usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
+                usesROMSetTitle: false, canLowerOwnReverb: false)
         case .ymf262:
             self.init(
                 id: id, nameKey: .fm, hasMenuTitle: true, menuRowID: .ymf262,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
-                usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
+                usesROMSetTitle: false, canLowerOwnReverb: false)
         case .mt32:
             self.init(
                 id: id, nameKey: .mt32, hasMenuTitle: true, menuRowID: .mt32,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
-                usesROMSetTitle: true, isFMEngine: false, canLowerOwnReverb: false)
+                usesROMSetTitle: true, canLowerOwnReverb: false)
         case .mu2000:
             self.init(
                 id: id, nameKey: .mu2000, hasMenuTitle: true, menuRowID: .mu2000,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
-                usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
+                usesROMSetTitle: false, canLowerOwnReverb: false)
         case .opna:
             self.init(
                 id: id, nameKey: .pc98, hasMenuTitle: false, menuRowID: .opna,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
-                usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
+                usesROMSetTitle: false, canLowerOwnReverb: false)
         case .audiounit:
             self.init(
                 id: id, nameKey: .system, hasMenuTitle: true, menuRowID: .audiounit,
                 channelPeakKind: .mixedPeak, usesSoundFontStack: false,
-                usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
+                usesROMSetTitle: false, canLowerOwnReverb: false)
         case .coremidi:
             self.init(
                 id: id, nameKey: .external, hasMenuTitle: false, menuRowID: .coremidi,
                 channelPeakKind: .volumeOnly, usesSoundFontStack: false,
-                usesROMSetTitle: false, isFMEngine: false, canLowerOwnReverb: false)
+                usesROMSetTitle: false, canLowerOwnReverb: false)
         }
     }
 
@@ -98,7 +97,7 @@ public struct BackendDescriptor: Sendable, Equatable {
         id: BackendID, nameKey: BackendNameKey,
         hasMenuTitle: Bool, menuRowID: BackendID,
         channelPeakKind: ChannelPeakKind, usesSoundFontStack: Bool,
-        usesROMSetTitle: Bool, isFMEngine: Bool, canLowerOwnReverb: Bool
+        usesROMSetTitle: Bool, canLowerOwnReverb: Bool
     ) {
         self.id = id
         self.nameKey = nameKey
@@ -107,7 +106,6 @@ public struct BackendDescriptor: Sendable, Equatable {
         self.channelPeakKind = channelPeakKind
         self.usesSoundFontStack = usesSoundFontStack
         self.usesROMSetTitle = usesROMSetTitle
-        self.isFMEngine = isFMEngine
         self.canLowerOwnReverb = canLowerOwnReverb
     }
 }

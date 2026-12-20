@@ -35,12 +35,6 @@ public enum QueueAutoSort: String, Sendable, CaseIterable {
     case ascending, descending, off
 }
 
-/// Which FM synth the single 「OPL3」 sound-source row uses.
-public enum FMEngineChoice: String, Sendable, CaseIterable {
-    case adlmidi
-    case opl3
-}
-
 @MainActor
 @Observable
 public final class SettingsStore {
@@ -65,10 +59,6 @@ public final class SettingsStore {
         static let queueAutoSort = "queueAutoSort"
         static let queueColumnVisible = "queueColumnVisible"
         static let soundStage = "soundStageSettingsV1"
-        static let fmEngine = "fmEngine"
-        static let oplSmart = "oplSmartClarity"
-        static let oplHonky = "oplHonkyTrim"
-        static let oplModTrem = "oplModTremoloTrim"
         static let updateAutoCheck = "updateAutoCheckEnabled"
         static let updateLastSuccessAt = "updateLastSuccessAt"
         static let updateSnoozedUntil = "updateSnoozedUntil"
@@ -81,6 +71,10 @@ public final class SettingsStore {
     /// Production uses `.standard`; tests inject an ephemeral suite.
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        // WP3-2a: FM options removed; clear legacy keys once at launch.
+        for key in ["fmEngine", "oplSmartClarity", "oplHonkyTrim", "oplModTremoloTrim"] {
+            defaults.removeObject(forKey: key)
+        }
         queueAutoSort =
             QueueAutoSort(rawValue: defaults.string(forKey: Key.queueAutoSort) ?? "") ?? .ascending
     }
@@ -526,68 +520,6 @@ public final class SettingsStore {
         set {
             withMutation(keyPath: \.masterGainDB) {
                 defaults.set(newValue, forKey: "masterGainDB")
-            }
-        }
-    }
-
-    /// Legacy FM-engine choice. WP3-1 migration: a stored value is
-    /// discarded on first read (the key is removed and the default
-    /// returned); the picker no longer consults it. The key/UI remain
-    /// until WP3-2 removes the FM options block.
-    public var fmEngine: FMEngineChoice {
-        get {
-            access(keyPath: \.fmEngine)
-            if defaults.string(forKey: Key.fmEngine) != nil {
-                defaults.removeObject(forKey: Key.fmEngine)
-            }
-            return .adlmidi
-        }
-        set {
-            withMutation(keyPath: \.fmEngine) {
-                defaults.set(newValue.rawValue, forKey: Key.fmEngine)
-            }
-        }
-    }
-
-    /// 0 is the chip algorithm. 1 opens smart clarity all the way.
-    public var oplSmartClarity: Double {
-        get {
-            access(keyPath: \.oplSmartClarity)
-            let raw = defaults.object(forKey: Key.oplSmart) as? Double ?? 0
-            guard raw.isFinite else { return 0 }
-            return min(1, max(0, raw))
-        }
-        set {
-            withMutation(keyPath: \.oplSmartClarity) {
-                defaults.set(min(1, max(0, newValue)), forKey: Key.oplSmart)
-            }
-        }
-    }
-
-    /// Honky-tonk modulator ×0.75. Missing key stays on, matching the verified renders.
-    public var oplHonkyTrim: Bool {
-        get {
-            access(keyPath: \.oplHonkyTrim)
-            if defaults.object(forKey: Key.oplHonky) == nil { return true }
-            return defaults.bool(forKey: Key.oplHonky)
-        }
-        set {
-            withMutation(keyPath: \.oplHonkyTrim) {
-                defaults.set(newValue, forKey: Key.oplHonky)
-            }
-        }
-    }
-
-    /// Modulator tremolo at half depth. Missing key stays on.
-    public var oplModTremoloTrim: Bool {
-        get {
-            access(keyPath: \.oplModTremoloTrim)
-            if defaults.object(forKey: Key.oplModTrem) == nil { return true }
-            return defaults.bool(forKey: Key.oplModTrem)
-        }
-        set {
-            withMutation(keyPath: \.oplModTremoloTrim) {
-                defaults.set(newValue, forKey: Key.oplModTrem)
             }
         }
     }

@@ -277,8 +277,6 @@ public final class PlayerViewModel {
     /// 「音色與音場」 state shown by the Inspector (persisted write-through
     /// by `updateSoundStage`; engine gets the latest value, debounced).
     public internal(set) var soundStage = SoundStageSettings()
-    /// One line after the in-house OPL3 engine falls back to libADLMIDI.
-    public var fmFallbackNotice: String?
     /// Master mute (⌥⌘↓ / speaker button). While muted the engine gets
     /// `DesignTokens.muteGainDB`; `settings.masterGainDB` is untouched.
     public private(set) var isMasterMuted = false
@@ -868,7 +866,6 @@ public final class PlayerViewModel {
             songTitle = songMetadata?.title
             durationSeconds = songMetadata?.durationSeconds
             refreshEngineLine()
-            await noteFMFallback()
             await noteLoadDiagnostics()
             noteBackendMismatch()
             loadSucceeded = true
@@ -1045,23 +1042,11 @@ public final class PlayerViewModel {
             }
             settings.backendSelection = backendSelection
             refreshEngineLine()
-            await noteFMFallback(fallbackToast: L10n.tr("ui.aa9948689c"))
             lastBackendHintKey = nil
             if hasSong { noteBackendMismatch() }
         } catch {
             report(error)
         }
-    }
-
-    public func setFMEngine(_ choice: FMEngineChoice) async {
-        settings.fmEngine = choice
-        guard case .fixed(let id) = backendSelection, id.descriptor.isFMEngine else {
-            await pushOplControls()
-            return
-        }
-        let target: BackendID = choice == .opl3 ? .opl3 : .adlmidi
-        guard id != target else { return }
-        await setBackend(.fixed(target))
     }
 
     /// User-selected WOPL bank for the ymfm engine: store bookmark +
@@ -1081,48 +1066,8 @@ public final class PlayerViewModel {
         await setBackend(backendSelection)
     }
 
-    public func setOplSmart(_ value: Double) async {
-        settings.oplSmartClarity = value
-        do { try await engine.setOplSmartClarity(Float(value)) } catch { report(error) }
-    }
-
-    public func setOplHonkyTrim(_ enabled: Bool) async {
-        settings.oplHonkyTrim = enabled
-        do { try await engine.setOplHonkyTrim(enabled) } catch { report(error) }
-    }
-
-    public func setOplModTremoloTrim(_ enabled: Bool) async {
-        settings.oplModTremoloTrim = enabled
-        do { try await engine.setOplModTremoloTrim(enabled) } catch { report(error) }
-    }
-
     private func pushOplControls() async {
         await engine.setOplBankPath(settings.resolvedOplBankPath)
-        await engine.setOplControls(
-            smart: Float(settings.oplSmartClarity),
-            honky: settings.oplHonkyTrim,
-            modTremolo: settings.oplModTremoloTrim
-        )
-    }
-
-    /// Shows the fallback line once. `fallbackToast` is used when nothing failed.
-    private func noteFMFallback(fallbackToast: String? = nil) async {
-        let notice = await engine.fmFallbackNotice()?.displayMessage
-        if let notice {
-            let changed = fmFallbackNotice != notice
-            fmFallbackNotice = notice
-            settings.fmEngine = .adlmidi
-            if case .fixed(.opl3) = backendSelection {
-                backendSelection = .fixed(.adlmidi)
-                settings.backendSelection = .fixed(.adlmidi)
-            }
-            if changed { toasts.enqueue(notice) }
-        } else if case .fixed(.opl3) = backendSelection {
-            fmFallbackNotice = nil
-            if let fallbackToast { toasts.enqueue(fallbackToast) }
-        } else if let fallbackToast {
-            toasts.enqueue(fallbackToast)
-        }
     }
 
     /// Applies the gain to the engine without blocking the caller: the
@@ -1240,13 +1185,6 @@ public final class PlayerViewModel {
                 for await item in stream {
                     guard let self else { break }
                     self.diagnostics.append(item.payload)
-                    if item.payload.code == .oplEngineFailed {
-                        self.fmFallbackNotice = item.payload.displayMessage
-                        Task { [weak self] in
-                            await self?.setBackend(.fixed(.adlmidi))
-                            self?.settings.fmEngine = .adlmidi
-                        }
-                    }
                     if self.diagnostics.count > 200 {
                         self.diagnostics.removeFirst(
                             self.diagnostics.count - 200

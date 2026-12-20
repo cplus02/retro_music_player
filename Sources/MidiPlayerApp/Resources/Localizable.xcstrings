@@ -5274,30 +5274,6 @@
         }
       }
     },
-    "ui.16c9bf2537": {
-      "comment": "Views/Settings/FMEngineSettings.swift:60",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "0 是晶片原來的算法。開大之後，只有偵測到會嗚的聲音才平滑收掉。播放中約 30 毫秒滑過去。"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "At 0, the original chip algorithm is used. Turn it up to gently reduce ringing only when detected. Changes take about 30 ms during playback."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "0はチップ本来のアルゴリズムです。上げると、鳴きが検出されたときだけ滑らかに収めます。再生中は約30ミリ秒かけて切り替わります。"
-          }
-        }
-      }
-    },
     "ui.17383f531f": {
       "comment": "Views/FileSheet/ExportView.swift:365",
       "extractionState": "manual",
@@ -5318,30 +5294,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "有効な秒数を入力してください"
-          }
-        }
-      }
-    },
-    "ui.175f934bf5": {
-      "comment": "Views/Settings/FMEngineSettings.swift:45",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "標準模式（預設）"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Standard Mode (Default)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "標準モード（デフォルト）"
           }
         }
       }
@@ -8230,30 +8182,6 @@
         }
       }
     },
-    "ui.558f11ec61": {
-      "comment": "Views/Settings/FMEngineSettings.swift:68",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "調制器震音留一半"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Halve Modulator Tremolo"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "変調器のビブラートを半分残す"
-          }
-        }
-      }
-    },
     "ui.55e0858735": {
       "comment": "Views/Settings/FMEngineSettings.swift:39",
       "extractionState": "manual",
@@ -8394,30 +8322,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "マスター音量"
-          }
-        }
-      }
-    },
-    "ui.5b2b28ce92": {
-      "comment": "Views/Settings/FMEngineSettings.swift:50",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "智慧旋鈕"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Smart Control"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "スマートノブ"
           }
         }
       }
@@ -10228,30 +10132,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "空にして再生"
-          }
-        }
-      }
-    },
-    "ui.84414f29c9": {
-      "comment": "Views/Settings/FMEngineSettings.swift:62",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "酒吧鋼琴調制 ×0.75"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Honky-Tonk Piano Modulation ×0.75"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "バーピアノ変調 ×0.75"
           }
         }
       }
@@ -12070,30 +11950,6 @@
         }
       }
     },
-    "ui.aa9948689c": {
-      "comment": "ViewModels/PlayerViewModel.swift:846",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "音源已切換"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sound source changed"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "音源を切り替えました"
-          }
-        }
-      }
-    },
     "ui.aaf9744f45": {
       "comment": "Views/AppleMusic/AppleMusicWindow.swift:695",
       "extractionState": "manual",
@@ -12306,30 +12162,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "現在：原音（以下の設定は保持されていますが、適用されていません）"
-          }
-        }
-      }
-    },
-    "ui.b0f3117454": {
-      "comment": "Views/Settings/SafariSettingsView.swift:158",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "標準模式"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Standard Mode"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "標準モード"
           }
         }
       }
@@ -16104,30 +15936,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "小節数"
-          }
-        }
-      }
-    },
-    "ui.ffd2b1e640": {
-      "comment": "Views/Settings/FMEngineSettings.swift:46",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "進階調音模式"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Advanced Tuning Mode"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "詳細チューニングモード"
           }
         }
       }

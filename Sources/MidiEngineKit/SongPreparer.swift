@@ -34,8 +34,7 @@ enum SongPreparer {
         mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil,
         mt32ExplicitROMOverride: Bool = false,
         backendFactory: any BackendFactory = LiveBackendFactory(),
-        oplChips: Int = 4, oplSmart: Float = 0,
-        oplHonkyTrim: Bool = true, oplModTremoloTrim: Bool = true,
+        oplChips: Int = 4,
         oplBankPath: String? = nil,
         budgetLimit: Int? = nil
     ) throws -> ActiveSong {
@@ -212,8 +211,7 @@ enum SongPreparer {
                 context: BackendBuildContext(
                     stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
                     mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
-                    oplChips: oplChips, oplSmart: oplSmart,
-                    oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim,
+                    oplChips: oplChips,
                     oplBankPath: oplBankPath)
             )
             backends = [built.backend]
@@ -340,8 +338,7 @@ enum SongPreparer {
                     context: BackendBuildContext(
                         stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
                         mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
-                        oplChips: oplChips, oplSmart: oplSmart,
-                        oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim,
+                        oplChips: oplChips,
                         oplBankPath: oplBankPath)
                 )
                 backends = [rebuilt.backend]

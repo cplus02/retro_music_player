@@ -94,25 +94,19 @@ private struct EphemeralDefaults {
         #expect(reloaded.soundFontEntries.map(\.fallbackPath) == ["/a.sf2", "/b.sf2"])
     }
 
-    @Test @MainActor func oplEngineSettingsRoundTrip() {
+    @Test @MainActor func legacyFMKeysAreClearedAtLaunch() {
+        // WP3-2a: FM options removed; stored legacy keys are cleared
+        // once at launch instead of lingering unread.
         let ephemeral = EphemeralDefaults()
         defer { ephemeral.scrub() }
-        let store = SettingsStore(defaults: ephemeral.defaults)
-        #expect(store.fmEngine == .adlmidi)
-        #expect(store.oplSmartClarity == 0)
-        #expect(store.oplHonkyTrim)
-        #expect(store.oplModTremoloTrim)
-        store.fmEngine = .opl3  // WP3-1: legacy key, discarded on read
-        store.oplSmartClarity = 0.4
-        store.oplHonkyTrim = false
-        store.oplModTremoloTrim = false
-        let reloaded = SettingsStore(defaults: ephemeral.defaults)
-        #expect(reloaded.fmEngine == .adlmidi)
-        #expect(abs(reloaded.oplSmartClarity - 0.4) < 0.0001)
-        #expect(!reloaded.oplHonkyTrim)
-        #expect(!reloaded.oplModTremoloTrim)
-        reloaded.oplSmartClarity = 4
-        #expect(reloaded.oplSmartClarity == 1)
+        ephemeral.defaults.set("opl3", forKey: "fmEngine")
+        ephemeral.defaults.set(0.4, forKey: "oplSmartClarity")
+        ephemeral.defaults.set(false, forKey: "oplHonkyTrim")
+        ephemeral.defaults.set(false, forKey: "oplModTremoloTrim")
+        _ = SettingsStore(defaults: ephemeral.defaults)
+        for key in ["fmEngine", "oplSmartClarity", "oplHonkyTrim", "oplModTremoloTrim"] {
+            #expect(ephemeral.defaults.object(forKey: key) == nil)
+        }
     }
 
     @Test @MainActor func invalidBackendFallsBackToAutomatic() {
@@ -210,10 +204,6 @@ private struct EphemeralDefaults {
         fired("mt32MachineID", \.mt32MachineID) { $0.mt32MachineID = "cm32l" }
         fired("scoreZoom", \.scoreZoom) { $0.scoreZoom = 2.0 }
         // Pattern C (pure computed over UserDefaults) — the fix targets.
-        fired("fmEngine", \.fmEngine) { $0.fmEngine = .opl3 }
-        fired("oplSmartClarity", \.oplSmartClarity) { $0.oplSmartClarity = 0.5 }
-        fired("oplHonkyTrim", \.oplHonkyTrim) { $0.oplHonkyTrim = false }
-        fired("oplModTremoloTrim", \.oplModTremoloTrim) { $0.oplModTremoloTrim = false }
         fired("masterGainDB", \.masterGainDB) { $0.masterGainDB = -6 }
         fired("encodingRegion", \.encodingRegion) { $0.encodingRegion = "Big5" }
         fired("backendRaw", \.backendRaw) { $0.backendRaw = "mt32" }
@@ -268,12 +258,5 @@ private struct EphemeralDefaults {
         #expect(store.backendSelection == .automatic)
     }
 
-    @Test @MainActor func legacyFMEngineKeyIsDiscardedOnRead() {
-        let ephemeral = EphemeralDefaults()
-        defer { ephemeral.scrub() }
-        let store = SettingsStore(defaults: ephemeral.defaults)
-        ephemeral.defaults.set("opl3", forKey: "fmEngine")
-        #expect(store.fmEngine == .adlmidi)
-        #expect(ephemeral.defaults.string(forKey: "fmEngine") == nil)
-    }
+
 }

@@ -178,15 +178,11 @@ public actor MIDIPlayerEngine {
     private var savedMT32MachineID: String?
     /// In-house OPL3 knobs. Applied when that engine is built. Defaults
     /// match the ear-verified offline renders (smart off, both trims on, 4 chips).
-    private var savedOplSmart: Float = 0
-    private var savedOplHonky = true
-    private var savedOplModTrem = true
     /// Fixed at 4 virtual chips (72 voices); no user setting.
     private let savedOplChips = 4
     /// User-selected WOPL bank for ymf262 (nil = bundled fatman).
     private var savedOplBankPath: String?
     /// One line after OPL3 load failure. Cleared by a successful OPL3 build.
-    private var fmFallbackNoticeStored: EngineMessage?
     /// Last fold-pacing freeze ID for which a resume waiter was spawned (§6.4).
     /// Keyed by monotonic ID (not a boolean rising edge) so consecutive fast
     /// folds that complete and re-freeze between telemetry polls never deadlock.
@@ -326,9 +322,6 @@ public actor MIDIPlayerEngine {
         let mt32MachineID = options.mt32MachineID ?? savedMT32MachineID
         let oplChips = savedOplChips
         let oplBankPath = savedOplBankPath
-        let oplSmart = savedOplSmart
-        let oplHonky = savedOplHonky
-        let oplTrem = savedOplModTrem
         let task = Task<ActiveSong, Error> {
             var song = try await Self.prepare(
                 url: url, options: options, selection: selection, lockedStandard: locked,
@@ -338,8 +331,7 @@ public actor MIDIPlayerEngine {
                 mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                 mt32ExplicitROMOverride: mt32ExplicitROMOverride,
                 backendFactory: backendFactory,
-                oplChips: oplChips, oplSmart: oplSmart,
-                oplHonkyTrim: oplHonky, oplModTremoloTrim: oplTrem,
+                oplChips: oplChips,
                 oplBankPath: oplBankPath
             )
             song.generation = myGeneration
@@ -380,8 +372,7 @@ public actor MIDIPlayerEngine {
                         mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                         mt32ExplicitROMOverride: mt32ExplicitROMOverride,
                         backendFactory: backendFactory,
-                        oplChips: oplChips, oplSmart: oplSmart,
-                        oplHonkyTrim: oplHonky, oplModTremoloTrim: oplTrem,
+                        oplChips: oplChips,
                         oplBankPath: oplBankPath
                     )
                     song.generation = myGeneration
@@ -401,12 +392,7 @@ public actor MIDIPlayerEngine {
             throw EngineError.cancelled  // revoked while preparing (never resurrect)
         }
         if case .fixed(.ymf262) = selection, song.backendIDs.first != .ymf262 {
-            fmFallbackNoticeStored =
-                song.diagnostics.last(where: { $0.code == .oplEngineFailed })?.engineMessage
-                ?? OPL3Backend.fallbackNotice
             savedSelection = .fixed(.ymf262)
-        } else if song.backendIDs.first == .ymf262 {
-            fmFallbackNoticeStored = nil
         }
         // Commit awaits completions, which flow from render — the engine must
         // be running first (boots paused: silence until play(); headless tests
@@ -484,8 +470,7 @@ public actor MIDIPlayerEngine {
             mt32ExplicitROMOverride:
                 loadOptions.mt32ROMDirectory != nil || loadOptions.mt32MachineID != nil,
             backendFactory: backendFactory,
-            oplChips: savedOplChips, oplSmart: savedOplSmart,
-            oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem,
+            oplChips: savedOplChips,
             oplBankPath: savedOplBankPath
         )
         if case .fixed(.ymf262) = selection, song.backendIDs.first != .ymf262 {
@@ -1324,8 +1309,7 @@ public actor MIDIPlayerEngine {
             context: BackendBuildContext(
                 stackPaths: wantedStack, dls: song.embeddedDLS, auUnit: song.auUnit,
                 mt32ROMDirectory: romDirectory, mt32MachineID: romMachine,
-                oplChips: savedOplChips, oplSmart: savedOplSmart,
-                oplHonkyTrim: savedOplHonky, oplModTremoloTrim: savedOplModTrem,
+                oplChips: savedOplChips,
                 oplBankPath: savedOplBankPath)
         )
         if let mu = built.backend as? MU2000Backend {
@@ -1334,11 +1318,8 @@ public actor MIDIPlayerEngine {
             mu.startStreaming()
         }
         let resolvedID = built.resolvedID
-        if resolvedID != target {
-            if persistSelection { savedSelection = .fixed(resolvedID) }
-            fmFallbackNoticeStored = built.fmNotice ?? OPL3Backend.fallbackNotice
-        } else if resolvedID == .opl3 {
-            fmFallbackNoticeStored = nil
+        if resolvedID != target, persistSelection {
+            savedSelection = .fixed(resolvedID)
         }
         // Re-route for the new port capacity: fresh routing + tracker
         // rescan + per-segment engines/keyframes/chase. Source standards come
@@ -1609,52 +1590,13 @@ public actor MIDIPlayerEngine {
         try runCommand(.setMasterGain(linear))
     }
 
-    /// One-line reason the in-house OPL3 engine was replaced by libADLMIDI.
-    public func fmFallbackNotice() -> EngineMessage? { fmFallbackNoticeStored }
-
     /// Backend actually sounding, after a load or a switch.
     public func liveBackendID() -> BackendID? { current?.backendIDs.first }
-
-    /// Stores the OPL3 knobs for the next build. Does not touch the render thread.
-    public func setOplControls(
-        smart: Float, honky: Bool, modTremolo: Bool
-    ) {
-        savedOplSmart = Mixer.clampedOplSmart(smart)
-        savedOplHonky = honky
-        savedOplModTrem = modTremolo
-    }
 
     /// User-selected WOPL bank path for ymf262 (nil = bundled fatman).
     /// Stored only; the caller rebuilds the backend to apply it.
     public func setOplBankPath(_ path: String?) {
         savedOplBankPath = path
-    }
-
-    /// Live during playback. The engine slews a sounding note over about 30 ms.
-    public func setOplSmartClarity(_ amount: Float) throws {
-        let clamped = Mixer.clampedOplSmart(amount)
-        savedOplSmart = clamped
-        guard current?.backendIDs.contains(.opl3) == true
-            || current?.backendIDs.contains(.ymf262) == true, audio.isRunning else { return }
-        try runCommand(
-            .setBackendParameter(key: OPL3Backend.smartClarityParameterKey, value: clamped))
-    }
-
-    public func setOplHonkyTrim(_ enabled: Bool) throws {
-        savedOplHonky = enabled
-        guard current?.backendIDs.contains(.opl3) == true
-            || current?.backendIDs.contains(.ymf262) == true, audio.isRunning else { return }
-        try runCommand(
-            .setBackendParameter(key: OPL3Backend.honkyTrimParameterKey, value: enabled ? 1 : 0))
-    }
-
-    public func setOplModTremoloTrim(_ enabled: Bool) throws {
-        savedOplModTrem = enabled
-        guard current?.backendIDs.contains(.opl3) == true
-            || current?.backendIDs.contains(.ymf262) == true, audio.isRunning else { return }
-        try runCommand(
-            .setBackendParameter(
-                key: OPL3Backend.modTremoloTrimParameterKey, value: enabled ? 1 : 0))
     }
 
     /// Latest committed sound-stage settings (as given; not re-validated).
@@ -2336,8 +2278,7 @@ extension MIDIPlayerEngine {
         mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil,
         mt32ExplicitROMOverride: Bool = false,
         backendFactory: any BackendFactory = LiveBackendFactory(),
-        oplChips: Int = 4, oplSmart: Float = 0,
-        oplHonkyTrim: Bool = true, oplModTremoloTrim: Bool = true,
+        oplChips: Int = 4,
         oplBankPath: String? = nil,
         budgetLimit: Int? = nil
     ) async throws -> ActiveSong {
@@ -2350,8 +2291,7 @@ extension MIDIPlayerEngine {
             mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
             mt32ExplicitROMOverride: mt32ExplicitROMOverride,
             backendFactory: backendFactory,
-            oplChips: oplChips, oplSmart: oplSmart,
-            oplHonkyTrim: oplHonkyTrim, oplModTremoloTrim: oplModTremoloTrim,
+            oplChips: oplChips,
             oplBankPath: oplBankPath,
             budgetLimit: budgetLimit)
     }

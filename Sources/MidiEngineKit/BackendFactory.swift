@@ -18,9 +18,6 @@ struct BackendBuildContext: Sendable {
     var mt32MachineID: String?
     var mt32ROMSetOverride: MT32ROMSet?
     var oplChips: Int = 4
-    var oplSmart: Float = 0
-    var oplHonkyTrim: Bool = true
-    var oplModTremoloTrim: Bool = true
     /// User-selected WOPL bank for ymf262 (nil = bundled fatman).
     var oplBankPath: String? = nil
 }
@@ -119,9 +116,7 @@ struct LiveBackendFactory: BackendFactory {
                 backend: backend, catalogs: [:], mt32ROMSet: nil,
                 resolvedID: .adlmidi, fmNotice: nil)
         case .opl3:
-            let made = OPL3Backend.make(
-                sampleRate: 48_000, chips: context.oplChips, smart: context.oplSmart,
-                honky: context.oplHonkyTrim, modTremolo: context.oplModTremoloTrim)
+            let made = OPL3Backend.make(sampleRate: 48_000, chips: context.oplChips)
             return BuiltBackend(
                 backend: made.backend, catalogs: [:], mt32ROMSet: nil,
                 resolvedID: made.fellBack ? .adlmidi : .opl3,

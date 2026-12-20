@@ -46,7 +46,6 @@ import MidiSequencer
             Usage:
               midi-cli inspect <file.mid>
               midi-cli play <file.mid> [--backend auto|fluidsynth|adlmidi|opl3|ymf262|mt32|au|mu2000|opna]
-                [--fm-engine adlmidi|opl3]
                 [--sf2 <path[|path...]>] [--standard auto|gm|gm2|gs|xg|mt32] [--au <name>]
                 [--mt32-rom <dir>] [--mt32-machine <id>]
                 [--sequence <index>|all] [--transpose N] [--tempo X]
@@ -54,7 +53,6 @@ import MidiSequencer
               midi-cli render <file.mid> -o out.wav [--format pcm16|pcm24|float32]
                 [--loop-count N] [--fade-out S] [--max-seconds S] [--sequence <index>|all]
                 [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|adlmidi|opl3|ymf262|mt32|au|mu2000|opna]
-                [--fm-engine adlmidi|opl3]
                 [--sf2 <path[|path...]>] [--au <name>] [--mt32-rom <dir>] [--mt32-machine <id>]
               midi-cli fuzz-one <inspect|loadseek|render> <file> [--backend X] [--out wav]
               midi-cli fuzz-batch <inspect|loadseek|render> <listfile> [--backend X]  (dev fuzz, batch 4)
@@ -111,33 +109,6 @@ enum CLIFlags {
             fputs("midi-cli: bad --backend '\(raw)'\n", stderr)
             return nil
         }
-    }
-
-    /// `--fm-engine adlmidi|opl3`. Nil when the flag is absent.
-    /// A bad value prints and returns nil; callers detect that with
-    /// `flags["fm-engine"] != nil`.
-    static func fmEngine(_ flags: [String: String]) -> BackendID? {
-        guard let raw = flags["fm-engine"] else { return nil }
-        switch raw {
-        case "adlmidi": return .adlmidi
-        case "opl3": return .opl3
-        default:
-            fputs("midi-cli: bad --fm-engine '\(raw)' (adlmidi|opl3)\n", stderr)
-            return nil
-        }
-    }
-
-    /// `--fm-engine` wins when the backend is FM or unset. Other backends
-    /// (FluidSynth, MT-32, AU) keep their own selection.
-    static func applyingFMEngine(
-        _ flags: [String: String], to backend: BackendSelection?
-    ) -> BackendSelection? {
-        guard let fm = fmEngine(flags) else { return backend }
-        if backend == nil { return .fixed(fm) }
-        if case .fixed(let id) = backend, id.descriptor.isFMEngine {
-            return .fixed(fm)
-        }
-        return backend
     }
 
     /// AU component override (--au <name substring>; absent = DLS default).
