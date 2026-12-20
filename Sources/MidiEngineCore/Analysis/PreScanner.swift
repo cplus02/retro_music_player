@@ -28,14 +28,28 @@ public struct PreScanResult: Sendable, Equatable {
         public var scores: [MIDIStandard: Int]
         /// True when inherited from the subsequence verdict.
         public var inherited: Bool
+        /// Last reset (merge order) before the SEGMENT's first velocity>0
+        /// note-on on this port; nil when this port has no such reset.
+        /// Segment-wide boundary: once any port sounds, playback has begun,
+        /// so a still-silent port's later resets are not an opening.
+        /// Opening evidence for the automatic XG route (policy B).
+        public var lastPreNoteReset: MIDIStandard?
+        /// Any non-XG reset on this port at/after the SEGMENT's first
+        /// velocity>0 note-on (mid-song standard switch; blocks the
+        /// automatic XG route even if a later XG reset switches back).
+        public var hasPostNoteNonXGReset: Bool
 
-        public init(standard: MIDIStandard, scores: [MIDIStandard: Int], inherited: Bool) {
+        public init(
+            standard: MIDIStandard, scores: [MIDIStandard: Int], inherited: Bool,
+            lastPreNoteReset: MIDIStandard? = nil, hasPostNoteNonXGReset: Bool = false
+        ) {
             self.standard = standard
             self.scores = scores
             self.inherited = inherited
+            self.lastPreNoteReset = lastPreNoteReset
+            self.hasPostNoteNonXGReset = hasPostNoteNonXGReset
         }
     }
-
     /// Segments (Type 2: one per track; else one): port → verdict.
     public var segments: [[UInt8: PortVerdict]]
     public var diagnostics: [Diagnostic]
@@ -346,8 +360,30 @@ public struct PreScanner: Sendable {
                 continue
             }
             let firstRank = ranks.note[port]
+            // Opening evidence recorded in the same filter pass (one rank
+            // lookup per reset): the last reset before the SEGMENT's first
+            // note (poolFirstRank — playback has begun once any port
+            // sounds, so a silent port's later resets are not an opening),
+            // plus any non-XG reset at/after that first note.
+            var lastPreNoteReset: MIDIStandard? = nil
+            var lastPreRank = -1
+            var hasPostNoteNonXGReset = false
             let qualifying = evidence.resets.filter { reset in
-                firstRank.map { rankOf(reset) < $0 } ?? true
+                let rank = rankOf(reset)
+                if let poolFirstRank {
+                    if rank < poolFirstRank {
+                        if rank > lastPreRank {
+                            lastPreRank = rank
+                            lastPreNoteReset = reset.standard
+                        }
+                    } else if reset.standard != .xg {
+                        hasPostNoteNonXGReset = true
+                    }
+                } else if rank > lastPreRank {
+                    lastPreRank = rank
+                    lastPreNoteReset = reset.standard
+                }
+                return firstRank.map { rank < $0 } ?? true
             }
             let standard: MIDIStandard
             let source: String
@@ -394,8 +430,9 @@ public struct PreScanner: Sendable {
             }
             try budget.reserve(128, context: "prescan verdict")
             verdicts[port] = PreScanResult.PortVerdict(
-                standard: standard, scores: scores, inherited: inherited
-            )
+                standard: standard, scores: scores, inherited: inherited,
+                lastPreNoteReset: lastPreNoteReset,
+                hasPostNoteNonXGReset: hasPostNoteNonXGReset)
             try info(
                 segmentIndex, port, standard, scores, source,
                 diagnostics: &diagnostics, budget: &budget

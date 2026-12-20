@@ -120,6 +120,46 @@ private enum SMF {
         return body
     }
 
+    /// FF21 port prefix + SysEx packet(s) at 0 + one note 60 + EOT.
+    static func portPacketTrack(
+        port: UInt8, packets: [[UInt8]], noteLength: UInt32 = 960
+    ) -> [UInt8] {
+        var body: [UInt8] = portMeta(port)
+        for packet in packets {
+            precondition(packet.first == 0xF0 && packet.last == 0xF7)
+            body += vlq(0) + [0xF0] + vlq(UInt32(packet.count - 1)) + Array(packet.dropFirst())
+        }
+        body += vlq(0) + [0x90, 60, 90]
+        body += vlq(noteLength) + [0x80, 60, 0]
+        body += vlq(0) + [0xFF, 0x2F, 0x00]
+        return body
+    }
+    private static func packetChunk(_ packet: [UInt8], delta: UInt32 = 0) -> [UInt8] {
+        precondition(packet.first == 0xF0 && packet.last == 0xF7)
+        return vlq(delta) + [0xF0] + vlq(UInt32(packet.count - 1)) + Array(packet.dropFirst())
+    }
+
+    /// Port prefix + pre-note packets + note 60, packets again mid-note.
+    static func midResetTrack(
+        port: UInt8, pre: [[UInt8]], mid: [[UInt8]], noteLength: UInt32 = 960
+    ) -> [UInt8] {
+        var body: [UInt8] = portMeta(port)
+        for packet in pre { body += packetChunk(packet) }
+        body += vlq(0) + [0x90, 60, 90]
+        for (index, packet) in mid.enumerated() {
+            body += packetChunk(packet, delta: index == 0 ? 480 : 10)
+        }
+        body += vlq(noteLength - 480 - UInt32(max(0, mid.count - 1)) * 10) + [0x80, 60, 0]
+        body += vlq(0) + [0xFF, 0x2F, 0x00]
+        return body
+    }
+
+    static let gmReset: [UInt8] = [0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7]
+    static let gsReset: [UInt8] = [
+        0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x00, 0x41, 0xF7,
+    ]
+    static let xgReset: [UInt8] = [0xF0, 0x43, 0x10, 0x4C, 0, 0, 0x7E, 0, 0xF7]
+
     static func file(tracks: [[UInt8]], format: UInt16? = nil) -> Data {
         var out: [UInt8] = []
         let f = format ?? (tracks.count > 1 ? 1 : 0)
@@ -142,6 +182,50 @@ private func writeTemp(_ data: Data, name: String) throws -> URL {
         .appendingPathComponent("e19-\(name)-\(UInt64.random(in: 0...UInt64.max)).mid")
     try data.write(to: url)
     return url
+}
+
+/// Installs RMP_TEST_MU_ROM (when set) as the MU2000 ROM directory for one
+/// test; call the returned closure (defer) to restore the volatile domain.
+/// Without the env var this is a no-op, so ROM-available branches key off
+/// `MU2000Backend.available` either way.
+private func installTestMUROMDirectory() -> () -> Void {
+    let defaults = UserDefaults.standard
+    let args = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+    guard let rom = ProcessInfo.processInfo.environment["RMP_TEST_MU_ROM"] else { return {} }
+    defaults.setVolatileDomain(
+        args.merging(["MU2000ROMDirectory": rom]) { _, new in new },
+        forName: UserDefaults.argumentDomain)
+    return { defaults.setVolatileDomain(args, forName: UserDefaults.argumentDomain) }
+}
+
+/// Automatic-mode prepare for MU2000 routing tests (policy B).
+private func prepareAutomaticRoute(
+    _ url: URL, lockedStandard: MIDIStandard? = nil, mode: SequenceMode = .single(0)
+) async throws -> ActiveSong {
+    var options = LoadOptions()
+    options.sequenceMode = mode
+    return try await MIDIPlayerEngine.prepare(
+        url: url, options: options, selection: .automatic,
+        lockedStandard: lockedStandard, generation: 1,
+        profile: SoundFontProfile(defaultStack: [e19GUPath]),
+        liveBackends: nil, liveIDs: nil, liveStacks: nil, liveCatalogs: nil, liveDLS: nil)
+}
+
+/// Opening selects XG: MU2000 with ROM, else FluidSynth + fallback diagnostic.
+private func expectXGRoute(_ song: ActiveSong) {
+    if MU2000Backend.available {
+        #expect(song.backendIDs == [.mu2000])
+        #expect(!song.diagnostics.contains { $0.code == .mu2000ROMFallback })
+    } else {
+        #expect(song.backendIDs == [.fluidsynth])
+        #expect(song.diagnostics.contains { $0.code == .mu2000ROMFallback })
+    }
+}
+
+/// Opening does not select XG: plain FluidSynth fallback, no MU diagnostic.
+private func expectNoXGRoute(_ song: ActiveSong) {
+    #expect(song.backendIDs == [.fluidsynth])
+    #expect(!song.diagnostics.contains { $0.code == .mu2000ROMFallback })
 }
 
 // MARK: - MTS audio helpers (E08/E16)
@@ -364,7 +448,8 @@ private final class PumpDriver: Sendable {
 
     @Test func mu2000ScorePlaybackFixture() async throws {
         guard let path = ProcessInfo.processInfo.environment["RMP_XG_SCORE_FIXTURE"],
-              MU2000Backend.available else { return }
+            MU2000Backend.available
+        else { return }
         let song = try await MIDIPlayerEngine.prepare(
             url: URL(fileURLWithPath: path), options: LoadOptions(), selection: .automatic,
             lockedStandard: nil, generation: 1, profile: SoundFontProfile(defaultStack: []),
@@ -378,7 +463,10 @@ private final class PumpDriver: Sendable {
         var left = [Float](repeating: 0, count: 4096)
         var right = left
         for mark in [10.0, 40.0, 15.0] {
-            let note = try #require(notes.first { !$0.isDrum && $0.startSeconds >= mark && $0.endSeconds > $0.startSeconds })
+            let note = try #require(
+                notes.first {
+                    !$0.isDrum && $0.startSeconds >= mark && $0.endSeconds > $0.startSeconds
+                })
             let now = (note.startSeconds + note.endSeconds) / 2
             #expect(note.startSeconds <= now && now < note.endSeconds)
             mu.synchronize(seconds: now, secondsPerFrame: 1 / 48000.0)
@@ -388,22 +476,17 @@ private final class PumpDriver: Sendable {
     }
 
     @Test func mu2000AutomaticRouting() async throws {
-        let defaults = UserDefaults.standard
-        let args = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
-        let testROM = ProcessInfo.processInfo.environment["RMP_TEST_MU_ROM"]
-        if let rom = testROM {
-            defaults.setVolatileDomain(args.merging(["MU2000ROMDirectory": rom]) { _, new in new },
-                                       forName: UserDefaults.argumentDomain)
+        let restoreMUROM = installTestMUROMDirectory()
+        defer { restoreMUROM() }
+        if ProcessInfo.processInfo.environment["RMP_TEST_MU_ROM"] != nil {
             #expect(MU2000Backend.available)
-        }
-        defer {
-            if testROM != nil { defaults.setVolatileDomain(args, forName: UserDefaults.argumentDomain) }
         }
         let reset: [UInt8] = [0xF0, 0x43, 0x10, 0x4C, 0, 0, 0x7E, 0, 0xF7]
         let url = try writeTemp(SMF.file(tracks: [SMF.sysExTrack(packet: reset)]), name: "mu-auto")
         let song = try await MIDIPlayerEngine.prepare(
             url: url, options: LoadOptions(), selection: .automatic,
-            lockedStandard: nil, generation: 1, profile: SoundFontProfile(defaultStack: [e19GUPath]),
+            lockedStandard: nil, generation: 1,
+            profile: SoundFontProfile(defaultStack: [e19GUPath]),
             liveBackends: nil, liveIDs: nil, liveStacks: nil, liveCatalogs: nil, liveDLS: nil)
         let score = try #require(song.score.segments.first?.timeline)
         #expect(score.parts.count == 1)
@@ -436,9 +519,10 @@ private final class PumpDriver: Sendable {
             mu.startStreaming()
             let core = EngineRenderCore()
             core.loadSongStopped(
-                SequencerSong(prepared: song.prepared, streams: song.streams,
-                              loopApplies: song.loopApplies, loopNeedsPacing: song.loopNeedsPacing,
-                              lyrics: song.lyrics),
+                SequencerSong(
+                    prepared: song.prepared, streams: song.streams,
+                    loopApplies: song.loopApplies, loopNeedsPacing: song.loopNeedsPacing,
+                    lyrics: song.lyrics),
                 backends: [mu], engines: song.baseEngines.first ?? [],
                 tracker: song.tracker, router: song.routing)
             var left = [Float](repeating: 0, count: 512)
@@ -447,7 +531,9 @@ private final class PumpDriver: Sendable {
             func pull(_ command: AudioCommand? = nil) -> Float {
                 if let command { _ = core.commands.post(command, generation: 0, timeout: 1) }
                 core.render(intoLeft: &left, intoRight: &right, frameCount: 512)
-                if command != nil { #expect(core.commands.receiveCompletion(timeout: 1)?.payload == .done) }
+                if command != nil {
+                    #expect(core.commands.receiveCompletion(timeout: 1)?.payload == .done)
+                }
                 levels.withUnsafeMutableBufferPointer { core.readPeaks(into: $0) }
                 return max(left.map(abs).max()!, right.map(abs).max()!)
             }
@@ -471,9 +557,10 @@ private final class PumpDriver: Sendable {
             }
             #expect(pull(.play) > 0)
             _ = pull(.pause)
-            let rewind = SeekPackage(engines: song.baseEngines.first ?? [],
-                                     applies: [(events: [], calls: [])],
-                                     segment: 0, eventIndex: 0, songSeconds: 0, tick: 0)
+            let rewind = SeekPackage(
+                engines: song.baseEngines.first ?? [],
+                applies: [(events: [], calls: [])],
+                segment: 0, eventIndex: 0, songSeconds: 0, tick: 0)
             _ = pull(.seek(package: rewind, expectPacing: false))
             #expect(core.currentTransportUpdate().position.songSeconds == 0)
             #expect(pull() == 0)
@@ -487,6 +574,210 @@ private final class PumpDriver: Sendable {
             #expect(song.backendIDs == [.fluidsynth])
             #expect(song.diagnostics.contains { $0.code == .mu2000ROMFallback })
         }
+    }
+
+    // Overlapping same-pitch note-ons stack chip voices: both note-offs must
+    // reach the chip. Bridge used to track only one mapped pitch per
+    // (part, note) and dropped the second off, leaking a sounding voice
+    // (th12_ex_boss tail stayed at full level forever). Rendered continuously
+    // (no mid-test seek, which would hide the leak): the sustained violin
+    // must still sound between the two offs and fall to noise after the
+    // second. Timeline: PPQ 480 at the parser-default 500000us tempo, so
+    // 480 ticks = 0.5s; ons at 0/0.5s, offs at 1.0/1.5s.
+    @Test func mu2000OverlappingSamePitchTail() async throws {
+        let restoreMUROM = installTestMUROMDirectory()
+        defer { restoreMUROM() }
+        guard MU2000Backend.available else { return }
+        let reset: [UInt8] = [0xF0, 0x43, 0x10, 0x4C, 0, 0, 0x7E, 0, 0xF7]
+        func overlapTrack(secondOffVel0: Bool) -> [UInt8] {
+            var body: [UInt8] = []
+            func add(_ delta: UInt32, _ bytes: [UInt8]) { body += SMF.vlq(delta) + bytes }
+            add(0, [0xF0] + SMF.vlq(UInt32(reset.count - 1)) + Array(reset.dropFirst()))
+            add(0, [0xC0, 40])
+            add(0, [0xB0, 7, 100])
+            add(0, [0x90, 60, 100])
+            add(480, [0x90, 60, 100])
+            add(480, [0x80, 60, 0])
+            add(480, secondOffVel0 ? [0x90, 60, 0] : [0x80, 60, 0])
+            add(2880, [0xFF, 0x2F, 0x00])
+            return body
+        }
+        for secondOffVel0 in [false, true] {
+            let url = try writeTemp(
+                SMF.file(tracks: [overlapTrack(secondOffVel0: secondOffVel0)]),
+                name: "mu-overlap-\(secondOffVel0)")
+            let song = try await MIDIPlayerEngine.prepare(
+                url: url, options: LoadOptions(), selection: .automatic,
+                lockedStandard: nil, generation: 1,
+                profile: SoundFontProfile(defaultStack: [e19GUPath]),
+                liveBackends: nil, liveIDs: nil, liveStacks: nil, liveCatalogs: nil, liveDLS: nil)
+            let mu = try #require(song.backends.first as? MU2000Backend)
+            // Continuous block rendering from 0 (no synchronize in between):
+            // peak per window [0.25,0.5) [0.75,1.0) [1.1,1.4) [2.0,2.5).
+            func windowPeaks(from: Double, to: Double) -> [Float] {
+                var peaks: [Float] = [0, 0, 0, 0]
+                let windows: [(Double, Double)] = [
+                    (0.25, 0.5), (0.75, 1.0), (1.1, 1.4), (2.0, 2.5),
+                ]
+                var frames = Int(from * 48000)
+                let end = Int(to * 48000)
+                var left = [Float](repeating: 0, count: 512)
+                var right = left
+                while frames < end {
+                    mu.render(left: &left, right: &right, frameCount: 512)
+                    let peak = max(
+                        left.map { abs($0) }.max() ?? 0, right.map { abs($0) }.max() ?? 0)
+                    let t = Double(frames) / 48000
+                    for (i, w) in windows.enumerated() where t >= w.0 && t < w.1 {
+                        peaks[i] = max(peaks[i], peak)
+                    }
+                    frames += 512
+                }
+                return peaks
+            }
+            mu.synchronize(seconds: 0, secondsPerFrame: 1 / 48000.0)
+            let w = windowPeaks(from: 0, to: 2.5)
+            #expect(w[0] > 0.00001)
+            #expect(w[2] > w[0] * 0.3)
+            #expect(w[3] < w[1] * 0.2)
+            #expect(w[2] > w[3] * 3)
+            // Seek between the offs (1.25s): held-restore must rebuild both
+            // voices, so it still sounds there and the second off (1.5s)
+            // still releases it.
+            mu.synchronize(seconds: 1.25, secondsPerFrame: 1 / 48000.0)
+            let seekW = windowPeaks(from: 1.25, to: 2.5)
+            #expect(seekW[2] > w[0] * 0.3)
+            #expect(seekW[3] < w[1] * 0.2)
+        }
+    }
+
+    // Sparse ports (verdicts only on p0/p10, like Settlers II XG): the .gm1
+    // fillers for verdict-less ports must not make pure XG look mixed.
+    @Test func mu2000SparsePortPureXGRouting() async throws {
+        let restoreMUROM = installTestMUROMDirectory()
+        defer { restoreMUROM() }
+        let reset: [UInt8] = [0xF0, 0x43, 0x10, 0x4C, 0, 0, 0x7E, 0, 0xF7]
+        let url = try writeTemp(
+            SMF.file(tracks: [
+                SMF.portPacketTrack(port: 0, packets: [reset]),
+                SMF.portPacketTrack(port: 10, packets: [reset]),
+            ]), name: "mu-sparse")
+        let song = try await MIDIPlayerEngine.prepare(
+            url: url, options: LoadOptions(), selection: .automatic,
+            lockedStandard: nil, generation: 1,
+            profile: SoundFontProfile(defaultStack: [e19GUPath]),
+            liveBackends: nil, liveIDs: nil, liveStacks: nil, liveCatalogs: nil, liveDLS: nil)
+        if MU2000Backend.available {
+            #expect(song.backendIDs == [.mu2000])
+            #expect(!song.diagnostics.contains { $0.code == .mu2000ROMFallback })
+        } else {
+            #expect(song.backendIDs == [.fluidsynth])
+            #expect(song.diagnostics.contains { $0.code == .mu2000ROMFallback })
+        }
+    }
+
+    // Policy B: last pre-first-note reset decides (GM/GS→XG routes when the
+    // verdict is XG; XG→GM, mid-song non-XG switches, and ports opening on
+    // different standards stay fallback). Replaces the former expectation
+    // that GM-then-XG files never route.
+    @Test func mu2000OpeningResetRouting() async throws {
+        let restoreMUROM = installTestMUROMDirectory()
+        defer { restoreMUROM() }
+        func url(_ tracks: [[UInt8]], _ name: String, format: UInt16? = nil) throws -> URL {
+            try writeTemp(SMF.file(tracks: tracks, format: format), name: name)
+        }
+        for packets in [[SMF.gmReset, SMF.xgReset], [SMF.gsReset, SMF.xgReset]] {
+            let file = try url(
+                [SMF.portPacketTrack(port: 0, packets: packets)], "mu-open-xg")
+            expectXGRoute(try await prepareAutomaticRoute(file))
+        }
+        let reversed = try url(
+            [SMF.portPacketTrack(port: 0, packets: [SMF.xgReset, SMF.gmReset])], "mu-open-gm")
+        expectNoXGRoute(try await prepareAutomaticRoute(reversed))
+        let switched = try url(
+            [SMF.midResetTrack(port: 0, pre: [SMF.xgReset], mid: [SMF.gmReset, SMF.xgReset])],
+            "mu-open-switch")
+        expectNoXGRoute(try await prepareAutomaticRoute(switched))
+        let multiPort = try url(
+            [
+                SMF.portPacketTrack(port: 0, packets: [SMF.xgReset]),
+                SMF.portPacketTrack(port: 1, packets: [SMF.gmReset]),
+            ], "mu-open-multi")
+        expectNoXGRoute(try await prepareAutomaticRoute(multiPort))
+    }
+
+    // Manual lock overrides the opening in both directions.
+    @Test func mu2000ManualLockOverridesOpening() async throws {
+        let restoreMUROM = installTestMUROMDirectory()
+        defer { restoreMUROM() }
+        let xgURL = try writeTemp(
+            SMF.file(tracks: [SMF.portPacketTrack(port: 0, packets: [SMF.xgReset])]),
+            name: "mu-lock-xg")
+        expectNoXGRoute(try await prepareAutomaticRoute(xgURL, lockedStandard: .gm1))
+        let gmURL = try writeTemp(
+            SMF.file(tracks: [SMF.portPacketTrack(port: 0, packets: [SMF.gmReset])]),
+            name: "mu-lock-gm")
+        expectXGRoute(try await prepareAutomaticRoute(gmURL, lockedStandard: .xg))
+    }
+
+    // Type 2: single(i) routes on that segment alone; concatenate needs
+    // every segment's opening to select XG.
+    @Test func mu2000Type2SegmentOpenings() async throws {
+        let restoreMUROM = installTestMUROMDirectory()
+        defer { restoreMUROM() }
+        let file = try writeTemp(
+            SMF.file(
+                tracks: [
+                    SMF.portPacketTrack(port: 0, packets: [SMF.gmReset]),
+                    SMF.portPacketTrack(port: 0, packets: [SMF.gmReset, SMF.xgReset]),
+                ], format: 2), name: "mu-type2")
+        expectXGRoute(try await prepareAutomaticRoute(file, mode: .single(1)))
+        expectNoXGRoute(try await prepareAutomaticRoute(file, mode: .single(0)))
+        expectNoXGRoute(try await prepareAutomaticRoute(file, mode: .concatenate))
+    }
+    // Lives in this .serialized suite (moved from
+    // PauseResumeSoundingNotesTests): it writes the shared
+    // MU2000ROMDirectory key, which raced the MU routing tests above
+    // when the suites ran in parallel.
+    @Test func mu2000HeldNoteResumes() async throws {
+        // The app's ROM folder holds links into a download folder; if those
+        // are gone, rebuild an equivalent folder from the original dumps.
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let appRoms = home.appendingPathComponent(
+            "Library/Application Support/Retro Music Player/MU2000/rom")
+        let dumps = home.appendingPathComponent("Downloads/MU-2000")
+        let romDir = try makeRuntimeDir(name: "mu2000-rom")
+        defer { try? FileManager.default.removeItem(at: romDir) }
+        let fm = FileManager.default
+        try fm.createDirectory(
+            at: romDir.appendingPathComponent("dump"), withIntermediateDirectories: true)
+        try? fm.createSymbolicLink(
+            at: romDir.appendingPathComponent("mu2000_flash.bin"),
+            withDestinationURL: appRoms.appendingPathComponent("mu2000_flash.bin"))
+        for name in ["xv364a0.ic49", "xv365a0.ic50", "xw848a0.ic53", "xw849a0.ic54"] {
+            try? fm.createSymbolicLink(
+                at: romDir.appendingPathComponent("dump/\(name)"),
+                withDestinationURL: dumps.appendingPathComponent(name))
+        }
+        let previous = UserDefaults.standard.string(forKey: "MU2000ROMDirectory")
+        UserDefaults.standard.set(romDir.path, forKey: "MU2000ROMDirectory")
+        defer {
+            if let previous {
+                UserDefaults.standard.set(previous, forKey: "MU2000ROMDirectory")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "MU2000ROMDirectory")
+            }
+        }
+        guard MU2000Backend.available else {
+            Issue.record("no S-MU2000 ROM set on this machine, skipped", severity: .warning)
+            return
+        }
+        let url = try longNoteSMF(program: 19)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let m = try await measure(
+            engine: makeEngine(), url: url, options: LoadOptions(backend: .fixed(.mu2000)),
+            sleepNanos: 10_000_000, requireBackend: .mu2000)
+        expectResumed(m, backend: "S-MU2000")
     }
 
     @Test func idleRejectsTransport() async throws {
@@ -1632,7 +1923,7 @@ private final class PumpDriver: Sendable {
             let eOct = bandEnergy(window, freq: 523.25)
             print(
                 "preset-service: \(label)=peak\(peak)Hz autocorr\(pitch)Hz "
-                + "E261=\(eFund) E523=\(eOct)")
+                    + "E261=\(eFund) E523=\(eOct)")
             #expect(peak / 261.63 > 0.97 && peak / 261.63 < 1.03)
             #expect(pitch / 261.63 > 0.97 && pitch / 261.63 < 1.03)
             #expect(eFund > eOct)

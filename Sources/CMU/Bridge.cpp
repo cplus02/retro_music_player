@@ -26,6 +26,13 @@ struct RMPMU {
     double expected = 0, frame = 0, phase = 0, tempo = 1;
     int transpose = 0;
     int16_t keys[64][128]{};
+    // One SWP30 has 64 voice slots; a single pitch never legitimately
+    // stacks that many. Cap the tracked depth (and drop excess ons, which
+    // would otherwise start voices no off could ever match).
+    static constexpr uint16_t maxKeyDepth = 64;
+    // Overlapping note-ons on one pitch stack voices in the chip, so the
+    // tracked pitch needs its depth: every on must be matched by an off.
+    uint16_t keyCounts[64][128]{};
     float a[2]{}, b[2]{};
     bool primed = false;
     std::vector<u8> boot;
@@ -59,7 +66,7 @@ RMPMU *rmp_mu_open(const char *dir, int usb) {
         mu.set_usb_host(box->usb);
         mu.reset();
         for (int i = 0; i < 30 * 44100; ++i) {
-            if (mu.midi_ready()) { std::memset(box->keys,0xff,sizeof box->keys); box->boot = mu.save_state(); return box.release(); }
+            if (mu.midi_ready()) { std::memset(box->keys,0xff,sizeof box->keys); std::memset(box->keyCounts,0,sizeof box->keyCounts); box->boot = mu.save_state(); return box.release(); }
             s32 l = 0, r = 0;
             mu.run_sample(l, r);
         }
@@ -85,13 +92,30 @@ static void deliver(RMPMU &p, const smf::event &e) {
     if (v.size() == 3 && v[0] >= 0x80 && v[0] < 0xb0 && v[1] < 128) {
         int part = port*16 + (v[0]&15);
         auto &key = p.keys[part][v[1]];
+        auto &depth = p.keyCounts[part][v[1]];
         bool on = (v[0]&0xf0) == 0x90 && v[2];
-        if (on) key = v[1] + (p.chip.is_drum_part(part) ? 0 : p.transpose);
-        if (key < 0 || key > 127) return;
+        bool touch = (v[0]&0xf0) == 0xa0;
+        if (on) {
+            int mapped = v[1] + (p.chip.is_drum_part(part) ? 0 : p.transpose);
+            if (mapped < 0 || mapped > 127) return;
+            if (depth >= RMPMU::maxKeyDepth) return;
+            if (depth == 0) key = int16_t(mapped);
+            ++depth;
+        } else if (depth == 0) return;
         p.chip.midi_in(v[0],port);
         p.chip.midi_in(u8(key),port);
         p.chip.midi_in(v[2],port);
-        if ((v[0]&0xf0)!=0xa0 && !on) key=-1;
+        if (!on && !touch && --depth == 0) key = -1;
+        return;
+    }
+    if (v.size() == 3 && (v[0]&0xf0) == 0xb0 && (v[1] == 120 || v[1] == 123)) {
+        // All-sound-off / all-notes-off: the chip stops every voice on this
+        // part, so tracked depths reset with it (later file offs then drop
+        // as redundant, exactly as after a transpose kill).
+        for (auto byte : v) p.chip.midi_in(byte,port);
+        int part = port*16 + (v[0]&15);
+        std::memset(p.keys[part],0xff,sizeof p.keys[part]);
+        std::memset(p.keyCounts[part],0,sizeof p.keyCounts[part]);
         return;
     }
     for (auto byte : v) p.chip.midi_in(byte,port);
@@ -113,13 +137,19 @@ static void controls(RMPMU &p) {
     if (shift != p.transpose) {
         for (int part=0; part<(p.usb?64:32); ++part) {
             if (p.chip.is_drum_part(part)) continue;
-            for (auto &key : p.keys[part]) {
+            for (int k=0; k<128; ++k) {
+                auto &key = p.keys[part][k];
+                auto &depth = p.keyCounts[part][k];
                 if (key>=0 && key<128) {
-                    p.chip.midi_in(0x80|(part&15),part/16);
-                    p.chip.midi_in(u8(key),part/16);
-                    p.chip.midi_in(0,part/16);
+                    // Kill every stacked voice on this pitch, not just one.
+                    for (int reps = depth; reps > 0; --reps) {
+                        p.chip.midi_in(0x80|(part&15),part/16);
+                        p.chip.midi_in(u8(key),part/16);
+                        p.chip.midi_in(0,part/16);
+                    }
                 }
                 key=-1;
+                depth=0;
             }
         }
         p.transpose=shift;
@@ -134,6 +164,7 @@ static void seek(RMPMU &p,double seconds) {
     p.frame=p.phase=0;
     p.primed=false;
     std::memset(p.keys,0xff,sizeof p.keys);
+    std::memset(p.keyCounts,0,sizeof p.keyCounts);
     p.transpose=p.shift.load();
     controls(p);
     // Chase distant controller history without synthesizing minutes of audio.
@@ -141,7 +172,11 @@ static void seek(RMPMU &p,double seconds) {
     if (start>0) {
         for (const auto &e:smf::chase(p.events,start)) deliver(p,e);
         // Restore held melodic keys across the seek boundary. Do not re-strike drums.
+        // Track overlap depth too: seeking between the two offs of a doubled
+        // pitch must restore both voices, or the first off would clear the
+        // slot and drop the second (leaking the restored voice forever).
         u8 held[64][128]{};
+        uint16_t heldDepth[64][128]{};
         int route=-1;
         while (p.next<p.events.size() && p.events[p.next].time<start) {
             const auto &e=p.events[p.next++];
@@ -150,10 +185,20 @@ static void seek(RMPMU &p,double seconds) {
             if (v.size()!=3 || v[1]>=128) continue;
             int part=(route>=0 ? route : smf::mu_port(e.port,true,p.usb))*16+(v[0]&15);
             switch (v[0]&0xf0) {
-            case 0x80: held[part][v[1]]=0; break;
-            case 0x90: held[part][v[1]]=v[2]; break;
+            case 0x80:
+                if (heldDepth[part][v[1]] && --heldDepth[part][v[1]] == 0) held[part][v[1]]=0;
+                break;
+            case 0x90:
+                if (v[2]) {
+                    if (heldDepth[part][v[1]] < RMPMU::maxKeyDepth) ++heldDepth[part][v[1]];
+                    held[part][v[1]]=v[2];
+                } else if (heldDepth[part][v[1]] && --heldDepth[part][v[1]] == 0) held[part][v[1]]=0;
+                break;
             case 0xb0:
-                if (v[1]==120 || v[1]>=123) std::fill_n(held[part],128,0);
+                if (v[1]==120 || v[1]>=123) {
+                    std::fill_n(held[part],128,0);
+                    std::fill_n(heldDepth[part],128,0);
+                }
                 break;
             }
         }
@@ -161,8 +206,8 @@ static void seek(RMPMU &p,double seconds) {
         for (int part=0;part<(p.usb?64:32);++part) {
             if (p.chip.is_drum_part(part)) continue;
             for (int k=0;k<128;++k)
-                if (auto velocity=held[part][k])
-                    deliver(p,{0.,{u8(0x90|(part&15)),u8(k),velocity},u8(part/16)});
+                for (int reps = heldDepth[part][k]; reps > 0; --reps)
+                    deliver(p,{0.,{u8(0x90|(part&15)),u8(k),held[part][k]},u8(part/16)});
         }
         p.port=route;
         p.frame=start*44100;

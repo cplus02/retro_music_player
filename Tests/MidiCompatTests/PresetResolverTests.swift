@@ -2,8 +2,9 @@
 // E07: PresetCatalog + PresetResolver acceptance (ENGINE_SPEC §5.4).
 
 import Foundation
-@testable import MidiCompat
 import Testing
+
+@testable import MidiCompat
 
 private let topSource = PresetSourceID(rawValue: 1)
 private let bottomSource = PresetSourceID(rawValue: 2)
@@ -140,6 +141,19 @@ private func resolved(_ answer: PresetAnswer) -> ResolvedPreset {
     #expect(r.bank == 128 && r.program == 9)
 }
 
+@Test func gsProgram56StillSelectsSFXKit() {
+    // Contrast with the XG guard: in GS space bank 128 program 56 is the SFX
+    // kit legitimately, so a GS drum query still resolves to it directly.
+    let catalog = PresetCatalog(entries: [
+        entry(topSource, 128, 56, "SFX Kit"), entry(topSource, 128, 0, "Standard"),
+    ])
+    let r = resolved(
+        PresetResolver().resolve(
+            PresetQuery(standard: .gs, cc0: 127, program: 56), in: catalog
+        ))
+    #expect(r.bank == 128 && r.program == 56 && r.fallbackDetail == nil)
+}
+
 @Test func xgSFXApproxMapping() {
     // GM-only stack: (64, 32) and (127, 32) miss, static table maps 32 → 122.
     let catalog = PresetCatalog(entries: [entry(topSource, 0, 122, "Seashore GM")])
@@ -191,6 +205,55 @@ private func resolved(_ answer: PresetAnswer) -> ResolvedPreset {
             PresetQuery(standard: .xg, program: 8, isDrumPart: true), in: catalog
         ))
     #expect(r.bank == 127 && r.program == 8)
+}
+
+@Test func xgHipHopNeverSelectsSFXKitCustomCatalog() {
+    // XG Hip Hop (MSB 127, program 56) must not fall through to bank 128
+    // program 56, which is the SFX kit in GM2/GS space. A custom (non-GeneralUser)
+    // catalog holding only that SFX slot plus Standard must resolve to Standard.
+    let resolver = PresetResolver()
+    let catalog = PresetCatalog(entries: [
+        entry(topSource, 128, 56, "SFX Kit"), entry(topSource, 128, 0, "Standard"),
+    ])
+    var r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 127, program: 56), in: catalog
+        ))
+    #expect(r.bank == 128 && r.program == 0 && r.fallbackDetail?.kind == .kitToStandard)
+    // Drum-part mode without bank bytes takes the same guard.
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, program: 56, isDrumPart: true), in: catalog
+        ))
+    #expect(r.bank == 128 && r.program == 0)
+    // A catalog that really carries Hip Hop at (127, 56) still wins directly.
+    let hipHopCatalog = PresetCatalog(entries: [
+        entry(topSource, 127, 56, "Hip Hop Kit"), entry(topSource, 128, 56, "SFX Kit"),
+        entry(topSource, 128, 0, "Standard"),
+    ])
+    r = resolved(
+        resolver.resolve(
+            PresetQuery(standard: .xg, cc0: 127, program: 56), in: hipHopCatalog
+        ))
+    #expect(r.bank == 127 && r.program == 56 && r.fallbackDetail == nil)
+}
+
+@Test func xgHipHopGeneralUserFallsToStandard() {
+    // Shipped-SoundFont path: GeneralUserMap.kit maps (127, 56) to kit 0
+    // (Standard), never to the SFX slot at bank 128 program 56.
+    #expect(GeneralUserMap.kit(127, 56) == 0)
+    #expect(GeneralUserMap.kit(nil, 56) == 0)
+    let gu = { (bank: UInt8, program: UInt8, name: String) in
+        PresetEntry(
+            source: topSource, bank: bank, program: program, name: name, isGeneralUser: true)
+    }
+    let catalog = PresetCatalog(entries: [gu(128, 56, "SFX Kit"), gu(128, 0, "Standard Kit")])
+    #expect(catalog.generalUserOnly)
+    let r = resolved(
+        PresetResolver().resolve(
+            PresetQuery(standard: .xg, cc0: 127, program: 56), in: catalog
+        ))
+    #expect(r.bank == 128 && r.program == 0)
 }
 
 @Test(arguments: [UInt8(0), 1])
@@ -501,9 +564,12 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
 @Test func generalUserDecisions() {
     let voices = GeneralUserMap.voices.compactMap { $0 }
     #expect(voices.count == 506)
-    let catalog = PresetCatalog(entries: voices.map {
-        PresetEntry(source: topSource, bank: $0.bank, program: $0.program, name: "", isGeneralUser: true)
-    })
+    let catalog = PresetCatalog(
+        entries: voices.map {
+            PresetEntry(
+                source: topSource, bank: $0.bank, program: $0.program, name: "", isGeneralUser: true
+            )
+        })
     func check(_ lsb: UInt8, _ pc: UInt8, _ bank: UInt8, _ target: UInt8) -> Bool {
         let hit = PresetResolver().select(
             PresetQuery(standard: .xg, cc0: 0, cc32: lsb, program: pc), in: catalog)
@@ -537,8 +603,10 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
     func rows(_ start: Int, _ stride: Int) -> Range<Int> {
         0..<((word(start - 4) + word(start - 2) * 65536) / stride - 1)
     }
-    func zones(_ bag: Int, _ gen: Int, _ index: Int, _ stride: Int, _ op: Int,
-               _ visit: (Int, ClosedRange<Int>) -> Void) {
+    func zones(
+        _ bag: Int, _ gen: Int, _ index: Int, _ stride: Int, _ op: Int,
+        _ visit: (Int, ClosedRange<Int>) -> Void
+    ) {
         var global = 0...127
         for zone in word(index)..<word(index + stride) {
             var keys = global
@@ -551,7 +619,9 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
             if let id { visit(id, keys) } else { global = keys }
         }
     }
-    let inst = try chunk("inst"), ibag = try chunk("ibag"), igen = try chunk("igen")
+    let inst = try chunk("inst")
+    let ibag = try chunk("ibag")
+    let igen = try chunk("igen")
     let samples = rows(try chunk("shdr"), 46)
     var instruments = [Set<Int>](repeating: [], count: rows(inst, 22).count)
     for i in instruments.indices {
@@ -559,7 +629,9 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
             if samples.contains(id) { instruments[i].formUnion(keys) }
         }
     }
-    let ph = try chunk("phdr"), pb = try chunk("pbag"), pg = try chunk("pgen")
+    let ph = try chunk("phdr")
+    let pb = try chunk("pbag")
+    let pg = try chunk("pgen")
     var presets: [Int: Set<Int>] = [:]
     for i in rows(ph, 38) {
         let row = ph + i * 38 + 20

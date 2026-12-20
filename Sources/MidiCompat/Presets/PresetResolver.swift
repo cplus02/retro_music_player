@@ -342,13 +342,19 @@ public struct PresetResolver: Sendable {
             let kit = GeneralUserMap.kit(query.cc0, program)
         {
             if query.cc0 == 126 { candidates.append(bank: 126, program: program, kind: nil) }
-            candidates.append(bank: 128, program: GeneralUserMap.preset(kit), kind: .staticTableRemap)
+            candidates.append(
+                bank: 128, program: GeneralUserMap.preset(kit), kind: .staticTableRemap)
         } else if query.standard == .xg, query.cc0 == 126 {
             // SFX kits have different key maps from regular drums at 127/128.
             candidates.append(bank: 126, program: program, kind: nil)
         } else if query.standard == .xg {
             candidates.append(bank: 127, program: program, kind: nil)
-            candidates.append(bank: 128, program: program, kind: .variationToCapital)
+            // XG Hip Hop (127/56) must never fall through to bank 128 program 56:
+            // in GM2/GS space that slot is the SFX kit, not a Hip Hop variation.
+            // Standard (128/0) is the safe fallback (mirrors GeneralUserMap.kit).
+            if program != 56 {
+                candidates.append(bank: 128, program: program, kind: .variationToCapital)
+            }
             candidates.append(bank: 128, program: 0, kind: .kitToStandard)
         } else {
             candidates.append(bank: 128, program: program, kind: nil)

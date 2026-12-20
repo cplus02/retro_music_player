@@ -325,6 +325,98 @@ private func notesTrack(port: UInt8? = nil, channels: [UInt8] = [0]) -> SMFBuild
     #expect(v.scores.values.allSatisfy({ $0 == 0 }))
 }
 
+// MARK: - Opening evidence on PortVerdict (policy B)
+
+@Test func lastPreNoteResetTracksOpeningOrder() throws {
+    for (packets, last, standard) in [
+        ([gmReset(), xgReset()], MIDIStandard.xg, MIDIStandard.xg),
+        ([xgReset(), gmReset()], MIDIStandard.gm1, MIDIStandard.gm1),
+        ([gsReset(), xgReset()], MIDIStandard.xg, MIDIStandard.xg),
+    ] {
+        var t = SMFBuilder.Track()
+        for packet in packets { t.sysExStart(bytes: packet) }
+        t.noteOn(channel: 0, key: 60, velocity: 100)
+        t.endOfTrack()
+        let v = verdict(try prescan(tracks: [t.build()]), 0)
+        #expect(v.lastPreNoteReset == last)
+        #expect(v.standard == standard)
+        #expect(!v.hasPostNoteNonXGReset)
+    }
+}
+
+@Test func openingFieldsIgnoreVelocityZeroAndSeePostNoteSwitch() throws {
+    var lazy = SMFBuilder.Track()
+    lazy.sysExStart(bytes: xgReset())
+    lazy.zeroVelNoteOn(channel: 0, key: 60)
+    lazy.sysExStart(bytes: gmReset())
+    lazy.noteOn(channel: 0, key: 60, velocity: 100)
+    lazy.endOfTrack()
+    let lazyVerdict = verdict(try prescan(tracks: [lazy.build()]), 0)
+    #expect(lazyVerdict.lastPreNoteReset == .gm1)
+    #expect(!lazyVerdict.hasPostNoteNonXGReset)
+
+    var switched = SMFBuilder.Track()
+    switched.sysExStart(bytes: xgReset())
+    switched.noteOn(channel: 0, key: 60, velocity: 100)
+    switched.sysExStart(delta: 100, bytes: gmReset())
+    switched.sysExStart(bytes: xgReset())
+    switched.endOfTrack()
+    let switchedVerdict = verdict(try prescan(tracks: [switched.build()]), 0)
+    #expect(switchedVerdict.lastPreNoteReset == .xg)
+    #expect(switchedVerdict.hasPostNoteNonXGReset)
+}
+
+@Test func openingResetWinsSameTickAcrossTracks() throws {
+    var t0 = SMFBuilder.Track()
+    t0.noteOn(channel: 0, key: 60, velocity: 100)
+    t0.endOfTrack()
+    var t1 = SMFBuilder.Track()
+    t1.sysExStart(bytes: xgReset())
+    t1.noteOn(delta: 100, channel: 0, key: 64, velocity: 100)
+    t1.endOfTrack()
+    let v = verdict(try prescan(tracks: [t0.build(), t1.build()], format: 1), 0)
+    #expect(v.lastPreNoteReset == .xg)
+    #expect(!v.hasPostNoteNonXGReset)
+}
+
+@Test func openingSilentPortAfterSegmentStartIsNotOpening() throws {
+    // Boundary 1: p0 already sounds at tick 0; silent p1's GM->XG resets
+    // land after playback began, so they are not an opening (per-port
+    // verdict alone is XG by last-wins).
+    var t0 = SMFBuilder.Track()
+    t0.port(0)
+    t0.noteOn(channel: 0, key: 60, velocity: 100)
+    t0.endOfTrack()
+    var t1 = SMFBuilder.Track()
+    t1.port(1)
+    t1.sysExStart(delta: 100, bytes: gmReset())
+    t1.sysExStart(delta: 10, bytes: xgReset())
+    t1.noteOn(delta: 100, channel: 0, key: 64, velocity: 100)
+    t1.endOfTrack()
+    let v1 = verdict(try prescan(tracks: [t0.build(), t1.build()], format: 1), 1)
+    #expect(v1.standard == .xg)
+    #expect(v1.lastPreNoteReset == nil)
+    #expect(v1.hasPostNoteNonXGReset)
+}
+
+@Test func openingSilentPortGMBeforeStartXGAfterStartStaysGM() throws {
+    // Boundary 2: p1's GM precedes the segment's first note (p0 at tick
+    // 100) but its XG lands after playback began — opening stays GM.
+    var t0 = SMFBuilder.Track()
+    t0.port(0)
+    t0.noteOn(delta: 100, channel: 0, key: 60, velocity: 100)
+    t0.endOfTrack()
+    var t1 = SMFBuilder.Track()
+    t1.port(1)
+    t1.sysExStart(bytes: gmReset())
+    t1.sysExStart(delta: 200, bytes: xgReset())
+    t1.noteOn(delta: 100, channel: 0, key: 64, velocity: 100)
+    t1.endOfTrack()
+    let v1 = verdict(try prescan(tracks: [t0.build(), t1.build()], format: 1), 1)
+    #expect(v1.lastPreNoteReset == .gm1)
+    #expect(!v1.hasPostNoteNonXGReset)
+}
+
 // MARK: - MT-32 DT1 address plausibility + GS drum-key NRPN evidence
 
 private func dt1(device: UInt8, address: [UInt8], data: [UInt8] = [0x02]) -> [UInt8] {

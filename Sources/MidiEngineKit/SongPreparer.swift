@@ -21,6 +21,27 @@ struct RebuiltEngines: Sendable {
 
 /// Stateless song-preparation namespace (see file header).
 enum SongPreparer {
+    /// Automatic XG route (policy B): every actual port verdict is XG,
+    /// no port's last pre-first-note reset is non-XG (any earlier resets
+    /// are inert — GM/GS→XG before playback routes, XG→GM does not), and
+    /// no port switches to a non-XG standard after its first note.
+    /// Ports without a pre-note reset follow their verdict (score or
+    /// inherited); blank ports have no verdict and never block.
+    /// Empty segments are neutral.
+    static func openingSelectsXG(
+        selectedVerdicts: [[UInt8: PreScanResult.PortVerdict]]
+    ) -> Bool {
+        var sawXG = false
+        for verdicts in selectedVerdicts where !verdicts.isEmpty {
+            for verdict in verdicts.values {
+                if verdict.standard != .xg || verdict.hasPostNoteNonXGReset { return false }
+                if let last = verdict.lastPreNoteReset, last != .xg { return false }
+            }
+            sawXG = true
+        }
+        return sawXG
+    }
+
     /// Synchronous preparation pipeline behind the engine's async
     /// `prepare` wrapper (the gate await stays with the wrapper): intake,
     /// prescan, target/stack resolution, timeline + stream building and
@@ -143,7 +164,9 @@ enum SongPreparer {
         let target: BackendID
         switch selection {
         case .automatic:
-            let xg = lockedStandard == .xg || (lockedStandard == nil && usedStandards == [.xg])
+            let xg =
+                lockedStandard == .xg
+                || (lockedStandard == nil && openingSelectsXG(selectedVerdicts: selectedVerdicts))
             if !isPlay5 && xg && MU2000Backend.available {
                 target = .mu2000
             } else {
@@ -428,7 +451,8 @@ enum SongPreparer {
             mt32SyxBankName: appliedSyxBankName
         )
         return ActiveSong(
-            generation: generation, url: url, originalSMF: originalSMF, prepared: prepared, streams: streams,
+            generation: generation, url: url, originalSMF: originalSMF, prepared: prepared,
+            streams: streams,
             baseEngines: baseEngines, perSegmentStandards: perSegmentStandards,
             perSegmentSource: perSegmentSource,
             tracker: tracker, routing: routing, keyframes: keyframes,
@@ -475,29 +499,35 @@ enum SongPreparer {
         }
         let bankName = bankURL.lastPathComponent
         if MT32SyxBank.containsEmbeddedDT1(segments: prepared.segments, arena: arena) {
-            return ([
-                Diagnostic(
-                    severity: .info, code: .mt32SyxPatchBank,
-                    engineMessage: .bankEmbedded(bankName))
-            ], nil)
+            return (
+                [
+                    Diagnostic(
+                        severity: .info, code: .mt32SyxPatchBank,
+                        engineMessage: .bankEmbedded(bankName))
+                ], nil
+            )
         }
         guard let data = try? Data(contentsOf: bankURL),
             let messages = MT32SyxBank.parse(data: data)
         else {
-            return ([
-                Diagnostic(
-                    severity: .warning, code: .mt32SyxPatchBank,
-                    engineMessage: .bankUnreadable(bankName))
-            ], nil)
+            return (
+                [
+                    Diagnostic(
+                        severity: .warning, code: .mt32SyxPatchBank,
+                        engineMessage: .bankUnreadable(bankName))
+                ], nil
+            )
         }
         do {
             try budget.reserve(data.count, context: "MT-32 patch bank")
         } catch {
-            return ([
-                Diagnostic(
-                    severity: .warning, code: .mt32SyxPatchBank,
-                    engineMessage: .bankTooLarge(bankName))
-            ], nil)
+            return (
+                [
+                    Diagnostic(
+                        severity: .warning, code: .mt32SyxPatchBank,
+                        engineMessage: .bankTooLarge(bankName))
+                ], nil
+            )
         }
         var prepended: [MergedEvent] = []
         prepended.reserveCapacity(messages.count)

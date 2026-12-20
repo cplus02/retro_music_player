@@ -99,10 +99,13 @@ private final class CapturePump: Sendable {
 private struct PauseResumeTimeout: Error {}
 
 // MARK: - Songs
+// The helpers below are internal (not private): `mu2000HeldNoteResumes`
+// lives in FacadeStateMachineTests' .serialized suite so its
+// MU2000ROMDirectory write cannot race the MU routing tests in parallel.
 
 /// One channel: a long note (`program`, `key`) from tick 0 to `offSeconds`,
 /// song ends at `endSeconds`. Division 480, default tempo 120 -> 960 ticks/s.
-private func longNoteSMF(
+func longNoteSMF(
     program: UInt8, channel: UInt8 = 0, key: UInt8 = 60, velocity: UInt8 = 100,
     offSeconds: Double = 5, endSeconds: Double = 9, extra: [(tick: UInt32, bytes: [UInt8])] = []
 ) throws -> URL {
@@ -121,7 +124,7 @@ private func longNoteSMF(
 
 // MARK: - Measurement
 
-private struct PauseResumeMeasurement {
+struct PauseResumeMeasurement {
     var pre: Float  // 0.5 s before the pause
     var tail: Float  // 0.3 s ending 1.5 s into the pause (decayed release tails only)
     var post: Float  // 0.2...0.7 s after the resume
@@ -137,7 +140,7 @@ private struct PauseResumeMeasurement {
 
 /// play (1.2 s) -> pause (`pauseSeconds`) -> play -> ride past the note-off -> stop.
 /// Song: note off at 5 s, so resume (at song time 1.2 s) + 4.8 s is 1.6 s after it.
-private func measure(
+func measure(
     engine: MIDIPlayerEngine, url: URL, options: LoadOptions,
     pauseSeconds: Double = 1.5, sleepNanos: UInt64 = 1_000_000,
     requireBackend: BackendID? = nil,
@@ -180,7 +183,8 @@ private func measure(
         let stoppedEnd = pump.log.count
         let stopped = pump.log.rms(from: stoppedEnd - 28, to: stoppedEnd)
         await pump.stop()
-        return PauseResumeMeasurement(pre: pre, tail: tail, post: post, late: late, stopped: stopped)
+        return PauseResumeMeasurement(
+            pre: pre, tail: tail, post: post, late: late, stopped: stopped)
     } catch {
         await pump.stop()
         throw error
@@ -195,7 +199,7 @@ private func makeEngine() -> MIDIPlayerEngine {
 
 /// The held note resumes: clearly audible, comparable with the pre-pause
 /// level, and silent again after its own note-off / after Stop.
-private func expectResumed(_ measured: PauseResumeMeasurement?, backend: String) {
+func expectResumed(_ measured: PauseResumeMeasurement?, backend: String) {
     guard let m = measured else {
         Issue.record(
             "\(backend) unavailable here (fell back to another engine), skipped",
@@ -394,47 +398,6 @@ private enum OPNASongs {
         expectResumed(m, backend: "OPNA (DK4)")
     }
 
-    @Test func mu2000HeldNoteResumes() async throws {
-        // The app's ROM folder holds links into a download folder; if those
-        // are gone, rebuild an equivalent folder from the original dumps.
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let appRoms = home.appendingPathComponent(
-            "Library/Application Support/Retro Music Player/MU2000/rom")
-        let dumps = home.appendingPathComponent("Downloads/MU-2000")
-        let romDir = try makeRuntimeDir(name: "mu2000-rom")
-        defer { try? FileManager.default.removeItem(at: romDir) }
-        let fm = FileManager.default
-        try fm.createDirectory(
-            at: romDir.appendingPathComponent("dump"), withIntermediateDirectories: true)
-        try? fm.createSymbolicLink(
-            at: romDir.appendingPathComponent("mu2000_flash.bin"),
-            withDestinationURL: appRoms.appendingPathComponent("mu2000_flash.bin"))
-        for name in ["xv364a0.ic49", "xv365a0.ic50", "xw848a0.ic53", "xw849a0.ic54"] {
-            try? fm.createSymbolicLink(
-                at: romDir.appendingPathComponent("dump/\(name)"),
-                withDestinationURL: dumps.appendingPathComponent(name))
-        }
-        let previous = UserDefaults.standard.string(forKey: "MU2000ROMDirectory")
-        UserDefaults.standard.set(romDir.path, forKey: "MU2000ROMDirectory")
-        defer {
-            if let previous {
-                UserDefaults.standard.set(previous, forKey: "MU2000ROMDirectory")
-            } else {
-                UserDefaults.standard.removeObject(forKey: "MU2000ROMDirectory")
-            }
-        }
-        guard MU2000Backend.available else {
-            Issue.record("no S-MU2000 ROM set on this machine, skipped", severity: .warning)
-            return
-        }
-        let url = try longNoteSMF(program: 19)
-        defer { try? FileManager.default.removeItem(at: url) }
-        let m = try await measure(
-            engine: makeEngine(), url: url, options: LoadOptions(backend: .fixed(.mu2000)),
-            sleepNanos: 10_000_000, requireBackend: .mu2000)
-        expectResumed(m, backend: "S-MU2000")
-    }
-
     // MARK: - Scenarios that must NOT bring the note back / must not stick
 
     /// Runs `body` with a recording pump on a FluidSynth engine that has `url` loaded.
@@ -470,7 +433,8 @@ private enum OPNASongs {
             try await pump.advance(0.7)
             let post = pump.log.rms(from: resumeAt + 19, to: resumeAt + 66)
             #expect(pre > 0.002)
-            #expect(post < pre * 0.08, "muted channel came back after resume (pre \(pre) post \(post))")
+            #expect(
+                post < pre * 0.08, "muted channel came back after resume (pre \(pre) post \(post))")
         }
     }
 
@@ -501,7 +465,8 @@ private enum OPNASongs {
             (0, [0x99, 49, 127]),
             (UInt32(9 * 960), [0xFF, 0x06, 0x03, 0x65, 0x6E, 0x64]),
         ])
-        let url = try writeRuntimeTemp(RuntimeSMF.file(tracks: [body]), name: "pause-drum", ext: "mid")
+        let url = try writeRuntimeTemp(
+            RuntimeSMF.file(tracks: [body]), name: "pause-drum", ext: "mid")
         defer { try? FileManager.default.removeItem(at: url) }
         try await withLoadedFluidSong(url) { engine, pump in
             try await engine.play()
@@ -538,7 +503,9 @@ private enum OPNASongs {
             try await pump.advance(3.0 + 1.6)
             let end = pump.log.count
             let late = pump.log.rms(from: end - 28, to: end)
-            #expect(late < level * 0.1, "stuck note after pause/resume cycles (level \(level) late \(late))")
+            #expect(
+                late < level * 0.1,
+                "stuck note after pause/resume cycles (level \(level) late \(late))")
         }
     }
 }
