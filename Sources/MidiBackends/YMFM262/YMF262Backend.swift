@@ -66,8 +66,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         var baseTarget: Double
         /// Patch KSL_TL bytes parallel to `levelRegisters` (live CC7/CC11).
         var tlPatchBytes: [UInt8]
-        /// Velocity attenuation captured at note-on (live CC7/CC11).
-        var velocityAtten: Int
+        /// Effective velocity (offset applied) at note-on (live CC7/CC11).
+        var effectiveVelocity: UInt8
         /// MIDI note number (poly-pressure routing).
         var note: UInt8
         /// Poly-pressure detune in cents (0...100, [INFERENCE] mapping).
@@ -75,8 +75,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         /// Rhythm-mode voice: BD-triggered, never key-off'd via B0.
         var isRhythm: Bool = false
         var rhythm: OPL3RhythmKind? = nil
-        /// Carrier flags parallel to `levelRegisters` (live CC7/CC11).
-        var tlIsCarrier: [Bool] = []
+        /// AIL scale flags parallel to `levelRegisters` (live CC7/CC11).
+        var tlScaled: [Bool] = []
         /// Portamento: current glide position (semitones, pre-bend) and
         /// whether it is still travelling toward `baseTarget`.
         var glideNow: Double = 0
@@ -733,7 +733,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             writeReg(chip, 0x104, byte)
         }
         let panOutputs = panOutputs(for: ast.pan)
-        let tlOffsets = tlOffsets(for: instrument, velocity: velocity, state: ast)
+        let ail = ailTlOffsets(
+            for: instrument, velocity: velocity, state: ast, fourOperator: useFour)
+        let tlOffsets = ail.offsets
         let writes = OPL3RegisterPlan.instrumentWrites(
             instrument: instrument, channel: alloc.slot.channel,
             fourOperator: useFour, outputLeft: panOutputs.left,
@@ -762,7 +764,11 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             gliding = abs(glideNow - targetNote) > 0.001
         }
         let p = OPL3RegisterPlan.pitch(midiNote: glideNow + ast.bendSemitones)
-        let velAtten = velocityAttenuation(for: instrument, velocity: velocity)
+        let effVel = effectiveVelocity(for: instrument, velocity: velocity)
+        // ymfm-order scale flags: levelRegisters order is [mod, carrier, ...]
+        let masterScaled = useFour
+            ? [ail.scales[1], ail.scales[0], ail.scales[3], ail.scales[2]]
+            : [ail.scales[1], ail.scales[0]]
         let levelRegs = levelRegisters(
             channel: alloc.slot.channel, fourOperator: useFour)
         // levelRegisters order is [mod, carrier, ...] (ymfm opnums);
@@ -777,8 +783,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         liveVoices[alloc.slot] = LiveVoice(
             block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
             midiChannel: ch, baseTarget: targetNote,
-            tlPatchBytes: masterPatchBytes, velocityAtten: velAtten, note: note,
-            tlIsCarrier: useFour ? [false, true, false, true] : [false, true],
+            tlPatchBytes: masterPatchBytes, effectiveVelocity: effVel, note: note,
+            tlScaled: masterScaled,
             glideNow: glideNow, gliding: gliding)
         for w in OPL3RegisterPlan.keyOnWrites(
             channel: alloc.slot.channel, block: p.block, fnum: p.fnum)
@@ -795,7 +801,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 levelRegisters: levelRegisters(channel: partner.channel, fourOperator: false),
                 midiChannel: ch, baseTarget: targetNote,
                 tlPatchBytes: [instrument.ops[3].kslTl, instrument.ops[2].kslTl],
-                velocityAtten: velAtten, note: note, tlIsCarrier: [false, true],
+                effectiveVelocity: effVel, note: note,
+                tlScaled: [ail.scales[3], ail.scales[2]],
                 glideNow: glideNow, gliding: gliding)
             for w in OPL3RegisterPlan.keyOnWrites(
                 channel: partner.channel, block: p.block, fnum: p.fnum)
@@ -819,16 +826,18 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         chip: OpaquePointer, instrument: WOPLInstrument, state: ChannelState,
         channel ch: UInt8, note: UInt8, velocity: UInt8
     ) {
-        let velAtten = velocityAttenuation(for: instrument, velocity: velocity)
-        let term = channelTerm(for: state)
+        let effVel = effectiveVelocity(for: instrument, velocity: velocity)
+        let mv = ailMidiVolume(effectiveVelocity: effVel, state: state)
+        let amScale = instrument.fbConn1 & 1 != 0
         let specs = OPL3RegisterPlan.rhythmOperatorSpecs(rhythmKind)
         var levelRegs: [Int] = []
         var patchBytes: [UInt8] = []
         var carrierFlags: [Bool] = []
         for spec in specs {
             let op = instrument.ops[spec.woplIndex]
-            let offset = spec.isCarrier ? velAtten + term : term
-            let tl = min(63, max(0, Int(op.kslTl & 0x3F) + offset))
+            let scaled = spec.isCarrier || amScale
+            let tl = ailTl(patch: Int(op.kslTl & 0x3F), midiVolume: mv, scale: scaled)
+            carrierFlags.append(scaled)
             let fields: [(OPL3RegisterPlan.RegKind, UInt8)] = [
                 (.character, op.avekf),
                 (.level, (op.kslTl & 0xC0) | UInt8(tl)),
@@ -842,7 +851,6 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 if regKind == .level {
                     levelRegs.append(reg)
                     patchBytes.append(op.kslTl)
-                    carrierFlags.append(spec.isCarrier)
                 }
             }
         }
@@ -873,8 +881,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         liveVoices[alloc.slot] = LiveVoice(
             block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
             midiChannel: ch, baseTarget: targetNote, tlPatchBytes: patchBytes,
-            velocityAtten: velAtten, note: note, isRhythm: true, rhythm: rhythmKind,
-            tlIsCarrier: carrierFlags)
+            effectiveVelocity: effVel, note: note, isRhythm: true, rhythm: rhythmKind,
+            tlScaled: carrierFlags)
         rhythmTrigger(rhythmKind)
         allocator.setLevelHint(slot: alloc.slot, Double(velocity) / 127)
         markActive(ch, note)
@@ -891,48 +899,95 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         return (true, true)
     }
 
-    /// Per-WOPL-op TL offsets: carriers (0, 2) get velocity + channel
-    /// terms; modulators (1, 3) get channel terms only.
-    private func velocityAttenuation(for instrument: WOPLInstrument, velocity: UInt8) -> Int {
-        let effectiveVelocity = min(
-            127, max(1, Int(velocity) + Int(instrument.velocityOffset)))
-        let v = Double(effectiveVelocity) / 127.0
-        return Int(pow(1 - v, 2) * 24)
+    // AIL volume model (libADLMIDI model_ail.c oplModel_ailVolume):
+    // midiVolume from channel volume/expression and the velocity graph,
+    // applied in the inverted-TL ("loudness") domain to the operators
+    // the voice mode selects (doMod/doCar). In 2-op FM the modulator
+    // is NOT scaled, preserving patch modulation depth.
+    private static let ailVelocityGraph: [Int] = [
+        82, 85, 88, 91, 94, 97, 100, 103,
+        106, 109, 112, 115, 118, 121, 124, 127,
+    ]
+
+    private func effectiveVelocity(for instrument: WOPLInstrument, velocity: UInt8) -> UInt8 {
+        UInt8(min(127, max(1, Int(velocity) + Int(instrument.velocityOffset))))
     }
 
-    private func channelTerm(for state: ChannelState) -> Int {
-        Int((1 - Double(state.volume) / 127) * 48)
-            + Int((1 - Double(state.expression) / 127) * 48)
+    private func ailMidiVolume(effectiveVelocity: UInt8, state: ChannelState) -> Int {
+        var midiVolume = (Int(state.volume) * Int(state.expression) * 2) >> 8
+        if midiVolume != 0 { midiVolume += 1 }
+        let vel = Self.ailVelocityGraph[Int(effectiveVelocity >> 3)]
+        midiVolume = (midiVolume * vel * 2) >> 8
+        if midiVolume != 0 { midiVolume += 1 }
+        return min(midiVolume, 127)
     }
 
-    private func tlOffsets(
-        for instrument: WOPLInstrument, velocity: UInt8, state: ChannelState
-    ) -> [Int] {
-        let velocityAtten = velocityAttenuation(for: instrument, velocity: velocity)
-        let term = channelTerm(for: state)
-        return (0..<4).map { i in
-            let isCarrier = i % 2 == 0
-            return isCarrier ? velocityAtten + term : term
+    /// AIL TL rewrite for one operator: loudness (63 - patchTL) scaled
+    /// by midiVolume/127 when the voice mode selects this operator.
+    private func ailTl(patch: Int, midiVolume: Int, scale: Bool) -> Int {
+        let loud = 63 - patch
+        let scaled = scale ? loud * midiVolume / 127 : loud
+        return 63 - scaled
+    }
+
+    /// doMod/doCar per WOPL pair from the upstream do_ops table
+    /// (adlmidi_opl3.cpp touchNote): connection bit selects FM/AM.
+    private func ailScaleFlags(
+        instrument: WOPLInstrument, fourOperator: Bool
+    ) -> (car1: Bool, mod1: Bool, car2: Bool, mod2: Bool) {
+        let am1 = instrument.fbConn1 & 1 != 0
+        let am2 = instrument.fbConn2 & 1 != 0
+        guard fourOperator else {
+            // 2-op: FM = carrier only, AM = both.
+            return (true, am1, true, am2)
         }
+        let idx = (am1 ? 1 : 0) + (am2 ? 2 : 0)
+        let first: (mod: Bool, car: Bool)
+        switch idx {
+        case 0: first = (false, false)
+        case 1: first = (true, false)
+        case 2: first = (false, true)
+        default: first = (true, true)
+        }
+        let second: (mod: Bool, car: Bool) = idx == 3 ? (true, true) : (false, true)
+        return (first.car, first.mod, second.car, second.mod)
+    }
+
+    /// Per-WOPL-operator TL offsets (AIL absolute TL minus patch TL),
+    /// indexed by WOPL operator (0 carrier1, 1 modulator1, 2 carrier2,
+    /// 3 modulator2), plus the scale flags for live CC7/CC11 updates.
+    private func ailTlOffsets(
+        for instrument: WOPLInstrument, velocity: UInt8, state: ChannelState,
+        fourOperator: Bool
+    ) -> (offsets: [Int], scales: [Bool]) {
+        let flags = ailScaleFlags(instrument: instrument, fourOperator: fourOperator)
+        let effVel = effectiveVelocity(for: instrument, velocity: velocity)
+        let mv = ailMidiVolume(effectiveVelocity: effVel, state: state)
+        let scales = [flags.car1, flags.mod1, flags.car2, flags.mod2]
+        let offsets = (0..<4).map { i in
+            let patch = Int(instrument.ops[i].kslTl & 0x3F)
+            return ailTl(patch: patch, midiVolume: mv, scale: scales[i]) - patch
+        }
+        return (offsets, scales)
     }
 
     /// Re-write TL registers of the channel's sounding voices after a
-    /// CC7/CC11 change (carriers keep their note-on velocity term).
+    /// CC7/CC11 change (AIL model, operators selected at note-on).
     private func applyChannelTerm(_ ch: UInt8) {
-        let term = channelTerm(for: channelStates[Int(ch)])
+        let state = channelStates[Int(ch)]
         voiceScanScratch.removeAll(keepingCapacity: true)
         for (slot, voice) in liveVoices where voice.midiChannel == ch {
             voiceScanScratch.append(slot)
         }
         for slot in voiceScanScratch {
             guard let voice = liveVoices[slot] else { continue }
+            let mv = ailMidiVolume(
+                effectiveVelocity: voice.effectiveVelocity, state: state)
             let chip = chips[slot.chip]
             for (i, reg) in voice.levelRegisters.enumerated() {
                 let patch = voice.tlPatchBytes[i]
-                let isCarrier =
-                    i < voice.tlIsCarrier.count ? voice.tlIsCarrier[i] : i % 2 == 1
-                let extra = term + (isCarrier ? voice.velocityAtten : 0)
-                let tl = min(63, max(0, Int(patch & 0x3F) + extra))
+                let scaled = i < voice.tlScaled.count ? voice.tlScaled[i] : true
+                let tl = ailTl(patch: Int(patch & 0x3F), midiVolume: mv, scale: scaled)
                 writeReg(chip, UInt16(reg), (patch & 0xC0) | UInt8(tl))
             }
         }

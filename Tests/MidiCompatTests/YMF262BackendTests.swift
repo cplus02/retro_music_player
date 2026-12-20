@@ -855,3 +855,39 @@ private func rhythmHit(
         #expect(ymfRMS(audio.l[...]) > 0.001, "\(chips) chips silent")
     }
 }
+
+@Test func ailVolumeModelLeavesFMModulatorUnscaled() throws {
+    // Fatman program 69, velocity 127, default CC7=100/CC11=127:
+    // AIL midiVolume = 100 (see model_ail.c). FM modulator (connection
+    // bit 0) keeps patch TL; carrier loudness scales by 100/127.
+    let backend = try makeBackend()
+    let fatman = try Data(contentsOf: URL(fileURLWithPath: fatmanPath()))
+    let bank = try WOPLBankParser.parse(fatman)
+    let patch = bank.melodicBanks[0].instruments[69]
+    backend.setRegisterRecordingEnabled(true)
+    ymfSend(backend, [
+        ymfTimed(.programChange(69)),
+        ymfTimed(.noteOn(note: 48, velocity: 127)),
+    ])
+    let writes = backend.recordedRegisterWrites()
+    func levelWrite(_ reg: UInt16) -> UInt8? {
+        writes.last { $0.address == reg }?.data
+    }
+    // Channel 0: modulator level reg 0x40 (WOPL ops[1]), carrier 0x43 (ops[0]).
+    if patch.fbConn1 & 1 == 0 {
+        #expect(levelWrite(0x40) == patch.ops[1].kslTl)
+    }
+    let carPatch = Int(patch.ops[0].kslTl & 0x3F)
+    let expectedCar = 63 - (63 - carPatch) * 100 / 127
+    #expect(levelWrite(0x43) == (patch.ops[0].kslTl & 0xC0) | UInt8(expectedCar))
+}
+
+private func fatmanPath() -> String {
+    var url = URL(fileURLWithPath: #filePath)
+    url.deleteLastPathComponent()
+    url.deleteLastPathComponent()
+    url.deleteLastPathComponent()
+    return url
+        .appendingPathComponent("Sources/MidiBackends/OPL3/fatman.wopl")
+        .path
+}
