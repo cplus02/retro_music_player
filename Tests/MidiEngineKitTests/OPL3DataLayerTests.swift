@@ -459,6 +459,40 @@ private func pairsMatch(
     #expect((degraded?.evicted.count ?? 0) == 2)  // both halves of the broken pair
 }
 
+@Test func allocatorReusesKoffProtectedPairInsteadOfDegrading() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    var released: [(key: UInt8, slots: [OPL3VoiceAllocator.Slot])] = []
+    for i in 0..<6 {
+        let key = UInt8(60 + i)
+        let allocated = a.noteOn(channel: 0, key: key, kind: .fourOperator)!
+        #expect(allocated.partner != nil)
+        var slots = [allocated.slot]
+        if let partner = allocated.partner { slots.append(partner) }
+        released.append((key, slots))
+    }
+    for item in released {
+        _ = a.noteOff(channel: 0, key: item.key)
+        for slot in item.slots {
+            a.setKoff(slot: slot, samples: 80_000)
+        }
+    }
+    let next = a.noteOn(channel: 1, key: 90, kind: .fourOperator)
+    #expect(next?.partner != nil)
+    #expect(!(next?.outcome.contains(.degradedToTwoOperator) ?? true))
+}
+
+@Test func allocatorPrefersFreePairOverKoffProtected() {
+    var a = OPL3VoiceAllocator(chipCount: 2)
+    let locked = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
+    _ = a.noteOff(channel: 0, key: 60)
+    a.setKoff(slot: locked.slot, samples: 80_000)
+    if let partner = locked.partner { a.setKoff(slot: partner, samples: 80_000) }
+    let next = a.noteOn(channel: 1, key: 61, kind: .fourOperator)!
+    #expect(next.partner != nil)
+    #expect(!next.outcome.contains(.degradedToTwoOperator))
+    #expect(next.slot != locked.slot)
+}
+
 @Test func allocatorRetriggerSameKey() {
     var a = OPL3VoiceAllocator(chipCount: 2)
     let first = a.noteOn(channel: 3, key: 64, kind: .twoOperator)!

@@ -257,12 +257,14 @@ struct OPL3VoiceAllocator {
                 chip: priorSlot.chip, pair: pair, channel: channel, key: key,
                 outcome: [.retrigger], evicted: [priorSlot])
         }
-        // Pair search by category: both free → any releasing half (oldest
-        // release first) → all occupied halves reusable. A pair with any
-        // sounding half is ineligible here (degrade path below). Mixed
-        // states (one half finished, one still releasing) count as
-        // releasing — the spec §3 order puts release-oldest ahead of
-        // reusable, and a finished half is at least as good as releasing.
+        // Pair search by category: both free → releasing with koff
+        // elapsed (oldest first) → finished halves → still-protected
+        // tails (smallest remaining koff). A sounding half stays
+        // ineligible (degrade / steal path below). koff is a preference,
+        // not a hard lock: cutting a release tail keeps a pseudo-4op
+        // note on two voices. Degrading to one voice drops that note
+        // about 10 dB, which is the worse artifact. Mixed states (one
+        // half finished, one still releasing) count as releasing.
         // Allocation-free classification: scalar rank/key only. The
         // evicted slot list is built once, for the winning pair, after
         // the search (this runs per candidate on the RT path).
@@ -272,14 +274,15 @@ struct OPL3VoiceAllocator {
             let a = chips[chip][pair.0]
             let b = chips[chip][pair.1]
             if a?.phase == .sounding || b?.phase == .sounding { return nil }
-            if (a?.koffRemaining ?? 0) > 0 || (b?.koffRemaining ?? 0) > 0 { return nil }
             var occupiedCount = 0
             var soleHasPartner = false
             var oldestRelease: UInt64?
+            var koff = 0
             func consider(_ state: VoiceState?) {
                 guard let state else { return }
                 occupiedCount += 1
                 soleHasPartner = state.partner != nil
+                koff = max(koff, state.koffRemaining)
                 if !state.releaseFinished {
                     oldestRelease = min(oldestRelease ?? state.releaseOrder, state.releaseOrder)
                 }
@@ -290,6 +293,9 @@ struct OPL3VoiceAllocator {
             // Exactly one occupied half whose own partner is nil: the
             // pair is served by releasing that half alone.
             let solePartnerReleased = occupiedCount == 1 && !soleHasPartner
+            if koff > 0 {
+                return (3, UInt64(koff), occupiedCount, solePartnerReleased)
+            }
             if let oldestRelease {
                 return (1, oldestRelease, occupiedCount, solePartnerReleased)
             }
