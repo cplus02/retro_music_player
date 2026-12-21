@@ -157,7 +157,9 @@ extension Session {
     /// Loads all playlists + the whole library (paged, 1000/page) and
     /// reloads the open playlist if any. Selections are preserved by ID.
     func loadBrowser() async {
-        let prevNavKey =
+        catalogRefreshPending = false
+        defer { lastCatalogRefresh = .now }
+        var prevNavKey =
             browser.navSelectedKey.isEmpty
             ? browseNavItems().indices.contains(navIndex) ? browseNavItems()[navIndex].key : ""
             : browser.navSelectedKey
@@ -198,6 +200,15 @@ extension Session {
                 {
                     let name = str(row, "name")
                     if !name.isEmpty { openPlaylistName = name }
+                } else if openPlaylistID != nil {
+                    openPlaylistID = nil
+                    openPlaylistName = ""
+                    playlistItemRows = []
+                    if screen == .playlist {
+                        screen = .library
+                        category = ""
+                        prevNavKey = "all"
+                    }
                 }
             }
         } catch {

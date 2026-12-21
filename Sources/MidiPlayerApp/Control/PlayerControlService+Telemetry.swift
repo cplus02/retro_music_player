@@ -104,6 +104,9 @@ extension PlayerControlService {
         dict["customTimbre"] =
             (vm.songMetadata?.mt32CustomTimbres ?? false) && vm.activeBackendID == .mt32
         dict["mt32CustomTimbres"] = vm.songMetadata?.mt32CustomTimbres ?? false
+        dict["queueRevision"] = vm.queueCoordinator.queue.revision
+        dict["libraryRevision"] = vm.library.revision
+        dict["playlistRevision"] = vm.playlistStore.revision
         dict["shuffleEnabled"] = vm.queueCoordinator.queue.shuffleEnabled
         dict["repeatMode"] = vm.queueCoordinator.queue.repeatMode.rawValue
         return dict

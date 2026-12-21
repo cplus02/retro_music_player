@@ -1489,6 +1489,10 @@ public final class PlayerViewModel {
 
     // MARK: - Display clock (poll corrections + wall-clock glide)
 
+    public func beginHeadlessSession() {
+        setWindowVisible(.main, false)
+    }
+
     /// A window reporter's visibility change (closed, minimized, covered).
     func setWindowVisible(_ surface: DisplaySurface, _ visible: Bool) {
         let changed =

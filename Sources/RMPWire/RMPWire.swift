@@ -79,8 +79,7 @@ public enum RMPWire {
     // MARK: - Server
 
     /// Starts the IPC server and retains it for the lifetime of the app.
-    /// Call once when the app appears. Calling again with the same endpoint
-    /// is a no-op (SwiftUI may re-fire appear); a different endpoint throws.
+    /// Claim ownership before constructing the audio engine or opening stores.
     @MainActor
     public static func serve(
         acceptanceRoot: String?,
@@ -272,6 +271,18 @@ public enum RMPWire {
         try ensureSecureDirectory(directory)
 
         let conn = try await connectOrLaunch(path: path, acceptanceRoot: root)
+        return try exchange(data, on: conn)
+    }
+
+    /// A simultaneous foreground launch lost the server lock. Forward its
+    /// request to the winner without launching another copy or taking the
+    /// CLI launch lock (which may still be held by the original client).
+    public static func requestExisting(_ data: Data, acceptanceRoot: String?) async throws -> Data {
+        let path = try endpointPath(acceptanceRoot: acceptanceRoot)
+        return try exchange(data, on: await waitForServer(path: path))
+    }
+
+    private static func exchange(_ data: Data, on conn: Int32) throws -> Data {
         defer { Darwin.close(conn) }
         guard peerIsCurrentUser(conn) else { throw RMPWireError.peerNotAuthorized }
 
@@ -309,6 +320,10 @@ public enum RMPWire {
         case .failed(let error): throw error
         case .absent: try await launchApp(acceptanceRoot: acceptanceRoot)
         }
+        return try await waitForServer(path: path)
+    }
+
+    private static func waitForServer(path: String) async throws -> Int32 {
 
         // Poll connects (nothing sent yet) until the app is serving.
         let deadline = Date().addingTimeInterval(launchTimeout)
@@ -336,7 +351,7 @@ public enum RMPWire {
         }
         let directory = executable.deletingLastPathComponent()
         let bundle = directory.deletingLastPathComponent().deletingLastPathComponent()
-        let arguments = acceptanceRoot.map { ["--acceptance-root", $0] } ?? []
+        let arguments = ["--headless"] + (acceptanceRoot.map { ["--acceptance-root", $0] } ?? [])
         if bundle.pathExtension == "app" {
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = false

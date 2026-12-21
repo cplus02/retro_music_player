@@ -24,11 +24,9 @@ public final class AppCommandActions {
     public var openExport: (() -> Void)?
     /// Return — play the selected track; false when nothing applies.
     public var playSelectedTrack: (() -> Bool)?
-    /// ⇧⌘F equivalent for the CLI: bring the main window forward (registered
-    /// by the main window; nil in headless tests).
+    /// App-level actions work even before the first window mounts.
     public var showMainWindow: (() -> Void)?
-    /// Open the mini player (registered by the main window, which owns the
-    /// SwiftUI open-window action).
+    /// Open the mini player.
     public var enterMiniPlayer: (() -> Void)?
     /// Close the mini player and bring the main window back.
     public var exitMiniPlayer: (() -> Void)?

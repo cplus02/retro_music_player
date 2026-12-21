@@ -5,6 +5,7 @@
 // SoundStage adjustments through the session-only immediate path —
 // the CLI never writes a persisted setting.
 
+import AppKit
 import Foundation
 import MidiAudio
 
@@ -94,11 +95,12 @@ extension PlayerControlService {
             return try miniPlayerCommand(tail)
         case "main", "window":
             try requireEmpty(tail, usage: "view main")
-            exitMini()
             actions.showMainWindow?()
+            actions.miniPlayerActive = false
             return presentationState()
         case "search":
-            exitMini()
+            actions.showMainWindow?()
+            actions.miniPlayerActive = false
             let query = tail.joined(separator: " ")
             actions.searchQuery = query
             actions.searchPresented = !query.isEmpty
@@ -323,6 +325,10 @@ extension PlayerControlService {
         let simple = stage.simpleEQ
         return [
             "page": actions.page.token,
+            "headless": NSApp?.activationPolicy() == .accessory,
+            "mainWindowVisible": NSApp?.windows.contains {
+                $0.identifier?.rawValue == MiniPlayerMode.mainID && $0.isVisible
+            } ?? false,
             "miniPlayer": miniPlayerIsActive,
             "searchQuery": actions.searchQuery,
             "searchPresented": actions.searchPresented,
@@ -395,12 +401,13 @@ extension PlayerControlService {
     }
 
     private func showPage(_ page: PresentationPage) {
-        exitMini()
         actions.showMainWindow?()
+        actions.miniPlayerActive = false
         actions.page = page
     }
 
     private func exitMini() {
+        guard miniPlayerIsActive else { return }
         actions.miniPlayerActive = false
         actions.exitMiniPlayer?()
     }

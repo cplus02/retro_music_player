@@ -204,13 +204,13 @@ struct ScoreView: View {
         // External presentation requests (CLI `presentation score zoom …` /
         // `presentation instruments <channel>`): the shared bridge carries
         // the ask, this view applies it to its local navigation state.
-        .onChange(of: commandActions.scoreZoom) { _, zoom in
+        .onChange(of: commandActions.scoreZoom, initial: true) { _, zoom in
             if let zoom {
                 applyingExternalZoom = true
                 nav.setZoom(CGFloat(zoom))
             }
         }
-        .onChange(of: commandActions.instrumentChannel) { _, channel in
+        .onChange(of: commandActions.instrumentChannel, initial: true) { _, channel in
             guard let channel, (1...16).contains(channel) else {
                 if channel == nil { nav.selection = nil }
                 return

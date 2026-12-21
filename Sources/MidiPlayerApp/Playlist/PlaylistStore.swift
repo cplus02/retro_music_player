@@ -23,7 +23,10 @@ public struct TrackHeaderInfo: Sendable, Equatable {
 @MainActor
 @Observable
 public final class PlaylistStore {
-    public private(set) var summaries: [PlaylistSummary] = []
+    @ObservationIgnored private(set) var revision = 0
+    public private(set) var summaries: [PlaylistSummary] = [] {
+        didSet { revision &+= 1 }
+    }
     public private(set) var corruptNames: [String] = []
     public private(set) var needsUpdateNames: [String] = []
     /// Item id -> missing flag (bookmark + fallback both failed).

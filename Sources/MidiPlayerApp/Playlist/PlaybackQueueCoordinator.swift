@@ -19,7 +19,10 @@ public enum QueueLoadGate: Sendable, Equatable {
 @MainActor
 @Observable
 public final class PlaybackQueueCoordinator {
-    public private(set) var queue: [PlaylistItem] = []
+    @ObservationIgnored private(set) var revision = 0
+    public private(set) var queue: [PlaylistItem] = [] {
+        didSet { revision &+= 1 }
+    }
     public private(set) var currentIndex: Int?
     public var shuffleEnabled = false
     public var repeatMode: RepeatMode = .off

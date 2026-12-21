@@ -14,11 +14,63 @@ import MidiPlayerAppKit
 import RMPWire
 import SwiftUI
 
+@MainActor
+private final class ControlInbox {
+    private var service: PlayerControlService?
+    private var waiting: [CheckedContinuation<PlayerControlService, Never>] = []
+
+    func start(_ service: PlayerControlService) {
+        self.service = service
+        for request in waiting { request.resume(returning: service) }
+        waiting.removeAll()
+    }
+
+    func reply(to data: Data) async -> Data {
+        if let service { return await service.reply(to: data) }
+        let ready = await withCheckedContinuation { waiting.append($0) }
+        return await ready.reply(to: data)
+    }
+}
+
 /// Bridges NSApplication open events to the single shared ViewModel.
 /// SwiftUI's `.onOpenURL` covers most launches, but the delegate guarantees
 /// cold-start + multi-file batches arrive together without opening a second
 /// window (v1.8 B3).
 final class OpenBridge: NSObject, NSApplicationDelegate {
+    @MainActor static var headless = CommandLine.arguments.contains("--headless")
+    @MainActor static var open: OpenWindowAction?
+    @MainActor static var onLaunch: (() -> Void)?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if Self.headless { NSApp.setActivationPolicy(.accessory) }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.onLaunch?()
+        Self.onLaunch = nil
+    }
+
+    @MainActor static func present(mini: Bool = false) {
+        guard let open else { return }
+        if headless {
+            headless = false
+            NSApp.setActivationPolicy(.regular)
+        }
+        if mini {
+            MiniPlayerMode.enter(openWindow: open)
+        } else {
+            MiniPlayerMode.exit(openWindow: open)
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool)
+        -> Bool
+    {
+        guard !flag else { return true }
+        Self.present()
+        return false
+    }
+
     @MainActor static var pendingURLs: [URL] = []
     @MainActor static var deliver: (([URL]) -> Void)?
     @MainActor static var onFlushSession: (() -> Void)?
@@ -38,6 +90,7 @@ final class OpenBridge: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         Task { @MainActor in
+            if Self.headless { Self.present() }
             if let deliver = Self.deliver {
                 deliver(urls)
             } else {
@@ -69,6 +122,29 @@ struct MidiPlayerApp: App {
         if args.contains("--l10n-probe") {
             print(L10n.tr("l10n.probe"))
             exit(0)
+        }
+        // Claim the endpoint before opening stores. Clients can connect during
+        // startup, but commands must wait for both the model and scene actions.
+        let inbox = ControlInbox()
+        let root = args.firstIndex(of: "--acceptance-root").flatMap { args.dropFirst($0 + 1).first }
+        do {
+            try RMPWire.serve(acceptanceRoot: root) { await inbox.reply(to: $0) }
+        } catch RMPWireError.alreadyServing {
+            if OpenBridge.headless { exit(0) }
+            Task.detached {
+                do {
+                    let data = try JSONEncoder().encode(["view", "main"])
+                    _ = try await RMPWire.requestExisting(data, acceptanceRoot: root)
+                    exit(0)
+                } catch {
+                    NSLog("Cannot open existing player: %@", error.localizedDescription)
+                    exit(1)
+                }
+            }
+            dispatchMain()
+        } catch {
+            NSLog("rmp unavailable: %@", error.localizedDescription)
+            if OpenBridge.headless { exit(1) }
         }
         if let index = args.firstIndex(of: "--acceptance-root"), index + 1 < args.count {
             let root = URL(fileURLWithPath: args[index + 1], isDirectory: true)
@@ -132,17 +208,20 @@ struct MidiPlayerApp: App {
         let actions = AppCommandActions()
         _viewModel = State(initialValue: model)
         _commandActions = State(initialValue: actions)
-        // Restoring just the mini player doesn't mount the main window.
-        let service = PlayerControlService(vm: model, actions: actions)
-        let root = args.firstIndex(of: "--acceptance-root").flatMap { args.dropFirst($0 + 1).first }
-        do {
-            try RMPWire.serve(acceptanceRoot: root) { await service.reply(to: $0) }
-        } catch {
-            NSLog("rmp unavailable: %@", error.localizedDescription)
+        OpenBridge.onFlushSession = { model.queueCoordinator.flushSessionNow() }
+        OpenBridge.onLaunch = {
+            inbox.start(PlayerControlService(vm: model, actions: actions))
         }
+        if OpenBridge.headless { model.beginHeadlessSession() }
+        actions.showMainWindow = { OpenBridge.present() }
+        actions.enterMiniPlayer = { OpenBridge.present(mini: true) }
+        actions.exitMiniPlayer = { OpenBridge.present() }
     }
 
     var body: some Scene {
+        let _ = OpenBridge.open = openWindow
+        let launch: SceneLaunchBehavior = OpenBridge.headless ? .suppressed : .automatic
+        let restore: SceneRestorationBehavior = OpenBridge.headless ? .disabled : .automatic
         Window("Retro Music Player", id: Self.mainWindowID) {
             AppleMusicWindow()
                 .focusedSceneValue(\.playerViewModel, viewModel)
@@ -157,7 +236,6 @@ struct MidiPlayerApp: App {
                 .onAppear {
                     KeyboardShortcutMonitor.install(
                         viewModel: viewModel, actions: commandActions)
-                    OpenBridge.onFlushSession = { viewModel.queueCoordinator.flushSessionNow() }
                     Task { @MainActor in
                         installDevIconIfNeeded()
                         SystemNowPlayingBridge.installIfNeeded(viewModel: viewModel)
@@ -172,6 +250,8 @@ struct MidiPlayerApp: App {
                     }
                 }
         }
+        .defaultLaunchBehavior(launch)
+        .restorationBehavior(restore)
         .defaultSize(
             width: DesignTokens.windowDefaultWidth,
             height: DesignTokens.windowDefaultHeight
@@ -188,12 +268,10 @@ struct MidiPlayerApp: App {
                 .environment(commandActions)
                 .onAppear {
                     commandActions.miniPlayerActive = true
-                    commandActions.exitMiniPlayer = {
-                        MiniPlayerMode.exit(openWindow: openWindow)
-                        commandActions.miniPlayerActive = false
-                    }
                 }
         }
+        .defaultLaunchBehavior(launch)
+        .restorationBehavior(restore)
         .windowStyle(.plain)
         .windowResizability(.contentSize)
         .defaultSize(width: MiniPlayerView.size.width, height: MiniPlayerView.size.height)
@@ -204,6 +282,7 @@ struct MidiPlayerApp: App {
                 .environment(viewModel)
                 .environment(\.locale, L10n.interfaceLocale)
         }
+        .restorationBehavior(restore)
         // About & open-source licenses (also a Settings tab).
         Window(L10n.tr("ui.ac20d6a80c"), id: "about-licenses") {
             AboutLicensesView()
@@ -212,6 +291,8 @@ struct MidiPlayerApp: App {
                     .safeAreaInset(edge: .bottom) { Text(verbatim: L10n.tr("l10n.probe")) }
                 #endif
         }
+        .defaultLaunchBehavior(launch)
+        .restorationBehavior(restore)
         .windowResizability(.contentSize)
         .defaultSize(width: 580, height: 520)
         // Non-modal Software Update check window (opened from App Menu below About).
@@ -220,6 +301,8 @@ struct MidiPlayerApp: App {
                 .environment(viewModel)
                 .environment(\.locale, L10n.interfaceLocale)
         }
+        .defaultLaunchBehavior(launch)
+        .restorationBehavior(restore)
         .windowResizability(.contentSize)
     }
 

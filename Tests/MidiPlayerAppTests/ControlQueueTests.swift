@@ -123,6 +123,20 @@ private func queueError(_ error: any Error) -> String {
         }
     }
 
+    @Test @MainActor func telemetryDetectsReorderWithoutTrackOrCountChange() async throws {
+        let h = try ControlQueueHarness()
+        defer { h.tearDown() }
+        try h.seed(["a.mid", "b.mid", "c.mid"])
+        let queue = h.player.queueCoordinator.queue
+        queue.play(at: 0)
+        let before = await h.service.telemetryDict()
+        queue.move(from: IndexSet(integer: 2), to: 1)
+        let after = await h.service.telemetryDict()
+        #expect(h.titles == ["a", "c", "b"])
+        #expect(before["queueIndex"] as? Int == after["queueIndex"] as? Int)
+        #expect(before["queueRevision"] as? Int != after["queueRevision"] as? Int)
+    }
+
     @Test @MainActor func nextAndMoveUseOneBasedIndexes() async throws {
         let h = try ControlQueueHarness()
         defer { h.tearDown() }

@@ -130,7 +130,7 @@ public struct AppleMusicWindow: View {
             selectedIDs = []
             clearHighlight(animated: false)
         }
-        .onChange(of: commandActions.page) { _, page in
+        .onChange(of: commandActions.page, initial: true) { _, page in
             let target = appleMusicSelection(for: page)
             if selection != target { selection = target }
         }
@@ -139,17 +139,17 @@ public struct AppleMusicWindow: View {
                 commandActions.soundStagePanelVisible = visible
             }
         }
-        .onChange(of: commandActions.soundStagePanelVisible) { _, visible in
+        .onChange(of: commandActions.soundStagePanelVisible, initial: true) { _, visible in
             if showSoundStage != visible { showSoundStage = visible }
         }
         .onChange(of: searchText) { _, text in
             if commandActions.searchQuery != text { commandActions.searchQuery = text }
         }
-        .onChange(of: commandActions.searchQuery) { _, text in
+        .onChange(of: commandActions.searchQuery, initial: true) { _, text in
             if searchText != text { searchText = text }
             if !text.isEmpty, !isSearchPresented { isSearchPresented = true }
         }
-        .onChange(of: commandActions.searchPresented) { _, presented in
+        .onChange(of: commandActions.searchPresented, initial: true) { _, presented in
             if isSearchPresented != presented { isSearchPresented = presented }
         }
         .onChange(of: selectedIDs) { _, ids in
@@ -494,19 +494,6 @@ public struct AppleMusicWindow: View {
         }
         commandActions.playSelectedTrack = { [self] in
             playSelectedTrackFromReturn()
-        }
-        // CLI presentation bridge: window-level operations that need the
-        // SwiftUI open-window action only this view has.
-        commandActions.showMainWindow = { [self] in
-            showMainWindowIfNeeded()
-        }
-        commandActions.enterMiniPlayer = { [self] in
-            MiniPlayerMode.enter(openWindow: openWindow)
-            commandActions.miniPlayerActive = true
-        }
-        commandActions.exitMiniPlayer = { [self] in
-            MiniPlayerMode.exit(openWindow: openWindow)
-            commandActions.miniPlayerActive = false
         }
         commandActions.miniPlayerActive = MiniPlayerMode.isActive
         refreshShortcutState()

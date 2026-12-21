@@ -14,7 +14,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 畫面
 
-**1.7.0 新功能：** 在終端機用 `rmp` 控制同一個播放器，也可以讓 AI 透過 Skill 操作。這版也修正了 OPL3 聲部吃緊時，部分音符突然變小聲的問題。
+**1.7.1 新功能：** 從終端機執行 `rmp` 不再開啟播放器視窗。隨時打開 App 即可接續播放，曲目、進度和待播佇列都會保留。
 
 | 畫面 | 看點 |
 | :---: | --- |
@@ -89,6 +89,8 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 
 在互動終端輸入 `rmp` 或 `rmp tui`。按 `/` 搜尋、`Enter` 播放、空白鍵暫停或繼續、`q` 離開。TUI 可以瀏覽和播放已儲存的清單；調整待播佇列不會改寫原清單。
 
+播放器未執行時，CLI 和 TUI 會以無視窗模式啟動。打開 App 或執行 `rmp view main` 即可接續同一首歌與待播佇列。按 `q` 只會離開 TUI，不會停止播放。
+
 ![終端播放器：曲庫、即時頻譜、Piano Roll 與待播佇列](Assets/Screenshots/rmp-playing.png)
 
 按 `3` 選取聲道面板、`v` 切換 Mixer、`F` 放大。用方向鍵選聲道，`m` 靜音、`s` 獨奏、`r` 重設。
@@ -137,7 +139,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### スクリーンショット
 
-**1.7.0 の新機能：** ターミナルの `rmp` からも、AI Skill 経由でも、同じプレイヤーを操作できます。OPL3 の発音数が上限に近づくと一部の音が急に小さくなる問題も修正しました。
+**1.7.1 の新機能：** ターミナルで `rmp` を実行してもプレイヤーのウインドウは開きません。アプリを開くと、再生中の曲、再生位置、キューをそのまま引き継ぎます。
 
 | 画面 | 見どころ |
 | :---: | --- |
@@ -210,6 +212,8 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 
 ターミナルで `rmp` または `rmp tui` を起動します。`/` で検索、`Enter` で再生、スペースで一時停止・再開、`q` で終了します。TUI では保存済みプレイリストの閲覧と再生ができます。キューの変更は元のプレイリストに反映されません。
 
+アプリが起動していない場合、CLI と TUI はウインドウを開かずに再生を開始できます。アプリを開くか `rmp view main` を実行すると、同じ再生位置とキューを引き継ぎます。`q` で TUI を終了しても再生は続きます。
+
 ![ターミナルプレイヤー：ライブラリ、スペクトラム、ピアノロール、再生キュー](Assets/Screenshots/rmp-playing.png)
 
 `3` でチャンネルパネルを選び、`v` でミキサーに切り替え、`F` で拡大します。矢印キーでチャンネルを選び、`m` でミュート、`s` でソロ、`r` でリセットします。
@@ -256,7 +260,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Screenshots
 
-**New in 1.7.0:** Control the same player from your terminal with `rmp` or through an AI Skill. This version also fixes sudden drops in note volume when the OPL3 synth runs low on voices.
+**New in 1.7.1:** Running `rmp` in Terminal no longer opens a player window. Open the app at any time to see the same track, playback position and queue.
 
 | Screen | Highlights |
 | :---: | --- |
@@ -327,6 +331,8 @@ GitHub doesn't support an embedded player in README; clicking a thumbnail or "Pl
 Choose “Install CLI and Skill…” in the app menu, or extract `RMP-CLI-Skill.zip` and have your AI agent follow `INSTALL.md`. No source checkout is needed.
 
 Run `rmp` or `rmp tui` in an interactive terminal. Press `/` to search, `Enter` to play, Space to pause or resume, and `q` to exit. You can browse and play saved playlists in the TUI. Reordering the queue leaves the original playlist unchanged.
+
+If the app isn't running, the CLI and TUI start it without opening a window. Open the app or run `rmp view main` to see the same playback position and queue. Quitting the TUI with `q` leaves playback running.
 
 ![Terminal player with library, live spectrum, piano roll and queue](Assets/Screenshots/rmp-playing.png)
 

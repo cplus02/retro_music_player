@@ -5,9 +5,9 @@ description: Control the running Retro Music Player macOS app through the `rmp` 
 
 # Retro Music Player (`rmp`)
 
-`rmp` starts Retro Music Player in the background if needed and controls
-the same GUI state the user sees. It is not a separate
-player and not a database tool. Never edit the app's library store directly,
+`rmp` starts the player without a window when needed. The GUI, TUI and CLI
+share one playback session. Only request `rmp view main` or other window
+commands when the user wants a GUI. Never edit the app's library store directly,
 and never launch a second instance to work around an `rmp` error.
 
 ## Discover before you act

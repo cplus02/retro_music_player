@@ -98,6 +98,8 @@ final class Session {
     var connected = true
     var lastRefresh = ContinuousClock.now
     var lastQueueRefresh = ContinuousClock.now
+    var catalogRefreshPending = false
+    var lastCatalogRefresh = ContinuousClock.now
 
     func setMessage(_ text: String, error: Bool = false) {
         message = text
@@ -119,13 +121,25 @@ final class Session {
     }
 
     func updateStatus() async {
-        let previous = num(status, "queueIndex")
+        let previous = status
+        let reconnecting = !connected
         do {
             try await fetchFrame()
-            if previous != num(status, "queueIndex")
+            if reconnecting || num(previous, "queueIndex") != num(status, "queueIndex")
+                || num(previous, "queueRevision") != num(status, "queueRevision")
                 || queueRows.count != Int(num(status, "queueCount"))
             {
                 await loadQueue()
+            }
+            if reconnecting || num(previous, "libraryRevision") != num(status, "libraryRevision")
+                || num(previous, "playlistRevision") != num(status, "playlistRevision")
+            {
+                catalogRefreshPending = true
+            }
+            // Coalesce incremental metadata scans instead of paging the entire
+            // library for every track the GUI finishes inspecting.
+            if catalogRefreshPending && .now >= lastCatalogRefresh + .seconds(1) {
+                await loadBrowser()
             }
         } catch {
             connected = false

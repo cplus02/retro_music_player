@@ -29,6 +29,30 @@ struct ControlPresentationTests {
         return (PlayerControlService(vm: vm, actions: AppCommandActions()), vm, settings)
     }
 
+    @Test @MainActor func headlessSessionOnlyOpensWindowsOnRequest() async throws {
+        let harness = try ControlQueueHarness()
+        defer { harness.tearDown() }
+        let (service, vm) = (harness.service, harness.player)
+        vm.beginHeadlessSession()
+        var windows: [String] = []
+        service.actions.showMainWindow = { windows.append("main") }
+        service.actions.enterMiniPlayer = { windows.append("mini") }
+        for command in [["status"], ["view", "status"], ["telemetry"], ["volume", "35"]] {
+            _ = try await service.execute(command)
+        }
+        #expect(windows.isEmpty)
+        #expect(!vm.uiActive && !vm.miniPlayerUIActive)
+        let gain = vm.sessionMasterGainDB
+        _ = try await service.execute(["view", "search", "FFVII"])
+        #expect(service.actions.searchQuery == "FFVII")
+        _ = try await service.execute(["view", "mini-player", "on"])
+        _ = try await service.execute(["view", "main"])
+        #expect(windows == ["main", "mini", "main"])
+        vm.setWindowVisible(.main, true)
+        #expect(vm.uiActive && !service.actions.miniPlayerActive)
+        #expect(gain != nil && vm.sessionMasterGainDB == gain)
+    }
+
     @Test @MainActor func viewNavigationUpdatesSharedPage() async throws {
         let (service, _, _) = try makeService()
         _ = try await service.presentation(["view", "synth", "gs"])
