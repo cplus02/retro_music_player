@@ -389,6 +389,30 @@ private func waitFor(
         #expect(qc.effectiveShortTrackSkip == h.player.settings.shortTrackSkip)
     }
 
+    @Test @MainActor func sessionOverrideClearsWhenSourceListSwitches() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        let store = h.player.playlistStore
+        let a = store.createPlaylist(
+            named: "sess-a",
+            shortTrackSkip: ShortTrackSkipPreference(enabled: true, thresholdSeconds: 15))
+        let b = store.createPlaylist(
+            named: "sess-b",
+            shortTrackSkip: ShortTrackSkipPreference(enabled: true, thresholdSeconds: 30))
+        qc.openList(store.loadDocument(id: a.id) ?? a, force: true)
+        // CLI `skip-short` session override for this source.
+        qc.sessionSkip = ShortTrackSkipPreference(enabled: true, thresholdSeconds: 99)
+        #expect(qc.effectiveShortTrackSkip.thresholdSeconds == 99)
+        // Same-source syncs keep the session override.
+        qc.syncQueueState()
+        #expect(qc.effectiveShortTrackSkip.thresholdSeconds == 99)
+        // Switching source list drops it; the new list's own preference applies.
+        qc.openList(store.loadDocument(id: b.id) ?? b, force: true)
+        #expect(qc.sessionSkip == nil)
+        #expect(qc.effectiveShortTrackSkip.thresholdSeconds == 30)
+    }
+
     @Test @MainActor func saveQueueAsCarriesEffectivePreference() async throws {
         let h = try Harness()
         defer { h.tearDown() }

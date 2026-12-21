@@ -552,7 +552,8 @@ extension Session {
                 let isSel = focus == .queue && i == queueIndex
                 let id = str(row, "id")
                 let isPlaying = !id.isEmpty && id == queueCurrentID
-                let marker = isPlaying ? "> " : (isSel ? "› " : "  ")
+                let skipped = flag(row, "isSkippedShort")
+                let marker = isPlaying ? "> " : (skipped ? "» " : (isSel ? "› " : "  "))
                 put(
                     box.x, y, marker, isSel ? .normal : (isPlaying ? .green : .normal),
                     width: markerW, bold: isSel || isPlaying, inverse: isSel)
@@ -565,7 +566,13 @@ extension Session {
                 if title.isEmpty { title = "(未命名)" }
                 if flag(row, "missing") { title += " [遺失]" }
                 let titleInk: Ink =
-                    isSel ? .normal : (isPlaying ? .green : (flag(row, "missing") ? .red : .normal))
+                    isSel
+                    ? .normal
+                    : isPlaying
+                        ? .green
+                        : flag(row, "missing")
+                            ? .red
+                            : skipped ? .muted : .normal
                 put(titleX, y, title, titleInk, width: titleW, inverse: isSel)
                 let dur = browseDurationText(row)
                 let durPadded = String(repeating: " ", count: max(durW - dur.count, 0)) + dur

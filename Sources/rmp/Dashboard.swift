@@ -50,7 +50,18 @@ extension Session {
         let wide = w >= 110
         let footerH = h >= 25 ? 5 : 4
         let area = Box(0, 0, w, h - footerH - 1)
-        if showHelp || controls.active {
+        if !commandRows.isEmpty {
+            let title = "指令列表 \(commandIndex + 1)/\(commandRows.count)"
+            let box = frame(area, title, .accent)
+            overlay = box
+            let start = max(0, min(commandIndex - box.h / 2, commandRows.count - box.h))
+            for i in start..<min(start + box.h, commandRows.count) {
+                let selected = i == commandIndex
+                put(
+                    box.x + 1, box.y + i - start, commandRows[i], selected ? .accent : .normal,
+                    width: box.w - 2, inverse: selected)
+            }
+        } else if showHelp || controls.active {
             let inner = frame(area, showHelp ? "鍵盤與滑鼠" : "控制台", .accent)
             overlay = inner
             if showHelp { drawHelp(inner) } else { controls.draw(inner, session: self) }
@@ -132,11 +143,19 @@ extension Session {
                 min(22, volX - x - 15), .green)
             button("g", flag(status, "soundStageEnabled") ? "音場 開" : "音場 關", 7, .yellow)
         }
+        if volX - x >= 18, !shortSkip.isEmpty {
+            let enabled = flag(shortSkip, "enabled")
+            button("t", "t 短曲 \(shortSkipLabel)", 12, enabled ? .yellow : .normal)
+        }
         put(volX - 4, y, "VOL", .muted, width: 3)
         volumeBar = Box(volX, y, barW, 1)
         put(volX, y, String(repeating: "░", count: barW), .muted, width: barW)
         put(volX, y, String(repeating: "▰", count: barW * volume / 100), .green, width: barW)
         put(volX + barW + 1, y, flag(status, "muted") ? "MUTE" : "\(volume)%", .green, width: 4)
+    }
+
+    private var shortSkipLabel: String {
+        flag(shortSkip, "enabled") ? "≤\(Int(num(shortSkip, "thresholdSeconds")))s" : "關"
     }
 
     private func drawHints(_ width: Int, _ y: Int) {
@@ -146,6 +165,8 @@ extension Session {
             put(1, y, "Enter 確認 / Esc 取消 · " + message, .yellow, width: width - 2, bold: true)
         } else if !connected {
             put(1, y, "OFFLINE · " + message, .red, width: width - 2)
+        } else if !commandRows.isEmpty {
+            put(1, y, "↑↓ 選擇  PgUp/PgDn 翻頁  Enter 帶入指令  Esc 返回", .accent, width: width - 2)
         } else if !message.isEmpty && .now < messageUntil {
             put(1, y, message, messageIsError ? .red : .green, width: width - 2)
         } else {
@@ -161,8 +182,12 @@ extension Session {
             } else {
                 local = "m 靜音  s 獨奏  r 重設"
             }
+            let skipHint =
+                transportButtons.contains { $0.1 == "t" } ? "" : "t 跳過短曲 \(shortSkipLabel)  "
             put(
-                1, y, "\(local)  │ Tab 切換  Space 播放  ←→ 跳轉  +/- 音量  y 音源  g 音場  : 指令", .muted,
+                1, y,
+                "h 指令列表  ? 說明  │ \(local)  │ \(skipHint)Tab 切換  Space 播放  ←→ 跳轉  +/- 音量  y 音源  g 音場  : 指令",
+                .muted,
                 width: width - 2)
         }
     }
@@ -175,14 +200,17 @@ extension Session {
             "←/→ 跳轉 5 秒  +/- 音量  M 主靜音  R 循環  S 隨機",
             "</> 速度  [/] 移調  L 曲內循環  y 音源  g 音場  E 匯出",
             "v 鋼琴捲軸 / 混音器  i 樂器  m 靜音  s 獨奏  r 重設",
+            "t 跳過短曲：開關與秒數  » 自動跳過，仍可手動播放",
             "曲庫與清單：a 加入佇列  n 排下一首  p 播放清單",
             "待播佇列：J/K 移動  d 移除  u 復原 · 不寫回播放清單",
             "點選面板、雙擊曲目播放、滾輪選擇、拖曳進度與音量",
-            "Ctrl-L 重繪  Ctrl-R 更新曲庫  : 指令  Esc 返回  q 離開",
+            "Ctrl-L 重繪  Ctrl-R 更新曲庫  h 指令列表  : 指令  Esc 返回",
+            "q 離開介面並繼續播放  Shift+Q 完全退出播放器",
         ]
         for (i, text) in lines.prefix(box.h).enumerated() {
             put(
-                box.x + 1, box.y + i * (box.h >= 20 ? 2 : 1), text, i == 0 ? .accent : .normal,
+                box.x + 1, box.y + i * (box.h >= lines.count * 2 ? 2 : 1), text,
+                i == 0 ? .accent : .normal,
                 width: box.w - 2)
         }
     }

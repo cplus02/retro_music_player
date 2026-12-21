@@ -180,11 +180,20 @@ extension PlayerControlService {
             if let enabled { preference.enabled = enabled }
             qc.sessionSkip = preference
         }
+        return shortSkipState()
+    }
+
+    /// Effective short-track-skip state (session > playlist > system),
+    /// shared by the `skip-short` verb response and telemetry consumers.
+    func shortSkipState() -> [String: Any] {
+        let qc = vm.queueCoordinator
         let effective = qc.effectiveShortTrackSkip
         let inPlaylistScope = qc.queue.sourceListID != nil && qc.sourceListSkipPreference != nil
         return [
             "enabled": effective.enabled,
             "thresholdSeconds": effective.thresholdSeconds,
+            "minSeconds": ShortTrackSkipPreference.minThresholdSeconds,
+            "maxSeconds": ShortTrackSkipPreference.maxThresholdSeconds,
             "scope": qc.sessionSkip != nil ? "session" : (inPlaylistScope ? "playlist" : "system"),
             "sourceListID": qc.queue.sourceListID?.uuidString ?? NSNull(),
             "sourceListName": qc.sourceListSkipName ?? NSNull(),
@@ -228,7 +237,11 @@ extension PlayerControlService {
         let added = qc.queue.queue.filter { !beforeIDs.contains($0.id) }
         var out = queueState()
         out["addedCount"] = added.count
-        out["added"] = added.enumerated().map { queueItemDict($0.element, at: $0.offset) }
+        let currentID = qc.queue.currentItem?.id
+        let skip = qc.effectiveShortTrackSkip
+        out["added"] = added.enumerated().map { offset, element in
+            queueItemDict(element, at: offset, skip: skip, isCurrent: element.id == currentID)
+        }
         return out
     }
 
@@ -290,10 +303,15 @@ extension PlayerControlService {
         // Validate every token before mutating anything.
         let indexes = Set(try tokens.map { try queueIndex($0) })
         let removed = indexes.sorted().map { (index: $0, item: qc.queue.queue[$0]) }
+        let skip = qc.effectiveShortTrackSkip
+        let currentBefore = qc.queue.currentIndex
         qc.removeQueue(at: IndexSet(indexes))
         var out = queueState()
         out["removedCount"] = removed.count
-        out["removed"] = removed.map { queueItemDict($0.item, at: $0.index) }
+        out["removed"] = removed.map {
+            queueItemDict(
+                $0.item, at: $0.index, skip: skip, isCurrent: $0.index == currentBefore)
+        }
         return out
     }
 
@@ -423,9 +441,11 @@ extension PlayerControlService {
         let item = qc.queue.queue[index]
         qc.relinkQueueItem(item, to: URL(fileURLWithPath: tokens[1]))
         var out = queueState()
-        if let updated = qc.queue.queue.first(where: { $0.id == item.id }) {
+        if let updatedIndex = qc.queue.queue.firstIndex(where: { $0.id == item.id }) {
+            let updated = qc.queue.queue[updatedIndex]
             out["item"] = queueItemDict(
-                updated, at: qc.queue.queue.firstIndex(where: { $0.id == item.id }) ?? index)
+                updated, at: updatedIndex, skip: qc.effectiveShortTrackSkip,
+                isCurrent: updatedIndex == qc.queue.currentIndex)
         }
         return out
     }
@@ -441,10 +461,15 @@ extension PlayerControlService {
         // not whatever the GUI last computed.
         vm.playlistStore.refreshMissing(for: qc.queue.queue)
         let missing = qc.queue.queue.enumerated().filter { vm.playlistStore.isMissing($0.element) }
+        let skip = qc.effectiveShortTrackSkip
+        let currentBefore = qc.queue.currentIndex
         qc.removeMissingTracks()
         var out = queueState()
         out["removedCount"] = missing.count
-        out["removed"] = missing.map { queueItemDict($0.element, at: $0.offset) }
+        out["removed"] = missing.map {
+            queueItemDict(
+                $0.element, at: $0.offset, skip: skip, isCurrent: $0.offset == currentBefore)
+        }
         return out
     }
 
@@ -487,8 +512,13 @@ extension PlayerControlService {
 
     private func queueState() -> [String: Any] {
         let pq = vm.queueCoordinator.queue
+        let skip = vm.queueCoordinator.effectiveShortTrackSkip
+        let currentIndex = pq.currentIndex
         return [
-            "items": pq.queue.enumerated().map { queueItemDict($0.element, at: $0.offset) },
+            "items": pq.queue.enumerated().map {
+                queueItemDict(
+                    $0.element, at: $0.offset, skip: skip, isCurrent: $0.offset == currentIndex)
+            },
             "count": pq.queue.count,
             "currentIndex": pq.currentIndex.map { $0 + 1 } ?? NSNull(),
             "currentID": pq.currentItem?.id.uuidString ?? NSNull(),
@@ -502,11 +532,14 @@ extension PlayerControlService {
         ]
     }
 
-    private func queueItemDict(_ item: PlaylistItem, at index: Int) -> [String: Any] {
+    private func queueItemDict(
+        _ item: PlaylistItem, at index: Int, skip: ShortTrackSkipPreference, isCurrent: Bool
+    ) -> [String: Any] {
         let resolved = BookmarkResolver.resolve(item)
-        let duration =
-            item.durationSec
+        let knownDuration =
+            item.durationSec.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
             ?? vm.library.duration(forPath: resolved.url?.path ?? item.fallbackPath)
+            .flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         return [
             "index": index + 1,
             "id": item.id.uuidString,
@@ -514,8 +547,9 @@ extension PlayerControlService {
             "path": resolved.url?.path
                 ?? (item.fallbackPath.isEmpty ? NSNull() : item.fallbackPath),
             "missing": resolved.isMissing,
-            "durationSeconds": (duration.map { $0.isFinite ? $0 : nil } ?? nil) ?? NSNull(),
+            "durationSeconds": knownDuration ?? NSNull(),
             "standard": item.standard ?? NSNull(),
+            "isSkippedShort": !isCurrent && skip.shouldSkip(durationSeconds: knownDuration),
         ]
     }
 }

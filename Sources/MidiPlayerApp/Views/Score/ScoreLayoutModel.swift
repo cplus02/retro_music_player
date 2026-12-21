@@ -63,17 +63,25 @@ struct ScoreLayoutModel {
     var dense: Bool { rows.count > S.denseLimit }
     var rowHeight: CGFloat { compact ? S.compactRow : S.row }
 
+    static func partsByStaff(
+        _ segment: ScoreTimelineSnapshot.Segment?, showEmpty: Bool
+    ) -> [StaffID: ScorePart] {
+        guard let segment else { return [:] }
+        var parts = [StaffID: ScorePart](minimumCapacity: segment.timeline.parts.count)
+        for part in segment.timeline.parts where showEmpty || part.noteCount > 0 {
+            parts[StaffID(port: part.destPort, channel: part.destChannel)] = part
+        }
+        return parts
+    }
+
     init(
         segment: ScoreTimelineSnapshot.Segment? = nil,
         channels: [DestinationKey: ChannelTelemetrySnapshot] = [:], showEmpty: Bool = false
     ) {
         self.segment = segment
         guard let segment else { return }
-        var parts = [StaffID: ScorePart]()
+        let parts = Self.partsByStaff(segment, showEmpty: showEmpty)
         var keys = [StaffID: DestinationKey]()
-        for part in segment.timeline.parts where showEmpty || part.noteCount > 0 {
-            parts[StaffID(port: part.destPort, channel: part.destChannel)] = part
-        }
         for key in channels.keys where channels[key]?.sourceChannels.isEmpty == false {
             keys[StaffID(port: key.destPort, channel: key.destChannel)] = key
         }

@@ -2,6 +2,7 @@
 
 給使用者：把 ZIP 解壓縮後，請 AI「讀取 INSTALL.md，檢查本機的 Retro Music Player、PATH 和你使用的 Skill 目錄，依現況安裝並驗證」。不需要原始碼、Xcode、Homebrew 或網路。也可以把隨附 App 放到「應用程式」，從 App 選單選「安裝 CLI 跟 Skill…」。
 安裝後：互動終端執行 `rmp` 或 `rmp tui` 開啟 TUI，按 `q` 離開；`rmp status`、`rmp --text queue list` 輸出純文字。AI 驗證請一律用單次指令加 `--json`，不要開啟互動介面。
+完全退出播放器請按 `Shift+Q` 或執行 `rmp quit`，這也會關閉已開啟的播放器視窗。
 
 TUI：`1` 瀏覽、`2` LCD、`3` 聲道／曲目、`4` 待播佇列。`Tab` 切換、`F` 放大、`/` 搜尋、`v` 切換 Piano Roll 與 Mixer、`i` 樂器、`y` 音源、`g` 音場、`E` 匯出、`?` 說明。方向鍵選曲、Enter 播放、空白鍵暫停／繼續。滑鼠可雙擊播放、拖曳進度與音量。播放清單只供瀏覽與播放，佇列調整不會寫回清單。
 

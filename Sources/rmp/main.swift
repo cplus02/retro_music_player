@@ -42,11 +42,16 @@ struct RMP {
         }
         let watch = args == ["watch"]
         if watch { args = ["status"] }
+        if args.first == "quit", args.count != 1 {
+            fail("invalid_arguments", "Usage: rmp quit", json: json)
+        }
         resolvePaths(&args)
         do {
             let request = try JSONEncoder().encode(args)
+            var launch = args.first != "quit"
             repeat {
-                let (data, value) = try await response(request)
+                let (data, value) = try await response(request, launch: launch)
+                launch = false
                 if json {
                     write(data)
                 } else if args.first == "help", let commands = value as? [String] {
@@ -54,10 +59,22 @@ struct RMP {
                         "Usage: rmp [--text | --json] COMMAND\n       rmp tui   (interactive terminal)\n"
                             + commands.map { "  " + $0 }.joined(separator: "\n"))
                 } else {
+                    if args.first == "quit" {
+                        print("Quitting Retro Music Player")
+                        return
+                    }
                     write(Data(PlainText.render(value).utf8))
                 }
                 if watch { try await Task.sleep(for: .seconds(1)) }
             } while watch
+        } catch RMPWireError.notRunning where watch {
+            return
+        } catch RMPWireError.notRunning where args.first == "quit" {
+            if json {
+                write(Data(#"{"ok":true,"data":{"quitting":false}}"#.utf8))
+            } else {
+                print("Retro Music Player is not running")
+            }
         } catch let failure as CommandFailure {
             fail(failure.code, failure.message, json: json)
         } catch {
@@ -65,12 +82,12 @@ struct RMP {
         }
     }
 
-    static func call(_ args: [String]) async throws -> Any {
-        try await response(JSONEncoder().encode(args)).1
+    static func call(_ args: [String], launch: Bool = false) async throws -> Any {
+        try await response(JSONEncoder().encode(args), launch: launch).1
     }
 
-    private static func response(_ request: Data) async throws -> (Data, Any) {
-        let data = try await RMPWire.request(request)
+    private static func response(_ request: Data, launch: Bool) async throws -> (Data, Any) {
+        let data = try await RMPWire.request(request, launchIfNeeded: launch)
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
             let ok = object["ok"] as? Bool
         else { throw CocoaError(.fileReadCorruptFile) }

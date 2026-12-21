@@ -78,6 +78,44 @@ extension Session {
         return args
     }
 
+    private func openCommands() async {
+        do {
+            guard let lines = try await RMP.call(["help"], launch: false) as? [String] else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            commandRows = lines.compactMap { line in
+                // Export help also includes indented options and explanatory prose.
+                guard line.first?.isLowercase == true, line != "watch" else { return nil }
+                let usage = line.components(separatedBy: "  ")[0]
+                let args = usage.split(separator: " ", maxSplits: 2).prefix(2).map(String.init)
+                return Self.permitted(args) ? usage : nil
+            }
+            commandIndex = 0
+        } catch { setMessage(error.localizedDescription, error: true) }
+    }
+
+    private func selectCommand(_ key: String) {
+        let page = max(1, overlay?.h ?? 1)
+        let last = commandRows.count - 1
+        switch key {
+        case "up", "k": commandIndex = max(0, commandIndex - 1)
+        case "down", "j": commandIndex = min(last, commandIndex + 1)
+        case "pgup": commandIndex = max(0, commandIndex - page)
+        case "pgdn": commandIndex = min(last, commandIndex + page)
+        case "home": commandIndex = 0
+        case "end": commandIndex = last
+        case "enter":
+            let usage = commandRows[commandIndex]
+            let prefix = usage.split(separator: " ").prefix {
+                $0.first?.isLowercase == true && !$0.contains("|")
+            }.joined(separator: " ")
+            prompt(":" + prefix + (prefix == usage ? "" : " "))
+            commandRows.removeAll()
+        case "h", "escape": commandRows.removeAll()
+        default: break
+        }
+    }
+
     func handle(_ key: String) async {
         if let args = pending {
             pending = nil
@@ -92,8 +130,16 @@ extension Session {
             await controls.handle(key, session: self)
             return
         }
+        if key == "Q" {
+            await execute(["quit"])
+            return
+        }
         if key == "q" {
             quit = true
+            return
+        }
+        if !commandRows.isEmpty {
+            selectCommand(key)
             return
         }
         if showHelp {
@@ -103,7 +149,8 @@ extension Session {
         message = ""
         switch key {
         case "?": showHelp = true
-        case "y", "g", "E": await controls.open(key, session: self)
+        case "h": await openCommands()
+        case "y", "g", "E", "t": await controls.open(key, session: self)
         case ":", "/": prompt(key)
         case "F", "f": maximized.toggle()
         case "escape" where maximized: maximized = false
@@ -190,6 +237,10 @@ extension Session {
         }
         guard input == nil, pending == nil, !showHelp else { return }
         let wheel = button == 64 || button == 65
+        if !commandRows.isEmpty {
+            if wheel { selectCommand(button == 64 ? "up" : "down") }
+            return
+        }
         if controls.active, let overlay {
             if wheel {
                 await controls.handle(button == 64 ? "up" : "down", session: self)

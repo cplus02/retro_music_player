@@ -14,7 +14,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 畫面
 
-**1.7.1 新功能：** 從終端機執行 `rmp` 不再開啟播放器視窗。隨時打開 App 即可接續播放，曲目、進度和待播佇列都會保留。
+**1.7.2 新功能：** 執行 `rmp quit` 或在 TUI 按 `Shift+Q` 可完全退出播放器，包括已開啟的 App 視窗。按 `q` 只離開 TUI，音樂會繼續播放。
 
 | 畫面 | 看點 |
 | :---: | --- |
@@ -94,6 +94,11 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 ![終端播放器：曲庫、即時頻譜、Piano Roll 與待播佇列](Assets/Screenshots/rmp-playing.png)
 
 按 `3` 選取聲道面板、`v` 切換 Mixer、`F` 放大。用方向鍵選聲道，`m` 靜音、`s` 獨奏、`r` 重設。
+總譜、Mixer 和樂器資訊沿用 App 的「顯示空聲道」設定。預設只顯示目前樂段有音符的聲道，休止時仍會保留。
+
+按 `h` 開啟指令列表，用方向鍵選擇，按 Enter 帶入輸入列，編輯後再按 Enter 執行。按 Esc 取消，`?` 查看快捷鍵。
+
+按 `t` 開啟「跳過短曲」。按 Enter 切換開關，按 ↓ 後輸入秒數並按 Enter。待播清單以 `»` 標示自動跳過的曲目（含等於門檻的曲目），仍可手動播放。與 `rmp skip-short on --threshold 10` 一樣，只影響本次工作階段。
 
 ![全螢幕 Mixer：16 個 MIDI 聲道的左右電平與聲像](Assets/Screenshots/rmp-mixer.png)
 
@@ -139,7 +144,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### スクリーンショット
 
-**1.7.1 の新機能：** ターミナルで `rmp` を実行してもプレイヤーのウインドウは開きません。アプリを開くと、再生中の曲、再生位置、キューをそのまま引き継ぎます。
+**1.7.2 の新機能：** `rmp quit` または TUI の `Shift+Q` で、開いているウインドウも含めてプレイヤーを終了できます。`q` は TUI だけを閉じ、再生を続けます。
 
 | 画面 | 見どころ |
 | :---: | --- |
@@ -217,6 +222,11 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 ![ターミナルプレイヤー：ライブラリ、スペクトラム、ピアノロール、再生キュー](Assets/Screenshots/rmp-playing.png)
 
 `3` でチャンネルパネルを選び、`v` でミキサーに切り替え、`F` で拡大します。矢印キーでチャンネルを選び、`m` でミュート、`s` でソロ、`r` でリセットします。
+スコア、ミキサー、楽器情報はアプリの空チャンネル表示設定に従います。既定では現在の楽章で音符のあるチャンネルだけを表示し、休符の間も表示を維持します。
+
+`h` でコマンド一覧を開き、矢印キーで選んで Enter で入力欄に挿入します。編集後にもう一度 Enter で実行します。Esc でキャンセル、`?` でキー操作を確認できます。
+
+`t` で短い曲のスキップを開き、Enter でオン／オフを切り替えます。↓ を押して秒数を入力し、Enter で確定します。指定秒数以下の曲はキューに `»` で表示され、手動再生は可能です。`rmp skip-short on --threshold 10` と同じく、変更は現在のセッションだけに適用されます。
 
 ![全画面ミキサー：MIDI 16 チャンネルの左右レベルとパン](Assets/Screenshots/rmp-mixer.png)
 
@@ -260,7 +270,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Screenshots
 
-**New in 1.7.1:** Running `rmp` in Terminal no longer opens a player window. Open the app at any time to see the same track, playback position and queue.
+**New in 1.7.2:** Run `rmp quit` or press `Shift+Q` in the TUI to quit the player, including open app windows. Lowercase `q` only closes the TUI and leaves playback running.
 
 | Screen | Highlights |
 | :---: | --- |
@@ -337,6 +347,11 @@ If the app isn't running, the CLI and TUI start it without opening a window. Ope
 ![Terminal player with library, live spectrum, piano roll and queue](Assets/Screenshots/rmp-playing.png)
 
 Press `3` to focus the channel panel, `v` to switch to the mixer, and `F` to expand it. Select a channel with the arrow keys, then press `m` to mute, `s` to solo, or `r` to reset.
+The piano roll, mixer, and instrument view follow the app’s empty-channel setting. By default, channels with notes in the current segment stay visible even during rests; unused channels are hidden.
+
+Press `h` to browse commands. Select one with the arrow keys and press Enter to insert it. Edit it, then press Enter again to run it. Esc cancels; `?` shows keyboard shortcuts.
+
+Press `t` to open short-track skipping. Press Enter to toggle it, or ↓ then type a duration in seconds and press Enter. The queue marks tracks at or below the threshold with `»`. You can still play them manually. Like `rmp skip-short on --threshold 10`, changes apply only to the current session.
 
 ![Full-screen mixer showing stereo levels and pan for 16 MIDI channels](Assets/Screenshots/rmp-mixer.png)
 

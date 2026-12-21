@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CRMPConsole
 import Foundation
+import RMPWire
 
 typealias Row = [String: Any]
 func str(_ row: Row, _ key: String) -> String { row[key] as? String ?? "" }
@@ -48,7 +49,7 @@ enum Terminal {
         setlocale(LC_ALL, "")
         let session = Session()
         // Report cold-launch failures before taking over the screen.
-        try await session.fetchFrame()
+        try await session.fetchFrame(launch: true)
         guard initscr() != nil else { throw TerminalError.unavailable }
         rmp_disable_byte_repeat()
         rmp_setup()
@@ -60,6 +61,7 @@ enum Terminal {
 @MainActor
 final class Session {
     var status: Row = [:]
+    var shortSkip: Row { status["shortTrackSkip"] as? Row ?? [:] }
     var channels: [Row] = []
     var notes: [Row] = []
     var spectrum: [Double] = []
@@ -89,6 +91,8 @@ final class Session {
     var messageIsError = false
     var messageUntil = ContinuousClock.now
     var showHelp = false
+    var commandRows: [String] = []
+    var commandIndex = 0
     var quit = false
     var panes: [Pane: Box] = [:]
     var overlay: Box?
@@ -108,12 +112,22 @@ final class Session {
         messageUntil = .now + .seconds(error ? 6 : 3)
     }
 
-    func fetchFrame() async throws {
-        guard let row = try await RMP.call(["telemetry"]) as? Row else {
+    func fetchFrame(launch: Bool = false) async throws {
+        guard let row = try await RMP.call(["telemetry"], launch: launch) as? Row else {
             throw CocoaError(.fileReadCorruptFile)
         }
         status = row
-        channels = row["channels"] as? [Row] ?? []
+        let nextChannels = row["channels"] as? [Row] ?? []
+        if channels.count != nextChannels.count, channels.indices.contains(channelIndex) {
+            let selected = channels[channelIndex]
+            if let index = nextChannels.firstIndex(where: {
+                num($0, "port") == num(selected, "port")
+                    && num($0, "channel") == num(selected, "channel")
+            }) {
+                channelIndex = index
+            }
+        }
+        channels = nextChannels
         notes = row["notes"] as? [Row] ?? []
         spectrum = row["spectrum"] as? [Double] ?? []
         peaks = row["spectrumPeaks"] as? [Double] ?? []
@@ -125,8 +139,11 @@ final class Session {
         let previous = status
         let reconnecting = !connected
         do {
+            let previousSkip = shortSkip
             try await fetchFrame()
             if reconnecting || num(previous, "queueIndex") != num(status, "queueIndex")
+                || flag(previousSkip, "enabled") != flag(shortSkip, "enabled")
+                || num(previousSkip, "thresholdSeconds") != num(shortSkip, "thresholdSeconds")
                 || num(previous, "queueRevision") != num(status, "queueRevision")
                 || queueRows.count != Int(num(status, "queueCount"))
             {
@@ -200,6 +217,10 @@ final class Session {
         RMP.resolvePaths(&args)
         do {
             let value = try await RMP.call(args)
+            if args.first == "quit" {
+                quit = true
+                return
+            }
             if screen != .monitor,
                 args[0] == "play" || args.starts(with: ["queue", "play"])
                     || args.starts(with: ["playlist", "play"])
@@ -218,6 +239,8 @@ final class Session {
                 setMessage("完成 · \(args.prefix(2).joined(separator: " "))")
             }
             await updateStatus()
+        } catch RMPWireError.notRunning where args.first == "quit" {
+            quit = true
         } catch { setMessage(error.localizedDescription, error: true) }
     }
 

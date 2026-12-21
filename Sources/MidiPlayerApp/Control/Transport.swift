@@ -470,16 +470,29 @@ extension PlayerControlService {
     }
 
     /// One row per source (port, channel), 1-based, in telemetry order;
-    /// muted/soloed sources without telemetry still appear.
-    func channelRows(includeSilent: Bool = false) -> [[String: Any]] {
+    /// muted/soloed sources without telemetry still appear. `presetName` is
+    /// the GUI staff display name (`StaffState.displayName`): MT-32 song
+    /// names win, generic `Program N` live names fall back to the score
+    /// part, and paused playback keeps the part name unless programs match.
+    func channelRows(forMonitor: Bool = false) -> [[String: Any]] {
         var rows: [[String: Any]] = []
         var seen = Set<UInt16>()
         func key(_ port: UInt8, _ channel: UInt8) -> UInt16 {
             UInt16(port) << 8 | UInt16(channel)
         }
-        let snapshots = includeSilent ? vm.staffChannels : vm.channels
-        for destKey in includeSilent ? vm.staffKeys : vm.channelOrder {
+        let snapshots = forMonitor ? vm.staffChannels : vm.channels
+        let order = forMonitor && vm.channels.isEmpty ? vm.staffKeys : vm.channelOrder
+        let segment = vm.scoreSnapshot?.segments.first { $0.index == vm.position.segment }
+        let showEmpty = vm.settings.showEmptyChannels
+        let parts = ScoreLayoutModel.partsByStaff(segment, showEmpty: showEmpty)
+        // Filter by the whole segment, never by current peaks or the visible note window.
+        let hideUnused = forMonitor && !showEmpty && segment != nil
+        let playing = vm.transport.isPlaying
+        for destKey in order {
             guard let snap = snapshots[destKey] else { continue }
+            let part = parts[StaffID(port: destKey.destPort, channel: destKey.destChannel)]
+            if hideUnused && part == nil { continue }
+            let presetName = StaffState.displayName(part: part, live: snap, playing: playing)
             for source in snap.sourceChannels {
                 let k = key(source.port, source.channel)
                 guard seen.insert(k).inserted else { continue }
@@ -491,7 +504,7 @@ extension PlayerControlService {
                     "destPort": Int(snap.key.destPort) + 1,
                     "destChannel": Int(snap.key.destChannel) + 1,
                     "program": Int(snap.program),
-                    "presetName": snap.presetName,
+                    "presetName": presetName,
                     "isDrum": snap.isDrum,
                     "volume": Int(snap.volume),
                     "pan": Int(snap.pan),
@@ -502,6 +515,8 @@ extension PlayerControlService {
                 ])
             }
         }
+        // Retain unmapped mute/solo controls for CLI callers, not as extra score rows.
+        if hideUnused { return rows }
         for k in vm.transport.mutedSources.union(vm.transport.soloedSources).sorted()
         where !seen.contains(k) {
             rows.append([

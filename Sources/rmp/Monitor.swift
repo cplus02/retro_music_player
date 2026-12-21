@@ -18,6 +18,25 @@ private struct MonLayout {
     var plotW = 0
 }
 
+/// Quantize the score once, then translate every note and bar by the same cells.
+private struct RollAxis {
+    let now: Double
+    let head: Int
+    let scale: Double
+    let origin: Int
+
+    init(_ layout: MonLayout, now: Double) {
+        self.now = now
+        scale = Double(layout.plotW - 1) / 8
+        head = layout.plotX + Int(scale.rounded())
+        origin = head - Int((now * scale).rounded())
+    }
+
+    func column(_ seconds: Double) -> Int {
+        origin + Int((seconds * scale).rounded())
+    }
+}
+
 private struct MonNote {
     var lane: Int
     var pitch: Int
@@ -111,6 +130,7 @@ extension Session {
     /// Channel rows; when telemetry is absent, derive lanes from notes.
     private func monLanes() -> [Row] {
         if !channels.isEmpty { return channels }
+        if let parts = status["rollParts"] as? [Row], !parts.isEmpty { return parts }
         var seen: [String: Row] = [:]
         var order: [String] = []
         for n in notes {
@@ -218,101 +238,59 @@ extension Session {
         return l
     }
 
-    private func monX(_ t: Double, _ lay: MonLayout, _ t0: Double) -> Int {
-        let frac = (t - t0) / 8.0
-        return lay.plotX + min(lay.plotW - 1, max(0, Int((frac * Double(lay.plotW)).rounded())))
-    }
-
-    /// Draw one lane's notes. Live notes take full blocks, recent trails
-    /// fade through half blocks, future notes are hatched; pitch maps
-    /// vertically inside the lane.
+    /// Draw sounding notes last so nearby notes sharing a cell cannot erase them.
+    @discardableResult
     private func monDrawLaneNotes(
-        _ laneNotes: [MonNote], lay: MonLayout, laneIndex: Int, now: Double,
-        color: Ink, selected: Bool, drum: Bool
-    ) {
-        let laneTop = lay.plotY + (laneIndex - lay.offset) * lay.laneH
-        guard laneTop + lay.laneH <= lay.plotY + lay.visible * lay.laneH else { return }
-        let t0 = now - 3
-        var lo = 127
-        var hi = 0
-        for n in laneNotes where n.end >= t0 && n.start <= now + 5 {
-            lo = min(lo, n.pitch)
-            hi = max(hi, n.pitch)
-        }
-        if lo > hi {
-            lo = 60
-            hi = 72
-        }
-        if hi - lo < 11 {
-            let mid = (lo + hi) / 2
-            lo = mid - 6
-            hi = mid + 6
-        }
-        func subRow(_ pitch: Int) -> Int {
-            guard lay.laneH > 1 else { return 0 }
-            let f = Double(pitch - lo) / Double(max(1, hi - lo))
-            return max(0, min(lay.laneH - 1, Int(((1 - f) * Double(lay.laneH - 1)).rounded())))
-        }
-        // Faint center line for silent lanes.
-        if laneNotes.isEmpty {
-            let y = laneTop + lay.laneH / 2
-            put(lay.plotX, y, String(repeating: "·", count: lay.plotW), .muted, width: lay.plotW)
-            return
-        }
-        for n in laneNotes {
-            guard n.end >= t0, n.start <= now + 5 else { continue }
-            let x0 = monX(n.start, lay, t0)
-            let x1 = max(x0, monX(n.end, lay, t0) - (n.end > n.start ? 1 : 0))
-            let y = laneTop + subRow(n.pitch)
-            let live = n.start <= now && n.end >= now
-            let recent = !live && n.end < now && now - n.end < 0.6
-            let wdt = x1 - x0 + 1
-            let glyph = live ? "█" : recent ? "▒" : n.end < now ? "░" : "━"
-            put(
-                x0, y, String(repeating: glyph, count: wdt), color, width: wdt,
-                bold: live && selected)
-            if live, wdt >= 4 {
-                put(x0, y, monNoteName(n.pitch, drum: drum), color, width: wdt, bold: true)
+        _ laneNotes: [MonNote], lay: MonLayout, laneIndex: Int, axis: RollAxis,
+        color: Ink, part: Row?
+    ) -> Int? {
+        let top = lay.plotY + (laneIndex - lay.offset) * lay.laneH
+        let low = part?["lowPitch"] as? Int ?? 36
+        let high = part?["highPitch"] as? Int ?? 96
+        let span = max(12, high - low)
+        let bottomPitch = (low + high - span) / 2
+        var sounding: Int?
+        for live in [false, true] {
+            for note in laneNotes {
+                let active = note.start <= axis.now && axis.now < note.end
+                guard active == live else { continue }
+                let past = note.end <= axis.now
+                if past && axis.now - note.end > 0.4 { continue }
+                let start = axis.column(note.start)
+                let end = max(start + 1, axis.column(note.end), live ? axis.head + 1 : start)
+                let left = max(lay.plotX, start, past || live ? lay.plotX : axis.head + 1)
+                let right = min(lay.plotX + lay.plotW, end, past ? axis.head : end)
+                guard right > left else { continue }
+                let pitch = min(span, max(0, note.pitch - bottomPitch))
+                let y = top + ((span - pitch) * (lay.laneH - 1) + span / 2) / span
+                let glyph = live ? "█" : past ? "░" : "─"
+                put(
+                    left, y, String(repeating: glyph, count: right - left),
+                    past ? .muted : color, width: right - left, bold: live)
+                if live { sounding = max(sounding ?? note.pitch, note.pitch) }
             }
         }
+        return sounding
     }
 
-    private func monDrawGrid(_ lay: MonLayout, now: Double, box: Box) {
-        let t0 = now - 3
-        // Measure / beat grid from BPM + meter when available.
-        let bpm = num(status, "bpm")
-        var beatsPerBar = 4
-        let meter = str(status, "meter")
-        if let head = meter.split(separator: "/").first, let v = Int(head), (1...12).contains(v) {
-            beatsPerBar = v
-        }
-        let beatDur = bpm > 0 ? 60.0 / bpm : 1.0
-        let beatSpacing = beatDur / 8.0 * Double(lay.plotW)
-        let drawBeats = beatSpacing >= 2
-        var beatIdx = Int((t0 / beatDur).rounded(.up))
-        while true {
-            let t = Double(beatIdx) * beatDur
-            if t > now + 5 { break }
-            let x = monX(t, lay, t0)
-            let isBar = ((beatIdx % beatsPerBar) + beatsPerBar) % beatsPerBar == 0
-            let isSecond = abs(t - t.rounded()) < 0.001 && beatDur != 1
-            if isBar || isSecond || drawBeats {
-                let ink: Ink = isBar ? .normal : .muted
-                let ch = isBar ? "│" : "┆"
+    private func monDrawGrid(_ lay: MonLayout, axis: RollAxis, box: Box) {
+        if let bars = status["barSeconds"] as? [Double] {
+            var last = lay.plotX - 4
+            for bar in bars {
+                let x = axis.column(bar)
+                guard x >= last + 4, x < lay.plotX + lay.plotW else { continue }
                 for y in lay.plotY..<lay.plotY + lay.visible * lay.laneH {
-                    put(x, y, ch, ink, width: 1)
+                    put(x, y, "┆", .muted, width: 1)
                 }
+                last = x
             }
-            beatIdx += 1
-            if beatIdx > 100_000 { break }
         }
-        // Header: second offsets, NOW marker.
         if lay.headerH == 1 {
             let hy = box.y
-            if lay.plotW >= 24 {
-                for off in -3...5 {
+            if lay.plotW >= 32 {
+                for off in -1...7 {
                     let label = off == 0 ? "NOW" : off > 0 ? "+\(off)" : "\(off)"
-                    let x = monX(now + Double(off), lay, t0)
+                    let x = axis.head + Int((Double(off) * axis.scale).rounded())
                     put(
                         max(
                             lay.plotX,
@@ -321,8 +299,7 @@ extension Session {
                         width: 4, bold: off == 0)
                 }
             } else {
-                let x = monX(now, lay, t0)
-                put(max(lay.plotX, x - 1), hy, "▼", .accent, width: 3, bold: true)
+                put(max(lay.plotX, axis.head - 1), hy, "▼", .accent, width: 3, bold: true)
             }
             if lay.labelW >= 8 {
                 put(box.x, hy, "樂器", .muted, width: lay.labelW)
@@ -335,10 +312,9 @@ extension Session {
         }
     }
 
-    private func monDrawPlayhead(_ lay: MonLayout, now: Double) {
-        let x = monX(now, lay, now - 3)
+    private func monDrawPlayhead(_ lay: MonLayout, axis: RollAxis) {
         for y in lay.plotY..<lay.plotY + lay.visible * lay.laneH {
-            put(x, y, "│", .accent, width: 1, bold: true)
+            put(axis.head, y, "│", .accent, width: 1, bold: true)
         }
     }
 
@@ -351,8 +327,11 @@ extension Session {
             return
         }
         let lay = monRollLayout(box, lanes: lanes)
-        let now = monNow
-        monDrawGrid(lay, now: now, box: box)
+        let axis = RollAxis(lay, now: monNow)
+        monDrawGrid(lay, axis: axis, box: box)
+        monDrawPlayhead(lay, axis: axis)
+        var parts: [Int: Row] = [:]
+        for part in status["rollParts"] as? [Row] ?? [] { parts[monKey(part)] = part }
         let allNotes = Dictionary(grouping: monNotes(lanes: lanes), by: \.lane)
         let anySolo = lanes.contains { flag($0, "soloed") }
         // Boundary between gutter and plot.
@@ -370,23 +349,30 @@ extension Session {
             let drum = flag(row, "isDrum") || Int(num(row, "channel")) == 10
             let color = monColor(row, idx)
             let laneNotes = allNotes[idx] ?? []
-            monDrawLaneNotes(
-                laneNotes, lay: lay, laneIndex: idx, now: now, color: color, selected: selected,
-                drum: drum)
-            // Gutter: instrument name, centered in the lane.
-            let active = laneNotes.contains { $0.start <= now && $0.end >= now }
+            let key = monKey(row)
+            let pitch = monDrawLaneNotes(
+                laneNotes, lay: lay, laneIndex: idx, axis: axis, color: color,
+                part: parts[key])
             var name = str(row, "presetName")
             if name.isEmpty { name = drum ? "鼓組" : "—" }
-            let gtext = active ? "\(monLabel(row, idx)) \(name) ●" : "\(monLabel(row, idx)) \(name)"
+            let gtext = "\(monLabel(row, idx)) \(name)"
+            let noteWidth = lay.labelW >= 15 ? (drum ? 6 : 4) : 0
+            let nameWidth = lay.labelW - noteWidth
             let gy = laneTop + lay.laneH / 2
             let dimmed = flag(row, "muted") || (anySolo && !flag(row, "soloed"))
             if selected {
                 put(
                     box.x, gy, String(repeating: " ", count: lay.labelW), .accent,
                     width: lay.labelW, inverse: true)
-                put(box.x, gy, gtext, .accent, width: lay.labelW, bold: true, inverse: true)
-            } else {
-                put(box.x, gy, gtext, dimmed ? .muted : color, width: lay.labelW, bold: drum)
+            }
+            let ink: Ink = selected ? .accent : dimmed ? .muted : color
+            put(
+                box.x, gy, gtext, ink, width: nameWidth - 1, bold: selected || drum,
+                inverse: selected)
+            if let pitch, noteWidth > 0 {
+                put(
+                    box.x + nameWidth, gy, monNoteName(pitch, drum: drum), ink,
+                    width: noteWidth, bold: true, inverse: selected)
             }
             // L/R meter + M/S flags on the right.
             if lay.meterW >= 4 {
@@ -421,7 +407,6 @@ extension Session {
                 }
             }
         }
-        monDrawPlayhead(lay, now: now)
     }
 
     // MARK: - Mixer
@@ -675,12 +660,12 @@ extension Session {
             let lay = MonLayout(
                 headerH: 0, labelW: 0, meterW: 0, laneH: min(3, stripH), visible: 1, offset: sel,
                 plotX: detailX, plotY: y, plotW: detailW)
-            for yy in y..<box.bottom { put(detailX, yy, "┆", .muted, width: detailW) }
+            let axis = RollAxis(lay, now: now)
+            let key = monKey(row)
+            let part = (status["rollParts"] as? [Row])?.first { monKey($0) == key }
+            monDrawPlayhead(lay, axis: axis)
             monDrawLaneNotes(
-                allNotes, lay: lay, laneIndex: sel, now: now, color: color, selected: true,
-                drum: drum)
-            let px = detailX + Int((3.0 / 8.0) * Double(detailW))
-            for yy in y..<box.bottom { put(px, yy, "│", .accent, width: 1, bold: true) }
+                allNotes, lay: lay, laneIndex: sel, axis: axis, color: color, part: part)
         }
     }
 

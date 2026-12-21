@@ -601,7 +601,6 @@ extension PlayerControlService {
             throw ControlError.failed("playlist \"\(doc.name)\" is empty")
         }
         let queue = plQC.queue
-        let queueWasEmpty = queue.queue.isEmpty
         // Never replace a live (let alone dirty/unsaved) queue silently: the
         // GUI would prompt, the CLI requires an explicit --yes instead.
         if !queue.queue.isEmpty || queue.isDirty {
@@ -615,16 +614,10 @@ extension PlayerControlService {
         plStore.refreshMissing(for: doc.items)
         if let atIndex {
             await plQC.replaceQueueAndPlay(doc, at: atIndex - 1)
-        } else if queueWasEmpty {
-            guard plQC.playPlaylist(id: doc.id) else {
-                throw ControlError.failed(
-                    "could not play playlist \"\(doc.name)\" (empty or unreadable)")
-            }
         } else {
-            // Non-empty queue with --yes: route through the same pending-play
-            // confirmation the GUI uses, confirmed immediately.
-            _ = plQC.playPlaylist(id: doc.id)
-            await plQC.confirmPlayPlaylist(doc)
+            guard await plQC.startPlaylist(doc) else {
+                throw ControlError.failed("No eligible track started in playlist \"\(doc.name)\"")
+            }
         }
         var out: [String: Any] = [
             "ok": true,
@@ -780,10 +773,9 @@ extension PlayerControlService {
             throw ControlError.invalid("playlist skip mode must be on, off, or inherit")
         }
         plStore.updateShortTrackSkip(preference, for: summary.id)
-        // Keep the coordinator's cached preference in step when this list is
-        // the live queue source (non-nil case only; its API has no nil form).
-        if let preference, plQC.queue.sourceListID == summary.id {
-            plQC.updateShortTrackSkip(preference)
+        if plQC.queue.sourceListID == summary.id {
+            plQC.reloadShortTrackSkipCache()
+            plQC.sessionSkip = nil
         }
         var out = plDocDict(try plDocument(summary: summary))
         out["ok"] = true

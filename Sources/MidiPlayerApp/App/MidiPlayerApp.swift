@@ -25,7 +25,7 @@ private final class ControlInbox {
         waiting.removeAll()
     }
 
-    func reply(to data: Data) async -> Data {
+    func reply(to data: Data) async -> RMPWire.Reply {
         if let service { return await service.reply(to: data) }
         let ready = await withCheckedContinuation { waiting.append($0) }
         return await ready.reply(to: data)

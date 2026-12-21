@@ -20,7 +20,7 @@ extension PlayerControlService {
 
     /// Channel rows with peaks/volume/pan clamped to the wire ranges.
     private func telemetryChannels() -> [[String: Any]] {
-        channelRows(includeSilent: true).map { row in
+        channelRows(forMonitor: true).map { row in
             var row = row
             for key in ["peakL", "peakR"] {
                 let value = row[key] as? Double ?? 0
@@ -34,22 +34,32 @@ extension PlayerControlService {
         }
     }
 
-    /// Notes overlapping `[center-3, center+5]` absolute score seconds.
+    /// Notes and bar lines from one second behind to seven seconds ahead.
     /// Measure buckets bound the scan to nearby measures (plus one
     /// preceding measure so notes held across the window edge appear);
     /// the whole score is never walked per poll.
-    private func nearbyNotes(center: Double) -> [[String: Any]] {
+    private func addRoll(to dict: inout [String: Any], center: Double) {
+        dict["notes"] = []
         let center = center.isFinite ? max(center, 0) : 0
         guard
             let snapshot = vm.scoreSnapshot,
             let segment = snapshot.segments.first(where: { $0.index == vm.position.segment }),
             !segment.timeline.notesByMeasure.isEmpty
-        else { return [] }
+        else { return }
+        let showEmpty = vm.settings.showEmptyChannels
+        dict["rollParts"] = segment.timeline.parts.compactMap { part -> [String: Int]? in
+            guard showEmpty || part.noteCount > 0 else { return nil }
+            return [
+                "port": Int(part.destPort) + 1, "channel": Int(part.destChannel) + 1,
+                "lowPitch": Int(part.lowPitch), "highPitch": Int(part.highPitch),
+            ]
+        }
         // Measure seconds are absolute (segment offset included); note
         // spans are segment-local, so shift by the segment offset.
         let offset = segment.measures.first?.seconds ?? 0
-        let loLocal = center - 3 - offset
-        let hiLocal = center + 5 - offset
+        let window = (center - 1)...(center + 7)
+        let loLocal = window.lowerBound - offset
+        let hiLocal = window.upperBound - offset
         let measures = segment.measures
         func firstMeasureAfter(_ seconds: Double) -> Int {
             var lo = 0
@@ -60,11 +70,11 @@ extension PlayerControlService {
             }
             return lo
         }
-        let lastMeasure =
-            min(
-                max(firstMeasureAfter(center + 5) - 1, 0), segment.timeline.notesByMeasure.count - 1
-            )
-        let firstMeasure = min(max(firstMeasureAfter(center - 3) - 2, 0), lastMeasure)
+        let first = max(0, firstMeasureAfter(window.lowerBound) - 1)
+        let end = firstMeasureAfter(window.upperBound)
+        dict["barSeconds"] = measures[first..<end].map(\.seconds)
+        let lastMeasure = min(max(end - 1, 0), segment.timeline.notesByMeasure.count - 1)
+        let firstMeasure = min(max(first - 1, 0), lastMeasure)
         var rows: [[String: Any]] = []
         for measure in firstMeasure...lastMeasure {
             for note in segment.timeline.notesByMeasure[measure]
@@ -78,7 +88,7 @@ extension PlayerControlService {
                 ])
             }
         }
-        return rows
+        dict["notes"] = rows
     }
 
     func telemetryDict() async -> [String: Any] {
@@ -96,7 +106,7 @@ extension PlayerControlService {
             Double($0) / Double(SpectrumDSP.cellsPerBand)
         }
         dict["channels"] = telemetryChannels()
-        dict["notes"] = nearbyNotes(center: score)
+        addRoll(to: &dict, center: score)
         dict["scoreSeconds"] = score
         dict["bpm"] = bpm.isFinite ? bpm : 0
         dict["voices"] = voices
@@ -109,6 +119,7 @@ extension PlayerControlService {
         dict["playlistRevision"] = vm.playlistStore.revision
         dict["shuffleEnabled"] = vm.queueCoordinator.queue.shuffleEnabled
         dict["repeatMode"] = vm.queueCoordinator.queue.repeatMode.rawValue
+        dict["shortTrackSkip"] = shortSkipState()
         return dict
     }
 }

@@ -3,6 +3,7 @@
 // (volume/tempo/backend must never write global settings).
 import Foundation
 import MidiEngineKit
+import MidiSequencer
 import Testing
 
 @testable import MidiPlayerAppKit
@@ -25,6 +26,41 @@ struct ControlTransportTests {
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")),
             library: LibraryStore(persists: false))
         return (PlayerControlService(vm: vm, actions: AppCommandActions()), vm, settings)
+    }
+
+    private func liveSnapshot(
+        program: UInt8, presetName: String, destination: UInt8 = 0
+    ) -> ChannelTelemetrySnapshot {
+        ChannelTelemetrySnapshot(
+            key: DestinationKey(backend: .mt32, destPort: 0, destChannel: destination),
+            program: program, bankMSB: 0, bankLSB: 0, isDrum: false,
+            activeMaskLo: 0, activeMaskHi: 0, volume: 100, pan: 64,
+            reverbSend: 0, chorusSend: 0, pitchBend: 8192, lastFallback: nil,
+            peakL: 0, peakR: 0, presetName: presetName, sourceChannels: [(0, 0)])
+    }
+
+    private func scorePart(
+        program: UInt8, presetName: String, programNames: [UInt8: String] = [:]
+    ) -> ScorePart {
+        ScorePart(
+            backend: 0, destPort: 0, destChannel: 0, isDrum: false, program: program,
+            bankMSB: nil, bankLSB: nil, presetName: presetName, family: .keyboard,
+            clef: .treble, lowPitch: 0, highPitch: 127, noteCount: 1,
+            programNames: programNames)
+    }
+
+    @Test @MainActor func quitOnlyAfterValidRequest() async throws {
+        let (service, _, _) = try makeService()
+        let invalid = await service.reply(to: Data(#"["quit","extra"]"#.utf8))
+        #expect(!invalid.quit)
+        let error = try #require(
+            try JSONSerialization.jsonObject(with: invalid.data) as? [String: Any])
+        #expect(error["ok"] as? Bool == false)
+        let valid = await service.reply(to: Data(#"["quit"]"#.utf8))
+        #expect(valid.quit)
+        let reply = try #require(
+            try JSONSerialization.jsonObject(with: valid.data) as? [String: Any])
+        #expect(reply["ok"] as? Bool == true)
     }
 
     @Test @MainActor func statusWithoutSongIsComplete() async throws {
@@ -196,5 +232,102 @@ struct ControlTransportTests {
             #expect(row["soloed"] as? Bool != nil)
             #expect(row["program"] as? Int != nil)
         }
+    }
+
+    @Test @MainActor func monitorUsesScoreDestinationsEvenDuringRests() async throws {
+        let harness = try ControlQueueHarness()
+        defer { harness.tearDown() }
+        let (service, vm) = (harness.service, harness.player)
+        await vm.load(url: try harness.song("one-part.mid"))
+        var used = liveSnapshot(program: 0, presetName: "Program 1")
+        used.sourceChannels = [(0, 9)]
+        var unused = liveSnapshot(program: 0, presetName: "Program 1", destination: 9)
+        unused.sourceChannels = [(0, 0)]
+        vm.channels = [used.key: used, unused.key: unused]
+        vm.channelOrder = [unused.key, used.key]
+        _ = try await service.transport(["channel", "mute", "1", "1"])
+        _ = try await service.transport(["channel", "solo", "1", "10"])
+        vm.settings.showEmptyChannels = false
+        let frame = await service.telemetryDict()
+        let rows = try #require(frame["channels"] as? [[String: Any]])
+        #expect(rows.compactMap { $0["channel"] as? Int } == [10])
+        #expect(rows.first?["destChannel"] as? Int == 1)
+        #expect(rows.first?["soloed"] as? Bool == true)
+        #expect(service.channelRows().compactMap { $0["channel"] as? Int } == [1, 10])
+        vm.settings.showEmptyChannels = true
+        let expanded = await service.telemetryDict()
+        let all = try #require(expanded["channels"] as? [[String: Any]])
+        #expect(all.compactMap { $0["channel"] as? Int } == [1, 10])
+        #expect(all.first?["muted"] as? Bool == true)
+    }
+
+    // The shared GUI/CLI staff-name rule (StaffState.displayName).
+    @Test func displayNameMT32SongNameWinsEvenPaused() {
+        let part = scorePart(
+            program: 12, presetName: "ROM Patch", programNames: [12: "Song Timbre"])
+        let live = liveSnapshot(program: 12, presetName: "ROM Patch")
+        #expect(StaffState.displayName(part: part, live: live, playing: false) == "Song Timbre")
+        // A program the song never named falls through to the part rules.
+        let other = liveSnapshot(program: 13, presetName: "Other Patch")
+        #expect(StaffState.displayName(part: part, live: other, playing: false) == "ROM Patch")
+    }
+
+    @Test func displayNameFallsBackToPartForGenericProgramNames() {
+        // FM-style generic live names never replace the part name.
+        let part = scorePart(program: 0, presetName: "Acoustic Grand Piano")
+        let live = liveSnapshot(program: 0, presetName: "Program 1")
+        #expect(
+            StaffState.displayName(part: part, live: live, playing: true)
+                == "Acoustic Grand Piano")
+        #expect(
+            StaffState.displayName(part: part, live: live, playing: false)
+                == "Acoustic Grand Piano")
+    }
+
+    @Test func displayNamePausedMismatchKeepsPartPlayingUsesLive() {
+        let part = scorePart(program: 0, presetName: "Acoustic Grand Piano")
+        let live = liveSnapshot(program: 56, presetName: "Trumpet")
+        #expect(
+            StaffState.displayName(part: part, live: live, playing: false)
+                == "Acoustic Grand Piano")
+        #expect(StaffState.displayName(part: part, live: live, playing: true) == "Trumpet")
+        // Paused with a matching program still trusts the live name.
+        let match = liveSnapshot(program: 0, presetName: "Live Piano")
+        #expect(StaffState.displayName(part: part, live: match, playing: false) == "Live Piano")
+    }
+
+    @Test func displayNameWithoutPartOrLive() {
+        let live = liveSnapshot(program: 40, presetName: "Violin")
+        #expect(StaffState.displayName(part: nil, live: live, playing: false) == "Violin")
+        let part = scorePart(program: 40, presetName: "Violin (part)")
+        #expect(StaffState.displayName(part: part, live: nil, playing: false) == "Violin (part)")
+        #expect(
+            StaffState.displayName(part: nil, live: nil, playing: false)
+                == DesignTokens.Copy.unknownValue)
+    }
+
+    @Test @MainActor func channelListUsesGUIStaffDisplayName() async throws {
+        let harness = try ControlQueueHarness()
+        defer { harness.tearDown() }
+        let (service, vm) = (harness.service, harness.player)
+        await vm.load(url: try harness.song("staff-name.mid"))
+        let segment = try #require(
+            vm.scoreSnapshot?.segments.first { $0.index == vm.position.segment })
+        let part = try #require(
+            segment.timeline.parts.first { $0.destPort == 0 && $0.destChannel == 0 })
+        // Both sources fan into dest ch 1; the live program (56) mismatches
+        // the part program, and playback is paused.
+        var snap = liveSnapshot(program: 56, presetName: "Trumpet")
+        snap.sourceChannels = [(0, 0), (0, 5)]
+        vm.channels = [snap.key: snap]
+        vm.channelOrder = [snap.key]
+        vm.transport.playbackState = .paused
+        let pausedRows = service.channelRows()
+        #expect(pausedRows.count == 2)
+        #expect(pausedRows.map { $0["channel"] as? Int } == [1, 6])
+        #expect(pausedRows.allSatisfy { $0["presetName"] as? String == part.presetName })
+        vm.transport.playbackState = .playing
+        let playingRows = service.channelRows()
+        #expect(playingRows.allSatisfy { $0["presetName"] as? String == "Trumpet" })
     }
 }

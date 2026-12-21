@@ -14,6 +14,7 @@ final class Controls {
 
     private enum Mode {
         case synth
+        case skip
         case soundstage
         case export
     }
@@ -63,6 +64,7 @@ final class Controls {
 
     // Synth state (rows come from `synth list`).
     private var synthRows: [Row] = []
+    private var skipDraft = ""
 
     // SoundStage state (dictionary comes from `soundstage status`).
     private var stage: Row = [:]
@@ -123,6 +125,11 @@ final class Controls {
         selected = 0
         scrollOffset = 0
         switch key {
+        case "t":
+            mode = .skip
+            active = true
+            skipDraft = ""
+            await session.updateStatus()
         case "y":
             mode = .synth
             active = true
@@ -161,7 +168,18 @@ final class Controls {
             handleEditing(key, session: session)
             return
         }
+        if mode == .skip, selected == 1 {
+            if key.count == 1, let digit = key.first, digit.isASCII, digit.isNumber {
+                if skipDraft.count < 3 { skipDraft += key }
+                return
+            }
+            if key == "backspace", !skipDraft.isEmpty {
+                skipDraft.removeLast()
+                return
+            }
+        }
         switch key {
+        case "Q": await session.execute(["quit"])
         case "escape":
             close()
         case "up":
@@ -345,6 +363,9 @@ final class Controls {
 
     private func refreshCurrent(session: Session) async {
         switch mode {
+        case .skip:
+            skipDraft = ""
+            await session.updateStatus()
         case .synth:
             await refreshSynthRows(session: session, announce: true)
         case .soundstage:
@@ -424,6 +445,16 @@ final class Controls {
     private func activateSelected(session: Session) async {
         guard let item = selectedItem(session: session) else { return }
         switch mode {
+        case .skip:
+            if item.id == "threshold", !skipDraft.isEmpty {
+                await setSkipThreshold(Int(skipDraft) ?? 0, session: session)
+            } else if item.id == "threshold" {
+                selected = 0
+            } else {
+                await session.execute([
+                    "skip-short", flag(session.shortSkip, "enabled") ? "off" : "on",
+                ])
+            }
         case .synth:
             guard item.id.hasPrefix("synth:") else { return }
             await applySynth(String(item.id.dropFirst(6)), session: session)
@@ -445,6 +476,13 @@ final class Controls {
     private func adjustSelected(by direction: Int, session: Session) async {
         guard let item = selectedItem(session: session) else { return }
         switch mode {
+        case .skip:
+            if item.id == "threshold" {
+                let seconds = Int(skipDraft) ?? Int(num(session.shortSkip, "thresholdSeconds"))
+                await setSkipThreshold(seconds + direction, session: session)
+            } else {
+                await session.execute(["skip-short", direction > 0 ? "on" : "off"])
+            }
         case .synth:
             moveSelection(by: direction, session: session)
         case .soundstage:
@@ -456,6 +494,20 @@ final class Controls {
                 await adjustExportItem(item.id, by: direction, session: session)
             }
         }
+    }
+
+    // MARK: Short tracks
+
+    private func setSkipThreshold(_ seconds: Int, session: Session) async {
+        let low = Int(num(session.shortSkip, "minSeconds"))
+        let high = Int(num(session.shortSkip, "maxSeconds"))
+        guard seconds >= low, seconds <= high else {
+            setNotice("請輸入 \(low) 到 \(high) 秒", error: true, session: session)
+            return
+        }
+        skipDraft = ""
+        notice = ""
+        await session.execute(["skip-short", "--threshold", String(seconds)])
     }
 
     // MARK: Synth
@@ -802,10 +854,21 @@ final class Controls {
 
     private func currentItems(session: Session) -> [OverlayItem] {
         switch mode {
+        case .skip:
+            skipItems(session.shortSkip)
         case .synth: synthItems()
         case .soundstage: soundStageItems()
         case .export: exportItems(session: session)
         }
+    }
+
+    private func skipItems(_ skip: Row) -> [OverlayItem] {
+        guard !skip.isEmpty else { return [] }
+        let seconds = skipDraft.isEmpty ? "\(Int(num(skip, "thresholdSeconds")))" : skipDraft + "▏"
+        return [
+            OverlayItem(id: "enabled", label: "跳過短曲", value: onOff(flag(skip, "enabled"))),
+            OverlayItem(id: "threshold", label: "曲長上限", value: "≤ \(seconds) 秒"),
+        ]
     }
 
     private func synthItems() -> [OverlayItem] {
@@ -990,6 +1053,10 @@ final class Controls {
         let title: String
         let info: String
         switch mode {
+        case .skip:
+            title = "跳過短曲 · 手動選曲仍會播放"
+            let scope = ["session": "本次播放", "playlist": "播放清單", "system": "系統預設"]
+            info = "目前依據：\(scope[str(session.shortSkip, "scope")] ?? "—") · 調整只在本次工作階段有效"
         case .synth:
             title = "合成器（音色後端）"
             let name = str(session.status, "backendName")
@@ -1070,6 +1137,8 @@ final class Controls {
             return "Enter 確認 · Esc 取消 · Backspace 刪除 · Tab 下一欄"
         }
         switch mode {
+        case .skip:
+            return "↑↓ 選擇 · ←→ 調整 · 數字輸入秒數 · Enter 套用 · Esc 返回"
         case .synth:
             return "↑↓ 選擇 · Enter 使用 · r 重新整理 · Esc 關閉"
         case .soundstage:

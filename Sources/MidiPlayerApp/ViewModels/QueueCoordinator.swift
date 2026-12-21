@@ -301,6 +301,9 @@ public final class QueueCoordinator {
     /// 呼叫：所有佇列／來源變動路徑都匯經此處。同清單內零磁碟 I/O。
     private func refreshShortTrackSkipCache() {
         guard queue.sourceListID != cachedSourceListID else { return }
+        // Session override（CLI `skip-short`）只屬於設定當下的佇列來源：
+        // 換來源清單時清除，讓新清單的清單級設定生效，不被舊 session 蓋過。
+        if sessionSkip != nil { sessionSkip = nil }
         reloadShortTrackSkipCache()
     }
 
@@ -1312,14 +1315,14 @@ public final class QueueCoordinator {
         await startPlaylist(doc)
     }
 
-    private func startPlaylist(_ doc: PlaylistDocument) async {
+    @discardableResult
+    func startPlaylist(_ doc: PlaylistDocument) async -> Bool {
         queue.forceLoad(doc)
         syncQueueState()
         syncPlaylistStandardsAction()
         let skip = effectiveShortTrackSkip
         guard skip.enabled else {
-            await playQueueItem(at: 0)
-            return
+            return await playQueueItem(at: 0)
         }
         // 啟用短曲跳過：從頭找第一首合格曲目起播。已知短曲零載入略過、
         // 未知時長先無副作用靜態探測（不觸碰現場引擎、不動卡片），探測
@@ -1331,7 +1334,7 @@ public final class QueueCoordinator {
         let segmentOf = library.segmentCountLookup()
         var skippedShort = 0
         for index in queue.queue.indices {
-            guard generation == navigationGeneration else { return }
+            guard generation == navigationGeneration else { return false }
             let item = queue.queue[index]
             let resolved = BookmarkResolver.resolve(item)
             guard let url = resolved.url else {
@@ -1346,7 +1349,7 @@ public final class QueueCoordinator {
             }
             if knownSegments == nil || known == nil {
                 let probed = await inspectSongAction(url)
-                guard generation == navigationGeneration else { return }
+                guard generation == navigationGeneration else { return false }
                 if probed.segmentCount == 0 { continue }  // 探測零軌：靜默略過
                 if known == nil, let inspected = probed.durationSeconds,
                     skip.shouldSkip(durationSeconds: inspected)
@@ -1362,30 +1365,31 @@ public final class QueueCoordinator {
                 && currentSongURLProvider()?.standardizedFileURL == expected
             if loadedOK, loadedIsZeroTrack() {
                 await unloadTriedShortSong()
-                if generation != navigationGeneration { return }
+                if generation != navigationGeneration { return false }
                 continue  // 載入複檢零軌：卸載續跳（靜默）
             }
             if loadedOK, skip.shouldSkip(durationSeconds: currentSongDurationProvider()) {
                 skippedShort += 1
                 await unloadTriedShortSong()  // expected 已比對：世代過期也不殘留
-                if generation != navigationGeneration { return }
+                if generation != navigationGeneration { return false }
                 continue
             }
-            guard generation == navigationGeneration else { return }
+            guard generation == navigationGeneration else { return false }
             guard loadedOK else { continue }
             queue.play(at: index)
             if resolved.isStale, let sid = queue.sourceListID {
                 playlistStore.relink(item, in: sid, to: url)
             }
             syncQueueState()
-            guard generation == navigationGeneration else { return }
+            guard generation == navigationGeneration else { return false }
             await playAction()
-            return
+            return true
         }
         if skippedShort > 0 {
             toasts.enqueue(L10n.tr("shortSkip.noneLonger", Int64(skip.thresholdSeconds)))
         }
         syncQueueState()
+        return false
     }
 
     /// 在播放清單明細雙擊曲目：待播清單有內容時要先問使用者（加入／取代並播放／取消），

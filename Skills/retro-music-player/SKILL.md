@@ -10,6 +10,11 @@ share one playback session. Only request `rmp view main` or other window
 commands when the user wants a GUI. Never edit the app's library store directly,
 and never launch a second instance to work around an `rmp` error.
 
+Use `rmp quit --json` only when asked to exit the entire player, including
+open windows. It does not launch an absent player. Do not run discovery or
+`status` for this operation: those commands can start the player again.
+Use `rmp stop` when the user only wants to stop playback.
+
 ## Discover before you act
 
 The command surface evolves; do not guess verbs, arguments, or fields.

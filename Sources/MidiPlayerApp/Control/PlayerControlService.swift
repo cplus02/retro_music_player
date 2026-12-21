@@ -41,7 +41,7 @@ public final class PlayerControlService {
     }
 
     private static var commands: [String] {
-        ["help [command]", "capabilities", "watch", "telemetry"] + transportHelp + queueHelp
+        ["help [command]", "capabilities", "watch", "telemetry", "quit"] + transportHelp + queueHelp
             + playlistHelp
             + libraryHelp + trackHelp + exportHelp + presentationHelp
     }
@@ -60,6 +60,9 @@ public final class PlayerControlService {
             guard args.count == 1 else { throw ControlError.invalid("Usage: rmp capabilities") }
             return ["protocolVersion": 1, "commands": Self.commands, "settings": false]
                 as [String: Any]
+        case "quit":
+            guard args.count == 1 else { throw ControlError.invalid("Usage: rmp quit") }
+            return ["quitting": true]
         case "telemetry":
             guard args.count == 1 else { throw ControlError.invalid("Usage: rmp telemetry") }
             return await telemetryDict()
@@ -75,7 +78,7 @@ public final class PlayerControlService {
         }
     }
 
-    public func reply(to request: Data) async -> Data {
+    public func reply(to request: Data) async -> (data: Data, quit: Bool) {
         do {
             guard let args = try? JSONDecoder().decode([String].self, from: request),
                 !args.contains(where: { $0.utf8.contains(0) })
@@ -85,14 +88,16 @@ public final class PlayerControlService {
             guard JSONSerialization.isValidJSONObject(envelope) else {
                 throw ControlError.failed("Invalid command result")
             }
-            return try JSONSerialization.data(withJSONObject: envelope)
+            return (try JSONSerialization.data(withJSONObject: envelope), args.first == "quit")
         } catch {
             let detail = ((error as? ControlError) ?? .failed(error.localizedDescription)).detail
             let envelope: [String: Any] = [
                 "ok": false, "error": ["code": detail.code, "message": detail.message],
             ]
-            return (try? JSONSerialization.data(withJSONObject: envelope))
+            let data =
+                (try? JSONSerialization.data(withJSONObject: envelope))
                 ?? Data(#"{"ok":false,"error":{"code":"failed","message":"Encoding failed"}}"#.utf8)
+            return (data, false)
         }
     }
 }

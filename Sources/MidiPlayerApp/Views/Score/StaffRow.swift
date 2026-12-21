@@ -9,21 +9,31 @@ struct StaffState {
 
     /// Stable fallback name (the live preset name is rendered by StaffIdentity,
     /// so this struct does not depend on the 30 Hz telemetry snapshot).
-    var nameFallback: String { row.part?.presetName ?? DesignTokens.Copy.unknownValue }
+    var nameFallback: String { Self.displayName(part: row.part, live: nil, playing: false) }
+
+    /// Shared channel-name rule for the GUI staff row and the
+    /// CLI/telemetry `channel list` rows (`PlayerControlService.channelRows`):
+    /// MT-32 song patch/timbre names win over the ROM-default label, generic
+    /// live names (`Program N`, e.g. FM backends without a catalog) fall back
+    /// to the score part, and a live name only overrides the part while
+    /// playing (or when its program matches the part, or there is no part).
+    static func displayName(
+        part: ScorePart?, live: ChannelTelemetrySnapshot?, playing: Bool
+    ) -> String {
+        if let live, let songName = part?.programNames[live.program] { return songName }
+        if let live,
+            !live.presetName.hasPrefix("Program ")
+                && (playing || part == nil || live.program == part?.program)
+        {
+            return live.presetName
+        }
+        return part?.presetName ?? live?.presetName ?? DesignTokens.Copy.unknownValue
+    }
 
     static func displayName(
         row: ScoreLayoutModel.Row, live: ChannelTelemetrySnapshot?, playing: Bool
     ) -> String {
-        // MT-32: the song's own patch/timbre-memory SysEx decides what a program
-        // really is, so its name wins over the ROM-default label.
-        if let live, let songName = row.part?.programNames[live.program] { return songName }
-        if let live,
-            !live.presetName.hasPrefix("Program ")
-                && (playing || row.part == nil || live.program == row.part?.program)
-        {
-            return live.presetName
-        }
-        return row.part?.presetName ?? live?.presetName ?? DesignTokens.Copy.unknownValue
+        displayName(part: row.part, live: live, playing: playing)
     }
 
     static func meter(_ peak: Float) -> CGFloat {
@@ -34,8 +44,14 @@ struct StaffState {
     static func voice(
         _ channel: UInt8, _ name: String, muted: Bool, solo: Bool, quiet: Bool, sounding: Bool
     ) -> String {
-        let state = muted ? L10n.tr("score.muted") : quiet ? L10n.tr("ui.05961d9c3c") : sounding ? L10n.tr("ui.40cb7cb502") : L10n.tr("ui.88d5ec9a76")
-        return L10n.tr("ui.b6dc9b99b9", "\(Int(channel)+1)", "\(name)") + (solo ? L10n.tr("ui.7aef0cd4d6") : "") + state
+        let state =
+            muted
+            ? L10n.tr("score.muted")
+            : quiet
+                ? L10n.tr("ui.05961d9c3c")
+                : sounding ? L10n.tr("ui.40cb7cb502") : L10n.tr("ui.88d5ec9a76")
+        return L10n.tr("ui.b6dc9b99b9", "\(Int(channel)+1)", "\(name)")
+            + (solo ? L10n.tr("ui.7aef0cd4d6") : "") + state
     }
 
     var label: String {
@@ -133,7 +149,8 @@ struct StaffRow: View {
                 .contentShape(
                     Rectangle())
         }.buttonStyle(.plain).disabled(busy).help(title)
-            .accessibilityLabel("\(state.row.id.label) \(title)").accessibilityValue(on ? L10n.tr("ui.99529c90ae") : L10n.tr("ui.c56d81678d"))
+            .accessibilityLabel("\(state.row.id.label) \(title)").accessibilityValue(
+                on ? L10n.tr("ui.99529c90ae") : L10n.tr("ui.c56d81678d"))
     }
 }
 

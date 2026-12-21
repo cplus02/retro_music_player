@@ -337,6 +337,8 @@ private func queueError(_ error: any Error) -> String {
             h.player.settings.shortTrackSkip != h.player.queueCoordinator.effectiveShortTrackSkip)
         #expect(result["enabled"] as? Bool == true)
         #expect(result["thresholdSeconds"] as? Int == 30)
+        #expect(result["minSeconds"] as? Int == ShortTrackSkipPreference.minThresholdSeconds)
+        #expect(result["maxSeconds"] as? Int == ShortTrackSkipPreference.maxThresholdSeconds)
         result = try await h.service.queue(["skip-short", "off"]) as! [String: Any]
         #expect(result["enabled"] as? Bool == false)
         #expect(result["thresholdSeconds"] as? Int == 30)
@@ -348,6 +350,40 @@ private func queueError(_ error: any Error) -> String {
             #expect(queueError(error).hasPrefix("invalid:"))
         }
         #expect(h.player.queueCoordinator.effectiveShortTrackSkip.thresholdSeconds == 30)
+    }
+
+    @Test @MainActor func queueListReportsIsSkippedShort() async throws {
+        let h = try ControlQueueHarness()
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        func item(_ title: String, _ duration: Double?) -> PlaylistItem {
+            PlaylistItem(
+                id: UUID(), title: title, bookmark: Data(),
+                fallbackPath: "/tmp/\(title).mid", durationSec: duration)
+        }
+        qc.queue.appendItems([item("short", 10), item("long", 100), item("neg", -5)])
+        qc.queue.play(at: 1)
+        qc.syncQueueState()
+        _ = try await h.service.queue(["skip-short", "on", "--threshold", "10"])
+
+        var result = try await h.service.queue(["queue", "list"]) as! [String: Any]
+        var items = try #require(result["items"] as? [[String: Any]])
+        // Non-current known-short track is flagged; current and negative
+        // (ignored, no library fallback hit) are not.
+        #expect(items.map { $0["isSkippedShort"] as? Bool } == [true, false, false])
+
+        // Making the short track current excludes it.
+        qc.queue.play(at: 0)
+        qc.syncQueueState()
+        result = try await h.service.queue(["queue", "list"]) as! [String: Any]
+        items = try #require(result["items"] as? [[String: Any]])
+        #expect(items.map { $0["isSkippedShort"] as? Bool } == [false, false, false])
+
+        // Disabled preference flags nothing.
+        _ = try await h.service.queue(["skip-short", "off"])
+        result = try await h.service.queue(["queue", "list"]) as! [String: Any]
+        items = try #require(result["items"] as? [[String: Any]])
+        #expect(items.map { $0["isSkippedShort"] as? Bool } == [false, false, false])
     }
 
     @Test @MainActor func unknownSubcommandAndBadIndexAreErrors() async throws {

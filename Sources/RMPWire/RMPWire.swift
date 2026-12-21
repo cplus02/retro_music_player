@@ -24,6 +24,7 @@ import Foundation
 public enum RMPWireError: Error, Sendable {
     case messageTooLarge(limit: Int)
     case malformedMessage(String)
+    case notRunning
     case timedOut(String)
     case connectionFailed(String)
     case appLaunchFailed(String)
@@ -36,6 +37,7 @@ public enum RMPWireError: Error, Sendable {
 extension RMPWireError: LocalizedError {
     public var errorDescription: String? {
         switch self {
+        case .notRunning: return "Retro Music Player is not running"
         case .messageTooLarge(let limit):
             return "message exceeds the \(limit)-byte limit"
         case .malformedMessage(let detail):
@@ -78,12 +80,14 @@ public enum RMPWire {
 
     // MARK: - Server
 
+    public typealias Reply = (data: Data, quit: Bool)
+
     /// Starts the IPC server and retains it for the lifetime of the app.
     /// Claim ownership before constructing the audio engine or opening stores.
     @MainActor
     public static func serve(
         acceptanceRoot: String?,
-        handler: @escaping @MainActor @Sendable (Data) async -> Data
+        handler: @escaping @MainActor @Sendable (Data) async -> Reply
     ) throws {
         let path = try endpointPath(acceptanceRoot: acceptanceRoot)
         if let existing = server {
@@ -100,13 +104,13 @@ public enum RMPWire {
         let path: String
         private let listenFD: Int32
         private let lockFD: Int32
-        private let handler: @MainActor @Sendable (Data) async -> Data
+        private let handler: @MainActor @Sendable (Data) async -> Reply
 
         private init(
             path: String,
             listenFD: Int32,
             lockFD: Int32,
-            handler: @escaping @MainActor @Sendable (Data) async -> Data
+            handler: @escaping @MainActor @Sendable (Data) async -> Reply
         ) {
             self.path = path
             self.listenFD = listenFD
@@ -125,7 +129,7 @@ public enum RMPWire {
 
         static func start(
             path: String,
-            handler: @escaping @MainActor @Sendable (Data) async -> Data
+            handler: @escaping @MainActor @Sendable (Data) async -> Reply
         ) throws -> Server {
             let directory = (path as NSString).deletingLastPathComponent
             try ensureSecureDirectory(directory)
@@ -196,7 +200,11 @@ public enum RMPWire {
                                     Darwin.close(conn)
                                     slots.signal()
                                 }
-                                try? writeFrame(conn, response)
+                                try? writeFrame(conn, response.data)
+                                // AppKit may exit synchronously. Finish the reply first.
+                                if response.quit {
+                                    Task { @MainActor in NSApp.terminate(nil) }
+                                }
                             }
                         }
                     }
@@ -261,7 +269,7 @@ public enum RMPWire {
     /// bundle in the background, or the sibling `MidiPlayerApp` binary in
     /// dev builds) and waits for it to serve. Once the request bytes are
     /// sent it is never retried.
-    public static func request(_ data: Data) async throws -> Data {
+    public static func request(_ data: Data, launchIfNeeded: Bool) async throws -> Data {
         guard data.count <= maxMessageSize else {
             throw RMPWireError.messageTooLarge(limit: maxMessageSize)
         }
@@ -270,7 +278,8 @@ public enum RMPWire {
         let directory = (path as NSString).deletingLastPathComponent
         try ensureSecureDirectory(directory)
 
-        let conn = try await connectOrLaunch(path: path, acceptanceRoot: root)
+        let conn = try await connectOrLaunch(
+            path: path, acceptanceRoot: root, launchIfNeeded: launchIfNeeded)
         return try exchange(data, on: conn)
     }
 
@@ -295,7 +304,8 @@ public enum RMPWire {
         return response
     }
 
-    private static func connectOrLaunch(path: String, acceptanceRoot: String?) async throws -> Int32
+    private static func connectOrLaunch(path: String, acceptanceRoot: String?, launchIfNeeded: Bool)
+        async throws -> Int32
     {
         switch attemptConnect(path: path, timeoutMs: 2000) {
         case .connected(let fd):
@@ -303,7 +313,7 @@ public enum RMPWire {
         case .failed(let error):
             throw error
         case .absent:
-            break
+            guard launchIfNeeded else { throw RMPWireError.notRunning }
         }
 
         // Serialize launchers: the first client launches, the rest re-check
