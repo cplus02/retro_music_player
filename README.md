@@ -96,11 +96,15 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 按 `3` 選取聲道面板、`v` 切換 Mixer、`F` 放大。用方向鍵選聲道，`m` 靜音、`s` 獨奏、`r` 重設。
 總譜、Mixer 和樂器資訊沿用 App 的「顯示空聲道」設定。預設只顯示目前樂段有音符的聲道，休止時仍會保留。
 
+![全螢幕 Mixer：使用中聲道的左右電平與聲像](Assets/Screenshots/rmp-mixer.png)
+
 按 `h` 開啟指令列表，用方向鍵選擇，按 Enter 帶入輸入列，編輯後再按 Enter 執行。按 Esc 取消，`?` 查看快捷鍵。
+
+![指令列表：選取 synth list](Assets/Screenshots/rmp-commands.png)
 
 按 `t` 開啟「跳過短曲」。按 Enter 切換開關，按 ↓ 後輸入秒數並按 Enter。待播清單以 `»` 標示自動跳過的曲目（含等於門檻的曲目），仍可手動播放。與 `rmp skip-short on --threshold 10` 一樣，只影響本次工作階段。
 
-![全螢幕 Mixer：16 個 MIDI 聲道的左右電平與聲像](Assets/Screenshots/rmp-mixer.png)
+![跳過短曲：本次播放自動跳過 10 秒以下的曲目](Assets/Screenshots/rmp-skip-short.png)
 
 單次指令預設輸出純文字（`rmp status`、`rmp --text queue list`），AI 或腳本請用 `rmp status --json`。以 `rmp --help` 查詢指令。
 
@@ -224,11 +228,15 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 `3` でチャンネルパネルを選び、`v` でミキサーに切り替え、`F` で拡大します。矢印キーでチャンネルを選び、`m` でミュート、`s` でソロ、`r` でリセットします。
 スコア、ミキサー、楽器情報はアプリの空チャンネル表示設定に従います。既定では現在の楽章で音符のあるチャンネルだけを表示し、休符の間も表示を維持します。
 
+![全画面ミキサー：使用中のチャンネルの左右レベルとパン](Assets/Screenshots/rmp-mixer.png)
+
 `h` でコマンド一覧を開き、矢印キーで選んで Enter で入力欄に挿入します。編集後にもう一度 Enter で実行します。Esc でキャンセル、`?` でキー操作を確認できます。
+
+![コマンド一覧で synth list を選択](Assets/Screenshots/rmp-commands.png)
 
 `t` で短い曲のスキップを開き、Enter でオン／オフを切り替えます。↓ を押して秒数を入力し、Enter で確定します。指定秒数以下の曲はキューに `»` で表示され、手動再生は可能です。`rmp skip-short on --threshold 10` と同じく、変更は現在のセッションだけに適用されます。
 
-![全画面ミキサー：MIDI 16 チャンネルの左右レベルとパン](Assets/Screenshots/rmp-mixer.png)
+![今回の再生で 10 秒以下の曲を自動スキップ](Assets/Screenshots/rmp-skip-short.png)
 
 単発のコマンドはテキスト出力（`rmp status`、`rmp --text queue list`）、自動化には `rmp status --json` を使います。`rmp --help` でコマンド一覧を確認できます。必要に応じてアプリをバックグラウンドで起動し、同じユーザーの Unix ソケットで通信します。HTTP や全体設定の変更には対応しません。
 
@@ -349,11 +357,15 @@ If the app isn't running, the CLI and TUI start it without opening a window. Ope
 Press `3` to focus the channel panel, `v` to switch to the mixer, and `F` to expand it. Select a channel with the arrow keys, then press `m` to mute, `s` to solo, or `r` to reset.
 The piano roll, mixer, and instrument view follow the app’s empty-channel setting. By default, channels with notes in the current segment stay visible even during rests; unused channels are hidden.
 
+![Full-screen mixer showing stereo levels and pan for channels used in the score](Assets/Screenshots/rmp-mixer.png)
+
 Press `h` to browse commands. Select one with the arrow keys and press Enter to insert it. Edit it, then press Enter again to run it. Esc cancels; `?` shows keyboard shortcuts.
+
+![Command list with synth list selected](Assets/Screenshots/rmp-commands.png)
 
 Press `t` to open short-track skipping. Press Enter to toggle it, or ↓ then type a duration in seconds and press Enter. The queue marks tracks at or below the threshold with `»`. You can still play them manually. Like `rmp skip-short on --threshold 10`, changes apply only to the current session.
 
-![Full-screen mixer showing stereo levels and pan for 16 MIDI channels](Assets/Screenshots/rmp-mixer.png)
+![Skip tracks of 10 seconds or less for this session](Assets/Screenshots/rmp-skip-short.png)
 
 One-shot commands such as `rmp status` and `rmp --text queue list` use plain text. Use `rmp status --json` for automation and `rmp --help` to list commands. Commands start the app in the background as needed and use a same-user Unix socket, not HTTP. Global settings are excluded. Confirm targets before using `--yes`.
 
