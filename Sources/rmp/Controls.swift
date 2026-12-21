@@ -1220,11 +1220,15 @@ final class Controls {
             info = "目前依據：\(scope[str(session.shortSkip, "scope")] ?? "—") · 調整只在本次工作階段有效"
         case .synth:
             title = "合成器（音色後端）"
-            let name = str(session.status, "backendName")
-            let backend = str(session.status, "backend")
-            let activeBackend = str(session.status, "activeBackend")
+            let selection = str(session.status, "backend")
+            let backend =
+                selection == "automatic"
+                ? "自動"
+                : synthRows.first { str($0, "id") == selection }.map { str($0, "name") }
+                    ?? sourceLabel(selection)
+            let activeBackend = sourceLabel(str(session.status, "activeBackend"))
             info =
-                "目前選擇：\(name.isEmpty ? (backend.isEmpty ? "—" : backend) : name)"
+                "目前選擇：\(backend.isEmpty ? "—" : backend)"
                 + " · 實際發聲：\(activeBackend.isEmpty ? "—" : activeBackend)"
                 + (fm.isEmpty ? " · 僅本次工作階段" : " · 音源僅限本次，FM 模式與音色庫會儲存")
         case .soundstage:

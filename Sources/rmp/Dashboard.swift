@@ -137,9 +137,9 @@ extension Session {
         let barW = min(24, max(6, box.w / 8))
         let volX = box.right - barW - 6
         if volX - x > 26 {
-            let active = str(status, "activeBackend")
+            let source = currentSourceLabel(status).uppercased()
             button(
-                "y", "音源 " + (active.isEmpty ? str(status, "backend") : active).uppercased(),
+                "y", source.hasSuffix("音源") ? source : "音源 " + source,
                 min(22, volX - x - 15), .green)
             button("g", flag(status, "soundStageEnabled") ? "音場 開" : "音場 關", 7, .yellow)
         }

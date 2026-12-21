@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // About & Licenses: the single place that names the underlying open-source
 // stack. Everywhere else in the UI the sound sources are referred to in
-// plain language only (GM/GS 音源、FM 音源（OPL3）…).
+// plain language only (GM/GS 音源、FM 音源…).
 
 import Foundation
 import SwiftUI

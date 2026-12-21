@@ -48,7 +48,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | 音源 | 聽起來像 | 需要什麼 |
 |---|---|---|
 | GM/GS 音源 | 現代的一般 MIDI | 內建 SoundFont（可自訂堆疊） |
-| FM 音源（OPL3） | 90 年代遊戲的 FM 音效卡 | 無 |
+| FM 音源 | 90 年代遊戲的 FM 音效卡 | 無 |
 | MT-32 音源 | 經典 Roland MT-32 | 自備 ROM |
 | PC-98 音源 | 日本 PC-98 的 OPNA | 無 |
 | 系統內建音源 | macOS 的備援音色 | 無 |
@@ -182,7 +182,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 | 音源 | 聞こえ方 | 必要なもの |
 |---|---|---|
 | GM/GS 音源 | 現代の一般的な MIDI | 内蔵 SoundFont（カスタムで積み重ね可能） |
-| FM 音源（OPL3） | 90年代ゲームの FM 音源カード。設定の「FM 音源」タブで WOPL 音色ファイルを選び、オリジナルとプロフェッショナルを切り替えられます。 | なし |
+| FM 音源 | 90年代ゲームの FM 音源カード。設定の「FM 音源」タブで WOPL 音色ファイルを選び、オリジナルとプロフェッショナルを切り替えられます。 | なし |
 | MT-32 音源 | 名機 Roland MT-32 | ROM を自分で用意 |
 | PC-98 音源 | 日本 PC-98 の OPNA | なし |
 | システム内蔵音源 | macOS のフォールバック音色 | なし |
@@ -313,7 +313,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 | Sound Source | Sounds Like | Needs |
 |---|---|---|
 | GM/GS Sound Source | Modern general MIDI | Built-in SoundFont (custom stacking supported) |
-| FM Sound Source (OPL3) | 1990s game FM sound cards. In Settings → FM, select a WOPL bank and choose Original or Professional. | Nothing |
+| FM Sound Source | 1990s game FM sound cards. In Settings → FM, select a WOPL bank and choose Original or Professional. | Nothing |
 | MT-32 Sound Source | The classic Roland MT-32 | Your own ROM |
 | PC-98 Sound Source | The OPNA of Japanese PC-98 | Nothing |
 | System Built-in Sound Source | macOS fallback timbres | Nothing |

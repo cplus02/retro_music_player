@@ -15,7 +15,11 @@ public enum VideoResolution: String, CaseIterable, Identifiable, Sendable, Hasha
     public var height: Int { self == .hd1080 ? 1080 : 720 }
     /// Fixed frame rate of every export.
     public static let framesPerSecond = 30
-    public var title: String { self == .hd1080 ? L10n.tr("format.detail", "1080p", "1920×1080") : L10n.tr("format.detail", "720p", "1280×720") }
+    public var title: String {
+        self == .hd1080
+            ? L10n.tr("format.detail", "1080p", "1920×1080")
+            : L10n.tr("format.detail", "720p", "1280×720")
+    }
     /// Average H.264 bit rate that suits the frame size (mostly static card).
     public var videoBitRate: Int { self == .hd1080 ? 6_000_000 : 3_500_000 }
 }
@@ -115,7 +119,7 @@ public struct VideoSongInfo: Equatable, Sendable {
     public var title: String
     /// "GS", "MT-32", "XG", "GM2", "GM".
     public var standardBadge: String?
-    /// "MT-32 · CM-32L", "GM/GS 音源", "FM 音源（OPL3）".
+    /// "MT-32 · CM-32L", "GM/GS 音源", "FM 音源".
     public var synthSource: String?
     public var durationSeconds: Double
 

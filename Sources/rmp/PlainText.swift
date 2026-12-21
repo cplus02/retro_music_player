@@ -46,7 +46,7 @@ enum PlainText {
             )
         }
         lines.append(
-            "Volume \(level)   Tempo \(scalar(d["tempo"]))×   Transpose \(scalar(d["transpose"]))   Loop \(scalar(d["loop"]))   Synth \(scalar(d["backend"]))"
+            "Volume \(level)   Tempo \(scalar(d["tempo"]))×   Transpose \(scalar(d["transpose"]))   Loop \(scalar(d["loop"]))   Synth \(safe(currentSourceLabel(d)))"
         )
         if d["stepped"] as? Bool == false { lines.append("No track change") }
         return lines.joined(separator: "\n")
@@ -75,7 +75,8 @@ enum PlainText {
                 let nested = render(value).replacingOccurrences(of: "\n", with: "\n  ")
                 lines.append("\(label):\n  \(nested)")
             } else {
-                lines.append("\(label): \(scalar(value))")
+                let text = scalar(value)
+                lines.append("\(label): \(key == "backend" ? sourceLabel(text) : text)")
             }
         }
         return lines.isEmpty ? "(empty)" : lines.joined(separator: separator)
@@ -86,7 +87,7 @@ enum PlainText {
             if d["hasSong"] != nil, d["state"] != nil { return status(d) }
             if let mode = d["mode"] as? String, let bank = d["bankPath"] {
                 let name = bank is NSNull ? "DMXOPL3 (bundled)" : scalar(bank)
-                return "FM: \(safe(mode))   Active: \(scalar(d["active"]))\nBank: \(name)"
+                return "FM 音源: \(safe(mode))   Active: \(scalar(d["active"]))\nBank: \(name)"
             }
             return fields(d, separator: "\n")
         }

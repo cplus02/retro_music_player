@@ -2817,19 +2817,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "FM 音源（OPL3）"
+            "value": "FM 音源"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "FM Sound Source (OPL3)"
+            "value": "FM Sound Source"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "FM音源（OPL3）"
+            "value": "FM 音源"
           }
         }
       }
@@ -20056,19 +20056,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "OPL3 音色檔"
+            "value": "WOPL 音色檔"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "OPL3 Bank File"
+            "value": "WOPL Bank File"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "OPL3バンクファイル"
+            "value": "WOPLバンクファイル"
           }
         }
       }
@@ -20171,19 +20171,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "OPL3 模式"
+            "value": "FM 模式"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "OPL3 Mode"
+            "value": "FM Mode"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "OPL3モード"
+            "value": "FMモード"
           }
         }
       }

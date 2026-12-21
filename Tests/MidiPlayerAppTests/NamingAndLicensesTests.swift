@@ -32,7 +32,7 @@ import Testing
 
     @Test func expectedPlainNames() {
         #expect(BackendID.fluidsynth.descriptor.displayName == "GM/GS 音源")
-        #expect(BackendID.ymf262.descriptor.displayName == "FM 音源（OPL3）")
+        #expect(BackendID.ymf262.descriptor.displayName == "FM 音源")
         #expect(BackendID.mt32.descriptor.displayName == "MT-32 音源")
         #expect(BackendID.mu2000.descriptor.displayName == "XG 音源（MU-2000）")
         #expect(BackendID.opna.descriptor.displayName == "PC-98 音源")
@@ -43,7 +43,7 @@ import Testing
 
     @Test func mismatchHintUsesPlainNames() {
         let hint = backendMismatchHint(selection: .fixed(.ymf262), standard: .mt32)
-        #expect(hint?.text.contains("FM 音源（OPL3）") == true)
+        #expect(hint?.text.contains("FM 音源") == true)
         let hint2 = backendMismatchHint(selection: .fixed(.fluidsynth), standard: .mt32)
         #expect(hint2?.text.contains("GM/GS 音源") == true)
     }
@@ -127,7 +127,7 @@ import Testing
     @Test @MainActor func fixedFMAndAutomaticLabelsArePlain() throws {
         let fm = try coordinator(selection: .fixed(.ymf262))
         let target = ExportTarget(title: "Other", url: URL(fileURLWithPath: "/tmp/other.mid"))
-        #expect(fm.videoSongInfo(for: target).synthSource == "FM 音源（OPL3）")
+        #expect(fm.videoSongInfo(for: target).synthSource == "FM 音源")
 
         let auto = try coordinator(selection: .automatic)
         #expect(auto.videoSongInfo(for: target).synthSource == "GM/GS 音源")
@@ -193,7 +193,7 @@ import Testing
     #expect(
         EngineMessage.bankApplied("A.SYX", count: 2).displayMessage == "已套用 MT-32 音色設定：A.SYX（2 則）")
     #expect(
-        EngineMessage.embeddedUnsupported(.fm).displayMessage == "目前音源（FM 音源（OPL3））不支援曲目內嵌音色，已略過")
+        EngineMessage.embeddedUnsupported(.fm).displayMessage == "目前音源（FM 音源）不支援曲目內嵌音色，已略過")
     #expect(EngineMessage.missingMU2000ROM.displayMessage == "找不到 MU-2000 ROM，已改用相容音源播放")
     #expect(
         !EngineMessage.missingMU2000ROM.displayMessage.localizedCaseInsensitiveContains(

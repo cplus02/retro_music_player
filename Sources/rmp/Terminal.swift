@@ -7,6 +7,13 @@ typealias Row = [String: Any]
 func str(_ row: Row, _ key: String) -> String { row[key] as? String ?? "" }
 func num(_ row: Row, _ key: String) -> Double { (row[key] as? NSNumber)?.doubleValue ?? 0 }
 func flag(_ row: Row, _ key: String) -> Bool { row[key] as? Bool ?? false }
+func sourceLabel(_ id: String) -> String {
+    id == "ymf262" ? "FM 音源" : id
+}
+func currentSourceLabel(_ status: Row) -> String {
+    let active = str(status, "activeBackend")
+    return sourceLabel(active.isEmpty ? str(status, "backend") : active)
+}
 func clockText(_ seconds: Double) -> String {
     let s = Int(max(0, seconds).rounded(.down))
     return s >= 3600

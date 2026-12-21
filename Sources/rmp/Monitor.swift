@@ -606,11 +606,11 @@ extension Session {
             lines.append(
                 (
                     "輸出",
-                    "P\(Int(num(row, "destPort")))‧\(Int(num(row, "destChannel"))) \(str(row, "backend"))",
+                    "P\(Int(num(row, "destPort")))‧\(Int(num(row, "destChannel"))) \(sourceLabel(str(row, "backend")))",
                     .muted
                 ))
         } else if !str(row, "backend").isEmpty {
-            lines.append(("後端", str(row, "backend"), .muted))
+            lines.append(("音源", sourceLabel(str(row, "backend")), .muted))
         }
         lines.append(
             (
@@ -763,9 +763,8 @@ extension Session {
         let specW = box.w >= 43 ? min(box.w / 2, bands * 3) : 0
         let left = Box(box.x + 1, box.y, box.w - specW - 2, box.h)
         let title = flag(status, "hasSong") ? str(status, "title") : "RETRO MUSIC PLAYER"
-        let backend = str(status, "activeBackend")
-        let name = backend.isEmpty ? str(status, "backend") : backend
-        let state = "● \(monStateText())  \(name.uppercased())  \(str(status, "meter"))"
+        let state =
+            "● \(monStateText())  \(currentSourceLabel(status).uppercased())  \(str(status, "meter"))"
         put(
             left.x, left.y, state + (flag(status, "customTimbre") ? "  自訂音色" : ""), .green,
             width: left.w)

@@ -22,7 +22,7 @@ public func displayName(for standard: MIDIStandard) -> String {
     }
 }
 
-/// Plain-language sound-source names (GM/GS 音源、FM 音源（OPL3）…).
+/// Plain-language sound-source names (GM/GS 音源、FM 音源…).
 /// The names themselves live in `BackendDescriptor` (MidiEngineKit);
 /// engine/library names never reach the UI from here.
 public func displayName(for backend: BackendID) -> String {
