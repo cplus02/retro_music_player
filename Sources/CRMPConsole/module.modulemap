@@ -1,0 +1,5 @@
+module CRMPConsole [system] {
+    header "console.h"
+    link "ncurses"
+    export *
+}

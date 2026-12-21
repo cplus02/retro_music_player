@@ -1,0 +1,1090 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Left navigation + track table + queue pane for the btop-style TUI.
+// Read-only browsing: this file never edits the saved library or saved
+// playlists. It only opens them and plays / queues tracks by safe ID.
+// Playing a playlist (or a track from one) replaces the queue, so it goes
+// through Session.confirm (the dirty-queue "--yes" gate on the server side
+// stays in force); plain library play goes through "play --id".
+import Foundation
+
+/// Extra state owned by the browser pane; Session carries one instance
+/// (`var browser = BrowserState()`).
+struct BrowserState {
+    var counts: [String: Int] = [:]
+    var filter: (category: String, query: String, rows: [Row])?
+    var librarySelectedID: String?
+    var playlistSelectedID: String?
+    var queueSelectedID: String?
+    var navSelectedKey = ""
+    var navScroll = 0
+    var trackScroll = 0
+    var queueScroll = 0
+    var navVisible = 10
+    var trackVisible = 10
+    var queueVisible = 10
+    var lastClickAt: Date = .distantPast
+    var lastClickRow = -1
+    var lastClickContext = ""
+}
+
+@MainActor
+extension Session {
+
+    // MARK: - Nav model
+
+    private struct NavItem {
+        enum Kind {
+            case nowPlaying
+            case allTracks
+            case category(String)  // raw synth category ("mt32", "gm", ...)
+            case playlist(id: String, name: String)
+            case header  // section label, never selectable
+        }
+        var kind: Kind
+        var title: String
+        var count: Int? = nil
+        var isHeader: Bool {
+            if case .header = kind { return true }
+            return false
+        }
+        var key: String {
+            switch kind {
+            case .nowPlaying: return "now"
+            case .allTracks: return "all"
+            case .category(let raw): return "cat:\(raw)"
+            case .playlist(let id, _): return "pl:\(id)"
+            case .header: return "hdr:\(title)"
+            }
+        }
+    }
+
+    /// Fixed synth order (mirrors SynthCategory.primaryCategories + 未辨識).
+    private static var browseCategoryRaws: [String] {
+        ["mt32", "gs", "xg", "gm2", "gm", "play5", "unidentified"]
+    }
+
+    private func browseCategoryDisplay(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "mt32": return "MT-32"
+        case "gs": return "GS"
+        case "xg": return "XG"
+        case "gm2": return "GM2"
+        case "gm", "gm1": return "GM"
+        case "play5": return "PLAY5"
+        case "unidentified": return "待辨識"
+        case "": return "--"
+        default: return raw.uppercased()
+        }
+    }
+
+    private func browseCategoryCounts() -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for row in libraryRows {
+            let raw = str(row, "category").lowercased()
+            let normalized = raw == "gm1" ? "gm" : raw
+            counts[normalized, default: 0] += 1
+        }
+        return counts
+    }
+
+    private func browseNavItems() -> [NavItem] {
+        var items: [NavItem] = [
+            NavItem(kind: .nowPlaying, title: "正在播放", count: queueRows.count),
+            NavItem(kind: .allTracks, title: "全部曲目", count: libraryRows.count),
+            NavItem(kind: .header, title: "合成器"),
+        ]
+        let counts = browser.counts
+        for raw in Self.browseCategoryRaws {
+            items.append(
+                NavItem(
+                    kind: .category(raw),
+                    title: browseCategoryDisplay(raw),
+                    count: counts[raw, default: 0]))
+        }
+        items.append(NavItem(kind: .header, title: "播放清單"))
+        if playlistRows.isEmpty {
+            items.append(NavItem(kind: .header, title: "(無播放清單)"))
+        } else {
+            for row in playlistRows {
+                let id = str(row, "id")
+                guard !id.isEmpty else { continue }
+                var name = str(row, "name")
+                if name.isEmpty { name = str(row, "title") }
+                if name.isEmpty { name = "(未命名)" }
+                items.append(
+                    NavItem(
+                        kind: .playlist(id: id, name: name),
+                        title: name,
+                        count: Int(num(row, "count"))))
+            }
+        }
+        return items
+    }
+
+    private func browseActiveNavKey() -> String {
+        switch screen {
+        case .monitor: return "now"
+        case .library: return category.isEmpty ? "all" : "cat:\(category.lowercased())"
+        case .playlist:
+            if let id = openPlaylistID, !id.isEmpty { return "pl:\(id)" }
+            return "all"
+        }
+    }
+
+    private func browseSelectNav(_ index: Int, in items: [NavItem]) {
+        guard !items.isEmpty else {
+            navIndex = 0
+            return
+        }
+        var i = min(max(index, 0), items.count - 1)
+        if items[i].isHeader {
+            // Nearest selectable neighbour, forward first.
+            var j = i
+            while j < items.count, items[j].isHeader { j += 1 }
+            if j < items.count {
+                i = j
+            } else {
+                while i >= 0, items[i].isHeader { i -= 1 }
+                if i < 0 { i = 0 }
+            }
+        }
+        navIndex = i
+        browser.navSelectedKey = items[i].key
+    }
+
+    // MARK: - Loading
+
+    /// Loads all playlists + the whole library (paged, 1000/page) and
+    /// reloads the open playlist if any. Selections are preserved by ID.
+    func loadBrowser() async {
+        let prevNavKey =
+            browser.navSelectedKey.isEmpty
+            ? browseNavItems().indices.contains(navIndex) ? browseNavItems()[navIndex].key : ""
+            : browser.navSelectedKey
+        let prevTrackID = browseCurrentTrackID()
+        let prevQueueID = browseQueueSelectedID()
+
+        // Library: every page, so category/search filtering stays local.
+        var all: [Row] = []
+        var offset = 0
+        let pageSize = 1000
+        do {
+            while true {
+                let value = try await RMP.call(
+                    ["library", "list", "--limit", "\(pageSize)", "--offset", "\(offset)"])
+                guard let dict = value as? Row else { break }
+                let entries = dict["entries"] as? [Row] ?? []
+                all.append(contentsOf: entries)
+                if entries.isEmpty { break }
+                offset += entries.count
+                let total = Int(num(dict, "count"))
+                if entries.count < pageSize { break }
+                if total > 0 && offset >= total { break }
+            }
+            libraryRows = all
+            browser.counts = browseCategoryCounts()
+            browser.filter = nil
+        } catch {
+            setMessage("曲庫載入失敗：\(error.localizedDescription)", error: true)
+        }
+
+        do {
+            let value = try await RMP.call(["playlist", "list"])
+            if let dict = value as? Row {
+                playlistRows = dict["playlists"] as? [Row] ?? []
+                // Keep open playlist's display name in sync when present.
+                if let pid = openPlaylistID,
+                    let row = playlistRows.first(where: { str($0, "id") == pid })
+                {
+                    let name = str(row, "name")
+                    if !name.isEmpty { openPlaylistName = name }
+                }
+            }
+        } catch {
+            setMessage("播放清單載入失敗：\(error.localizedDescription)", error: true)
+        }
+
+        if screen == .playlist, openPlaylistID != nil {
+            await browseLoadOpenPlaylist()
+        }
+
+        // Restore selections by ID, falling back to the clamped index.
+        let items = browseNavItems()
+        if !prevNavKey.isEmpty, let i = items.firstIndex(where: { $0.key == prevNavKey }) {
+            browseSelectNav(i, in: items)
+        } else {
+            browseSelectNav(navIndex, in: items)
+        }
+        browseRestoreTrackSelection(id: prevTrackID)
+        if let prevQueueID, !prevQueueID.isEmpty,
+            let i = queueRows.firstIndex(where: { str($0, "id") == prevQueueID })
+        {
+            queueIndex = i
+        } else {
+            queueIndex = queueRows.isEmpty ? 0 : min(max(queueIndex, 0), queueRows.count - 1)
+        }
+        browser.queueSelectedID = browseQueueSelectedID()
+    }
+
+    private func browseLoadOpenPlaylist() async {
+        guard let pid = openPlaylistID, !pid.isEmpty else { return }
+        do {
+            let value = try await RMP.call(["playlist", "show", pid])
+            guard let dict = value as? Row else { return }
+            let name = str(dict, "name")
+            if !name.isEmpty { openPlaylistName = name }
+            playlistItemRows = dict["items"] as? [Row] ?? []
+        } catch {
+            setMessage("播放清單載入失敗：\(error.localizedDescription)", error: true)
+        }
+    }
+
+    // MARK: - Row sets
+
+    /// Library rows after the current category + live search filter.
+    private func browseFilteredLibrary() -> [Row] {
+        if category.isEmpty && libraryQuery.isEmpty { return libraryRows }
+        if let cached = browser.filter, cached.category == category, cached.query == libraryQuery {
+            return cached.rows
+        }
+        let cat = category.lowercased()
+        let query = libraryQuery.trimmingCharacters(in: .whitespaces)
+        let tokens = query.lowercased().split(separator: " ").map(String.init)
+        let matches = libraryRows.filter { row in
+            if !cat.isEmpty {
+                let raw = str(row, "category").lowercased()
+                let normalized = raw == "gm1" ? "gm" : raw
+                if normalized != cat { return false }
+            }
+            if !tokens.isEmpty {
+                let haystack = [
+                    str(row, "title"), str(row, "path"), str(row, "folder"),
+                    str(row, "category"), str(row, "format"), str(row, "container"),
+                ].joined(separator: " ").lowercased()
+                if tokens.contains(where: { !haystack.contains($0) }) { return false }
+            }
+            return true
+        }
+        browser.filter = (category, libraryQuery, matches)
+        return matches
+    }
+
+    /// Rows shown in the centre table for the current screen (nil = monitor).
+    private func browseTrackRows() -> [Row] {
+        switch screen {
+        case .monitor: return []
+        case .library: return browseFilteredLibrary()
+        case .playlist: return playlistItemRows
+        }
+    }
+
+    var selectedLibraryTrack: Row? {
+        guard screen == .library else { return nil }
+        let rows = browseFilteredLibrary()
+        return rows.indices.contains(trackIndex) ? rows[trackIndex] : nil
+    }
+
+    var selectedPlaylist: (id: String, name: String)? {
+        if screen == .playlist, let id = openPlaylistID { return (id, openPlaylistName) }
+        let items = browseNavItems()
+        guard focus == .nav, items.indices.contains(navIndex),
+            case .playlist(let id, let name) = items[navIndex].kind
+        else { return nil }
+        return (id, name)
+    }
+
+    private func browseCurrentTrackID() -> String? {
+        let rows = browseTrackRows()
+        guard rows.indices.contains(trackIndex) else {
+            return screen == .playlist ? browser.playlistSelectedID : browser.librarySelectedID
+        }
+        let id = str(rows[trackIndex], "id")
+        return id.isEmpty ? nil : id
+    }
+
+    private func browseRestoreTrackSelection(id: String?) {
+        let rows = browseTrackRows()
+        if let id, !id.isEmpty, let i = rows.firstIndex(where: { str($0, "id") == id }) {
+            trackIndex = i
+        } else {
+            trackIndex = rows.isEmpty ? 0 : min(max(trackIndex, 0), rows.count - 1)
+        }
+        browseSyncTrackID()
+    }
+
+    private func browseSyncTrackID() {
+        guard let id = browseCurrentTrackID() else { return }
+        if screen == .playlist {
+            browser.playlistSelectedID = id
+        } else if screen == .library {
+            browser.librarySelectedID = id
+        }
+    }
+
+    private func browseQueueSelectedID() -> String? {
+        guard queueRows.indices.contains(queueIndex) else { return browser.queueSelectedID }
+        let id = str(queueRows[queueIndex], "id")
+        return id.isEmpty ? nil : id
+    }
+
+    private func browseSyncQueueID() {
+        if let id = browseQueueSelectedID() { browser.queueSelectedID = id }
+    }
+
+    /// Live local search filter (no IPC). Called by Main's `/` prompt.
+    func searchLibrary(_ query: String) {
+        let beforeID = screen == .playlist ? nil : browseCurrentTrackID()
+        libraryQuery = query.trimmingCharacters(in: .whitespaces)
+        if screen != .playlist {
+            screen = .library
+            openPlaylistID = nil
+            playlistItemRows = []
+        }
+        browseRestoreTrackSelection(id: beforeID)
+    }
+
+    // MARK: - Drawing (all receive the INNER box)
+
+    /// Scroll offset clamped so `selected` stays visible; also keeps the
+    /// window from trailing past the end of the list.
+    private func browseScroll(selected: Int, total: Int, visible: Int, stored: Int) -> Int {
+        guard visible > 0, total > 0 else { return 0 }
+        var offset = stored
+        if selected < offset { offset = selected }
+        if selected >= offset + visible { offset = selected - visible + 1 }
+        return min(max(offset, 0), max(total - visible, 0))
+    }
+
+    func drawNav(_ box: Box) {
+        guard box.w > 0, box.h > 0 else { return }
+        let items = browseNavItems()
+        browser.navVisible = box.h
+        let playing = flag(status, "isPlaying") || str(status, "state") == "playing"
+        let activeKey = browseActiveNavKey()
+        let offset = browseScroll(
+            selected: navIndex, total: items.count,
+            visible: box.h, stored: browser.navScroll)
+        browser.navScroll = offset
+        for visibleRow in 0..<box.h {
+            let i = offset + visibleRow
+            guard i < items.count else { break }
+            let item = items[i]
+            let y = box.y + visibleRow
+            if item.isHeader {
+                put(box.x, y, item.title, .muted, width: box.w)
+                continue
+            }
+            let isSel = focus == .nav && i == navIndex
+            let isActive = item.key == activeKey
+            let ink: Ink = isActive ? .accent : .normal
+            let marker: String
+            if case .nowPlaying = item.kind, playing {
+                marker = "> "
+            } else if isSel || isActive {
+                marker = "› "
+            } else {
+                marker = "  "
+            }
+            put(
+                box.x, y, marker, isSel ? .normal : ink,
+                width: 2, bold: isSel || isActive, inverse: isSel)
+            let countText = item.count.map { "\($0)" } ?? ""
+            let countWidth = countText.count
+            let titleWidth = max(box.w - 2 - countWidth - (countWidth > 0 ? 1 : 0), 0)
+            put(
+                box.x + 2, y, item.title, isSel ? .normal : ink,
+                width: titleWidth, bold: isSel || isActive, inverse: isSel)
+            if countWidth > 0 {
+                put(
+                    box.right - countWidth, y, countText, isSel ? .normal : .muted,
+                    width: countWidth, inverse: isSel)
+            }
+        }
+    }
+
+    private func browseDurationText(_ row: Row) -> String {
+        var seconds = num(row, "durationSeconds")
+        if seconds <= 0 { seconds = num(row, "durationSec") }
+        return seconds > 0 ? clockText(seconds) : "--:--"
+    }
+
+    private func browseSynthText(_ row: Row) -> String {
+        if screen == .library {
+            return browseCategoryDisplay(str(row, "category"))
+        }
+        let standard = str(row, "standard")
+        return standard.isEmpty ? "--" : browseCategoryDisplay(standard)
+    }
+
+    private func browseFormatText(_ row: Row) -> String {
+        let format = str(row, "format")
+        if !format.isEmpty { return format }
+        let container = str(row, "container")
+        if !container.isEmpty { return container.uppercased() }
+        let path = str(row, "path")
+        if let ext = path.split(separator: ".").last, path.contains(".") {
+            return String(ext).uppercased()
+        }
+        return "--"
+    }
+
+    private func browseIsPlayingTrack(_ row: Row) -> Bool {
+        let id = str(row, "id")
+        if !id.isEmpty, id == queueCurrentID { return true }
+        // Library ids and queue item ids live in different UUID spaces;
+        // fall back to the file path of the loaded song.
+        let statusPath = str(status, "path")
+        let rowPath = str(row, "path")
+        return !statusPath.isEmpty && !rowPath.isEmpty && statusPath == rowPath
+    }
+
+    func drawTracks(_ box: Box) {
+        guard box.w > 0, box.h > 0, screen != .monitor else { return }
+        let rows = browseTrackRows()
+        let hasFooter = box.h >= 4
+        let listHeight = hasFooter ? box.h - 2 : box.h - 1  // header + rows
+        browser.trackVisible = max(listHeight, 0)
+        let offset = browseScroll(
+            selected: trackIndex, total: rows.count,
+            visible: listHeight, stored: browser.trackScroll)
+        browser.trackScroll = offset
+
+        // Columns: marker | title | duration | synth | format
+        let markerW = 2
+        let durW = 8
+        let synthW = 9
+        let fmtX = box.right - 9
+        let synthX = fmtX - synthW - 1
+        let durX = synthX - durW - 1
+        let titleX = box.x + markerW
+        let titleW = max(durX - titleX - 1, 0)
+        let fmtW = max(box.right - fmtX, 0)
+
+        put(titleX, box.y, "標題", .muted, width: titleW, bold: true)
+        put(durX, box.y, "時長", .muted, width: durW, bold: true)
+        put(synthX, box.y, "合成器", .muted, width: synthW, bold: true)
+        put(fmtX, box.y, "格式", .muted, width: fmtW, bold: true)
+
+        if rows.isEmpty {
+            let text = screen == .playlist ? "（此播放清單沒有曲目）" : "（沒有符合的曲目）"
+            put(titleX, box.y + 1, text, .muted, width: max(box.w - markerW, 0))
+        } else {
+            for visibleRow in 0..<max(listHeight, 0) {
+                let i = offset + visibleRow
+                guard i < rows.count else { break }
+                let row = rows[i]
+                let y = box.y + 1 + visibleRow
+                let isSel = focus == .monitor && i == trackIndex
+                let isPlaying = browseIsPlayingTrack(row)
+                let marker = isPlaying ? "> " : (isSel ? "› " : "  ")
+                put(
+                    box.x, y, marker, isSel ? .normal : (isPlaying ? .green : .normal),
+                    width: markerW, bold: isSel || isPlaying, inverse: isSel)
+                var title = str(row, "title")
+                if title.isEmpty { title = str(row, "name") }
+                if title.isEmpty { title = "(未命名)" }
+                if flag(row, "missing") { title += " [遺失]" }
+                let titleInk: Ink =
+                    isSel ? .normal : (isPlaying ? .green : (flag(row, "missing") ? .red : .normal))
+                put(titleX, y, title, titleInk, width: titleW, inverse: isSel)
+                let dur = browseDurationText(row)
+                let durPadded = String(repeating: " ", count: max(durW - dur.count, 0)) + dur
+                put(durX, y, durPadded, isSel ? .normal : .muted, width: durW, inverse: isSel)
+                put(
+                    synthX, y, browseSynthText(row), isSel ? .normal : .normal, width: synthW,
+                    inverse: isSel)
+                put(
+                    fmtX, y, browseFormatText(row), isSel ? .normal : .muted, width: fmtW,
+                    inverse: isSel)
+            }
+        }
+
+        if hasFooter {
+            put(
+                box.x, box.bottom - 1,
+                screen == .playlist
+                    ? "共 \(rows.count) 首 · \(openPlaylistName)"
+                    : "共 \(rows.count) 首",
+                .muted, width: box.w)
+        }
+    }
+
+    func drawQueue(_ box: Box) {
+        guard box.w > 0, box.h > 0 else { return }
+        let hasFooter = box.h >= 4
+        let listHeight = hasFooter ? box.h - 2 : box.h - 1  // header + rows
+        browser.queueVisible = max(listHeight, 0)
+        let offset = browseScroll(
+            selected: queueIndex, total: queueRows.count,
+            visible: listHeight, stored: browser.queueScroll)
+        browser.queueScroll = offset
+
+        let markerW = 2
+        let durW = box.w < 33 ? 5 : 8
+        let indexW = max(2, "\(queueRows.count)".count)
+        let indexX = box.x + markerW
+        let titleX = indexX + indexW + 1
+        let durX = box.right - durW
+        let titleW = max(durX - titleX - 1, 0)
+
+        put(indexX, box.y, "#", .muted, width: indexW, bold: true)
+        put(titleX, box.y, "標題", .muted, width: titleW, bold: true)
+        put(durX, box.y, "時長", .muted, width: durW, bold: true)
+
+        if queueRows.isEmpty {
+            put(titleX, box.y + 1, "（佇列是空的）", .muted, width: max(box.w - markerW - indexW - 1, 0))
+        } else {
+            for visibleRow in 0..<max(listHeight, 0) {
+                let i = offset + visibleRow
+                guard i < queueRows.count else { break }
+                let row = queueRows[i]
+                let y = box.y + 1 + visibleRow
+                let isSel = focus == .queue && i == queueIndex
+                let id = str(row, "id")
+                let isPlaying = !id.isEmpty && id == queueCurrentID
+                let marker = isPlaying ? "> " : (isSel ? "› " : "  ")
+                put(
+                    box.x, y, marker, isSel ? .normal : (isPlaying ? .green : .normal),
+                    width: markerW, bold: isSel || isPlaying, inverse: isSel)
+                let indexText = "\(i + 1)"
+                let indexPadded =
+                    String(repeating: " ", count: max(indexW - indexText.count, 0)) + indexText
+                put(indexX, y, indexPadded, isSel ? .normal : .muted, width: indexW, inverse: isSel)
+                var title = str(row, "title")
+                if title.isEmpty { title = str(row, "name") }
+                if title.isEmpty { title = "(未命名)" }
+                if flag(row, "missing") { title += " [遺失]" }
+                let titleInk: Ink =
+                    isSel ? .normal : (isPlaying ? .green : (flag(row, "missing") ? .red : .normal))
+                put(titleX, y, title, titleInk, width: titleW, inverse: isSel)
+                let dur = browseDurationText(row)
+                let durPadded = String(repeating: " ", count: max(durW - dur.count, 0)) + dur
+                put(durX, y, durPadded, isSel ? .normal : .muted, width: durW, inverse: isSel)
+            }
+        }
+
+        if hasFooter {
+            var footer = "共 \(queueRows.count) 首"
+            if let current = queueCurrentID,
+                let i = queueRows.firstIndex(where: { str($0, "id") == current })
+            {
+                footer += " · 目前播放第 \(i + 1) 首"
+            }
+            put(box.x, box.bottom - 1, footer, .muted, width: box.w)
+        }
+    }
+
+    // MARK: - Actions
+
+    private func browseOpenPlaylist(id: String, name: String) async {
+        openPlaylistID = id
+        openPlaylistName = name
+        playlistItemRows = []
+        screen = .playlist
+        trackIndex = 0
+        browser.trackScroll = 0
+        await browseLoadOpenPlaylist()
+        browseRestoreTrackSelection(id: browser.playlistSelectedID)
+    }
+
+    private func browseActivateNavItem(_ item: NavItem) async {
+        switch item.kind {
+        case .nowPlaying:
+            screen = .monitor
+            openPlaylistID = nil
+            playlistItemRows = []
+        case .allTracks:
+            screen = .library
+            category = ""
+            openPlaylistID = nil
+            playlistItemRows = []
+            browseRestoreTrackSelection(id: browser.librarySelectedID)
+        case .category(let raw):
+            screen = .library
+            category = raw
+            openPlaylistID = nil
+            playlistItemRows = []
+            browseRestoreTrackSelection(id: browser.librarySelectedID)
+        case .playlist(let id, let name):
+            await browseOpenPlaylist(id: id, name: name)
+        case .header:
+            break
+        }
+    }
+
+    private func browsePlaySelectedTrack() async {
+        let rows = browseTrackRows()
+        guard rows.indices.contains(trackIndex) else {
+            setMessage("沒有選取的曲目")
+            return
+        }
+        let row = rows[trackIndex]
+        let id = str(row, "id")
+        guard !id.isEmpty else {
+            setMessage("沒有選取的曲目", error: true)
+            return
+        }
+        var title = str(row, "title")
+        if title.isEmpty { title = str(row, "name") }
+        if title.isEmpty { title = id }
+        if screen == .playlist, let pid = openPlaylistID, !pid.isEmpty {
+            // Replaces the whole queue: explicit confirmation (dirty gate).
+            await confirm(
+                ["playlist", "play-track", pid, id, "--yes"],
+                "播放播放清單中的「\(title)」（會取代目前佇列）")
+            await loadQueue()
+        } else {
+            await execute(["play", "--id", id])
+        }
+    }
+
+    private func browsePlaySelectedPlaylist() async {
+        let items = browseNavItems()
+        guard items.indices.contains(navIndex) else { return }
+        guard case .playlist(let id, let name) = items[navIndex].kind else { return }
+        await confirm(
+            ["playlist", "play", id, "--yes"],
+            "播放播放清單「\(name)」（會取代目前佇列）")
+        await loadQueue()
+    }
+
+    /// `p`: play the open playlist's selected track, or the nav-selected
+    /// playlist. Returns false when neither applies (Main: play/pause).
+    private func browsePlaylistKey() async -> Bool {
+        if screen == .playlist, browseTrackRows().indices.contains(trackIndex) {
+            await browsePlaySelectedTrack()
+            return true
+        }
+        if focus == .nav {
+            let items = browseNavItems()
+            if items.indices.contains(navIndex),
+                case .playlist = items[navIndex].kind
+            {
+                await browsePlaySelectedPlaylist()
+                return true
+            }
+        }
+        return false
+    }
+
+    /// `a`: append the selected centre-track to the queue (screen-end).
+    private func browseAddSelectedTrack() async -> Bool {
+        guard screen != .monitor else { return false }
+        let rows = browseTrackRows()
+        guard rows.indices.contains(trackIndex) else {
+            setMessage("沒有選取的曲目")
+            return true
+        }
+        let id = str(rows[trackIndex], "id")
+        guard !id.isEmpty else {
+            setMessage("沒有選取的曲目", error: true)
+            return true
+        }
+        if screen == .playlist, let pid = openPlaylistID, !pid.isEmpty {
+            await execute(["playlist", "append-to-queue", pid, id])
+        } else {
+            await execute(["queue", "add", "--track", id])
+        }
+        await loadQueue()
+        return true
+    }
+
+    /// `n` while browsing: enqueue the selected track to play next.
+    private func browseEnqueueSelectedNext() async -> Bool {
+        guard screen != .monitor else { return false }
+        let rows = browseTrackRows()
+        guard rows.indices.contains(trackIndex) else {
+            setMessage("沒有選取的曲目")
+            return true
+        }
+        let id = str(rows[trackIndex], "id")
+        guard !id.isEmpty else {
+            setMessage("沒有選取的曲目", error: true)
+            return true
+        }
+        let beforeIDs = Set(queueRows.map { str($0, "id") })
+        if screen == .playlist, let pid = openPlaylistID, !pid.isEmpty {
+            await execute(["playlist", "append-to-queue", pid, id])
+        } else {
+            await execute(["queue", "add", "--track", id])
+        }
+        await loadQueue()
+        guard let added = queueRows.last(where: { !beforeIDs.contains(str($0, "id")) }),
+            !str(added, "id").isEmpty
+        else { return true }  // add failed; execute already reported it
+        let addedID = str(added, "id")
+        if let currentID = queueCurrentID, currentID != addedID,
+            let current = queueRows.firstIndex(where: { str($0, "id") == currentID })
+        {
+            let alreadyNext =
+                queueRows.indices.contains(current + 1)
+                && str(queueRows[current + 1], "id") == addedID
+            if !alreadyNext {
+                await execute(["queue", "next", addedID])
+                await loadQueue()
+            }
+        }
+        return true
+    }
+
+    /// `d`: queue removal only, always confirmed. Never touches the saved
+    /// library or saved playlists.
+    private func browseRemoveSelectedQueueItem() async -> Bool {
+        guard queueRows.indices.contains(queueIndex) else {
+            setMessage("佇列是空的")
+            return true
+        }
+        let row = queueRows[queueIndex]
+        let id = str(row, "id")
+        guard !id.isEmpty else {
+            setMessage("沒有選取的項目", error: true)
+            return true
+        }
+        var title = str(row, "title")
+        if title.isEmpty { title = str(row, "name") }
+        if title.isEmpty { title = id }
+        let selectedID = id
+        await confirm(["queue", "remove", id, "--yes"], "從佇列移除「\(title)」")
+        await loadQueue()
+        if let i = queueRows.firstIndex(where: { str($0, "id") == selectedID }) {
+            queueIndex = i
+        } else {
+            queueIndex = queueRows.isEmpty ? 0 : min(queueIndex, queueRows.count - 1)
+        }
+        browseSyncQueueID()
+        return true
+    }
+
+    /// `J`/`K`: move the selected queue item one step down/up.
+    private func browseReorderQueue(delta: Int) async -> Bool {
+        guard queueRows.indices.contains(queueIndex) else { return true }
+        let from = queueIndex
+        let to = from + delta
+        guard queueRows.indices.contains(to) else { return true }
+        let selectedID = str(queueRows[from], "id")
+        await execute(["queue", "move", selectedID, str(queueRows[to], "id")])
+        browseSyncQueueID()
+        return true
+    }
+
+    /// Escape: cancel a pending confirmation, close the open playlist,
+    /// then (from the library) fall back to the monitor screen.
+    private func browseEscape() -> Bool {
+        if pending != nil {
+            pending = nil
+            setMessage("已取消")
+            return true
+        }
+        if screen == .playlist {
+            screen = .library
+            category = ""
+            openPlaylistID = nil
+            playlistItemRows = []
+            let items = browseNavItems()
+            if let i = items.firstIndex(where: { $0.key == "all" }) {
+                browseSelectNav(i, in: items)
+            }
+            browseRestoreTrackSelection(id: browser.librarySelectedID)
+            return true
+        }
+        if screen == .library {
+            screen = .monitor
+            focusPane(.monitor)
+            return true
+        }
+        return false
+    }
+
+    // MARK: - Keyboard
+
+    private enum BrowseAction { case up, down, home, end, pageUp, pageDown, enter, escape, none }
+
+    private func browseAction(_ key: String) -> BrowseAction {
+        switch key {
+        case "up": return .up
+        case "down": return .down
+        case "home": return .home
+        case "end": return .end
+        case "pgup", "pageup": return .pageUp
+        case "pgdn", "pagedown": return .pageDown
+        case "enter", "return", "\n", "\r": return .enter
+        case "escape", "esc": return .escape
+        default: return .none
+        }
+    }
+
+    private func browseMoveNav(delta: Int) {
+        let items = browseNavItems()
+        guard !items.isEmpty else { return }
+        var i = navIndex
+        var remaining = abs(delta)
+        let step = delta > 0 ? 1 : -1
+        while remaining > 0 {
+            let next = i + step
+            guard items.indices.contains(next) else { break }
+            i = next
+            if !items[i].isHeader { remaining -= 1 }
+        }
+        browseSelectNav(i, in: items)
+    }
+
+    private func browseJumpNav(toEnd: Bool) {
+        let items = browseNavItems()
+        guard !items.isEmpty else { return }
+        if toEnd {
+            if let i = items.lastIndex(where: { !$0.isHeader }) { browseSelectNav(i, in: items) }
+        } else if let i = items.firstIndex(where: { !$0.isHeader }) {
+            browseSelectNav(i, in: items)
+        }
+    }
+
+    private func browseMoveTrack(delta: Int) {
+        let count = browseTrackRows().count
+        guard count > 0 else { return }
+        trackIndex = min(max(trackIndex + delta, 0), count - 1)
+        browseSyncTrackID()
+    }
+
+    private func browseMoveQueue(delta: Int) {
+        guard !queueRows.isEmpty else { return }
+        queueIndex = min(max(queueIndex + delta, 0), queueRows.count - 1)
+        browseSyncQueueID()
+    }
+
+    /// Handles keys for focus `.nav`, `.queue`, or `.monitor` while a
+    /// browse screen (library / playlist) is shown in the centre.
+    /// Returns true when the key was consumed.
+    func browseKey(_ key: String) async -> Bool {
+        let action = browseAction(key)
+        switch focus {
+        case .nav:
+            switch action {
+            case .up:
+                browseMoveNav(delta: -1)
+                return true
+            case .down:
+                browseMoveNav(delta: 1)
+                return true
+            case .home:
+                browseJumpNav(toEnd: false)
+                return true
+            case .end:
+                browseJumpNav(toEnd: true)
+                return true
+            case .pageUp:
+                browseMoveNav(delta: -max(browser.navVisible, 1))
+                return true
+            case .pageDown:
+                browseMoveNav(delta: max(browser.navVisible, 1))
+                return true
+            case .enter:
+                let items = browseNavItems()
+                guard items.indices.contains(navIndex) else { return true }
+                await browseActivateNavItem(items[navIndex])
+                return true
+            case .escape: return browseEscape()
+            case .none: break
+            }
+            switch key {
+            case "j":
+                browseMoveNav(delta: 1)
+                return true
+            case "k":
+                browseMoveNav(delta: -1)
+                return true
+            case "g":
+                browseJumpNav(toEnd: false)
+                return true
+            case "G":
+                browseJumpNav(toEnd: true)
+                return true
+            case "a": return await browseAddSelectedTrack()
+            case "n": return await browseEnqueueSelectedNext()
+            case "p": return await browsePlaylistKey()
+            case "d":
+                setMessage("只能在佇列面板按 d 移除")
+                return true
+            default: return false
+            }
+
+        case .queue:
+            switch action {
+            case .up:
+                browseMoveQueue(delta: -1)
+                return true
+            case .down:
+                browseMoveQueue(delta: 1)
+                return true
+            case .home:
+                if !queueRows.isEmpty {
+                    queueIndex = 0
+                    browseSyncQueueID()
+                }
+                return true
+            case .end:
+                if !queueRows.isEmpty {
+                    queueIndex = queueRows.count - 1
+                    browseSyncQueueID()
+                }
+                return true
+            case .pageUp:
+                browseMoveQueue(delta: -max(browser.queueVisible, 1))
+                return true
+            case .pageDown:
+                browseMoveQueue(delta: max(browser.queueVisible, 1))
+                return true
+            case .enter:
+                guard queueRows.indices.contains(queueIndex) else {
+                    setMessage("佇列是空的")
+                    return true
+                }
+                let id = str(queueRows[queueIndex], "id")
+                guard !id.isEmpty else { return true }
+                await execute(["queue", "play", id])
+                return true
+            case .escape: return browseEscape()
+            case .none: break
+            }
+            switch key {
+            case "j":
+                browseMoveQueue(delta: 1)
+                return true
+            case "k":
+                browseMoveQueue(delta: -1)
+                return true
+            case "g":
+                if !queueRows.isEmpty {
+                    queueIndex = 0
+                    browseSyncQueueID()
+                }
+                return true
+            case "G":
+                if !queueRows.isEmpty {
+                    queueIndex = queueRows.count - 1
+                    browseSyncQueueID()
+                }
+                return true
+            case "J": return await browseReorderQueue(delta: 1)
+            case "K": return await browseReorderQueue(delta: -1)
+            case "d": return await browseRemoveSelectedQueueItem()
+            case "a":
+                setMessage("已在佇列中")
+                return true
+            default: return false  // n / p fall through to global transport
+            }
+
+        case .monitor:
+            guard screen != .monitor else { return false }
+            switch action {
+            case .up:
+                browseMoveTrack(delta: -1)
+                return true
+            case .down:
+                browseMoveTrack(delta: 1)
+                return true
+            case .home:
+                browseMoveTrack(delta: -Int.max / 2)
+                return true
+            case .end:
+                browseMoveTrack(delta: Int.max / 2)
+                return true
+            case .pageUp:
+                browseMoveTrack(delta: -max(browser.trackVisible, 1))
+                return true
+            case .pageDown:
+                browseMoveTrack(delta: max(browser.trackVisible, 1))
+                return true
+            case .enter:
+                await browsePlaySelectedTrack()
+                return true
+            case .escape: return browseEscape()
+            case .none: break
+            }
+            switch key {
+            case "j":
+                browseMoveTrack(delta: 1)
+                return true
+            case "k":
+                browseMoveTrack(delta: -1)
+                return true
+            case "g":
+                browseMoveTrack(delta: -Int.max / 2)
+                return true
+            case "G":
+                browseMoveTrack(delta: Int.max / 2)
+                return true
+            case "a": return await browseAddSelectedTrack()
+            case "n": return await browseEnqueueSelectedNext()
+            case "p": return await browsePlaylistKey()
+            case "d":
+                setMessage("只能在佇列面板按 d 移除")
+                return true
+            default: return false
+            }
+
+        case .lcd:
+            return false
+        }
+    }
+
+    // MARK: - Mouse
+
+    private func browseRegisterClick(context: String, row: Int) -> Bool {
+        let now = Date()
+        let isDouble =
+            browser.lastClickContext == context
+            && browser.lastClickRow == row
+            && now.timeIntervalSince(browser.lastClickAt) < 0.5
+        if isDouble {
+            browser.lastClickAt = .distantPast
+            browser.lastClickRow = -1
+            browser.lastClickContext = ""
+        } else {
+            browser.lastClickAt = now
+            browser.lastClickRow = row
+            browser.lastClickContext = context
+        }
+        return isDouble
+    }
+
+    /// Click inside the pane's inner box. Focus is already set by Main.
+    /// Nav activates on a single click; track / queue rows play on double.
+    func browseClick(_ x: Int, _ y: Int, in box: Box) async {
+        guard y >= box.y, y < box.bottom, x >= box.x, x < box.right else { return }
+        switch focus {
+        case .nav:
+            let items = browseNavItems()
+            let i = browser.navScroll + (y - box.y)
+            guard items.indices.contains(i), !items[i].isHeader else { return }
+            browseSelectNav(i, in: items)
+            _ = browseRegisterClick(context: "nav", row: i)
+            await browseActivateNavItem(items[i])
+
+        case .queue:
+            let i = browser.queueScroll + (y - box.y - 1)  // row 0 is the header
+            guard i >= 0, queueRows.indices.contains(i) else { return }
+            queueIndex = i
+            browseSyncQueueID()
+            if browseRegisterClick(context: "queue", row: i) {
+                let id = str(queueRows[i], "id")
+                guard !id.isEmpty else { return }
+                await execute(["queue", "play", id])
+            }
+
+        case .monitor:
+            guard screen != .monitor else { return }
+            let i = browser.trackScroll + (y - box.y - 1)  // row 0 is the header
+            let rows = browseTrackRows()
+            guard i >= 0, rows.indices.contains(i) else { return }
+            trackIndex = i
+            browseSyncTrackID()
+            let context = screen == .playlist ? "tracks-playlist" : "tracks-library"
+            if browseRegisterClick(context: context, row: i) {
+                await browsePlaySelectedTrack()
+            }
+
+        case .lcd:
+            return
+        }
+    }
+}

@@ -197,23 +197,18 @@ public final class PlaybackQueueCoordinator {
 
     public func move(from source: IndexSet, to destination: Int) {
         var dest = destination
+        // Capture the current item's identity before mutating: after the
+        // array changes, `currentIndex` may point at a different item.
+        let movingCurrentID = currentItem?.id
         let moving = source.sorted().map { queue[$0] }
         for i in source.sorted(by: >) {
             queue.remove(at: i)
             if i < dest { dest -= 1 }
-            if let cur = currentIndex {
-                if i == cur {
-                    // Current item moves with the drag; re-find after.
-                } else if i < cur, dest >= cur {
-                    currentIndex = cur - 1
-                }
-            }
         }
         let insertAt = min(max(dest, 0), queue.count)
         queue.insert(contentsOf: moving, at: insertAt)
-        // Re-point current at the same item identity.
-        if let cur = currentItem {
-            currentIndex = queue.firstIndex(where: { $0.id == cur.id })
+        if let movingCurrentID {
+            currentIndex = queue.firstIndex(where: { $0.id == movingCurrentID })
         }
         if !moving.isEmpty { isDirty = true }
         bag = []

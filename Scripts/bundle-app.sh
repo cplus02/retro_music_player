@@ -1,13 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # U12: bundle a standalone Retro Music Player.app + .dmg (zero Homebrew deps).
-# Order (v1.8 B4): release build -> render-icon -> optional actool Assets.car
+# Order (v1.8 B4): release build (app + rmp) -> render-icon -> optional actool Assets.car
 # -> Info.plist -> copy resources/dylibs -> install_name_tool @rpath fix
 # -> zero-external-dep + zero-ROM audit -> codesign -> plutil/codesign verify
 # -> hdiutil .dmg. Idempotent; safe to re-run.
-set -eu
+# The app and standalone ZIP share one installer and Skill.
+set -e
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-DIST="$REPO/dist"
+DIST="${MIDI_PLAYER_DIST:-$REPO/dist}"
 APP="$DIST/Retro Music Player.app"
 CONTENTS="$APP/Contents"
 MACOS="$CONTENTS/MacOS"
@@ -20,8 +21,9 @@ VERSION="${MIDI_PLAYER_VERSION:-$(cat "$REPO/VERSION" 2>/dev/null || echo 1.0)}"
 echo "==> U12 bundle: $APP (id=$BUNDLE_ID v=$VERSION)"
 mkdir -p "$DIST" "$MACOS" "$RES" "$FW"
 
-# 1. Release build.
+# 1. Release build (GUI app + rmp CLI control client, same release).
 swift build -c release --product MidiPlayerApp
+swift build -c release --product rmp
 for lang in zh-Hant en ja; do
     rm -f "$RES/$lang.lproj/Localizable.strings" "$RES/$lang.lproj/Localizable.stringsdict"
 done
@@ -57,6 +59,8 @@ cat > "$RES/ja.lproj/InfoPlist.strings" <<'STRINGS'
 STRINGS
 BIN="$REPO/.build/release/MidiPlayerApp"
 test -x "$BIN" || { echo "release binary missing: $BIN"; exit 1; }
+RMP_BIN="$REPO/.build/release/rmp"
+test -x "$RMP_BIN" || { echo "release rmp binary missing: $RMP_BIN"; exit 1; }
 
 # 2. Icons (always via iconutil; actool only if a .icon master exists).
 sh "$REPO/Scripts/render-icon.sh" "$REPO/Design/AppIcon"
@@ -178,6 +182,12 @@ PLIST
 # 4. Executable + resources + frameworks.
 cp "$BIN" "$MACOS/MIDIPlayer"
 chmod +x "$MACOS/MIDIPlayer"
+cp "$RMP_BIN" "$MACOS/rmp"
+chmod +x "$MACOS/rmp"
+INSTALLER="$RES/RMPInstaller"
+mkdir -p "$INSTALLER/retro-music-player"
+cp "$REPO/Scripts/install-rmp.sh" "$INSTALLER/install.sh"
+cp "$REPO/Skills/retro-music-player/SKILL.md" "$INSTALLER/retro-music-player/"
 cp "$REPO/Vendor/SoundFonts/GeneralUser-GS.sf2" "$RES/GeneralUser-GS.sf2"
 cp "$REPO/THIRD_PARTY_LICENSES.md" "$RES/THIRD_PARTY_LICENSES.md"
 cp "$REPO/LICENSE" "$RES/LICENSE.txt"
@@ -202,17 +212,24 @@ for d in "$FW"/*.dylib; do
     name="$(basename "$d")"
     install_name_tool -id "@executable_path/../Frameworks/$name" "$d"
 done
-for d in "$FW"/*.dylib; do
-    name="$(basename "$d")"
-    install_name_tool -change "@rpath/$name" "@executable_path/../Frameworks/$name" "$MACOS/MIDIPlayer" || true
+# Point @rpath deps at the bundled Frameworks (MIDIPlayer and rmp alike).
+for exe in "$MACOS/MIDIPlayer" "$MACOS/rmp"; do
+    for fwlib in "$FW"/*.dylib; do
+        lib="$(basename "$fwlib")"
+        install_name_tool -change "@rpath/$lib" "@executable_path/../Frameworks/$lib" "$exe" || true
+    done
 done
 # Add an rpath fallback as well (harmless if already present).
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS/MIDIPlayer" 2>/dev/null || true
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS/rmp" 2>/dev/null || true
 
 # 5. Audits (fail the bundle on violation).
 echo "==> otool audit (must show zero /opt/homebrew, /usr/local, absolute repo paths)"
 if otool -L "$MACOS/MIDIPlayer" | tail -n +2 | grep -E "/opt/homebrew|/usr/local|/Users/" ; then
     echo "FAIL: external/absolute dylib path in executable"; exit 1
+fi
+if otool -L "$MACOS/rmp" | tail -n +2 | grep -E "/opt/homebrew|/usr/local|/Users/" ; then
+    echo "FAIL: external/absolute dylib path in rmp"; exit 1
 fi
 for d in "$FW"/*.dylib; do
     if otool -L "$d" | tail -n +2 | grep -E "/opt/homebrew|/usr/local|/Users/"; then
@@ -260,9 +277,11 @@ echo "path scrub: clean"
 
 # 6. Ad-hoc sign inside-out, then verify.
 find "$FW" -name "*.dylib" -exec codesign --force --sign - {} \;
+codesign --force --sign - "$MACOS/rmp"
 codesign --force --sign - "$APP"
 plutil -lint "$CONTENTS/Info.plist"
-codesign --verify --deep --strict "$APP" && echo "codesign verify: ok"
+codesign --verify --deep --strict "$APP"
+echo "codesign verify: ok"
 
 # 7. .dmg (drag-install layout via a temp folder).
 STAGE="$DIST/dmg-stage"
@@ -270,6 +289,25 @@ rm -rf "$STAGE" "$DMG"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications" || true
-hdiutil create -volname "Retro Music Player" -srcfolder "$STAGE" -ov -format UDZO "$DMG" | tail -2
+hdiutil create -volname "Retro Music Player" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 echo "==> done: $APP"
 echo "==> done: $DMG"
+echo "==> bundled rmp: $MACOS/rmp"
+
+# Keep the signed bundle intact, including executable permissions and symlinks.
+ZIP="$DIST/RMP-CLI-Skill.zip"
+WORK="$(mktemp -d "$DIST/.rmp-zip.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+KIT="$WORK/RMP-CLI-Skill"
+ditto "$INSTALLER" "$KIT"
+cp "$REPO/Skills/INSTALL.md" "$KIT/"
+ditto "$APP" "$KIT/Retro Music Player.app"
+(
+    cd "$KIT"
+    shasum -a 256 INSTALL.md install.sh retro-music-player/SKILL.md \
+        "Retro Music Player.app/Contents/MacOS/rmp" \
+        "Retro Music Player.app/Contents/MacOS/MIDIPlayer" > SHA256SUMS
+)
+ditto -c -k --keepParent --norsrc "$KIT" "$WORK/kit.zip"
+mv -f "$WORK/kit.zip" "$ZIP"
+echo "==> CLI + Skill installer: $ZIP"

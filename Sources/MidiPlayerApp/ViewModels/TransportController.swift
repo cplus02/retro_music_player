@@ -107,6 +107,12 @@ public final class TransportController {
     }
 
     public func play() async {
+        do { try await playOrThrow() } catch { reportTransportError(error) }
+    }
+
+    /// Throwing core of `play()` (control surface); a missing queue/song
+    /// is not an engine failure, so it simply returns (mirrors `play()`).
+    func playOrThrow() async throws {
         // Queue/engine sync (清空後加歌仍播舊歌)：沒有載入歌曲但佇列有歌時，
         // 先載入起點的合格曲目再播（啟用短曲跳過時跳過起點短曲），避免
         // 殘留舊引擎狀態或空播。
@@ -118,11 +124,7 @@ public final class TransportController {
                 guard hasSongProvider() else { return }
             }
         }
-        do {
-            try await engine.play()
-        } catch {
-            reportTransportError(error)
-        }
+        try await engine.play()
     }
 
     public func togglePlay() async {
@@ -134,43 +136,41 @@ public final class TransportController {
     }
 
     public func pause() async {
-        do {
-            try await engine.pause()
-        } catch {
-            reportErrorAction?(error)
-        }
+        do { try await pauseOrThrow() } catch { reportErrorAction?(error) }
     }
 
+    func pauseOrThrow() async throws { try await engine.pause() }
+
     public func stop() async {
-        do {
-            try await engine.stop()
-            // Engine truth, not a guess: stop releases all voices, and no
-            // telemetry sweep can report it (sweeps only run while playing).
-            clearVoicesAction?()
-        } catch {
-            reportTransportError(error)
-        }
+        do { try await stopOrThrow() } catch { reportTransportError(error) }
+    }
+
+    func stopOrThrow() async throws {
+        try await engine.stop()
+        // Engine truth, not a guess: stop releases all voices, and no
+        // telemetry sweep can report it (sweeps only run while playing).
+        clearVoicesAction?()
     }
 
     public func seek(to seconds: Double) async {
-        do {
-            try await engine.seek(to: seconds)
-            analyzer.clearTransient()
-            clearVoicesAction?()  // new cursor, new voices; stale ones must not linger
-            // Seeking while playing never re-enters `.playing`, so nothing
-            // would lift the suppression: without this every sweep stays
-            // dropped and the score lamps stay dark until the next pause/play.
-            if isPlaying { liftTelemetrySuppressionAction?() }
-            // Report the effective target, clamped to the song length so
-            // the system card never shows elapsed past the duration.
-            var reported = max(seconds, 0)
-            if let duration = durationProvider(), duration > 0 {
-                reported = min(reported, duration)
-            }
-            onSeekCompleted?(reported)
-        } catch {
-            reportTransportError(error)
+        do { try await seekOrThrow(to: seconds) } catch { reportTransportError(error) }
+    }
+
+    func seekOrThrow(to seconds: Double) async throws {
+        try await engine.seek(to: seconds)
+        analyzer.clearTransient()
+        clearVoicesAction?()  // new cursor, new voices; stale ones must not linger
+        // Seeking while playing never re-enters `.playing`, so nothing
+        // would lift the suppression: without this every sweep stays
+        // dropped and the score lamps stay dark until the next pause/play.
+        if isPlaying { liftTelemetrySuppressionAction?() }
+        // Report the effective target, clamped to the song length so
+        // the system card never shows elapsed past the duration.
+        var reported = max(seconds, 0)
+        if let duration = durationProvider(), duration > 0 {
+            reported = min(reported, duration)
         }
+        onSeekCompleted?(reported)
     }
 
     public func seek(fraction: Double) async {
@@ -182,7 +182,10 @@ public final class TransportController {
         await seek(to: displaySecondsProvider() + seconds)
     }
 
-    public func setTempo(_ value: Double) async {
+    /// `persist: false` is the session-only variant (control surface):
+    /// the engine and mirror update, but nothing is remembered for this
+    /// song, so the next load falls back to the remembered/default speed.
+    public func setTempo(_ value: Double, persist: Bool = true) async {
         let clamped = min(max(value, DesignTokens.tempoMin), DesignTokens.tempoMax)
         requestedTempo = clamped
         let songURL = currentSongURL()
@@ -192,7 +195,7 @@ public final class TransportController {
             refreshEngineLineAction?()
             onTempoChanged?()
             // Only remember it if the song did not change while we awaited.
-            if let songURL, currentSongURL() == songURL {
+            if persist, let songURL, currentSongURL() == songURL {
                 scheduleTempoSave(clamped, for: songURL)
             }
         } catch {
@@ -314,44 +317,61 @@ public final class TransportController {
     /// views call this synchronously per tick.
 
     public func toggleLoop() async {
-        let next: LoopMode = loopMode == .off ? .infinite : .off
         do {
-            try await engine.setLoopMode(next)
-            loopMode = next
+            try await setLoopMode(loopMode == .off ? .infinite : .off)
         } catch {
             reportErrorAction?(error)
         }
+    }
+
+    /// Throwing loop setter (control surface); session state only —
+    /// loop mode is never persisted today.
+    public func setLoopMode(_ mode: LoopMode) async throws {
+        try await engine.setLoopMode(mode)
+        loopMode = mode
     }
 
     public func setMute(sourcePort: UInt8, sourceChannel: UInt8, muted: Bool) async {
         do {
-            try await engine.setMute(
-                sourcePort: sourcePort, sourceChannel: sourceChannel, muted: muted
-            )
-            let key = UInt16(sourcePort) << 8 | UInt16(sourceChannel)
-            if muted {
-                mutedSources.insert(key)
-            } else {
-                mutedSources.remove(key)
-            }
-        } catch {
-            reportErrorAction?(error)
-        }
+            try await setMuteOrThrow(
+                sourcePort: sourcePort, sourceChannel: sourceChannel, muted: muted)
+        } catch { reportErrorAction?(error) }
+    }
+
+    func setMuteOrThrow(sourcePort: UInt8, sourceChannel: UInt8, muted: Bool) async throws {
+        try await engine.setMute(
+            sourcePort: sourcePort, sourceChannel: sourceChannel, muted: muted
+        )
+        let key = UInt16(sourcePort) << 8 | UInt16(sourceChannel)
+        if muted { mutedSources.insert(key) } else { mutedSources.remove(key) }
     }
 
     public func setSolo(sourcePort: UInt8, sourceChannel: UInt8, soloed: Bool) async {
         do {
-            try await engine.setSolo(
-                sourcePort: sourcePort, sourceChannel: sourceChannel, soloed: soloed
-            )
-            let key = UInt16(sourcePort) << 8 | UInt16(sourceChannel)
-            if soloed {
-                soloedSources.insert(key)
-            } else {
-                soloedSources.remove(key)
+            try await setSoloOrThrow(
+                sourcePort: sourcePort, sourceChannel: sourceChannel, soloed: soloed)
+        } catch { reportErrorAction?(error) }
+    }
+
+    func setSoloOrThrow(sourcePort: UInt8, sourceChannel: UInt8, soloed: Bool) async throws {
+        try await engine.setSolo(
+            sourcePort: sourcePort, sourceChannel: sourceChannel, soloed: soloed
+        )
+        let key = UInt16(sourcePort) << 8 | UInt16(sourceChannel)
+        if soloed { soloedSources.insert(key) } else { soloedSources.remove(key) }
+    }
+
+    /// Clears every per-song mute/solo (control surface `channel reset`).
+    public func resetChannelMuteSolo() async throws {
+        for key in mutedSources.union(soloedSources).sorted() {
+            let port = UInt8(key >> 8)
+            let channel = UInt8(key & 0xff)
+            if mutedSources.contains(key) {
+                try await setMuteOrThrow(sourcePort: port, sourceChannel: channel, muted: false)
             }
-        } catch {
-            reportErrorAction?(error)
+            if soloedSources.contains(key) {
+                try await setSoloOrThrow(sourcePort: port, sourceChannel: channel, soloed: false)
+            }
         }
     }
 

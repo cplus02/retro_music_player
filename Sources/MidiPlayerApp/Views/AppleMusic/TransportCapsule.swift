@@ -211,11 +211,11 @@ struct CapsuleVolumeControl: View {
                 .controlSize(.small)
                 .accessibilityLabel(L10n.tr("ui.1aa999a596"))
         }
-        .onAppear { gain = shell.settings.masterGainDB }
+        .onAppear { gain = shell.sliderGainDB }
         .onChange(of: gain) { _, value in
-            shell.scheduleMasterGain(value)
+            if value != shell.sliderGainDB { shell.scheduleMasterGain(value) }
         }
-        .onChange(of: shell.settings.masterGainDB) { _, value in
+        .onChange(of: shell.sliderGainDB) { _, value in
             if abs(gain - value) > 0.01 { gain = value }
         }
     }

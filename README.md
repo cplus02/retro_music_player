@@ -14,7 +14,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 畫面
 
-從播放清單、兩種音源的即時總譜，到設定，都在同一個視窗裡完成。
+**1.7.0 新功能：** 在終端機用 `rmp` 控制同一個播放器，也可以讓 AI 透過 Skill 操作。這版也修正了 OPL3 聲部吃緊時，部分音符突然變小聲的問題。
 
 | 畫面 | 看點 |
 | :---: | --- |
@@ -83,6 +83,22 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 
 > **版權聲明**：上方兩支影片是《King's Quest V》的音樂節錄，音樂、音色與 patch 的權利屬原作者與權利人所有（© Sierra On-Line，權利現屬 Activision）。它們僅為比較播放器的音色處理而上傳，**不受本專案的 GPL 授權涵蓋**，請勿再散布或用於商業用途。影片由專案作者上傳至其 YouTube 頻道，權利人若要求移除，將立即下架。
 
+### 終端播放器、CLI 與 AI Skill
+
+在 Retro Music Player 選單選「安裝 CLI 跟 Skill…」，確認 CLI 目錄及 AI 使用的 Skill 目錄。也可以將獨立安裝包 `RMP-CLI-Skill.zip` 解壓，請 AI 依 `INSTALL.md` 檢查本機環境並安裝，不需要原始碼。
+
+在互動終端輸入 `rmp` 或 `rmp tui`。按 `/` 搜尋、`Enter` 播放、空白鍵暫停或繼續、`q` 離開。TUI 可以瀏覽和播放已儲存的清單；調整待播佇列不會改寫原清單。
+
+![終端播放器：曲庫、即時頻譜、Piano Roll 與待播佇列](Assets/Screenshots/rmp-playing.png)
+
+按 `3` 選取聲道面板、`v` 切換 Mixer、`F` 放大。用方向鍵選聲道，`m` 靜音、`s` 獨奏、`r` 重設。
+
+![全螢幕 Mixer：16 個 MIDI 聲道的左右電平與聲像](Assets/Screenshots/rmp-mixer.png)
+
+單次指令預設輸出純文字（`rmp status`、`rmp --text queue list`），AI 或腳本請用 `rmp status --json`。以 `rmp --help` 查詢指令。
+
+指令會按需背景啟動播放器，透過同一使用者的 Unix socket 操作，不提供 HTTP 或全域設定。`rmp capabilities --json` 列出語法；`rmp watch --json` 每秒輸出狀態。結束碼：0 成功、1 操作失敗、2 參數錯誤、3 找不到、4 需確認、5 忙碌、6 無法連線。僅在確認目標後加 `--yes`。
+
 ### 系統需求與安裝
 
 - macOS 27 以上，Apple Silicon。
@@ -95,7 +111,7 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 
 ```sh
 swift run MidiPlayerApp
-# 或打包成 App 與 DMG
+# 或打包 App、DMG 與 CLI + Skill 安裝包
 sh Scripts/bundle-app.sh
 ```
 
@@ -121,7 +137,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### スクリーンショット
 
-プレイリスト、2つの音源のリアルタイム楽譜、設定まで、すべて1つのウィンドウで完結します。
+**1.7.0 の新機能：** ターミナルの `rmp` からも、AI Skill 経由でも、同じプレイヤーを操作できます。OPL3 の発音数が上限に近づくと一部の音が急に小さくなる問題も修正しました。
 
 | 画面 | 見どころ |
 | :---: | --- |
@@ -188,6 +204,20 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 
 > **著作権表示**：上の2本の動画は『King's Quest V』の音楽の抜粋です。音楽、音色、パッチの権利は原作者と権利者に帰属します（© Sierra On-Line、権利は現在 Activision）。プレイヤーの音色処理を比較するためにアップロードしたもので、**本プロジェクトの GPL ライセンスには含まれません**。再配布や商用利用はしないでください。動画はプロジェクト作者が自身の YouTube チャンネルにアップロードしたものです。権利者から削除を求められた場合は直ちに取り下げます。
 
+### ターミナルプレイヤー、CLI と AI Skill
+
+アプリの「CLIとSkillをインストール…」から保存先を選びます。AI に任せる場合は `RMP-CLI-Skill.zip` を展開し、`INSTALL.md` に従ってインストールしてください。ソースコードは不要です。
+
+ターミナルで `rmp` または `rmp tui` を起動します。`/` で検索、`Enter` で再生、スペースで一時停止・再開、`q` で終了します。TUI では保存済みプレイリストの閲覧と再生ができます。キューの変更は元のプレイリストに反映されません。
+
+![ターミナルプレイヤー：ライブラリ、スペクトラム、ピアノロール、再生キュー](Assets/Screenshots/rmp-playing.png)
+
+`3` でチャンネルパネルを選び、`v` でミキサーに切り替え、`F` で拡大します。矢印キーでチャンネルを選び、`m` でミュート、`s` でソロ、`r` でリセットします。
+
+![全画面ミキサー：MIDI 16 チャンネルの左右レベルとパン](Assets/Screenshots/rmp-mixer.png)
+
+単発のコマンドはテキスト出力（`rmp status`、`rmp --text queue list`）、自動化には `rmp status --json` を使います。`rmp --help` でコマンド一覧を確認できます。必要に応じてアプリをバックグラウンドで起動し、同じユーザーの Unix ソケットで通信します。HTTP や全体設定の変更には対応しません。
+
 ### 動作環境とインストール
 
 - macOS 27 以降、Apple Silicon。
@@ -200,7 +230,7 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 
 ```sh
 swift run MidiPlayerApp
-# または App と DMG にパッケージ
+# または App、DMG、CLI + Skill のインストール用 ZIP を作成
 sh Scripts/bundle-app.sh
 ```
 
@@ -226,7 +256,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Screenshots
 
-From the playlist and live scores for two sound sources to settings, everything happens in one window.
+**New in 1.7.0:** Control the same player from your terminal with `rmp` or through an AI Skill. This version also fixes sudden drops in note volume when the OPL3 synth runs low on voices.
 
 | Screen | Highlights |
 | :---: | --- |
@@ -292,6 +322,20 @@ GitHub doesn't support an embedded player in README; clicking a thumbnail or "Pl
 
 > **Copyright notice**: The two videos above are music excerpts from *King's Quest V*. The rights to the music, timbres and patches belong to the original authors and rights holders (© Sierra On-Line; rights now held by Activision). They were uploaded only to compare the player's timbre handling, and **are not covered by this project's GPL license**. Do not redistribute them or use them commercially. The videos were uploaded by the project author to their YouTube channel, and will be taken down immediately if a rights holder asks.
 
+### Terminal player, CLI and AI Skill
+
+Choose “Install CLI and Skill…” in the app menu, or extract `RMP-CLI-Skill.zip` and have your AI agent follow `INSTALL.md`. No source checkout is needed.
+
+Run `rmp` or `rmp tui` in an interactive terminal. Press `/` to search, `Enter` to play, Space to pause or resume, and `q` to exit. You can browse and play saved playlists in the TUI. Reordering the queue leaves the original playlist unchanged.
+
+![Terminal player with library, live spectrum, piano roll and queue](Assets/Screenshots/rmp-playing.png)
+
+Press `3` to focus the channel panel, `v` to switch to the mixer, and `F` to expand it. Select a channel with the arrow keys, then press `m` to mute, `s` to solo, or `r` to reset.
+
+![Full-screen mixer showing stereo levels and pan for 16 MIDI channels](Assets/Screenshots/rmp-mixer.png)
+
+One-shot commands such as `rmp status` and `rmp --text queue list` use plain text. Use `rmp status --json` for automation and `rmp --help` to list commands. Commands start the app in the background as needed and use a same-user Unix socket, not HTTP. Global settings are excluded. Confirm targets before using `--yes`.
+
 ### Requirements and Installation
 
 - macOS 27 or later, Apple Silicon.
@@ -304,7 +348,7 @@ GitHub doesn't support an embedded player in README; clicking a thumbnail or "Pl
 
 ```sh
 swift run MidiPlayerApp
-# or package into an app and DMG
+# or build the app, DMG and CLI + Skill installer ZIP
 sh Scripts/bundle-app.sh
 ```
 

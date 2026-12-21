@@ -106,7 +106,8 @@ public struct AppleMusicWindow: View {
         .toolbar { toolbar }
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .searchable(
-            text: $searchText, isPresented: $isSearchPresented, prompt: L10n.tr("ui.5e03afef53"))
+            text: $searchText, isPresented: $isSearchPresented, prompt: L10n.tr("ui.5e03afef53")
+        )
         .onAppear {
             registerCommandActions()
             applyAcceptanceWindowSurface()
@@ -114,8 +115,12 @@ public struct AppleMusicWindow: View {
         .onChange(of: shell.queueCoordinator.queue.queue.count) { _, _ in
             refreshShortcutState()
         }
-        .onChange(of: selection) { _, _ in
+        .onChange(of: selection) { _, newSelection in
             refreshShortcutState()
+            // Mirror sidebar navigation into the shared presentation state
+            // (CLI `presentation` reads/writes the same page).
+            let page = presentationPage(for: newSelection ?? .nowPlaying)
+            if commandActions.page != page { commandActions.page = page }
             searchText = ""
             // A search jump sets its own selection/highlight for the new page; keep it once.
             if preserveSelectionOnNextNav {
@@ -124,6 +129,28 @@ public struct AppleMusicWindow: View {
             }
             selectedIDs = []
             clearHighlight(animated: false)
+        }
+        .onChange(of: commandActions.page) { _, page in
+            let target = appleMusicSelection(for: page)
+            if selection != target { selection = target }
+        }
+        .onChange(of: showSoundStage) { _, visible in
+            if commandActions.soundStagePanelVisible != visible {
+                commandActions.soundStagePanelVisible = visible
+            }
+        }
+        .onChange(of: commandActions.soundStagePanelVisible) { _, visible in
+            if showSoundStage != visible { showSoundStage = visible }
+        }
+        .onChange(of: searchText) { _, text in
+            if commandActions.searchQuery != text { commandActions.searchQuery = text }
+        }
+        .onChange(of: commandActions.searchQuery) { _, text in
+            if searchText != text { searchText = text }
+            if !text.isEmpty, !isSearchPresented { isSearchPresented = true }
+        }
+        .onChange(of: commandActions.searchPresented) { _, presented in
+            if isSearchPresented != presented { isSearchPresented = presented }
         }
         .onChange(of: selectedIDs) { _, ids in
             refreshShortcutState()
@@ -186,7 +213,9 @@ public struct AppleMusicWindow: View {
             }
             Button(L10n.tr("ui.c524ab5102"), role: .destructive) {
                 selection = .nowPlaying
-                Task { await shell.queueCoordinator.replaceQueueAndPlay(request.doc, at: request.index) }
+                Task {
+                    await shell.queueCoordinator.replaceQueueAndPlay(request.doc, at: request.index)
+                }
             }
             Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) {}
         } message: { request in
@@ -195,7 +224,9 @@ public struct AppleMusicWindow: View {
         .confirmationDialog(
             L10n.tr("ui.49150b838f"), isPresented: deletePresented, presenting: deleteTarget
         ) { target in
-            Button(L10n.tr("ui.225e92a431", "\(target.name)"), role: .destructive) { performDelete(target) }
+            Button(L10n.tr("ui.225e92a431", "\(target.name)"), role: .destructive) {
+                performDelete(target)
+            }
             Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) {}
         } message: { target in
             Text(L10n.tr("ui.1367ad40ad", "\(target.name)"))
@@ -416,6 +447,23 @@ public struct AppleMusicWindow: View {
         }
     }
 
+    /// Sidebar selection → shared presentation page (and back).
+    private func presentationPage(for selection: AppleMusicSelection) -> PresentationPage {
+        switch selection {
+        case .nowPlaying: return .nowPlaying
+        case .synth(let category): return .synthCategory(category)
+        case .playlist(let id): return .playlist(id)
+        }
+    }
+
+    private func appleMusicSelection(for page: PresentationPage) -> AppleMusicSelection {
+        switch page {
+        case .nowPlaying: return .nowPlaying
+        case .synthCategory(let category): return .synth(category)
+        case .playlist(let id): return .playlist(id)
+        }
+    }
+
     private func registerCommandActions() {
         commandActions.openNewPlaylist = { [self] in
             showMainWindowIfNeeded()
@@ -447,6 +495,20 @@ public struct AppleMusicWindow: View {
         commandActions.playSelectedTrack = { [self] in
             playSelectedTrackFromReturn()
         }
+        // CLI presentation bridge: window-level operations that need the
+        // SwiftUI open-window action only this view has.
+        commandActions.showMainWindow = { [self] in
+            showMainWindowIfNeeded()
+        }
+        commandActions.enterMiniPlayer = { [self] in
+            MiniPlayerMode.enter(openWindow: openWindow)
+            commandActions.miniPlayerActive = true
+        }
+        commandActions.exitMiniPlayer = { [self] in
+            MiniPlayerMode.exit(openWindow: openWindow)
+            commandActions.miniPlayerActive = false
+        }
+        commandActions.miniPlayerActive = MiniPlayerMode.isActive
         refreshShortcutState()
     }
 
@@ -611,7 +673,11 @@ public struct AppleMusicWindow: View {
         let queueCount = shell.queueCoordinator.queue.queue.count
         let list = isListPage ? mainItems() : []
         return Menu {
-            Button(shell.hasSong ? L10n.tr("ui.18e078b0b1", "\(shell.songTitle ?? "MIDI")") : L10n.tr("ui.33bbe542cd")) {
+            Button(
+                shell.hasSong
+                    ? L10n.tr("ui.18e078b0b1", "\(shell.songTitle ?? "MIDI")")
+                    : L10n.tr("ui.33bbe542cd")
+            ) {
                 presentExport(.currentSong)
             }
             .disabled(!shell.hasSong)
@@ -633,7 +699,8 @@ public struct AppleMusicWindow: View {
                 }
             }
         } label: {
-            ToolbarDropdownLabel(systemImage: "square.and.arrow.up", title: L10n.tr("ui.894aa2f237"))
+            ToolbarDropdownLabel(
+                systemImage: "square.and.arrow.up", title: L10n.tr("ui.894aa2f237"))
         }
         .menuIndicator(.hidden)
         .disabled(!canExport)
@@ -675,7 +742,9 @@ extension AppleMusicWindow {
                     handlePlaylistDrop(providers, listID: summary.id)
                 }
                 .contextMenu {
-                    Button(L10n.tr("ui.cc2b62a5a6")) { playPlaylistAndShowNowPlaying(id: summary.id) }
+                    Button(L10n.tr("ui.cc2b62a5a6")) {
+                        playPlaylistAndShowNowPlaying(id: summary.id)
+                    }
                     Button(L10n.tr("ui.4548fcc14c")) {
                         let before = shell.queueCoordinator.queue.queue.count
                         shell.queueCoordinator.appendListToQueue(id: summary.id)
@@ -743,7 +812,9 @@ extension AppleMusicWindow {
 
     func beginSaveQueue() {
         guard !shell.queueCoordinator.queue.queue.isEmpty else { return }
-        namingText = shell.queueCoordinator.queue.sourceListName.map { L10n.tr("ui.aaf9744f45", "\($0)") } ?? ""
+        namingText =
+            shell.queueCoordinator.queue.sourceListName.map { L10n.tr("ui.aaf9744f45", "\($0)") }
+            ?? ""
         naming = .saveQueue
     }
 
@@ -773,7 +844,8 @@ extension AppleMusicWindow {
         case .create(let items):
             items.isEmpty ? L10n.tr("ui.6e815aafb1") : L10n.tr("ui.fbcd1fd34e", Int64(items.count))
         case .rename: L10n.tr("AppleMusicWindow.rename.2")
-        case .saveQueue: L10n.tr("AppleMusicWindow.saveQueue.2", Int64(shell.queueCoordinator.queue.queue.count))
+        case .saveQueue:
+            L10n.tr("AppleMusicWindow.saveQueue.2", Int64(shell.queueCoordinator.queue.queue.count))
         }
     }
 

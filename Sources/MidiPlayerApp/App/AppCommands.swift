@@ -88,6 +88,9 @@ struct AppCommands: Commands {
                     Text(L10n.tr("update.menu.check"))
                 }
             }
+            Button(L10n.tr("control.install.menu")) {
+                Task { await ControlInstaller.presentInstaller() }
+            }
             Divider()
             Button(L10n.tr("ui.a61d35d50a")) { openWindow(id: "about-licenses") }
         }

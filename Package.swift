@@ -19,9 +19,13 @@ let package = Package(
     products: [
         .library(name: "MidiEngineKit", targets: ["MidiEngineKit"]),
         .executable(name: "midi-cli", targets: ["midi-cli"]),
+        .executable(name: "rmp", targets: ["rmp"]),
         .executable(name: "MidiPlayerApp", targets: ["MidiPlayerApp"]),
     ],
     targets: [
+        .target(name: "RMPWire"),
+        .systemLibrary(name: "CRMPConsole"),
+        .executableTarget(name: "rmp", dependencies: ["RMPWire", "CRMPConsole"]),
         .target(
             name: "CMU", exclude: ["LICENSE", "NOTICE.txt"],
             cxxSettings: [
@@ -114,7 +118,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "MidiPlayerApp",
-            dependencies: ["MidiPlayerAppKit"],
+            dependencies: ["MidiPlayerAppKit", "RMPWire"],
             path: "Sources/MidiPlayerApp/App"
         ),
         // Tests (backend/audio tests consolidate here per plan convention).

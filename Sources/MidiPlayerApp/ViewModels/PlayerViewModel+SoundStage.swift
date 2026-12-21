@@ -27,6 +27,27 @@ extension PlayerViewModel {
         pushSoundStage(next, delay: .milliseconds(30))
     }
 
+    /// Session-only variant for external control (CLI): updates the
+    /// visible state and pushes to the engine exactly like
+    /// `updateSoundStage`, but never writes `settings.soundStage`, so
+    /// nothing is persisted and a relaunch restores the saved values.
+    public func updateSoundStageImmediate(_ change: (inout SoundStageSettings) -> Void) {
+        var next = soundStage
+        change(&next)
+        guard next != soundStage else { return }
+        soundStage = next
+        pushSoundStage(next, delay: .milliseconds(30))
+    }
+
+    /// Drops every immediate (session-only) override and returns the
+    /// stage to the persisted settings values.
+    public func resetSoundStageToSettings() {
+        let saved = settings.soundStage
+        guard saved != soundStage else { return }
+        soundStage = saved
+        pushSoundStage(saved, delay: .zero)
+    }
+
     private func pushSoundStage(_ value: SoundStageSettings, delay: Duration) {
         soundStageTask?.cancel()
         soundStageTask = Task { [weak self] in

@@ -46,6 +46,28 @@ public final class ExportCoordinator {
     var reportErrorAction: ((Error) -> Void)?
     var onExportActivityChanged: ((Bool) -> Void)?
 
+    /// Outcome of one finished export run (single or batch). Set by the
+    /// control service to track CLI jobs; nil for plain GUI exports. Called
+    /// on the main actor just before the progress state is cleared, so a
+    /// listener can immediately start the next queued job.
+    public var onExportFinished: ((ExportOutcome) -> Void)?
+
+    public struct ExportOutcome: Sendable {
+        public var cancelled = false
+        public var completed = 0
+        public var failed = 0
+        public var errors: [String] = []
+
+        public init(
+            cancelled: Bool = false, completed: Int = 0, failed: Int = 0, errors: [String] = []
+        ) {
+            self.cancelled = cancelled
+            self.completed = completed
+            self.failed = failed
+            self.errors = errors
+        }
+    }
+
     init(
         engine: MIDIPlayerEngine, settings: SettingsStore, toasts: ToastCenter,
         songPreferences: SongPreferencesStore
@@ -211,6 +233,7 @@ public final class ExportCoordinator {
 
         exportTask = Task { [weak self] in
             guard let self else { return }
+            var outcome = ExportOutcome()
             if !isBatch, let target = targets.first {
                 do {
                     try await renderOne(target, to: destination, overwrite: true) {
@@ -220,10 +243,16 @@ public final class ExportCoordinator {
                             self.exportProgress = progress
                         }
                     }
+                    outcome.completed = 1
                     toasts.enqueue(L10n.tr("ui.95e5bb42df", "\(mediaFormat.shortName)"))
                 } catch is CancellationError {
+                    outcome.cancelled = true
                     toasts.enqueue(L10n.tr("ui.5d1725dd18"))
-                } catch { reportErrorAction?(error) }
+                } catch {
+                    outcome.failed = 1
+                    outcome.errors = [error.localizedDescription]
+                    reportErrorAction?(error)
+                }
             } else {
                 var completed = 0
                 var failed = 0
@@ -256,9 +285,13 @@ public final class ExportCoordinator {
                         break
                     } catch {
                         failed += 1
+                        outcome.errors.append(error.localizedDescription)
                         reportErrorAction?(error)
                     }
                 }
+                outcome.completed = completed
+                outcome.failed = failed
+                outcome.cancelled = stopped || Task.isCancelled
                 if stopped || Task.isCancelled {
                     toasts.enqueue(L10n.tr("ui.5d1725dd18"))
                 } else if failed > 0 {
@@ -267,6 +300,7 @@ public final class ExportCoordinator {
                     toasts.enqueue(L10n.tr("ui.cc8eee19e4", Int64(completed)))
                 }
             }
+            onExportFinished?(outcome)
             exportProgress = nil
             exportBatchStatus = nil
             exportFormatLabel = nil

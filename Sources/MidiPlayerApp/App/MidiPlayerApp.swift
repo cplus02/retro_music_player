@@ -11,6 +11,7 @@
 import AppKit
 import Foundation
 import MidiPlayerAppKit
+import RMPWire
 import SwiftUI
 
 /// Bridges NSApplication open events to the single shared ViewModel.
@@ -50,12 +51,14 @@ final class OpenBridge: NSObject, NSApplicationDelegate {
 struct MidiPlayerApp: App {
     @NSApplicationDelegateAdaptor(OpenBridge.self) private var bridge
     @State private var viewModel: PlayerViewModel
-    @State private var commandActions = AppCommandActions()
+    @State private var commandActions: AppCommandActions
+    @Environment(\.openWindow) private var openWindow
 
     init() {
         // A separate acceptance instance can use disposable state without
         // touching the user's settings, queue or managed ROM library.
         let args = CommandLine.arguments
+        let model: PlayerViewModel
         if args.contains("--l10n-check") || args.contains("--l10n-probe") {
             L10n.apply(SettingsStore().appLanguage)
         }
@@ -111,21 +114,31 @@ struct MidiPlayerApp: App {
                 currentVersionProvider: {
                     acceptanceVersion ?? GitHubReleaseClient.currentAppVersionString()
                 })
-            _viewModel = State(
-                initialValue: PlayerViewModel(
-                    settings: settings,
-                    playlistStore: PlaylistStore(
-                        baseDirectory: root.appendingPathComponent("Playlists")),
-                    romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("MT32ROMs")),
-                    demoDirectory: root.appendingPathComponent("Demos"),
-                    library: LibraryStore(directory: root.appendingPathComponent("Library")),
-                    songPreferences: try? SongPreferencesStore(
-                        url: root.appendingPathComponent("song_prefs.sqlite")),
-                    updates: updates))
+            model = PlayerViewModel(
+                settings: settings,
+                playlistStore: PlaylistStore(
+                    baseDirectory: root.appendingPathComponent("Playlists")),
+                romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("MT32ROMs")),
+                demoDirectory: root.appendingPathComponent("Demos"),
+                library: LibraryStore(directory: root.appendingPathComponent("Library")),
+                songPreferences: try? SongPreferencesStore(
+                    url: root.appendingPathComponent("song_prefs.sqlite")),
+                updates: updates)
         } else {
             let settings = SettingsStore()
             L10n.apply(settings.appLanguage)
-            _viewModel = State(initialValue: PlayerViewModel(settings: settings))
+            model = PlayerViewModel(settings: settings)
+        }
+        let actions = AppCommandActions()
+        _viewModel = State(initialValue: model)
+        _commandActions = State(initialValue: actions)
+        // Restoring just the mini player doesn't mount the main window.
+        let service = PlayerControlService(vm: model, actions: actions)
+        let root = args.firstIndex(of: "--acceptance-root").flatMap { args.dropFirst($0 + 1).first }
+        do {
+            try RMPWire.serve(acceptanceRoot: root) { await service.reply(to: $0) }
+        } catch {
+            NSLog("rmp unavailable: %@", error.localizedDescription)
         }
     }
 
@@ -173,6 +186,13 @@ struct MidiPlayerApp: App {
                 .environment(viewModel)
                 .environment(\.locale, L10n.interfaceLocale)
                 .environment(commandActions)
+                .onAppear {
+                    commandActions.miniPlayerActive = true
+                    commandActions.exitMiniPlayer = {
+                        MiniPlayerMode.exit(openWindow: openWindow)
+                        commandActions.miniPlayerActive = false
+                    }
+                }
         }
         .windowStyle(.plain)
         .windowResizability(.contentSize)
@@ -188,9 +208,9 @@ struct MidiPlayerApp: App {
         Window(L10n.tr("ui.ac20d6a80c"), id: "about-licenses") {
             AboutLicensesView()
                 .environment(\.locale, L10n.interfaceLocale)
-            #if DEBUG
-                .safeAreaInset(edge: .bottom) { Text(verbatim: L10n.tr("l10n.probe")) }
-            #endif
+                #if DEBUG
+                    .safeAreaInset(edge: .bottom) { Text(verbatim: L10n.tr("l10n.probe")) }
+                #endif
         }
         .windowResizability(.contentSize)
         .defaultSize(width: 580, height: 520)

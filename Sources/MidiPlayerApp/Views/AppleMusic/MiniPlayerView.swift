@@ -151,11 +151,11 @@ public struct MiniPlayerView: View {
         .background(MiniWindowConfigurator(pinned: pinned))
         .environment(\.midiUIActive, shell.miniPlayerUIActive)
         .background(WindowVisibilityReporter { shell.setWindowVisible(.miniPlayer, $0) })
-        .onAppear { gain = shell.settings.masterGainDB }
+        .onAppear { gain = shell.sliderGainDB }
         .onChange(of: gain) { _, value in
-            shell.scheduleMasterGain(value)
+            if value != shell.sliderGainDB { shell.scheduleMasterGain(value) }
         }
-        .onChange(of: shell.settings.masterGainDB) { _, value in
+        .onChange(of: shell.sliderGainDB) { _, value in
             if abs(gain - value) > 0.01 { gain = value }
         }
     }

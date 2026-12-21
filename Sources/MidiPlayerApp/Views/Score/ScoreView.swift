@@ -35,6 +35,7 @@ import SwiftUI
 struct ScoreView: View {
     typealias S = DesignTokens.Score
     @Environment(PlayerViewModel.self) private var vm
+    @Environment(AppCommandActions.self) private var commandActions
     @Environment(\.accessibilityReduceMotion) private var reduced
     let nav: ScoreNavigation
     @State private var layout = ScoreLayoutModel()
@@ -46,6 +47,9 @@ struct ScoreView: View {
     @State private var pinchBase: CGFloat?
     @State private var layoutVersion = 0
     @State private var inspector = InstrumentPanelController()
+    /// True while an externally requested zoom (CLI) is being applied, so
+    /// it moves the view without persisting `settings.scoreZoom`.
+    @State private var applyingExternalZoom = false
     @State private var paneInfo: PaneScreenInfo?
 
     private func rebuild() {
@@ -74,7 +78,8 @@ struct ScoreView: View {
 
     /// Floating-panel anchor from the selected row's current on-screen rect.
     private func makeAnchor(row: ScoreLayoutModel.Row) -> InspectorAnchor {
-        let pane = paneInfo?.pane
+        let pane =
+            paneInfo?.pane
             ?? NSApp.keyWindow?.frame ?? NSScreen.main?.visibleFrame ?? .zero
         let visible = paneInfo?.visible ?? NSScreen.main?.visibleFrame ?? pane
         let window = paneInfo?.window ?? NSApp.keyWindow?.frame ?? pane
@@ -189,7 +194,29 @@ struct ScoreView: View {
         }
         .onChange(of: vm.staffKeys) { rebuild() }
         .onChange(of: vm.settings.showEmptyChannels) { rebuild() }
-        .onChange(of: nav.zoom) { _, z in vm.settings.scoreZoom = Double(z) }
+        .onChange(of: nav.zoom) { _, z in
+            if applyingExternalZoom {
+                applyingExternalZoom = false
+            } else {
+                vm.settings.scoreZoom = Double(z)
+            }
+        }
+        // External presentation requests (CLI `presentation score zoom …` /
+        // `presentation instruments <channel>`): the shared bridge carries
+        // the ask, this view applies it to its local navigation state.
+        .onChange(of: commandActions.scoreZoom) { _, zoom in
+            if let zoom {
+                applyingExternalZoom = true
+                nav.setZoom(CGFloat(zoom))
+            }
+        }
+        .onChange(of: commandActions.instrumentChannel) { _, channel in
+            guard let channel, (1...16).contains(channel) else {
+                if channel == nil { nav.selection = nil }
+                return
+            }
+            nav.selection = StaffID(port: 0, channel: UInt8(channel - 1))
+        }
         .onChange(of: nav.selection) { _, newID in
             inspector.onCloseSelection = { nav.selection = nil }
             guard let newID, let index = layout.lookup[newID],
@@ -202,7 +229,8 @@ struct ScoreView: View {
             if inspector.isVisible, inspector.currentStaffID == newID {
                 inspector.retarget(target)
             } else {
-                inspector.present(vm: vm, target: target, anchor: makeAnchor(row: layout.rows[index]))
+                inspector.present(
+                    vm: vm, target: target, anchor: makeAnchor(row: layout.rows[index]))
             }
         }
         .onDisappear { inspector.dismiss() }
@@ -443,28 +471,30 @@ private struct MeasureRuler: View {
                     .frame(width: S.controls, height: 26)
                 }
             }.frame(height: 26)
-            .overlay(alignment: .leading) {
-                // Custom MT-32 timbres badge (loose .syx bank applied or
-                // DT1 embedded in the file). Sits in the ruler row's
-                // blank label gutter: zero layout impact, never shifts.
-                if vm.songMetadata?.mt32CustomTimbres == true,
-                    vm.activeBackendID == .mt32
-                {
-                    Text(L10n.tr("ui.87eb3a54d8"))
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(DesignTokens.accentAmber)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(
-                            DesignTokens.accentAmber.opacity(0.12), in: Capsule())
-                        .overlay(
-                            Capsule().strokeBorder(
-                                DesignTokens.accentAmber.opacity(0.55), lineWidth: 0.5))
-                        .padding(.leading, 8)
-                        .accessibilityLabel(L10n.tr("ui.a8fafec639"))
-                        .allowsHitTesting(false)
+                .overlay(alignment: .leading) {
+                    // Custom MT-32 timbres badge (loose .syx bank applied or
+                    // DT1 embedded in the file). Sits in the ruler row's
+                    // blank label gutter: zero layout impact, never shifts.
+                    if vm.songMetadata?.mt32CustomTimbres == true,
+                        vm.activeBackendID == .mt32
+                    {
+                        Text(L10n.tr("ui.87eb3a54d8"))
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(DesignTokens.accentAmber)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(
+                                DesignTokens.accentAmber.opacity(0.12), in: Capsule()
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    DesignTokens.accentAmber.opacity(0.55), lineWidth: 0.5)
+                            )
+                            .padding(.leading, 8)
+                            .accessibilityLabel(L10n.tr("ui.a8fafec639"))
+                            .allowsHitTesting(false)
+                    }
                 }
-            }
         }
     }
 
@@ -612,7 +642,8 @@ private struct NotationStatic: View, Equatable {
                     p.addLine(to: CGPoint(x: bx + DesignTokens.space4, y: h))
                 }
                 brackets[family] = p
-                groupLabels.append((row.groupName, CGRect(x: 0, y: top, width: bx, height: bottom - top)))
+                groupLabels.append(
+                    (row.groupName, CGRect(x: 0, y: top, width: bx, height: bottom - top)))
             }
             guard visible.minY <= y, y <= visible.maxY else { continue }
             var c = ctx

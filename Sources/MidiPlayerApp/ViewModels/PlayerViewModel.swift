@@ -280,7 +280,22 @@ public final class PlayerViewModel {
     /// Master mute (⌥⌘↓ / speaker button). While muted the engine gets
     /// `DesignTokens.muteGainDB`; `settings.masterGainDB` is untouched.
     public private(set) var isMasterMuted = false
-    private var preMuteGainDB = 0.0
+    /// Session-only gain override (control surface): applied to the
+    /// engine after every load, never written to `settings.masterGainDB`.
+    /// Any GUI volume change clears it (see `setMasterGain`).
+    public private(set) var sessionMasterGainDB: Double?
+    /// Session-only backend override (control surface): mirrors the
+    /// effective `backendSelection` while set, never persisted.
+    public private(set) var sessionBackendSelection: BackendSelection?
+    /// One-shot segment index consumed by the next `load` (control
+    /// surface `--sequence`); nil = the default first segment.
+    var nextLoadSequence: Int?
+    var sliderGainDB: Double { sessionMasterGainDB ?? settings.masterGainDB }
+    /// Gain actually sounding: mute wins, then the session override,
+    /// then the persisted level.
+    public var effectiveMasterGainDB: Double {
+        isMasterMuted ? DesignTokens.muteGainDB : sliderGainDB
+    }
     var soundStageTask: Task<Void, Never>?
     public var channels: [DestinationKey: ChannelTelemetrySnapshot] = [:]
     public var channelOrder: [DestinationKey] = []
@@ -764,7 +779,7 @@ public final class PlayerViewModel {
 
     /// Plays one file immediately (main-panel drop, recent file ▶). An empty
     /// queueCoordinator.queue adopts it as a one-song queueCoordinator.queue; otherwise the queueCoordinator.queue is untouched.
-    public func playNow(url: URL) async {
+    public func playNow(url: URL, sequence: Int? = nil) async {
         // 零軌檔靜默略過：不入佇列、不載入；直接跳到目前曲目之後第一首
         // 可播曲（無下一首則維持播放中歌曲原狀），不提示任何錯誤。
         if await queueCoordinator.isZeroTrackFile(url) {
@@ -774,6 +789,8 @@ public final class PlayerViewModel {
             }
             return
         }
+        nextLoadSequence = sequence
+        defer { nextLoadSequence = nil }
         library.add(urls: [url])
         let item = playlistStore.makeItem(for: url)
         if queueCoordinator.queue.queue.isEmpty {
@@ -806,7 +823,7 @@ public final class PlayerViewModel {
         }
     }
 
-    public func load(url: URL) async {
+    public func load(url: URL, sequence: Int? = nil) async {
         await romSetupTask?.value
         await pushOplControls()
         // A tempo change still waiting for its debounce belongs to the song
@@ -822,6 +839,9 @@ public final class PlayerViewModel {
         // value rides in `songStandard`, so it does not stick to the next load.
         let rememberedStandard = songPreferences.standardOverride(for: url)
         var options = LoadOptions()
+        let loadSequence = sequence ?? nextLoadSequence
+        nextLoadSequence = nil
+        if let loadSequence { options.sequenceMode = .single(loadSequence) }
         options.backend = backendSelection
         options.standardOverride = transport.standardOverride
         options.songStandard = rememberedStandard
@@ -844,8 +864,8 @@ public final class PlayerViewModel {
         transport.songStandardOverride = rememberedStandard
         do {
             try await engine.load(url: url, options: options)
-            if settings.masterGainDB != 0 {
-                do { try await engine.setMasterGainDB(Float(settings.masterGainDB)) } catch {
+            if effectiveMasterGainDB != 0 {
+                do { try await engine.setMasterGainDB(Float(effectiveMasterGainDB)) } catch {
                     report(error)
                 }
             }
@@ -1023,30 +1043,45 @@ public final class PlayerViewModel {
     }
 
     public func setBackend(_ selection: BackendSelection) async {
+        do { _ = try await applyBackend(selection, persist: true) } catch { report(error) }
+    }
+
+    /// Session-only backend switch (control surface): same live rebuild
+    /// as `setBackend`, but `settings.backendSelection` is untouched, so
+    /// the choice dies with this launch. Returns false when a backend
+    /// change is already in flight.
+    @discardableResult
+    public func setSessionBackend(_ selection: BackendSelection) async throws -> Bool {
+        try await applyBackend(selection, persist: false)
+    }
+
+    private func applyBackend(_ selection: BackendSelection, persist: Bool) async throws -> Bool {
         await romSetupTask?.value
-        guard !backendChanging else { return }
+        guard !backendChanging else { return false }
         await soundFontEditor.waitForSoundFontEdits()
-        guard !backendChanging else { return }
+        guard !backendChanging else { return false }
         backendChanging = true
         defer { backendChanging = false }
-        do {
-            await pushOplControls()
-            try await engine.setBackend(selection)
-            scoreSnapshot = await engine.currentScoreSnapshot()
-            activeROMReport = await engine.activeMT32ROMReport()
-            soundFontEditor.soundFontReport = await engine.activeSoundFontReport()
-            if case .fixed = selection, let live = await engine.liveBackendID() {
-                backendSelection = .fixed(live)
-            } else {
-                backendSelection = selection
-            }
-            settings.backendSelection = backendSelection
-            refreshEngineLine()
-            lastBackendHintKey = nil
-            if hasSong { noteBackendMismatch() }
-        } catch {
-            report(error)
+        await pushOplControls()
+        try await engine.setBackend(selection)
+        scoreSnapshot = await engine.currentScoreSnapshot()
+        activeROMReport = await engine.activeMT32ROMReport()
+        soundFontEditor.soundFontReport = await engine.activeSoundFontReport()
+        if case .fixed = selection, let live = await engine.liveBackendID() {
+            backendSelection = .fixed(live)
+        } else {
+            backendSelection = selection
         }
+        if persist {
+            sessionBackendSelection = nil
+            settings.backendSelection = backendSelection
+        } else {
+            sessionBackendSelection = backendSelection
+        }
+        refreshEngineLine()
+        lastBackendHintKey = nil
+        if hasSong { noteBackendMismatch() }
+        return true
     }
 
     /// User-selected WOPL bank for the ymfm engine: store bookmark +
@@ -1082,6 +1117,7 @@ public final class PlayerViewModel {
     }
 
     public func setMasterGain(_ db: Double) async {
+        sessionMasterGainDB = nil
         settings.masterGainDB = db
         isMasterMuted = false
         applyGainToEngine(db)
@@ -1090,27 +1126,51 @@ public final class PlayerViewModel {
     /// Keyboard volume step (⌘↑ / ⌘↓): ±3 dB clamped to −60…+6. Stepping
     /// up while muted unmutes from the pre-mute level.
     public func stepMasterGain(by delta: Double) async {
-        let base =
-            (isMasterMuted && delta > 0) ? preMuteGainDB : settings.masterGainDB
+        let base = sliderGainDB
+        sessionMasterGainDB = nil
         let target = min(
             max(base + delta, DesignTokens.volumeMinDB), DesignTokens.volumeMaxDB)
         settings.masterGainDB = target
         isMasterMuted = false
         applyGainToEngine(target)
     }
+    /// Session-only gain (control surface): engine + mirror update,
+    /// `settings.masterGainDB` is untouched, and every later load
+    /// reapplies it (see `load`).
+    public func setSessionMasterGain(_ db: Double) async throws {
+        masterGainTask?.cancel()
+        let clamped = min(max(db, DesignTokens.volumeMinDB), DesignTokens.volumeMaxDB)
+        sessionMasterGainDB = clamped
+        isMasterMuted = false
+        try await engine.setMasterGainDB(Float(clamped))
+    }
+
+    /// Drops the session gain and restores the persisted level (or mute).
+    public func clearSessionMasterGain() async throws {
+        sessionMasterGainDB = nil
+        let gain = isMasterMuted ? DesignTokens.muteGainDB : settings.masterGainDB
+        try await engine.setMasterGainDB(Float(gain))
+    }
+
+    /// Session-aware mute (control surface): unmuting returns to the
+    /// session gain when one is active, else the persisted level.
+    public func setMasterMuted(_ muted: Bool) async throws {
+        guard muted != isMasterMuted else { return }
+        if muted {
+            isMasterMuted = true
+            try await engine.setMasterGainDB(Float(DesignTokens.muteGainDB))
+        } else {
+            isMasterMuted = false
+            let gain = sessionMasterGainDB ?? settings.masterGainDB
+            try await engine.setMasterGainDB(Float(gain))
+        }
+    }
 
     /// Mute toggle (⌥⌘↓ / speaker button): remembers the current level,
     /// sends the mute gain to the engine without touching the persisted
     /// `settings.masterGainDB`, and restores the level on unmute.
     public func toggleMasterMute() async {
-        if isMasterMuted {
-            isMasterMuted = false
-            applyGainToEngine(settings.masterGainDB)
-        } else {
-            preMuteGainDB = settings.masterGainDB
-            isMasterMuted = true
-            applyGainToEngine(DesignTokens.muteGainDB)
-        }
+        do { try await setMasterMuted(!isMasterMuted) } catch { report(error) }
     }
 
     func report(_ error: Error) {

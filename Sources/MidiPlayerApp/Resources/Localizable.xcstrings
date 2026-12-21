@@ -20141,6 +20141,174 @@
           }
         }
       }
+    },
+    "control.install.menu": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "安裝 CLI 跟 Skill…" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Install CLI and Skill…" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "CLIとSkillをインストール…" } }
+      }
+    },
+    "control.install.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "安裝 CLI 跟 Skill" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Install CLI and Skill" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "CLIとSkillをインストール" } }
+      }
+    },
+    "control.install.message": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "在下方選擇目的地：建立 `rmp` 的連結符號與 Skill 說明檔。App 本身不會被複製、移動或自動啟動。" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Choose the destinations below. This creates an `rmp` symlink and the Skill instructions. The app itself is not copied, moved, or launched." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "以下のインストール先を選択してください。`rmp` のシンボリックリンクとSkillの説明ファイルを作成します。アプリ自体はコピー、移動、自動起動されません。" } }
+      }
+    },
+    "control.install.binDir": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "CLI 目錄" } },
+        "en": { "stringUnit": { "state": "translated", "value": "CLI directory" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "CLI ディレクトリ" } }
+      }
+    },
+    "control.install.skillParent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "Skill 目錄" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Skill directory" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "Skill ディレクトリ" } }
+      }
+    },
+    "control.install.detectedSkills": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "偵測到的 Skill 目錄" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Detected Skill directories" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "検出されたSkillディレクトリ" } }
+      }
+    },
+    "control.install.choose": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "選擇…" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Choose…" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "選択…" } }
+      }
+    },
+    "control.install.willCreateCLI": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "CLI：%@" } },
+        "en": { "stringUnit": { "state": "translated", "value": "CLI: %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "CLI：%@" } }
+      }
+    },
+    "control.install.willCreateSkill": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "Skill：%@" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Skill: %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "Skill：%@" } }
+      }
+    },
+    "control.install.force": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "若目的地已存在則覆寫（不勾選時保留既有內容）" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Overwrite if destinations already exist (keep existing files when unchecked)" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "インストール先が既にある場合は上書きする（チェックを外すと既存ファイルを保持）" } }
+      }
+    },
+    "control.install.install": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "安裝" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Install" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "インストール" } }
+      }
+    },
+    "control.install.successTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "安裝完成" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Installation complete" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "インストールが完了しました" } }
+      }
+    },
+    "control.install.verify": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "驗證指令：%@" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Verify with: %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "確認コマンド：%@" } }
+      }
+    },
+    "control.install.pathHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "若終端機找不到 rmp，請將此目錄加入 PATH：%@" } },
+        "en": { "stringUnit": { "state": "translated", "value": "If your terminal cannot find rmp, add this directory to PATH: %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ターミナルで rmp が見つからない場合は、このディレクトリを PATH に追加してください：%@" } }
+      }
+    },
+    "control.install.restartTerminal": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "若 AI 尚未辨識 Skill，請重新載入 Skill 或開啟新的對話。" } },
+        "en": { "stringUnit": { "state": "translated", "value": "If your AI agent does not see the Skill, reload skills or start a new session." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "AI が Skill を認識しない場合は、Skill を再読み込みするか、新しいセッションを開始してください。" } }
+      }
+    },
+    "control.install.failureTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "安裝失敗" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Installation failed" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "インストールに失敗しました" } }
+      }
+    },
+    "control.install.failureUnknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "安裝程式未提供錯誤訊息（結束代碼 %d）。請確認目錄可寫入後再試。" } },
+        "en": { "stringUnit": { "state": "translated", "value": "The installer gave no error message (exit code %d). Make sure the directories are writable, then try again." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "インストーラーからエラーメッセージがありませんでした（終了コード %d）。ディレクトリが書き込み可能か確認して再試行してください。" } }
+      }
+    },
+    "control.install.invalidPathsTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "路徑不完整" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Incomplete paths" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "パスが不完全です" } }
+      }
+    },
+    "control.install.invalidPathsMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "CLI 目錄與 Skill 目錄都必須填寫絕對路徑（可使用 ~ 開頭）後才能安裝。" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Both the CLI directory and the Skill directory need an absolute path (starting with ~ is fine) before installing." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "インストール前に、CLIディレクトリとSkillディレクトリの両方に絶対パス（~ で始めても可）を入力してください。" } }
+      }
+    },
+    "control.install.missingScriptTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "找不到內建安裝程式" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Bundled installer not found" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "内蔵インストーラーが見つかりません" } }
+      }
+    },
+    "control.install.missingScriptMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "此 App 內缺少 RMPInstaller/install.sh，無法安裝。請改用官方壓縮檔內的 App 重新安裝後再試；不要從原始碼目錄執行。" } },
+        "en": { "stringUnit": { "state": "translated", "value": "This app is missing RMPInstaller/install.sh, so installation cannot continue. Reinstall the app from the official archive and try again; do not run this from a source checkout." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "このアプリには RMPInstaller/install.sh がないため、インストールできません。公式アーカイブ内のアプリを再インストールして再試行してください。ソースツリーからは実行しないでください。" } }
+      }
     }
   },
   "version": "1.0"

@@ -111,8 +111,12 @@ public final class QueueCoordinator {
     private var navigationGeneration = 0
 
     /// 生效中的偏好：來源清單未覆寫時沿用系統級。
+    var sessionSkip: ShortTrackSkipPreference? {
+        didSet { onQueueStateChanged?() }
+    }
+
     public var effectiveShortTrackSkip: ShortTrackSkipPreference {
-        sourceListSkipPreference ?? settings.shortTrackSkip
+        sessionSkip ?? sourceListSkipPreference ?? settings.shortTrackSkip
     }
 
     /// Popover 底部作用域標示：來源清單存在時回傳清單名，否則 nil（系統預設）。
@@ -270,6 +274,7 @@ public final class QueueCoordinator {
     /// 否則寫系統級。寫入即記憶於該層級。寫完通知 `onQueueStateChanged`，
     /// 讓系統控制中心的按鈕狀態即時反映新的跳過可用性。
     public func updateShortTrackSkip(_ preference: ShortTrackSkipPreference) {
+        sessionSkip = nil
         if let sid = queue.sourceListID, playlistStore.loadDocument(id: sid) != nil {
             playlistStore.updateShortTrackSkip(preference, for: sid)
             sourceListSkipPreference = preference
