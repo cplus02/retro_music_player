@@ -29,20 +29,22 @@ public enum LicenseTextLoader {
             name: "FluidSynth", version: "2.6.4", license: "LGPL-2.1-or-later",
             note: L10n.tr("ui.7d358b2ae3")),
         LicenseComponent(
-            name: "libADLMIDI", version: "1.6.2.1", license: "GPL-3.0-or-later",
-            note: L10n.tr("ui.11a792c151")),
+            name: "ymfm", license: "BSD-3-Clause",
+            note: L10n.tr("ui.4ff0202b37")),
         LicenseComponent(
-            name: "In-house OPL3", license: "MIT",
-            note: L10n.tr("ui.0cc6389c05")),
+            name: "ymfmidi", version: "0.6.0", license: "BSD-3-Clause",
+            note:
+                "32-step volume & panning algorithms · by Devin Acker · https://github.com/devinacker/ymfmidi"
+        ),
+        LicenseComponent(
+            name: "DMXOPL3 (dmxopl.wopl)", license: "MIT",
+            note: "by Sneakernets · https://github.com/sneakernets/DMXOPL"),
         LicenseComponent(
             name: "libmt32emu (munt)", version: "2.8.6", license: "LGPL-2.1-or-later",
             note: L10n.tr("ui.253376341b")),
         LicenseComponent(
             name: "S-MU2000", license: "BSD-3-Clause",
             note: "© 2026 tarboh · https://github.com/tarboh/S-MU2000"),
-        LicenseComponent(
-            name: "ymfm", license: "BSD-3-Clause",
-            note: L10n.tr("ui.4ff0202b37")),
         LicenseComponent(
             name: "libsoxr", version: "0.1.3", license: "LGPL-2.1-or-later",
             note: L10n.tr("ui.92058f51e3")),
@@ -133,7 +135,8 @@ public struct AboutLicensesView: View {
                 LabeledContent(
                     L10n.tr("ui.40c9054615"),
                     value: "GNU General Public License v3.0 or later")
-                LabeledContent(L10n.tr("ui.c78de25990"), value: "© 2026 Retro Music Player contributors")
+                LabeledContent(
+                    L10n.tr("ui.c78de25990"), value: "© 2026 Retro Music Player contributors")
                 LabeledContent(L10n.tr("ui.b2788d57f8")) {
                     Link("github.com/cplus02/retro_music_player", destination: Self.sourceCodeURL)
                 }

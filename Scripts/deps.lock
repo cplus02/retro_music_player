@@ -65,18 +65,6 @@ SOXR_SHA256="b111c15fdc8c029989330ff559184198c161100a59312f5dc19ddeb9b5a15889"
 SOXR_PATCH="patches/soxr-arm64.patch"
 # ^ upstream predates Apple Silicon; needs __arm64__ SIMD guards (Homebrew patch, vendored)
 
-# --- libADLMIDI (GPL-3.0-or-later core) — ALLOWED: app is GPL-3.0-or-later ---
-# (user decision 2026-12-12; see LICENSE + THIRD_PARTY_LICENSES.md)
-# Emulator set stays minimal (Nuked/Opal/Java/ESFMu/YMFM) for binary size;
-# E22 uses Nuked OPL3 only.
-ADLMIDI_STATUS="GPL-ALLOWED"
-ADLMIDI_VERSION="1.6.2.1"
-ADLMIDI_GIT_TAG="v1.6.2.1"
-ADLMIDI_GIT_COMMIT="99c5e03a5cf9b4fdf35b53efddb853c96320d50f"
-ADLMIDI_URL="https://github.com/Wohlstand/libADLMIDI/archive/refs/tags/v1.6.2.1.tar.gz"
-ADLMIDI_SHA256="e01aec7b2bc284476eedab77a8b6e177c5beda2bc2f4545166339badfc0464c5"
-# ^ measured-20261211 (GitHub publishes no source hash; commit-anchored)
-
 # --- GeneralUser GS 2.0.3 rev.6 (custom permissive license; redistribution allowed) ---
 GENERALUSER_GS_VERSION="2.0.3-rev6"
 GENERALUSER_GS_DRIVE_ID="12ZzM70Nxnr4vqyUF0bbRKE_HXQgLRNid"

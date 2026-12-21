@@ -130,7 +130,7 @@ private func simpleTrack(withEOT: Bool = true) -> SMFBuilder.Track {
 // MARK: - stable surface pins (S04 types)
 
 @Test func stableTypeSurface() {
-    #expect(DiagnosticCode.allCases.count == 43)  // +ymf262VoiceDropped (WP2b-2), +ymf262VoiceStolen (WP-steal)
+    #expect(DiagnosticCode.allCases.count == 43)  // WP3-2b removed one code; +ymf262VoiceDropped (WP2b-2), +ymf262VoiceStolen (WP-steal), +fmBankUnreadable (WP3-2c)
     #expect(MIDIStandard.allCases.count == 5)
     let d = Diagnostic(severity: .warning, code: .missingEndOfTrack, message: "x")
     #expect(d.location == nil)

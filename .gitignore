@@ -1,5 +1,4 @@
 # S01: vendored build outputs — reproducible via `bash Scripts/fetch-deps.sh`.
-# Binaries/ (prebuilt in-house OPL3) IS tracked; see Scripts/build-opl3.sh.
 # Only Scripts/deps.lock (+ patches) is tracked; everything under Vendor/ is derived.
 /Vendor/
 .DS_Store
@@ -14,6 +13,5 @@
 # 打包產物（App、DMG）：由 Release 提供，不進 git。可由 Scripts/bundle-app.sh 重建
 /dist/
 
-# In-repo OPL3 Rust build artifacts & Python caches
-/Engines/opl3/target/
+# Python caches
 __pycache__/

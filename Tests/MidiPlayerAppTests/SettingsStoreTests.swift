@@ -249,6 +249,22 @@ private struct EphemeralDefaults {
             // Migration persisted: the stored raw is the new value.
             #expect(ephemeral.defaults.string(forKey: "backendSelection") == "ymf262")
         }
+        // "auto" and unknown values resolve to automatic and are
+        // left untouched on disk (no migration rewrite).
+        for raw in ["auto", "bogus-backend"] {
+            ephemeral.defaults.set(raw, forKey: "backendSelection")
+            #expect(store.backendSelection == .automatic)
+            #expect(ephemeral.defaults.string(forKey: "backendSelection") == raw)
+        }
+        // Other backends and the new value pass through unchanged.
+        for (raw, expected) in [
+            ("mt32", BackendSelection.fixed(.mt32)),
+            ("ymf262", BackendSelection.fixed(.ymf262)),
+        ] {
+            ephemeral.defaults.set(raw, forKey: "backendSelection")
+            #expect(store.backendSelection == expected)
+            #expect(ephemeral.defaults.string(forKey: "backendSelection") == raw)
+        }
         // Writing after migration stores the new value, never the legacy one.
         store.backendSelection = .fixed(.ymf262)
         #expect(ephemeral.defaults.string(forKey: "backendSelection") == "ymf262")
@@ -257,6 +273,5 @@ private struct EphemeralDefaults {
         store.backendSelection = .automatic
         #expect(store.backendSelection == .automatic)
     }
-
 
 }

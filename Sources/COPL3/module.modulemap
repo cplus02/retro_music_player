@@ -1,4 +1,0 @@
-module COPL3 {
-    umbrella header "shim.h"
-    export *
-}

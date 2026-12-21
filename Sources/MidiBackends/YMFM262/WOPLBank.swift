@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// WOPL bank parser (WP2a data layer). Format follows the in-repo Rust
-// reference implementation (Engines/opl3/crates/opl3/src/wopl.rs), which
-// itself implements Wohlstand's published WOPL layout.
+// WOPL bank parser (WP2a data layer). Format follows Wohlstand's
+// published WOPL layout (upstream `wopl_file.h`).
 
 import Foundation
 
@@ -75,10 +74,36 @@ struct WOPLInstrument: Equatable {
 
     var isBlank: Bool { flags & 0x04 != 0 }
     var isFixedPitch: Bool { flags & 0x40 != 0 }
+    /// Voice kind from the low two flag bits, upstream rule
+    /// (`adlmidi_cvt.hpp`): `0x03` (4op + pseudo) is pseudo-4op,
+    /// `0x01` alone is real 4op, `0x02` alone (and `0x00`) is plain
+    /// 2-operator. Higher flag bits do not participate.
     var kind: WOPLVoiceKind {
-        if flags & 0x01 != 0 { return .fourOperator }
-        if flags & 0x02 != 0 { return .pseudoFourOperator }
-        return .twoOperator
+        switch flags & 0x03 {
+        case 0x01: return .fourOperator
+        case 0x03: return .pseudoFourOperator
+        default: return .twoOperator
+        }
+    }
+    /// `fixedNote` (upstream `percussion_key_number`) resolved the
+    /// way ADLMIDI applies it (`adlmidi_midiplay.cpp`): values
+    /// >= 128 wrap down by 128, so 128...255 map to 0...127 and
+    /// 200 -> 72. Boundary: 128 resolves to 0, so a caller gating
+    /// on "fixed pitch applies" must test the *raw* `fixedNote`
+    /// (upstream tests `drumTone != 0`), not this resolved value.
+    var resolvedFixedNote: UInt8 {
+        fixedNote > 127 ? fixedNote - 128 : fixedNote
+    }
+    /// Second-voice fine tune in semitones, upstream formula
+    /// (`adlmidi_cvt.hpp`): `(((detune + 128) >> 1) - 64) / 32`.
+    /// `detune` is widened to `Int` first (Int8 + 128 would trap at
+    /// 127). The `>> 1` drops the low bit, so adjacent pairs share
+    /// a value: -128/-127 -> -2.0, 0/1 -> 0.0, 126/127 -> 1.96875.
+    /// Range is -2.0...1.96875 in 1/32-semitone steps. Only sounding
+    /// on the pseudo-4op second voice upstream; computed here
+    /// unconditionally like the upstream conversion.
+    var secondVoiceDetune: Double {
+        Double(((Int(detune) + 128) >> 1) - 64) / 32.0
     }
     var rhythmKind: WOPLRhythmKind? { WOPLRhythmKind(flags: flags) }
 }
@@ -106,7 +131,7 @@ struct WOPLBankSet: Equatable {
     var mt32Defaults: Bool
     var volumeModelId: UInt8
 
-    /// Rust `find` chain: exact (msb, lsb), else the (0, 0) bank, else first.
+    /// Bank lookup chain: exact (msb, lsb), else the (0, 0) bank, else first.
     private func find(in banks: [WOPLBank], msb: UInt8, lsb: UInt8) -> WOPLBank? {
         banks.first(where: { $0.msb == msb && $0.lsb == lsb })
             ?? banks.first(where: { $0.msb == 0 && $0.lsb == 0 })
@@ -118,9 +143,9 @@ struct WOPLBankSet: Equatable {
     }
 
     /// Percussion lookup uses the channel's bank-select MSB/LSB as-is
-    /// (the Rust engine passes the channel's CC0/CC32 state; banks in the
-    /// wild carry MSB 120 or 127, matched by the same find chain — there
-    /// is no special-cased 120/127 rule in the Rust engine).
+    /// (the channel's CC0/CC32 state; banks in the wild carry MSB 120
+    /// or 127, matched by the same find chain — there is no
+    /// special-cased 120/127 rule here).
     func percussionBank(msb: UInt8, lsb: UInt8) -> WOPLBank? {
         find(in: percussionBanks, msb: msb, lsb: lsb)
     }
@@ -131,11 +156,12 @@ struct WOPLBankSet: Equatable {
 }
 
 enum WOPLBankParser {
-    // 64 MiB ceiling: real WOPL banks (fatman is 17 KiB) are far below
-    // this; the bound only exists so a hostile header cannot force a
-    // giant allocation before validation.
+    // 64 MiB ceiling: real WOPL banks (the bundled DMXOPL builtin is
+    // 212 KiB) are far below this; the bound only exists so a hostile
+    // header cannot force a giant allocation before validation.
     static let maxFileBytes = 64 * 1024 * 1024
-    // 256 per kind mirrors the msb/lsb byte address space; fatman is 1+1.
+    // 256 per kind mirrors the msb/lsb byte address space; the
+    // bundled DMXOPL builtin is 22 melodic + 3 percussion.
     static let maxBanksPerKind = 256
     static let instrumentsPerBank = 128
 
@@ -223,7 +249,7 @@ enum WOPLBankParser {
                     delayOnMs: delayOn,
                     delayOffMs: delayOff)
             }
-            // Layout (wopl.rs write_v3): ALL bank headers (melodic then
+            // Layout (WOPL file format): ALL bank headers (melodic then
             // percussion) first, then every bank's instruments in order.
             func parseHeaders(count: Int, percussion: Bool) throws -> [WOPLBank] {
                 var banks: [WOPLBank] = []

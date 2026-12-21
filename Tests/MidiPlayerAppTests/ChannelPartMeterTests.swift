@@ -64,7 +64,7 @@ private func dbOf(_ x: Float) -> Float { 20 * log10(x) }
         #expect(abs(loud - dbOf(0.5 * 1.0 * 0.70)) < 0.001)
         // low volume is clamped to 0.25 gain; 4 notes → polyphony gain caps at 1
         let quiet = ChannelPartMeter.targetDb(
-            for: snap(.adlmidi, channel: 1, notes: 0b1111, volume: 10, peakR: 0.5))
+            for: snap(.ymf262, channel: 1, notes: 0b1111, volume: 10, peakR: 0.5))
         #expect(abs(quiet - dbOf(0.5 * 0.25 * 1.0)) < 0.001)
         let au = ChannelPartMeter.targetDb(
             for: snap(.audiounit, channel: 1, notes: 1, volume: 64, peakL: 0.4))
@@ -73,7 +73,7 @@ private func dbOf(_ x: Float) -> Float { 20 * log10(x) }
     }
 
     @Test func mixedPeakBackendsSilentWithoutNotesAndPeak() {
-        for backend in [BackendID.mt32, .adlmidi, .audiounit] {
+        for backend in [BackendID.mt32, .ymf262, .audiounit] {
             #expect(ChannelPartMeter.targetDb(for: snap(backend, channel: 0)) == -.infinity)
         }
         // active notes but zero peak → visible floor, not silent

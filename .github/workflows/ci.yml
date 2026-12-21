@@ -9,7 +9,7 @@ on:
 
 jobs:
   checks:
-    name: Architecture, i18n & OPL3 Rust Tests
+    name: Architecture & i18n
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -20,9 +20,6 @@ jobs:
       - name: Localization catalog audit
         run: python3 Scripts/check-i18n.py
 
-      - name: OPL3 Rust unit & timbre tests
-        run: |
-          cargo test --manifest-path Engines/opl3/Cargo.toml --offline --release -- --skip soak_ten_minutes
 
   swift-build-and-test:
     name: Swift Build & Test
@@ -31,11 +28,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # fetch-deps.sh also builds YMFM.xcframework (Scripts/build-ymfm.sh)
+      # and verifies it; no separate cache exists in CI, so a fresh
+      # Vendor/Frameworks is always produced before `swift build`.
       - name: Fetch native dependencies
         run: bash Scripts/fetch-deps.sh
-
-      - name: Build YMFM xcframework
-        run: bash Scripts/build-ymfm.sh
 
       - name: Build Swift packages (Debug)
         run: swift build

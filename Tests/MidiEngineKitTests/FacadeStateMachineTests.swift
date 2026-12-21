@@ -1535,9 +1535,9 @@ private final class PumpDriver: Sendable {
         #expect(!gate(liveDLS: dlsA, candidateDLS: nil))  // DLS disappears
         #expect(!gate(liveDLS: dlsA, candidateDLS: dlsB))  // DLS differs
         #expect(!gate(liveStacks: ["b"]))  // stack differs
-        #expect(!gate(liveIDs: [.adlmidi]))  // backend differs
+        #expect(!gate(liveIDs: [.ymf262]))  // backend differs
         #expect(!gate(liveIDs: nil, liveStacks: nil, liveCatalogs: nil))  // no live song
-        #expect(!gate(target: .adlmidi))  // non-fluid target
+        #expect(!gate(target: .ymf262))  // non-fluid target
         // §5 coverage gate: a dynamic live synth is reusable only when every
         // preset the new song needs is already pinned.
         let k = FluidPresetKey(sourceRaw: 1, bank: 0, program: 40)

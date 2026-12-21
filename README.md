@@ -20,7 +20,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 | :---: | --- |
 | ![播放清單與待播佇列](Assets/Screenshots/playlist-queue.png) | **播放清單與待播佇列。** 左側依合成器種類分類，右側是這次的待播順序；每首曲子都標出使用的音源與長度，可以直接雙擊切換。 |
 | ![MT-32 自訂音色播放中的琥珀色 LCD 與總譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 自訂音色播放中。** 套用同資料夾的 `.syx` 或曲目內嵌的自訂音色時，LCD 與總譜會標示「自訂音色」，琥珀色主題呈現另一種年代的質感。 |
-| ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」；音源、MT-32 ROM、FM 音源與外觀則各有獨立分頁。 |
+| ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」；音源、MT-32 ROM 與外觀則各有獨立分頁。音源選「FM 音源（OPL3）」時，WOPL 音色庫設定會顯示在「音源」分頁。 |
 | ![設定（軟體更新）](Assets/Screenshots/settings-update.png) | **自動更新。** 可手動檢查 GitHub 正式版，也能開啟每天自動檢查；播放或匯出時只標示新版，閒置後才顯示提醒。 |
 | ![跳過短曲](Assets/Screenshots/short-skip.png) | **跳過短曲。** 播放列可設定跳過 N 秒以下的曲目，支援播放清單記憶與系統預設；短曲在待播清單中會輕微淡化。 |
 
@@ -99,7 +99,7 @@ swift run MidiPlayerApp
 sh Scripts/bundle-app.sh
 ```
 
-需要 Xcode 與 Swift 6。原生相依的 xcframework 由 `Scripts/fetch-deps.sh` 取得（版本鎖在 `Scripts/deps.lock`）；自製 OPL3 FM 引擎的完整 Rust 原始碼位於 `Engines/opl3/`，預先編譯的二進位放在 `Binaries/OPL3.xcframework`（可用 `Scripts/build-opl3.sh` 從原始碼重現建置），一般建置不需要 Rust。PLAY5／DK4 解析與驅動位於 `Sources/`，格式規格與獨立工具位於 `Tools/play5/`，YM2203 核心由 `Scripts/build-ymfm.sh` 建置。
+需要 Xcode 與 Swift 6。原生相依的 xcframework 由 `Scripts/fetch-deps.sh` 取得（版本鎖在 `Scripts/deps.lock`）；FM（OPL3）音源只有一顆引擎——自研 Swift 驅動驅動 ymfm 的 YMF262 晶片模擬（BSD-3-Clause，歸屬見 `THIRD_PARTY_LICENSES.md`），由 `Scripts/build-ymfm.sh` 建置；內建預設音色庫為 DMXOPL3 銀行（MIT，歸屬見 `THIRD_PARTY_LICENSES.md`），其 32 階音量與聲像規則依 ymfmidi 的演算法（BSD-3-Clause），自選 WOPL 的 AIL 音量模型依 libADLMIDI（模型檔 MIT、`do_ops` 等標 GPL-3.0-or-later，見 `THIRD_PARTY_LICENSES.md`）。PLAY5／DK4 解析與驅動位於 `Sources/`，格式規格與獨立工具位於 `Tools/play5/`，YM2203 核心同樣由 `Scripts/build-ymfm.sh` 建置。
 
 ### 授權
 
@@ -204,7 +204,7 @@ swift run MidiPlayerApp
 sh Scripts/bundle-app.sh
 ```
 
-Xcode と Swift 6 が必要です。ネイティブ依存の xcframework は `Scripts/fetch-deps.sh` が取得します（バージョンは `Scripts/deps.lock` で固定）。自作 OPL3 FM エンジンの Rust ソースは本リポジトリの `Engines/opl3/` に含まれており、事前ビルド済みバイナリは `Binaries/OPL3.xcframework` に置いています（`Scripts/build-opl3.sh` で再現ビルド可能、通常のビルドに Rust は不要）。PLAY5／DK4 のパーサーとドライバーは `Sources/`、仕様と補助ツールは `Tools/play5/` にあり、YM2203 コアは `Scripts/build-ymfm.sh` でビルドします。
+Xcode と Swift 6 が必要です。ネイティブ依存の xcframework は `Scripts/fetch-deps.sh` が取得します（バージョンは `Scripts/deps.lock` で固定）。FM（OPL3）音源のエンジンは1つだけです——自作 Swift ドライバーが ymfm の YMF262 チップエミュレーション（BSD-3-Clause、帰属は `THIRD_PARTY_LICENSES.md` 参照）を駆動し、`Scripts/build-ymfm.sh` がビルドします。内蔵の既定音色バンクは DMXOPL3 バンク（MIT、帰属は `THIRD_PARTY_LICENSES.md` 参照）で、その32段階の音量とパンニングの規則は ymfmidi のアルゴリズム（BSD-3-Clause）に従い、ユーザー選択 WOPL の AIL 音量モデルは libADLMIDI（モデルファイルは MIT、`do_ops` 等は GPL-3.0-or-later、`THIRD_PARTY_LICENSES.md` 参照）に従います。PLAY5／DK4 のパーサーとドライバーは `Sources/`、仕様と補助ツールは `Tools/play5/` にあり、YM2203 コアも `Scripts/build-ymfm.sh` でビルドします。
 
 ### ライセンス
 
@@ -308,7 +308,7 @@ swift run MidiPlayerApp
 sh Scripts/bundle-app.sh
 ```
 
-Requires Xcode and Swift 6. Native dependency xcframeworks come from `Scripts/fetch-deps.sh` (versions pinned in `Scripts/deps.lock`). The in-house OPL3 FM engine's full Rust source lives in `Engines/opl3/` alongside the prebuilt `Binaries/OPL3.xcframework` (`Scripts/build-opl3.sh` rebuilds it reproducibly; normal Swift builds do not need Rust). PLAY5/DK4 parsers and drivers live in `Sources/`, with format specs and standalone tools in `Tools/play5/` and the YM2203 core built by `Scripts/build-ymfm.sh`.
+Requires Xcode and Swift 6. Native dependency xcframeworks come from `Scripts/fetch-deps.sh` (versions pinned in `Scripts/deps.lock`). The FM (OPL3) sound source has a single engine — an in-house Swift driver over ymfm's YMF262 chip emulation (BSD-3-Clause; attribution in `THIRD_PARTY_LICENSES.md`), built by `Scripts/build-ymfm.sh`, with the DMXOPL3 bank (MIT; attribution in `THIRD_PARTY_LICENSES.md`) as the bundled default timbres. The bundled bank's 32-step volume and panning rules follow ymfmidi's algorithms (BSD-3-Clause); user-selected WOPL banks use the AIL volume model following libADLMIDI (MIT for the model file, GPL-3.0-or-later for `do_ops` and the rhythm map; see `THIRD_PARTY_LICENSES.md`). PLAY5/DK4 parsers and drivers live in `Sources/`, with format specs and standalone tools in `Tools/play5/`; the YM2203 core is likewise built by `Scripts/build-ymfm.sh`.
 
 ### License
 

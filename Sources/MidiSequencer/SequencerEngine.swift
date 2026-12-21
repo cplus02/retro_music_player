@@ -323,7 +323,7 @@ private struct BackendSlots {
 public final class SequencerEngine: @unchecked Sendable {
     /// Telemetry cadence: full sweep every 1024 output frames (~47 Hz @48k).
     private static let telemetryInterval: Int64 = 1024
-    /// Phase 1 backend ceiling (FluidSynth/ADL/MT-32/AU); buffers presized.
+    /// Phase 1 backend ceiling (FluidSynth/FM/MT-32/AU); buffers presized.
     private static let maxBackends = 4
     /// Telemetry bucket stride (Phase 1 backends carry ≤ 4 ports; ≥ 16 ports
     /// are skipped in telemetry only, never in audio).
@@ -865,7 +865,10 @@ public final class SequencerEngine: @unchecked Sendable {
         }
         var i = 0
         while i < heldCount {
-            guard heldBuf[i].suspended else { i += 1; continue }
+            guard heldBuf[i].suspended else {
+                i += 1
+                continue
+            }
             if heldBuf[i].velocity == 0 {
                 // One-shot (percussion): nothing to bring back.
                 heldCount -= 1
@@ -1035,7 +1038,8 @@ public final class SequencerEngine: @unchecked Sendable {
                 at: songNow - segment.startSeconds + spf * 0.999999, scale: scale)
             for b in 0..<backends.count { backends[b].setEffectBeat(timing.beat) }
             if !tailActive, backends.count > 0, let clock = backends.primarySongClock {
-                clock.controls(muted: soloCount > 0 ? ~soloBits[0] : muteBits[0], transpose: transpose)
+                clock.controls(
+                    muted: soloCount > 0 ? ~soloBits[0] : muteBits[0], transpose: transpose)
                 clock.synchronize(seconds: songNow, secondsPerFrame: spf)
             }
             let rms = renderBlock(frames, gain(at: w0 + Int64(from)), gain(at: w0 + Int64(to)))
@@ -1161,9 +1165,11 @@ public final class SequencerEngine: @unchecked Sendable {
             }
             // Tempo metadata can fall between two scheduled MIDI messages.
             let segment = song.prepared.segments[segPos]
-            if !tailActive, let next = segment.tempoMap.effectTiming(
-                at: songNow - segment.startSeconds + spf * 0.999999, scale: scale
-            ).next {
+            if !tailActive,
+                let next = segment.tempoMap.effectTiming(
+                    at: songNow - segment.startSeconds + spf * 0.999999, scale: scale
+                ).next
+            {
                 let cut = offsetOf(segment.startSeconds + next, o: o)
                 if cut > o && cut < target {
                     flush(from: o, to: cut)

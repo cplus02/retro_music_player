@@ -181,14 +181,21 @@ chmod +x "$MACOS/MIDIPlayer"
 cp "$REPO/Vendor/SoundFonts/GeneralUser-GS.sf2" "$RES/GeneralUser-GS.sf2"
 cp "$REPO/THIRD_PARTY_LICENSES.md" "$RES/THIRD_PARTY_LICENSES.md"
 cp "$REPO/LICENSE" "$RES/LICENSE.txt"
-# SwiftPM resource bundles (Bundle.module), e.g. OPL3 fatman.wopl.
+# SwiftPM resource bundles (Bundle.module), e.g. YMFM262 dmxopl.wopl.
 for b in "$REPO"/.build/release/*.bundle; do
     [ -d "$b" ] || continue
     rm -rf "$RES/$(basename "$b")"
     cp -R "$b" "$RES/"
 done
-for f in "$REPO"/Vendor/Frameworks/*.xcframework/macos-arm64/*.dylib; do
-    cp "$f" "$FW/"
+# Copy ONLY the dylibs the app links (explicit allowlist — never glob
+# Vendor/Frameworks, or stale cached dependencies would be bundled by
+# accident). Clear $FW first so dylibs from a previous bundle cannot linger.
+rm -rf "$FW"; mkdir -p "$FW"
+for fw in FluidSynth MT32Emu; do
+    for f in "$REPO"/Vendor/Frameworks/$fw.xcframework/macos-arm64/*.dylib; do
+        test -f "$f" || { echo "missing dylib for $fw: $f" >&2; exit 1; }
+        cp "$f" "$FW/"
+    done
 done
 # install_name_tool: point the executable + dylibs at the bundled Frameworks.
 for d in "$FW"/*.dylib; do

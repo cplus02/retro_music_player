@@ -32,8 +32,7 @@ import Testing
 
     @Test func expectedPlainNames() {
         #expect(BackendID.fluidsynth.descriptor.displayName == "GM/GS 音源")
-        #expect(BackendID.adlmidi.descriptor.displayName == "FM 音源（OPL3）")
-        #expect(BackendID.opl3.descriptor.displayName == "FM 音源（OPL3）")
+        #expect(BackendID.ymf262.descriptor.displayName == "FM 音源（OPL3）")
         #expect(BackendID.mt32.descriptor.displayName == "MT-32 音源")
         #expect(BackendID.mu2000.descriptor.displayName == "XG 音源（MU-2000）")
         #expect(BackendID.opna.descriptor.displayName == "PC-98 音源")
@@ -43,7 +42,7 @@ import Testing
     }
 
     @Test func mismatchHintUsesPlainNames() {
-        let hint = backendMismatchHint(selection: .fixed(.adlmidi), standard: .mt32)
+        let hint = backendMismatchHint(selection: .fixed(.ymf262), standard: .mt32)
         #expect(hint?.text.contains("FM 音源（OPL3）") == true)
         let hint2 = backendMismatchHint(selection: .fixed(.fluidsynth), standard: .mt32)
         #expect(hint2?.text.contains("GM/GS 音源") == true)
@@ -126,7 +125,7 @@ import Testing
     }
 
     @Test @MainActor func fixedFMAndAutomaticLabelsArePlain() throws {
-        let fm = try coordinator(selection: .fixed(.adlmidi))
+        let fm = try coordinator(selection: .fixed(.ymf262))
         let target = ExportTarget(title: "Other", url: URL(fileURLWithPath: "/tmp/other.mid"))
         #expect(fm.videoSongInfo(for: target).synthSource == "FM 音源（OPL3）")
 
@@ -139,12 +138,29 @@ import Testing
     @Test func componentsCoverTheTechStack() {
         let names = LicenseTextLoader.components.map(\.name)
         for expected in [
-            "FluidSynth", "libADLMIDI", "In-house OPL3", "libmt32emu (munt)",
-            "ymfm", "libsoxr", "libsndfile", "GeneralUser GS",
+            "FluidSynth", "ymfm", "ymfmidi", "DMXOPL3 (dmxopl.wopl)",
+            "libsoxr", "libsndfile", "GeneralUser GS",
         ] {
             #expect(names.contains(expected))
         }
-        #expect(LicenseTextLoader.components.allSatisfy { !$0.license.isEmpty && !$0.note.isEmpty })
+        #expect(!names.contains("libADLMIDI"))
+        let byName = Dictionary(
+            uniqueKeysWithValues: LicenseTextLoader.components.map { ($0.name, $0.license) })
+        #expect(byName["ymfm"] == "BSD-3-Clause")
+        #expect(byName["ymfmidi"] == "BSD-3-Clause")
+        #expect(byName["DMXOPL3 (dmxopl.wopl)"] == "MIT")
+        #expect(
+            LicenseTextLoader.components.first { $0.name == "ymfmidi" }?.note
+                .contains("Devin Acker") == true)
+        #expect(
+            LicenseTextLoader.components.allSatisfy { !$0.note.contains("OPLPlayer") })
+        #expect(
+            LicenseTextLoader.components.first { $0.name == "DMXOPL3 (dmxopl.wopl)" }?.note
+                .contains("Sneakernets") == true)
+        #expect(!names.contains("Fat Man (fatman.wopl)"))
+        #expect(!names.contains("In-house OPL3"))
+        #expect(
+            LicenseTextLoader.components.allSatisfy { !$0.license.isEmpty && !$0.note.isEmpty })
     }
 
     @Test func loaderNeverCrashesWhenFilesMissing() throws {
@@ -174,15 +190,18 @@ import Testing
 }
 
 @Test(TraditionalChinese()) func engineMessageDisplayCopy() {
-    #expect(EngineMessage.fmFallback.displayMessage == "進階 FM 模式載入失敗，已自動切回標準模式。")
-    #expect(EngineMessage.fmPanic.displayMessage == "進階 FM 模式發生錯誤，已自動切回標準模式。")
-    #expect(EngineMessage.bankApplied("A.SYX", count: 2).displayMessage == "已套用 MT-32 音色設定：A.SYX（2 則）")
-    #expect(EngineMessage.embeddedUnsupported(.fm).displayMessage == "目前音源（FM 音源（OPL3））不支援曲目內嵌音色，已略過")
+    #expect(
+        EngineMessage.bankApplied("A.SYX", count: 2).displayMessage == "已套用 MT-32 音色設定：A.SYX（2 則）")
+    #expect(
+        EngineMessage.embeddedUnsupported(.fm).displayMessage == "目前音源（FM 音源（OPL3））不支援曲目內嵌音色，已略過")
     #expect(EngineMessage.missingMU2000ROM.displayMessage == "找不到 MU-2000 ROM，已改用相容音源播放")
-    #expect(!EngineMessage.missingMU2000ROM.displayMessage.localizedCaseInsensitiveContains("FluidSynth"))
-    #expect(!EngineMessage.missingMU2000ROM.displayMessage.localizedCaseInsensitiveContains("S-MU2000"))
+    #expect(
+        !EngineMessage.missingMU2000ROM.displayMessage.localizedCaseInsensitiveContains(
+            "FluidSynth"))
+    #expect(
+        !EngineMessage.missingMU2000ROM.displayMessage.localizedCaseInsensitiveContains("S-MU2000"))
     let inspectorKeys: [StaticString] = [
-        "insp.fm.engineLib", "insp.fm.engineBuiltIn", "insp.mt.fallbackMapping",
+        "insp.mt.fallbackMapping",
         "insp.notGM", "insp.notGS", "insp.notXG", "insp.section.mu2000",
         "insp.section.opna", "insp.reason.noOPNAMidi", "insp.reason.noOPNAReadback",
         "insp.reason.noOPNAVoice",
@@ -190,7 +209,8 @@ import Testing
     for key in inspectorKeys {
         let val = L10n.tr(key)
         for banned in ["FluidSynth", "libADLMIDI", "S-MU2000", "OPNA"] {
-            #expect(!val.localizedCaseInsensitiveContains(banned), "\(key) leaked \(banned): \(val)")
+            #expect(
+                !val.localizedCaseInsensitiveContains(banned), "\(key) leaked \(banned): \(val)")
         }
     }
     #expect(L10n.tr("l10n.missing") == "l10n.missing")

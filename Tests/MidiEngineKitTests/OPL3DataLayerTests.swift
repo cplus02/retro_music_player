@@ -7,11 +7,13 @@ import Testing
 @testable import MidiBackends
 
 private func fatmanData() throws -> Data {
+    // Old AIL fatman bank, kept as an explicit test fixture after the
+    // bundled default became dmxopl.wopl (GM). Tests here pin the AIL
+    // file's exact layout, so they must not read the default bank.
     let url = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
         .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .appendingPathComponent("Sources/MidiBackends/OPL3/fatman.wopl")
+        .appendingPathComponent("Fixtures/fatman.wopl")
     return try Data(contentsOf: url)
 }
 
@@ -155,6 +157,79 @@ private func makeV2File(melodic: Int, percussion: Int, flags: UInt8 = 0) -> Data
         } catch is WOPLError {
             // expected path
         }
+    }
+}
+
+private func makeWOPLInstrument(
+    flags: UInt8 = 0, detune: Int8 = 0, fixedNote: UInt8 = 0
+) -> WOPLInstrument {
+    var instrument = makePlanInstrument()
+    instrument.flags = flags
+    instrument.detune = detune
+    instrument.fixedNote = fixedNote
+    return instrument
+}
+
+@Test func woplKindFollowsLowTwoFlagBits() {
+    // Upstream (adlmidi_cvt.hpp): 0x03 = pseudo, 0x01 = real 4op,
+    // 0x02 alone = 2op. Higher bits (blank/fixed/rhythm) are inert.
+    let table: [(UInt8, WOPLVoiceKind)] = [
+        (0x00, .twoOperator), (0x01, .fourOperator),
+        (0x02, .twoOperator), (0x03, .pseudoFourOperator),
+        (0xFC, .twoOperator), (0xFD, .fourOperator),
+        (0xFE, .twoOperator), (0xFF, .pseudoFourOperator),
+        (0x04, .twoOperator), (0x43, .pseudoFourOperator),
+    ]
+    for (flags, expected) in table {
+        #expect(makeWOPLInstrument(flags: flags).kind == expected)
+    }
+    for value in 0...255 {
+        let flags = UInt8(value)
+        let expected: WOPLVoiceKind =
+            switch flags & 0x03 {
+            case 0x01: .fourOperator
+            case 0x03: .pseudoFourOperator
+            default: .twoOperator
+            }
+        #expect(makeWOPLInstrument(flags: flags).kind == expected)
+    }
+}
+
+@Test func woplSecondVoiceDetuneUpstreamBoundaries() {
+    // (((detune + 128) >> 1) - 64) / 32 semitones. The >> 1 drops
+    // the low bit, so pairs (-128,-127), (0,1), (126,127) collide.
+    let table: [(Int8, Double)] = [
+        (-128, -2.0), (-127, -2.0), (-126, -1.96875),
+        (-1, -0.03125), (0, 0.0), (1, 0.0), (2, 0.03125),
+        (126, 1.96875), (127, 1.96875),
+    ]
+    for (detune, expected) in table {
+        #expect(makeWOPLInstrument(detune: detune).secondVoiceDetune == expected)
+    }
+    var previous = -2.0
+    for value in -128...127 {
+        let detune = makeWOPLInstrument(detune: Int8(value)).secondVoiceDetune
+        #expect(detune >= previous && detune <= 1.96875)
+        #expect(detune == previous || detune == previous + 1.0 / 32.0)
+        previous = detune
+    }
+    #expect(previous == 1.96875)
+}
+
+@Test func woplResolvedFixedNoteWrapsAbove127() {
+    // Upstream (adlmidi_midiplay.cpp): >= 128 subtracts 128 once.
+    // Boundary: 128 -> 0 (callers must gate on raw fixedNote != 0).
+    let table: [(UInt8, UInt8)] = [
+        (0, 0), (1, 1), (69, 69), (127, 127),
+        (128, 0), (129, 1), (200, 72), (255, 127),
+    ]
+    for (fixedNote, expected) in table {
+        #expect(makeWOPLInstrument(fixedNote: fixedNote).resolvedFixedNote == expected)
+    }
+    for value in 0...255 {
+        let fixedNote = UInt8(value)
+        let expected = fixedNote > 127 ? fixedNote - 128 : fixedNote
+        #expect(makeWOPLInstrument(fixedNote: fixedNote).resolvedFixedNote == expected)
     }
 }
 
@@ -610,4 +685,141 @@ private func pairsMatch(
     let next2 = a.noteOn(channel: 0, key: 81, kind: .twoOperator, instrumentKey: 7)!
     #expect(next2.slot == first.slot)
     #expect(!next2.outcome.contains(.stolen))
+}
+
+@Test func setKoffAndFinishedIgnoredForSoundingStolenReuse() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    var slots: [OPL3VoiceAllocator.Slot] = []
+    for key in 40...57 {
+        slots.append(a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)!.slot)
+    }
+    // Steal the oldest voice (key 40, slots[0]) for key 72.
+    let stolen = a.noteOn(channel: 0, key: 72, kind: .twoOperator)!
+    #expect(stolen.slot == slots[0])
+    #expect(stolen.outcome == [.stolen])
+    // Backend evicted handling arms koff on the stolen slot after the
+    // allocator already handed it to the new sounding voice; neither
+    // that countdown nor a finished report may pollute key 72.
+    a.setKoff(slot: stolen.slot, samples: 0)
+    a.setKoff(slot: stolen.slot, samples: 100_000)
+    a.markReleaseFinished(slot: stolen.slot)
+    a.advance(byNativeSamples: 200_000)
+    // Release every other voice (none finished); the next allocation
+    // must take the oldest still-releasing slot, not key 72's slot.
+    for key in 41...57 {
+        _ = a.noteOff(channel: 0, key: UInt8(key))
+    }
+    let next = a.noteOn(channel: 0, key: 73, kind: .twoOperator)!
+    #expect(next.slot == slots[1])
+    #expect(!next.outcome.contains(.stolen))
+    #expect(a.isOccupied(stolen.slot))
+    #expect(a.noteOff(channel: 0, key: 72) == [stolen.slot])
+}
+
+@Test func twoToFourSameKeyReusesOwnPairMaster() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let single = a.noteOn(channel: 0, key: 60, kind: .twoOperator)!
+    // First free channel is 0, the master of pair (0,3).
+    let four = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
+    #expect(four.slot == single.slot)
+    #expect(four.partner?.channel == 3)
+    #expect(four.outcome == [.retrigger])
+    // The replaced same-key voice is recycled for a backend key-off,
+    // not counted as a steal, and does not keep sounding alongside.
+    #expect(four.evicted == [single.slot])
+    #expect(a.isOccupied(four.partner!))
+    let freed = a.noteOff(channel: 0, key: 60)
+    #expect(Set(freed) == [four.slot, four.partner!])
+}
+
+@Test func twoToFourSameKeyReusesPairWithReleasingPartnerHalf() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let single = a.noteOn(channel: 0, key: 60, kind: .twoOperator)!
+    _ = a.noteOn(channel: 0, key: 61, kind: .twoOperator)
+    _ = a.noteOn(channel: 0, key: 62, kind: .twoOperator)
+    let partnerHalf = a.noteOn(channel: 0, key: 63, kind: .twoOperator)!
+    #expect(partnerHalf.slot.channel == 3)
+    _ = a.noteOff(channel: 0, key: 63)  // partner half now releasing
+    let four = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
+    #expect(four.slot == single.slot)
+    #expect(four.partner == partnerHalf.slot)
+    #expect(four.outcome == [.retrigger, .pairPartnerReleased])
+    #expect(four.evicted == [single.slot, partnerHalf.slot])
+}
+
+@Test func twoToFourSameKeyMovesToFreePairRecyclingPrior() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let single = a.noteOn(channel: 0, key: 60, kind: .twoOperator)!
+    _ = a.noteOn(channel: 0, key: 61, kind: .twoOperator)
+    _ = a.noteOn(channel: 0, key: 62, kind: .twoOperator)
+    let blocker = a.noteOn(channel: 0, key: 63, kind: .twoOperator)!
+    #expect(blocker.slot.channel == 3)  // prior's own pair is blocked
+    let four = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
+    #expect(four.slot.channel == 9)
+    #expect(four.partner?.channel == 12)
+    #expect(!four.outcome.contains(.stolen))
+    #expect(!four.outcome.contains(.degradedToTwoOperator))
+    // Prior recycled (backend key-off), innocent voices untouched.
+    #expect(four.evicted == [single.slot])
+    #expect(a.isOccupied(blocker.slot))
+    #expect(a.noteOff(channel: 0, key: 63) == [blocker.slot])
+    let freed = a.noteOff(channel: 0, key: 60)
+    #expect(Set(freed) == [four.slot, four.partner!])
+}
+
+@Test func twoToFourSameKeyDegradesInPlaceWhenNoPairAvailable() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    var firstPair: OPL3VoiceAllocator.Slot?
+    for key in 61...66 {
+        let r = a.noteOn(channel: 0, key: UInt8(key), kind: .fourOperator)!
+        if firstPair == nil { firstPair = r.slot }
+    }
+    let single = a.noteOn(channel: 0, key: 60, kind: .twoOperator)!
+    var innocent: OPL3VoiceAllocator.Slot?
+    for key in 70...74 {
+        let r = a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)!
+        if innocent == nil { innocent = r.slot }
+    }
+    let degraded = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
+    #expect(degraded.slot == single.slot)
+    #expect(degraded.partner == nil)
+    #expect(degraded.outcome == [.retrigger, .degradedToTwoOperator])
+    #expect(degraded.evicted == [single.slot])
+    // No innocent voice was stolen for the conversion.
+    #expect(a.isOccupied(firstPair!))
+    #expect(a.noteOff(channel: 0, key: 70) == [innocent!])
+    #expect(a.noteOff(channel: 0, key: 60) == [single.slot])
+}
+
+@Test func singleReusesFullyFinishedPairRelease() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let four = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
+    for key in 61...76 {
+        _ = a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)
+    }
+    _ = a.noteOff(channel: 0, key: 60)
+    a.markReleaseFinished(slot: four.slot)
+    a.markReleaseFinished(slot: four.partner!)
+    let single = a.noteOn(channel: 0, key: 80, kind: .twoOperator)!
+    #expect(single.slot == four.slot)
+    #expect(single.partner == nil)
+    #expect(single.outcome == [])
+    #expect(single.evicted == [four.slot, four.partner!])
+    #expect(!a.isOccupied(four.partner!))
+}
+
+@Test func singleDoesNotBreakMixedPairRelease() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let four = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
+    var fillSlots: [OPL3VoiceAllocator.Slot] = []
+    for key in 61...76 {
+        fillSlots.append(a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)!.slot)
+    }
+    _ = a.noteOff(channel: 0, key: 60)
+    a.markReleaseFinished(slot: four.slot)  // partner half still releasing
+    let single = a.noteOn(channel: 0, key: 80, kind: .twoOperator)!
+    #expect(single.slot == fillSlots[0])
+    #expect(single.outcome == [.stolen])
+    #expect(single.slot != four.slot && single.slot != four.partner!)
+    #expect(a.isOccupied(four.partner!))
 }

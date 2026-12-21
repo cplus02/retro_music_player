@@ -5,7 +5,11 @@
 
 import CYMFM
 import Foundation
+import MidiCompat
+import MidiEngineCore
 import Testing
+
+@testable import MidiBackends
 
 private func writeVoice(
     _ chip: OpaquePointer, fourOperator: Bool, baseOps: [UInt8]
@@ -93,4 +97,108 @@ private func rms(_ samples: ArraySlice<Int32>) -> Double {
 
     let (left, _, _) = renderSeconds(chip, seconds: 0.2)
     #expect(rms(left[...]) > 0)
+}
+
+// MARK: - Public-backend consumer smoke
+
+/// The register-level tests above drive the chip facade directly; the
+/// tests below exercise the same guarantees through the public Swift
+/// backend surface (configure/reset/send/render) consumers use.
+private func pbMakeConfiguredBackend() throws -> YMF262Backend {
+    let backend = YMF262Backend()
+    try backend.configure(sampleRate: 48_000)
+    backend.reset(port: 0, standard: .gm1)
+    return backend
+}
+
+private func pbSend(
+    _ backend: YMF262Backend, channel: UInt8 = 0, events: [BackendEvent]
+) {
+    let timed = events.map {
+        TimedBackendEvent(sampleOffset: 0, port: 0, channel: channel, event: $0)
+    }
+    timed.withUnsafeBufferPointer { backend.send($0) }
+}
+
+/// Renders `seconds` in max-size blocks and returns the mixed output
+/// (left + right averaged per frame) for RMS checks.
+private func pbRenderMixed(_ backend: YMF262Backend, seconds: Double) -> [Float] {
+    let total = Int(seconds * 48_000)
+    var mixed = [Float](repeating: 0, count: total)
+    var done = 0
+    while done < total {
+        let frames = min(YMF262Backend.maxBlockFrames, total - done)
+        var left = [Float](repeating: 0, count: frames)
+        var right = [Float](repeating: 0, count: frames)
+        left.withUnsafeMutableBufferPointer { lp in
+            right.withUnsafeMutableBufferPointer { rp in
+                backend.render(left: lp.baseAddress!, right: rp.baseAddress!, frameCount: frames)
+            }
+        }
+        for i in 0..<frames {
+            mixed[done + i] = (left[i] + right[i]) / 2
+        }
+        done += frames
+    }
+    return mixed
+}
+
+private func pbRMS(_ samples: ArraySlice<Float>) -> Double {
+    guard !samples.isEmpty else { return 0 }
+    let sum = samples.reduce(0.0) { $0 + Double($1) * Double($1) }
+    return (sum / Double(samples.count)).squareRoot()
+}
+
+private func pbTailRMS(_ samples: [Float], windowSeconds: Double) -> Double {
+    let window = min(samples.count, max(1, Int(windowSeconds * 48_000)))
+    return pbRMS(samples[samples.index(samples.endIndex, offsetBy: -window)..<samples.endIndex])
+}
+
+@Test func ymf262NoteOnSoundsAndResetSilences() throws {
+    let backend = try pbMakeConfiguredBackend()
+    pbSend(backend, events: [.noteOn(note: 69, velocity: 100)])
+    let sounding = pbRenderMixed(backend, seconds: 0.3)
+    #expect(sounding.allSatisfy { $0.isFinite })
+    #expect(pbRMS(sounding[...]) > 0)
+
+    backend.reset(port: 0, standard: .gm1)
+    let afterReset = pbRenderMixed(backend, seconds: 0.6)
+    #expect(pbTailRMS(afterReset, windowSeconds: 0.1) < 0.001)
+}
+
+@Test func ymf262AllSoundOffSilencesAfterRelease() throws {
+    let backend = try pbMakeConfiguredBackend()
+    pbSend(backend, events: [.noteOn(note: 69, velocity: 100)])
+    let sounding = pbRenderMixed(backend, seconds: 0.3)
+    let soundingRMS = pbRMS(sounding[...])
+    #expect(soundingRMS > 0)
+
+    backend.allSoundOff(port: 0)
+    let afterOff = pbRenderMixed(backend, seconds: 1.0)
+    // The release tail may ring briefly, but must die away: the last
+    // 100 ms is near-silent both absolutely and relative to sounding.
+    let tail = pbTailRMS(afterOff, windowSeconds: 0.1)
+    #expect(tail < 0.01)
+    #expect(tail < soundingRMS * 0.05)
+}
+
+@Test func ymf262UnconfiguredRenderIsSilent() {
+    let backend = YMF262Backend()
+    pbSend(backend, events: [.noteOn(note: 69, velocity: 100)])
+    let out = pbRenderMixed(backend, seconds: 0.05)
+    #expect(out.allSatisfy { $0 == 0 })
+}
+
+@Test func ymf262DrumChannelSounds() throws {
+    let backend = try pbMakeConfiguredBackend()
+    // Channel 9 is the drum channel by default; key 36 is the
+    // Electric Bass Drum in the bundled bank.
+    pbSend(backend, channel: 9, events: [.noteOn(note: 36, velocity: 120)])
+    let out = pbRenderMixed(backend, seconds: 0.3)
+    #expect(pbRMS(out[...]) > 0)
+}
+
+@Test func ymf262IdleBackendReportsNoDroppedVoices() throws {
+    let backend = try pbMakeConfiguredBackend()
+    #expect(backend.consumeDroppedVoiceCount() == 0)
 }

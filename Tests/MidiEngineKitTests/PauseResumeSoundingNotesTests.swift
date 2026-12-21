@@ -295,21 +295,16 @@ private enum OPNASongs {
         expectResumed(m, backend: "FluidSynth/long pause")
     }
 
-    @Test func libADLMIDIHeldNoteResumes() async throws {
+    // WP3-2b: the two former FM-backend cases collapse into the sole
+    // ymfm YMF262 engine; one case guards the same resume
+    // assertions (duplicating it would only re-measure the same backend).
+    @Test func ymf262HeldNoteResumes() async throws {
         let url = try longNoteSMF(program: 19)
         defer { try? FileManager.default.removeItem(at: url) }
         let m = try await measure(
-            engine: makeEngine(), url: url, options: LoadOptions(backend: .fixed(.adlmidi)))
-        expectResumed(m, backend: "OPL3 (libADLMIDI)")
-    }
-
-    @Test func inHouseOPL3HeldNoteResumes() async throws {
-        let url = try longNoteSMF(program: 19)
-        defer { try? FileManager.default.removeItem(at: url) }
-        let m = try await measure(
-            engine: makeEngine(), url: url, options: LoadOptions(backend: .fixed(.opl3)),
-            requireBackend: .opl3)
-        expectResumed(m, backend: "OPL3 (in-house)")
+            engine: makeEngine(), url: url, options: LoadOptions(backend: .fixed(.ymf262)),
+            requireBackend: .ymf262)
+        expectResumed(m, backend: "OPL3 (ymfm)")
     }
 
     @Test func audioUnitHeldNoteResumes() async throws {

@@ -266,14 +266,10 @@ public actor TelemetryPublisher {
         flushPendingLyrics()
         for event in core.drainDiagnostics() {
             let location = event.tick.map { DiagnosticLocation(tick: $0) }
-            if event.code == .oplEngineFailed {
-                appendDiagnostic(Diagnostic(
+            appendDiagnostic(
+                Diagnostic(
                     severity: .warning, code: event.code, location: location,
-                    engineMessage: OPL3Backend.panicNotice))
-            } else {
-                appendDiagnostic(Diagnostic(
-                    severity: .warning, code: event.code, location: location, message: event.code.rawValue))
-            }
+                    message: event.code.rawValue))
         }
         let ringDiagnosticDrops = core.diagnosticOverflowCount
         droppedDiagnostics += max(0, ringDiagnosticDrops - lastRingDiagnosticDrops)

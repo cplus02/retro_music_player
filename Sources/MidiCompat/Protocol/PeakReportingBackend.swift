@@ -3,7 +3,7 @@
 //
 // Semantics (uniform): pre-master-volume peaks over the most recent render,
 // (0, 0) for unconfigured / out-of-range / inactive channels. FluidSynth
-// reports per-channel dry peaks; single-output backends (ADLMIDI, AU)
+// reports per-channel dry peaks; single-output backends
 // report the mix peak gated by channel activity.
 
 /// Streaming audio follows the transport across seeks and loops.

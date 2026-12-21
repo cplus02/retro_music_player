@@ -634,8 +634,8 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
 
     // MARK: - PeakReportingBackend
 
-    /// Pre-gain mix peak, gated by channel activity (same convention as
-    /// ADLMIDIBackend: an idle channel reports silence, not the mix).
+    /// Pre-gain mix peak, gated by channel activity (an idle channel
+    /// reports silence, not the mix).
     public func peak(port: UInt8, channel: UInt8) -> (l: Float, r: Float) {
         guard port == 0, channel < Self.channelCount else { return (0, 0) }
         let ch = Int(channel)

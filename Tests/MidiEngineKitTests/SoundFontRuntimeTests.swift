@@ -467,7 +467,7 @@ private func waitUntil(
         let url = try e26GMSong()
         defer { try? FileManager.default.removeItem(at: url) }
         var options = LoadOptions()
-        options.backend = .fixed(.adlmidi)
+        options.backend = .fixed(.ymf262)
         try await engine.load(url: url, options: options)
         let saved = try await engine.setSoundFontProfile(
             SoundFontProfile(defaultStack: [b.path, a.path]))
@@ -758,7 +758,7 @@ private func waitUntil(
 
         // Start setBackend while SoundFont hot-swap holds hotSwapLock; it must wait and then commit cleanly.
         let backendSwap = Task {
-            try await engine.setBackend(.fixed(.adlmidi))
+            try await engine.setBackend(.fixed(.ymf262))
         }
         try await Task.sleep(for: .milliseconds(30))
         // Still holding lock: backend has not switched yet.
@@ -767,7 +767,7 @@ private func waitUntil(
         gate.open()
         _ = try await sfSwap.value
         try await backendSwap.value
-        #expect(await engine.liveBackendID() == .adlmidi)
+        #expect(await engine.liveBackendID() == .ymf262)
         await engine.testHooks.setSoundFontSwapGate(nil)
     }
 }

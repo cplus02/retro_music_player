@@ -163,7 +163,8 @@ private final class InspectorPanel: NSPanel {
     private func idealHeight() -> CGFloat {
         guard let vmRef, session.staffID != nil else { return 300 }
         return InstrumentInspectorView.idealHeight(
-            sections: InstrumentInspectorView.sections(tab: session.tab, vm: vmRef, session: session))
+            sections: InstrumentInspectorView.sections(
+                tab: session.tab, vm: vmRef, session: session))
     }
 
     private func makePanel(vm: PlayerViewModel) {
@@ -243,7 +244,8 @@ struct InstrumentInspectorView: View {
             Picker(
                 "",
                 selection: Binding(
-                    get: { session.tab }, set: { session.tab = $0 })) {
+                    get: { session.tab }, set: { session.tab = $0 })
+            ) {
                 ForEach(InspectorTab.allCases, id: \.self) { tab in
                     Text(tab.title).tag(tab)
                 }
@@ -503,7 +505,8 @@ struct InstrumentInspectorView: View {
         guard let staffID = session.staffID else { return [] }
         let live = snapshot(in: vm.staffChannels, staffID: staffID, preferredKey: session.key)
         let backend = live?.key.backend ?? vm.activeBackendID
-        let portInfo = backend == .fluidsynth
+        let portInfo =
+            backend == .fluidsynth
             ? vm.soundFontEditor.soundFontReport?.perPort.first {
                 $0.destinationPort == staffID.port
             } : nil
@@ -514,9 +517,8 @@ struct InstrumentInspectorView: View {
         let isGS = fluidStandard == .gs
         let isGM = fluidStandard == .gm1 || fluidStandard == .gm2
         let isXG = fluidStandard == .xg
-        // Both resolved FM engine IDs share the FM section; the
-        // two-engine switch verification belongs to instrument inspector.
-        let isFM = backend == .adlmidi || backend == .opl3 || backend == .ymf262
+        // The single FM engine shares the FM section.
+        let isFM = backend == .ymf262
         let isOPNA = backend == .opna
         let unknown = L10n.tr("insp.value.unknown")
         let noLive = L10n.tr("insp.reason.noSnapshot")
@@ -622,10 +624,12 @@ struct InstrumentInspectorView: View {
                     label: L10n.tr("insp.row.standard"), value: unknown,
                     status: .notApplicable, note: L10n.tr("insp.otherSourceNote"))
             }
-            let requestedRow: InspectorRowData = isOPNA
+            let requestedRow: InspectorRowData =
+                isOPNA
                 ? unreported(L10n.tr("insp.row.requested"), noOPNAMidi)
                 : req(L10n.tr("insp.row.requested"), requested)
-            let nameRow: InspectorRowData = isOPNA
+            let nameRow: InspectorRowData =
+                isOPNA
                 ? unreported(L10n.tr("insp.row.name"), noOPNAMidi)
                 : InspectorRowData(
                     label: L10n.tr("insp.row.name"),
@@ -642,7 +646,8 @@ struct InstrumentInspectorView: View {
                 label: L10n.tr("insp.row.backend"),
                 value: backend.map { BackendDescriptor($0).displayName } ?? unknown,
                 status: backend == nil ? .unreported : nil, note: nil)
-            let appliedRow: InspectorRowData = live != nil
+            let appliedRow: InspectorRowData =
+                live != nil
                 ? InspectorRowData(
                     label: L10n.tr("insp.row.applied"), value: appliedText,
                     // Only a resolver fallback trace proves the applied
@@ -654,7 +659,8 @@ struct InstrumentInspectorView: View {
             // OPNA has no drum channel: snapshot isDrum there is a
             // synthesized placeholder, so the drum row is hidden
             // entirely for OPNA rather than marked applied.
-            let drumRow: InspectorRowData = live != nil
+            let drumRow: InspectorRowData =
+                live != nil
                 ? InspectorRowData(
                     label: L10n.tr("insp.row.drum"),
                     value: live.map { drumText($0.isDrum) } ?? unknown,
@@ -666,38 +672,46 @@ struct InstrumentInspectorView: View {
             ]
             if !isOPNA { overviewRows.append(drumRow) }
             overviewRows.append(downgrade)
-            return [InspectorSectionData(
-                title: nil, rows: overviewRows, footnote: nil)]
+            return [
+                InspectorSectionData(
+                    title: nil, rows: overviewRows, footnote: nil)
+            ]
 
         case .performance:
-            return [InspectorSectionData(title: nil, rows: [
-                isOPNA
-                    ? unreported(L10n.tr("insp.row.volume"), noOPNAMidi)
-                    : req(L10n.tr("insp.row.volume"), live.map { "\($0.volume)" }),
-                isOPNA
-                    ? unreported(L10n.tr("insp.row.pan"), noOPNAMidi)
-                    : req(L10n.tr("insp.row.pan"), live.map { panText($0.pan) }),
-                unreported(L10n.tr("insp.row.expression"), missField),
-                unreported(L10n.tr("insp.row.modulation"), missField),
-                unreported(L10n.tr("insp.row.sustain"), missField),
-                isOPNA
-                    ? unreported(L10n.tr("insp.row.bend"), noOPNAMidi)
-                    : req(
-                        L10n.tr("insp.row.bend"),
-                        live.map { "\(Int($0.pitchBend) - 8192)" }),
-                unreported(L10n.tr("insp.row.bendRange"), missField),
-                unreported(L10n.tr("insp.row.tuning"), missField),
-            ], footnote: nil)]
+            return [
+                InspectorSectionData(
+                    title: nil,
+                    rows: [
+                        isOPNA
+                            ? unreported(L10n.tr("insp.row.volume"), noOPNAMidi)
+                            : req(L10n.tr("insp.row.volume"), live.map { "\($0.volume)" }),
+                        isOPNA
+                            ? unreported(L10n.tr("insp.row.pan"), noOPNAMidi)
+                            : req(L10n.tr("insp.row.pan"), live.map { panText($0.pan) }),
+                        unreported(L10n.tr("insp.row.expression"), missField),
+                        unreported(L10n.tr("insp.row.modulation"), missField),
+                        unreported(L10n.tr("insp.row.sustain"), missField),
+                        isOPNA
+                            ? unreported(L10n.tr("insp.row.bend"), noOPNAMidi)
+                            : req(
+                                L10n.tr("insp.row.bend"),
+                                live.map { "\(Int($0.pitchBend) - 8192)" }),
+                        unreported(L10n.tr("insp.row.bendRange"), missField),
+                        unreported(L10n.tr("insp.row.tuning"), missField),
+                    ], footnote: nil)
+            ]
 
         case .effects:
-            let globalSection = InspectorSectionData(title: nil, rows: [
-                InspectorRowData(
-                    label: L10n.tr("insp.row.globalField"),
-                    value: vm.soundStage.enabled
-                        ? L10n.tr("insp.value.globalOn")
-                        : L10n.tr("insp.value.globalOff"),
-                    status: nil, note: nil),
-            ], footnote: nil)
+            let globalSection = InspectorSectionData(
+                title: nil,
+                rows: [
+                    InspectorRowData(
+                        label: L10n.tr("insp.row.globalField"),
+                        value: vm.soundStage.enabled
+                            ? L10n.tr("insp.value.globalOn")
+                            : L10n.tr("insp.value.globalOff"),
+                        status: nil, note: nil)
+                ], footnote: nil)
             if backend == .mt32 {
                 // MT-32 has no GS chorus, no CC94 delay send and no
                 // per-port effect unit: only its native system reverb
@@ -705,11 +719,13 @@ struct InstrumentInspectorView: View {
                 // snapshot) plus the separate global sound field.
                 let chipReason = L10n.tr("insp.reason.noChipReadback")
                 return [
-                    InspectorSectionData(title: nil, rows: [
-                        unreported(L10n.tr("insp.row.mtReverbMode"), chipReason),
-                        unreported(L10n.tr("insp.row.mtReverbTime"), chipReason),
-                        unreported(L10n.tr("insp.row.mtReverbLevel"), chipReason),
-                    ], footnote: nil),
+                    InspectorSectionData(
+                        title: nil,
+                        rows: [
+                            unreported(L10n.tr("insp.row.mtReverbMode"), chipReason),
+                            unreported(L10n.tr("insp.row.mtReverbTime"), chipReason),
+                            unreported(L10n.tr("insp.row.mtReverbLevel"), chipReason),
+                        ], footnote: nil),
                     globalSection,
                 ]
             }
@@ -728,32 +744,37 @@ struct InstrumentInspectorView: View {
             }
             let portFx = L10n.tr("insp.reason.portFx")
             return [
-                InspectorSectionData(title: nil, rows: [
-                    req(
-                        L10n.tr("insp.row.reverbSend"),
-                        live.map { "\($0.reverbSend)" }),
-                    req(
-                        L10n.tr("insp.row.chorusSend"),
-                        live.map { "\($0.chorusSend)" }),
-                    unreported(L10n.tr("insp.row.delaySend"), missField),
-                ], footnote: nil),
-                InspectorSectionData(title: L10n.tr("insp.section.portEffects"), rows: [
-                    unreported(L10n.tr("insp.row.reverbType"), portFx),
-                    unreported(L10n.tr("insp.row.reverbLevel"), portFx),
-                    unreported(L10n.tr("insp.row.reverbTime"), portFx),
-                    unreported(L10n.tr("insp.row.reverbEcho"), portFx),
-                    unreported(L10n.tr("insp.row.chorusLevel"), portFx),
-                    unreported(L10n.tr("insp.row.chorusRate"), portFx),
-                    unreported(L10n.tr("insp.row.chorusDepth"), portFx),
-                    unreported(L10n.tr("insp.row.delayLevel"), portFx),
-                    unreported(L10n.tr("insp.row.delayTime"), portFx),
-                    unreported(L10n.tr("insp.row.delayFeedback"), portFx),
-                ], footnote: nil),
+                InspectorSectionData(
+                    title: nil,
+                    rows: [
+                        req(
+                            L10n.tr("insp.row.reverbSend"),
+                            live.map { "\($0.reverbSend)" }),
+                        req(
+                            L10n.tr("insp.row.chorusSend"),
+                            live.map { "\($0.chorusSend)" }),
+                        unreported(L10n.tr("insp.row.delaySend"), missField),
+                    ], footnote: nil),
+                InspectorSectionData(
+                    title: L10n.tr("insp.section.portEffects"),
+                    rows: [
+                        unreported(L10n.tr("insp.row.reverbType"), portFx),
+                        unreported(L10n.tr("insp.row.reverbLevel"), portFx),
+                        unreported(L10n.tr("insp.row.reverbTime"), portFx),
+                        unreported(L10n.tr("insp.row.reverbEcho"), portFx),
+                        unreported(L10n.tr("insp.row.chorusLevel"), portFx),
+                        unreported(L10n.tr("insp.row.chorusRate"), portFx),
+                        unreported(L10n.tr("insp.row.chorusDepth"), portFx),
+                        unreported(L10n.tr("insp.row.delayLevel"), portFx),
+                        unreported(L10n.tr("insp.row.delayTime"), portFx),
+                        unreported(L10n.tr("insp.row.delayFeedback"), portFx),
+                    ], footnote: nil),
                 globalSection,
             ]
 
         case .source:
-            let drumRow = live != nil
+            let drumRow =
+                live != nil
                 ? InspectorRowData(
                     label: L10n.tr("insp.row.rhythmPart"),
                     value: live.map { $0.isDrum ? yesText : noText } ?? unknown,
@@ -856,7 +877,8 @@ struct InstrumentInspectorView: View {
                 ], footnote: nil)
             let perDrumReason = L10n.tr("insp.reason.perDrum")
             let gsSection = InspectorSectionData(
-                title: L10n.tr("insp.section.gs"), rows: [
+                title: L10n.tr("insp.section.gs"),
+                rows: [
                     variation,
                     gsRow(L10n.tr("insp.row.drumMap"), missField),
                     gsRow(L10n.tr("insp.row.cutoff"), missField),
@@ -950,36 +972,34 @@ struct InstrumentInspectorView: View {
                     timbreRow,
                     unreported(L10n.tr("insp.row.mtPartial"), chipReason),
                 ], footnote: nil)
-            // FM (ADLMIDI / in-house OPL3): the factory builds both
-            // backends with an empty preset catalog and the loaded bank
-            // stays inside the backend, so neither the bank name nor a
-            // per-voice instrument name (the snapshot presetName is
-            // only the "Program N" placeholder) nor the instrument
-            // definition (algorithm, operators, feedback, vibrato,
-            // tremolo) is reported. The engine row shows the user
-            // setting only; the resolved backend is the backend row
-            // above. Melodic/percussion comes from the base rhythm-part
-            // row (live.isDrum). Mix peaks are never a voice value here.
+            // FM (YMF262): the factory builds the backend with an
+            // empty preset catalog and the loaded bank stays inside
+            // the backend, so neither the bank name nor a per-voice
+            // instrument name (the snapshot presetName is only the
+            // "Program N" placeholder) nor the instrument definition
+            // (algorithm, operators, feedback, vibrato, tremolo) is
+            // reported. The resolved backend is the backend row
+            // above. Melodic/percussion comes from the base
+            // rhythm-part row (live.isDrum). Mix peaks are never a
+            // voice value here.
             //
-            // instrument inspector built-in OPL3: a snapshot key of .opl3 proves the
-            // in-house engine is sounding — OPL3Backend.make loads the
-            // bundled fatman.wopl and only resolves .opl3 after
-            // opl_load_wopl + bank-0 selection succeed; any failure
-            // falls back to a configured libADLMIDI resolved as
-            // .adlmidi. So the Fat Man bank row is applied evidence
-            // gated on the actual backend, never on the fmEngine
-            // setting, and the built-in-only trim settings appear
-            // only while .opl3 is the actual backend (a fallback or
-            // switch back to .adlmidi leaves no exclusive rows). The
-            // per-voice static definition (operators/algorithm/
-            // feedback/modulation) is exposed neither engine-side to
-            // the VM nor in the snapshot, so it stays unreported.
+            // Bundled bank: a snapshot key of .ymf262 proves the
+            // ymfm engine is sounding, and with no user-selected
+            // bank path the engine loads the bundled dmxopl.wopl,
+            // so the DMXOPL3 row is applied evidence gated on the
+            // actual backend AND on there being no custom bank.
+            // When the user picked a custom bank file the engine
+            // does not report its name back, so the row stays
+            // unreported rather than falsely claiming DMXOPL3. The
+            // per-voice static definition is exposed neither
+            // engine-side to the VM nor in the snapshot, so it
+            // stays unreported.
             let fmReason = L10n.tr("insp.reason.noFMReadback")
             let fmBankRow: InspectorRowData
-            if backend == .opl3 {
+            if backend == .ymf262, vm.settings.resolvedOplBankPath == nil {
                 fmBankRow = InspectorRowData(
                     label: L10n.tr("insp.row.fmBank"),
-                    value: L10n.tr("insp.fm.bankFatMan"),
+                    value: L10n.tr("insp.fm.bankDMXOPL3"),
                     status: .applied, note: nil)
             } else {
                 fmBankRow = unreported(L10n.tr("insp.row.fmBank"), fmReason)

@@ -271,17 +271,23 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
 
 @Suite(.serialized) struct RealtimeZeroAllocTests {
     @Test func generalUserZeroAlloc() {
-        let catalog = PresetCatalog(entries: [UInt8(0), 56].map {
-            PresetEntry(source: PresetSourceID(rawValue: 1), bank: 128, program: $0,
-                        name: "Kit", isGeneralUser: true)
-        })
+        let catalog = PresetCatalog(
+            entries: [UInt8(0), 56].map {
+                PresetEntry(
+                    source: PresetSourceID(rawValue: 1), bank: 128, program: $0,
+                    name: "Kit", isGeneralUser: true)
+            })
         var engine = CompatEngine(profiles: [
             (standard: .xg, caps: [.presetSelection], catalogs: [.xg: catalog])
         ])
         var output = CompatOutput()
         func send(_ kind: RawMIDIEvent.Kind, _ a: UInt8, _ b: UInt8 = 0) {
-            engine.process(.voice(RawMIDIEvent(tick: 0, kind: kind, channel: 9, port: 0,
-                data1: a, data2: b, payload: .inlineValue(value: 0, length: 0))), into: &output)
+            engine.process(
+                .voice(
+                    RawMIDIEvent(
+                        tick: 0, kind: kind, channel: 9, port: 0,
+                        data1: a, data2: b, payload: .inlineValue(value: 0, length: 0))),
+                into: &output)
         }
         send(.controlChange, 0, 127)
         send(.programChange, 48)
@@ -864,10 +870,6 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         #expect(first == 0 && second == 0)
     }
 
-
-
-
-
     // §5 pinned path: selectPreset must stay allocation-free (pin already
     // loaded the samples off the RT thread).
     @Test func dynamicPinnedSelectRendersZeroAlloc() throws {
@@ -911,11 +913,12 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         #expect(backend.pendingApproxCount == 0)
     }
 
-    // In-house OPL3, steady render. Warmup is off-hook: the first
+    // ymfm YMF262, steady render. Warmup is off-hook: the first
     // catch_unwind may initialize thread-local state.
-    @Test func opl3SteadyRenderMeasurement() throws {
+    @Test func ymf262SteadyRenderMeasurement() throws {
         func measure() throws -> UInt64 {
-            let backend = try #require(OPL3Backend.make().backend as? OPL3Backend)
+            let backend = YMF262Backend()
+            try backend.configure(sampleRate: 48_000)
             [
                 TimedBackendEvent(
                     sampleOffset: 0, port: 0, channel: 0,
@@ -934,7 +937,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                     }
                 }
             }
-            backend.setSmartClarity(0)
+            backend.setMasterVolume(port: 0, 1.0)
             RTAllocHook_begin()
             for _ in 0..<1000 {
                 l.withUnsafeMutableBufferPointer { lp in
@@ -950,21 +953,22 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         }
         let first = try measure()
         let second = try measure()
-        print("E21(RT) opl3 steady-render 1000 blocks: first=\(first) second=\(second)")
+        print("E21(RT) ymf262 steady-render 1000 blocks: first=\(first) second=\(second)")
         #expect(first == 0 && second == 0)
     }
 
-    // In-house OPL3 event path, including the live knobs.
-    @Test func opl3EventPathMeasurement() throws {
+    // ymfm YMF262 event path, including the live master-volume knob.
+    @Test func ymf262EventPathMeasurement() throws {
         func measure() throws -> UInt64 {
-            let backend = try #require(OPL3Backend.make().backend as? OPL3Backend)
+            let backend = YMF262Backend()
+            try backend.configure(sampleRate: 48_000)
             var l = [Float](repeating: 0, count: 512)
             var r = [Float](repeating: 0, count: 512)
             var scratch: [TimedBackendEvent] = []
             scratch.reserveCapacity(8)
             var step = 0
             for _ in 0..<50 {
-                e21OplTraffic(backend: backend, step: &step, scratch: &scratch)
+                e21YmfTraffic(backend: backend, step: &step, scratch: &scratch)
                 l.withUnsafeMutableBufferPointer { lp in
                     r.withUnsafeMutableBufferPointer { rp in
                         backend.render(
@@ -974,16 +978,12 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
                     }
                 }
             }
-            backend.setSmartClarity(0.25)
-            backend.setHonkyTrim(true)
-            backend.setModTremoloTrim(true)
+            backend.setMasterVolume(port: 0, 0.25)
             RTAllocHook_begin()
             for _ in 0..<1000 {
-                e21OplTraffic(backend: backend, step: &step, scratch: &scratch)
+                e21YmfTraffic(backend: backend, step: &step, scratch: &scratch)
                 if step % 16 == 0 {
-                    backend.setSmartClarity(Float(step % 64) / 64)
-                    backend.setHonkyTrim(step % 32 < 16)
-                    backend.setModTremoloTrim(step % 32 >= 16)
+                    backend.setMasterVolume(port: 0, Float(step % 64) / 64)
                 }
                 l.withUnsafeMutableBufferPointer { lp in
                     r.withUnsafeMutableBufferPointer { rp in
@@ -998,7 +998,7 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         }
         let first = try measure()
         let second = try measure()
-        print("E21(RT) opl3 event-path 1000 blocks: first=\(first) second=\(second)")
+        print("E21(RT) ymf262 event-path 1000 blocks: first=\(first) second=\(second)")
         #expect(first == 0 && second == 0)
     }
 }
@@ -1028,8 +1028,8 @@ private func e21UnitBlock(
 }
 
 /// One block's worth of mixed synth traffic (notes + CCs + periodic PC).
-private func e21OplTraffic(
-    backend: OPL3Backend, step: inout Int, scratch: inout [TimedBackendEvent]
+private func e21YmfTraffic(
+    backend: YMF262Backend, step: inout Int, scratch: inout [TimedBackendEvent]
 ) {
     let ch = UInt8(step % 4)
     let key = UInt8(48 + (step % 24))

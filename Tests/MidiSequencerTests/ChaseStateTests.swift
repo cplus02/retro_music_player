@@ -700,46 +700,52 @@ private func channelEvents(
 }
 
 @Test(arguments: [false, true])
-func adlChaseRestoresVibratoAndSharedSelector(afterCC121: Bool) throws {
+func ymf262ChaseRestoresNativeRPNRegistersWithoutSharedAddress(afterCC121: Bool) throws {
+    // The sole FM backend (ymf262) is non-catalog and carries no
+    // adlParameterSemantics: RPN and NRPN registers are independent, the
+    // backend ignores raw RPN/NRPN CCs, and XG NRPN 01 08-0A vibrato is
+    // forwarded raw (never stored). A sonic live-vs-seek comparison would
+    // pass vacuously (both sides no-op), so pin the chase events directly:
+    // bend range stays at the default 2 (the (101,0)(6,8) write targets
+    // RPN (0,127), not (0,0)), the four selector registers come back
+    // separately, and no CC121 / vibrato replay is emitted.
     var setup: [(UInt8, UInt8)] = [
         (99, 1), (98, 9), (6, 127),
-        (98, 0), (101, 0), (6, 8),  // switch to RPN using the shared LSB
+        (98, 0), (101, 0), (6, 8),  // NRPN LSB 0 must not rewrite RPN LSB
     ]
     if afterCC121 { setup.append((121, 0)) }
     setup.append((1, 127))
     let raw = setup.map {
         voice(.controlChange, tick: 0, channel: 0, data1: $0.0, data2: $0.1)
     }
-    let backend = ADLMIDIBackend()
+    let backend = YMF262Backend()
+    #expect(!backend.capabilities.contains(.presetSelection))
     let chased = try chaseApply(
         raw, atTick: 480, standard: .xg, caps: backend.capabilities, catalogs: false)
-    func cc(_ pair: (UInt8, UInt8)) -> BackendEvent {
-        .controlChange(controller: pair.0, value: pair.1)
+    let events = channelEvents(chased, 0)
+    func cc(_ controller: UInt8, _ value: UInt8) -> BackendEvent {
+        .controlChange(controller: controller, value: value)
     }
-    func render(_ synth: ADLMIDIBackend, _ prefix: [BackendEvent]) throws -> [Float] {
-        try synth.configure(sampleRate: 48_000)
-        synth.reset(port: 0, standard: .xg)
-        let events =
-            (prefix + [
-                cc((6, 12)), .pitchBend(value: 12000),
-                .noteOn(note: 60, velocity: 100),
-            ])
-            .map { TimedBackendEvent(sampleOffset: 0, port: 0, channel: 0, event: $0) }
-        events.withUnsafeBufferPointer { synth.send($0) }
-        var left = [Float](repeating: 0, count: 4096)
-        var right = left
-        left.withUnsafeMutableBufferPointer { l in
-            right.withUnsafeMutableBufferPointer { r in
-                synth.render(left: l.baseAddress!, right: r.baseAddress!, frameCount: l.count)
-            }
+    func hasSubsequence(_ sequence: [BackendEvent]) -> Bool {
+        guard sequence.count <= events.count else { return false }
+        for start in 0...(events.count - sequence.count)
+        where Array(events[start..<(start + sequence.count)]) == sequence {
+            return true
         }
-        return left
+        return false
     }
-    let live = try render(ADLMIDIBackend(), setup.map(cc))
-    let dirty = [(UInt8(99), UInt8(1)), (98, 9), (6, 0)].map(cc)
-    let seek = try render(backend, dirty + channelEvents(chased, 0))
-    #expect(live.contains { abs($0) > 0.001 })
-    #expect(live == seek)
+    // Bend-range RPN (0,0) replays the tracked default, not the stray 8.
+    #expect(hasSubsequence([cc(101, 0), cc(100, 0), cc(6, 2), cc(38, 0)]))
+    #expect(!hasSubsequence([cc(101, 0), cc(100, 0), cc(6, 8)]))
+    // Selector registers restored separately: RPN LSB keeps its 127
+    // default while NRPN is (1, 0).
+    #expect(hasSubsequence([cc(101, 0), cc(100, 127), cc(99, 1), cc(98, 0)]))
+    // No ADL pre-clear and no XG vibrato (NRPN 01 09) replay.
+    #expect(!events.contains(cc(121, 0)))
+    #expect(!events.contains(cc(98, 9)))
+    #expect(!hasSubsequence([cc(99, 1), cc(98, 9), cc(6, 127)]))
+    // The controller that does reach the backend (mod wheel) is restored.
+    #expect(events.contains(cc(1, 127)))
 }
 
 @Test func chaseDefaultsCenterBalanceAndSkipsOneShotControllers() throws {
@@ -874,7 +880,7 @@ func adlChaseRestoresVibratoAndSharedSelector(afterCC121: Bool) throws {
 }
 
 @Test func chaseBackwardToNeverSelectedResetsNativeVoiceKeepingPendingBank() throws {
-    // ADLMIDI / Audio Unit style (no catalog, no raw SysEx): bank 0/0 + PC 0
+    // YMF262 / Audio Unit style (no catalog, no raw SysEx): bank 0/0 + PC 0
     // first (drum part: kit 0), then any pending bank bytes still win.
     let raw: [RawMIDIEvent] = [
         voice(.controlChange, tick: 0, channel: 0, data1: 0, data2: 9),

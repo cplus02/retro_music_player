@@ -2,8 +2,9 @@
 import AppKit
 import Foundation
 import MidiEngineKit
-@testable import MidiPlayerAppKit
 import Testing
+
+@testable import MidiPlayerAppKit
 
 @Suite struct InstrumentInspectorTests {
     private func snapshot(
@@ -694,7 +695,7 @@ import Testing
         #expect(mtRow(L10n.tr("insp.row.mtTimbre"))?.status == .unreported)
     }
 
-    // MARK: - I06 ADLMIDI/OPL3 FM: unreported bank/voice, setting row, isolation
+    // MARK: - I06 YMF262 FM: unreported bank/voice with a custom bank, isolation
 
     @Test @MainActor func builderFMSectionMelodicPercussionAndIsolation() throws {
         let root = FileManager.default.temporaryDirectory
@@ -730,7 +731,11 @@ import Testing
             section(L10n.tr("insp.section.fm"))?.rows.first { $0.label == label }
         }
 
-        var snap = snapshot(backend: .adlmidi, program: 12, isDrum: false, volume: 90)
+        // A user-selected bank file: the engine does not report its
+        // name back, so every FM readback row (bank included) must
+        // stay unreported — never a false DMXOPL3 claim.
+        settings.oplBankPath = "/tmp/custom.wopl"
+        var snap = snapshot(backend: .ymf262, program: 12, isDrum: false, volume: 90)
         // The factory builds FM backends with an empty preset catalog,
         // so the snapshot name is only the Program placeholder. Peaks
         // are the gated mix peak and must never surface as voice data.
@@ -788,11 +793,9 @@ import Testing
         #expect(section(L10n.tr("insp.section.fm")) != nil)
         #expect(fmRow(L10n.tr("insp.row.fmVoice"))?.status == .unreported)
 
-        // The resolved in-house OPL3 backend shares the FM section
-        // (two-engine switch cleanliness is I07, not verified here).
-        let opl = snapshot(backend: .opl3, program: 12, isDrum: true)
-        vm.channels = [opl.key: opl]
-        #expect(section(L10n.tr("insp.section.fm")) != nil)
+        // WP3-2b: with a single FM engine there is no second-engine
+        // case left to verify here; bundled-vs-custom bank honesty
+        // is I07 below.
 
         // Backend isolation: switching away removes the FM section.
         let mt = snapshot(backend: .mt32, program: 12)
@@ -801,14 +804,14 @@ import Testing
         #expect(section(L10n.tr("insp.section.mt32")) != nil)
     }
 
-    // MARK: - I07 built-in OPL3: snapshot-key proof, fallback, bidirectional switch
+    // MARK: - I07 YMF262: bundled DMXOPL3 proof, custom-bank honesty, switch away
 
-    @Test @MainActor func builderBuiltInOPL3FallbackAndSwitch() throws {
+    @Test @MainActor func builderYmf262BundledCustomAndSwitch() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let suite = "midi-inspector-opl3-\(UUID().uuidString)"
+        let suite = "midi-inspector-ymf262-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = SettingsStore(defaults: defaults)
@@ -832,49 +835,52 @@ import Testing
         func fmRow(_ label: String) -> InspectorRowData? {
             row(.source, label)
         }
-        func assertTrimsAbsent() {
-            // WP3-2a return: assert by section shape, not by looking up
-            // the deleted rows' labels (their keys are gone).
+        func assertFMSectionShape() {
+            // Assert by section shape, not by looking up deleted
+            // rows' labels (their keys are gone since WP3-2a).
             let fm = InstrumentInspectorView.sections(tab: .source, vm: vm, session: session)
                 .first { $0.title == L10n.tr("insp.section.fm") }
             #expect(fm?.rows.count == 7)
             #expect(fmRow(L10n.tr("insp.row.fmBank")) != nil)
         }
 
-        // Fallback mismatch: the setting asks for the built-in engine
-        // but the snapshot key is .adlmidi (OPL3Backend.make fell back
-        // to libADLMIDI), so no Fat Man bank and no built-in-only
-        // rows may appear; the engine row stays a setting display.
-        let adl = snapshot(backend: .adlmidi, program: 12)
-        vm.channels = [adl.key: adl]
-        #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .unreported)
+        // Bundled bank: snapshot key .ymf262 with no user-selected
+        // bank path proves the bundled dmxopl.wopl loaded — the
+        // DMXOPL3 row is applied evidence; voice definition stays
+        // honestly unreported.
+        let fm = snapshot(backend: .ymf262, program: 12)
+        vm.channels = [fm.key: fm]
         #expect(
-            fmRow(L10n.tr("insp.row.fmBank"))?.value == L10n.tr("insp.value.unknown"))
-        assertTrimsAbsent()
-
-        // Actual built-in engine (snapshot key .opl3 proves the
-        // bundled fatman.wopl loaded): bank applied, trim settings
-        // shown as settings, voice definition still unreported.
-        let opl = snapshot(backend: .opl3, program: 12)
-        vm.channels = [opl.key: opl]
-        #expect(
-            fmRow(L10n.tr("insp.row.fmBank"))?.value == L10n.tr("insp.fm.bankFatMan"))
+            fmRow(L10n.tr("insp.row.fmBank"))?.value == L10n.tr("insp.fm.bankDMXOPL3"))
         #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .applied)
-        assertTrimsAbsent()
+        assertFMSectionShape()
         #expect(fmRow(L10n.tr("insp.row.fmVoice"))?.status == .unreported)
         #expect(fmRow(L10n.tr("insp.row.fmOperators"))?.status == .unreported)
         #expect(row(.effects, L10n.tr("insp.row.chorusSend")) == nil)
 
-        // Reverse mismatch: setting back to libADLMIDI while the
-        // actual backend is still built-in — the applied bank follows
-        // the snapshot key, not the setting.
-        #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .applied)
-        assertTrimsAbsent()
-
-        // Switch back to libADLMIDI: every built-in-only row is gone.
-        vm.channels = [adl.key: adl]
+        // Custom bank: the user-selected file's name is not reported
+        // back by the engine, so the bank row must fall back to
+        // unreported — never a false DMXOPL3 claim.
+        settings.oplBankPath = "/tmp/custom.wopl"
         #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .unreported)
-        assertTrimsAbsent()
+        #expect(
+            fmRow(L10n.tr("insp.row.fmBank"))?.value == L10n.tr("insp.value.unknown"))
+        #expect(
+            fmRow(L10n.tr("insp.row.fmBank"))?.note
+                == L10n.tr("insp.reason.noFMReadback"))
+        assertFMSectionShape()
+
+        // Clearing the custom bank restores the bundled-bank claim.
+        settings.oplBankPath = nil
+        #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .applied)
+        #expect(
+            fmRow(L10n.tr("insp.row.fmBank"))?.value == L10n.tr("insp.fm.bankDMXOPL3"))
+        assertFMSectionShape()
+
+        // Switch away: the FM section (and its bank row) is gone.
+        let mt = snapshot(backend: .mt32, program: 12)
+        vm.channels = [mt.key: mt]
+        #expect(fmRow(L10n.tr("insp.row.fmBank")) == nil)
     }
 
     // MARK: - I08 OPNA/PC-98: PLAY5/DK4 voices, placeholder exclusion
@@ -1083,7 +1089,8 @@ import Testing
         // No live snapshot: unknown, and the AU section goes with the
         // actual backend (no snapshot key proves nothing).
         vm.channels = [:]
-        #expect(row(.performance, L10n.tr("insp.row.volume"))?.value == L10n.tr("insp.value.unknown"))
+        #expect(
+            row(.performance, L10n.tr("insp.row.volume"))?.value == L10n.tr("insp.value.unknown"))
         #expect(row(.performance, L10n.tr("insp.row.volume"))?.status == .unreported)
         #expect(section(L10n.tr("insp.section.au")) == nil)
         vm.channels = [snap.key: snap]

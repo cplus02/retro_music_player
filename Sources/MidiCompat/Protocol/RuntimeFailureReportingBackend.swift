@@ -11,8 +11,3 @@ public protocol RuntimeFailureReportingBackend: AudioSynthBackend {
     /// Diagnostic the render core surfaces when the failure is consumed.
     var runtimeFailureDiagnostic: DiagnosticCode { get }
 }
-
-extension RuntimeFailureReportingBackend {
-    /// Default keeps existing reporters (OPL3) on their historical code.
-    public var runtimeFailureDiagnostic: DiagnosticCode { .oplEngineFailed }
-}

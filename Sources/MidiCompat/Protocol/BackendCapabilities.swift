@@ -25,8 +25,6 @@ public struct BackendCapabilities: OptionSet, Sendable {
     public static let sampleAccurate = BackendCapabilities(rawValue: 1 << 9)
     public static let masterTuning = BackendCapabilities(rawValue: 1 << 10)
     public static let drumKeyParameters = BackendCapabilities(rawValue: 1 << 11)
-    /// libADLMIDI: shared RPN/NRPN address and native XG vibrato parameters.
-    public static let adlParameterSemantics = BackendCapabilities(rawValue: 1 << 12)
     /// FluidSynth-native parameters the compat layer parses into structured events
     /// (RPN 0/3-0/4 tuning select, SF2 NRPN generators, AWE32 NRPN).
     public static let nativeSynthParameters = BackendCapabilities(rawValue: 1 << 13)
@@ -34,12 +32,11 @@ public struct BackendCapabilities: OptionSet, Sendable {
     /// (sustain notes stay held in the synth) and ignores CC66.
     public static let nativeSustainPedal = BackendCapabilities(rawValue: 1 << 14)
 
-
     /// Every capability (test doubles; extend when adding flags).
     public static let all: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
         .octaveTuning, .mtsTuning, .rawSysEx, .sampleAccurate,
-        .masterTuning, .drumKeyParameters, .adlParameterSemantics, .nativeSynthParameters,
+        .masterTuning, .drumKeyParameters, .nativeSynthParameters,
         .nativeSustainPedal,
     ]
 }

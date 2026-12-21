@@ -18,7 +18,8 @@ struct BackendBuildContext: Sendable {
     var mt32MachineID: String?
     var mt32ROMSetOverride: MT32ROMSet?
     var oplChips: Int = 4
-    /// User-selected WOPL bank for ymf262 (nil = bundled fatman).
+    /// User-selected WOPL bank for ymf262 (nil = bundled DMXOPL
+    /// builtin, ymfmidi model; a selected file keeps the AIL model).
     var oplBankPath: String? = nil
 }
 
@@ -28,8 +29,8 @@ struct BuiltBackend: Sendable {
     var catalogs: [PresetSourceID: PresetCatalog]
     /// The ROM set an MT32Backend actually loaded (nil for other backends).
     var mt32ROMSet: MT32ROMSet?
-    /// The backend that was actually built. OPL3 load failure resolves
-    /// to libADLMIDI and sets `fmNotice`.
+    /// The backend that was actually built. A ymf262 custom-bank load
+    /// failure sets `fmNotice` (bankUnreadable); there is no fallback.
     var resolvedID: BackendID
     var fmNotice: EngineMessage?
 }
@@ -109,21 +110,8 @@ struct LiveBackendFactory: BackendFactory {
             return BuiltBackend(
                 backend: backend, catalogs: [:], mt32ROMSet: set,
                 resolvedID: .mt32, fmNotice: nil)
-        case .adlmidi:
-            let backend = ADLMIDIBackend()
-            try backend.configure(sampleRate: 48_000)
-            return BuiltBackend(
-                backend: backend, catalogs: [:], mt32ROMSet: nil,
-                resolvedID: .adlmidi, fmNotice: nil)
-        case .opl3:
-            let made = OPL3Backend.make(sampleRate: 48_000, chips: context.oplChips)
-            return BuiltBackend(
-                backend: made.backend, catalogs: [:], mt32ROMSet: nil,
-                resolvedID: made.fellBack ? .adlmidi : .opl3,
-                fmNotice: made.fellBack ? OPL3Backend.fallbackNotice : nil)
         case .ymf262:
-            // No fallback: build failure throws (the .opl3 fallback to
-            // libADLMIDI is legacy design WP3 removes).
+            // No fallback: build failure throws.
             let backend = YMF262Backend()
             backend.setNumChips(context.oplChips)
             var loadNotice: EngineMessage?
@@ -139,8 +127,9 @@ struct LiveBackendFactory: BackendFactory {
                 backend: backend, catalogs: [:], mt32ROMSet: nil,
                 resolvedID: .ymf262, fmNotice: loadNotice)
         case .mu2000:
-            return BuiltBackend(backend: MU2000Backend(), catalogs: [:], mt32ROMSet: nil,
-                                resolvedID: .mu2000, fmNotice: nil)
+            return BuiltBackend(
+                backend: MU2000Backend(), catalogs: [:], mt32ROMSet: nil,
+                resolvedID: .mu2000, fmNotice: nil)
         case .opna:
             let backend = OPNABackend()
             try backend.configure(sampleRate: 48_000)

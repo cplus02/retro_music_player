@@ -50,8 +50,6 @@ extension EngineMessage {
             L10n.tr("ui.4322f54162", "\(bankName)", Int64(count))
         case .banksIgnored(let bankName, let count):
             L10n.tr("ui.82c54ee665", Int64(count), "\(bankName)")
-        case .fmFallback: L10n.tr("EngineMessage+Display.fmFallback")
-        case .fmPanic: L10n.tr("EngineMessage+Display.fmPanic")
         }
     }
 }

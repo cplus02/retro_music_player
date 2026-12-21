@@ -340,21 +340,10 @@ public struct CompatEngine: Sendable {
     /// `fluid_chan.c`), which §5.5/§7.2 forbid, so the raw message is consumed
     /// and the RP-015 set is delivered explicitly instead.
     private mutating func processCC121(port: Int, channel: Int, into output: inout CompatOutput) {
-        let selectorBeforeReset = ports[port].channels[channel].selectorMode
         // RP-015: Polyphonic Key Pressure -> 0, only for keys that hold a
         // non-zero value (bitmask; no 128-event burst).
         emitPolyPressureZeroing(port: port, channel: channel, into: &output)
         ports[port].channels[channel].resetControllersRP015()
-        if configs[port].caps.contains(.adlParameterSemantics) {
-            // Upstream CC121 resets bend range, vibrato and portamento but
-            // not the shared parameter address or its mode.
-            ports[port].channels[channel].selectorMode = selectorBeforeReset
-            ports[port].channels[channel].bendRangeSemitones = 2
-            ports[port].channels[channel].bendRangeCents = 0
-            ports[port].channels[channel].adlVibrato = [nil, nil, nil]
-            ports[port].channels[channel].controllers[5] = 0
-            ports[port].channels[channel].controllers[37] = 0
-        }
         let catalog = configs[port].caps.contains(.presetSelection)
         if !catalog {
             forwardCC(port: port, channel: channel, controller: 121, value: 0, into: &output)
@@ -433,15 +422,6 @@ public struct CompatEngine: Sendable {
             ports[port].channels[channel].selectorMode =
                 (ports[port].channels[channel].nrpnMSB == 0x7F && value == 0x7F) ? .none : .nrpn
         }
-        if configs[port].caps.contains(.adlParameterSemantics) {
-            // Either kind of selector updates the same address in libADLMIDI.
-            switch controller {
-            case 101: ports[port].channels[channel].nrpnMSB = value
-            case 100: ports[port].channels[channel].nrpnLSB = value
-            case 99: ports[port].channels[channel].rpnMSB = value
-            default: ports[port].channels[channel].rpnLSB = value
-            }
-        }
         if !configs[port].caps.contains(.presetSelection) {
             forwardCC(
                 port: port, channel: channel, controller: controller, value: value, into: &output)
@@ -495,13 +475,6 @@ public struct CompatEngine: Sendable {
         port: Int, channel: Int, delta: Int, into output: inout CompatOutput
     ) {
         let catalog = configs[port].caps.contains(.presetSelection)
-        // libADLMIDI has no Data Increment/Decrement handlers.
-        if configs[port].caps.contains(.adlParameterSemantics) {
-            forwardCC(
-                port: port, channel: channel, controller: delta > 0 ? 96 : 97, value: 0,
-                into: &output)
-            return
-        }
         switch ports[port].channels[channel].selectorMode {
         case .none:
             if !catalog {
@@ -636,12 +609,6 @@ public struct CompatEngine: Sendable {
         let catalog = configs[port].caps.contains(.presetSelection)
         let msbReg = ports[port].channels[channel].nrpnMSB
         let lsbReg = ports[port].channels[channel].nrpnLSB
-        if configs[port].caps.contains(.adlParameterSemantics),
-            ports[port].activeStandard == .xg,
-            msb, delta == nil, msbReg == 1, (8...10).contains(lsbReg)
-        {
-            ports[port].channels[channel].adlVibrato[Int(lsbReg - 8)] = value
-        }
         let rawController: UInt8 =
             if let delta { delta > 0 ? 96 : 97 } else { msb ? 6 : 38 }
         if catalog, delta == nil, configs[port].caps.contains(.nativeSynthParameters) {
@@ -925,7 +892,8 @@ public struct CompatEngine: Sendable {
                 port: port, channel: Int(channel), isDrum: mode.isDrum, reselect: true,
                 into: &output)
         case .xgPartPan(let channel, let value):
-            processCC(port: port, channel: Int(channel), controller: 10, value: value, into: &output)
+            processCC(
+                port: port, channel: Int(channel), controller: 10, value: value, into: &output)
         case .partCoarseTuning(let channel, let semitones):
             ports[port].channels[Int(channel)].partKeyShift = semitones
             if configs[port].caps.contains(.presetSelection) {
@@ -1136,7 +1104,8 @@ public struct CompatEngine: Sendable {
 
     /// nil leaves the note alone. 255 reserves a skipped slot in the sequencer.
     package func generalUserDrumKey(port: UInt8, channel: UInt8, note: UInt8) -> UInt8? {
-        let i = Int(port), j = Int(channel)
+        let i = Int(port)
+        let j = Int(channel)
         guard i < ports.count, j < 16, note < 128, ports[i].activeStandard == .xg,
             ports[i].channels[j].isPercussion, configs[i].caps.contains(.presetSelection),
             case .catalog(_, 128, _) = ports[i].channels[j].selection,

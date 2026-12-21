@@ -438,8 +438,8 @@ public final class AudioUnitBackend: PeakReportingBackend, RuntimeFailureReporti
         sampleTimeBase += Int64(frameCount)
     }
 
-    /// Pre-gain mix peak, gated by channel activity (same convention as
-    /// ADLMIDIBackend: the honest single-output approximation).
+    /// Pre-gain mix peak, gated by channel activity (an idle channel
+    /// reports silence, not the mix).
     public func peak(port: UInt8, channel: UInt8) -> (l: Float, r: Float) {
         guard port == 0, channel < Self.channelCount else { return (0, 0) }
         return activeCounts[Int(channel)] > 0 ? mixPeak : (0, 0)

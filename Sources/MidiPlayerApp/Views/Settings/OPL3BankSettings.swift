@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// OPL3 bank file picker (user-selected WOPL; empty = bundled fatman).
-// Shown only when the sound-source row is OPL3.
+// OPL3 bank file picker (user-selected WOPL; empty = bundled DMXOPL3).
+// Shown in Sound Source settings only when FM/OPL3 is the fixed selection.
 
 import MidiEngineKit
 import SwiftUI
@@ -10,8 +10,7 @@ struct OPL3BankSettings: View {
     @Environment(PlayerViewModel.self) private var player
 
     static func isVisible(_ player: PlayerViewModel) -> Bool {
-        // Visible when the OPL3 menu row is the fixed selection (the row
-        // is represented by ymf262 since WP3-1).
+        // Visible only for a fixed YMF262 (FM/OPL3) selection.
         if case .fixed(let id) = player.backendSelection {
             return id.descriptor.menuRowID == .ymf262
         }
@@ -24,9 +23,10 @@ struct OPL3BankSettings: View {
                 Text(
                     player.settings.oplBankPath.map {
                         URL(fileURLWithPath: $0).lastPathComponent
-                    } ?? L10n.tr("ui.oplBank.bundled"))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    } ?? L10n.tr("ui.oplBank.bundled")
+                )
+                .lineLimit(1)
+                .truncationMode(.middle)
                 Button(L10n.tr("ui.oplBank.choose")) { chooseBank() }
                 if player.settings.oplBankPath != nil {
                     Button(L10n.tr("ui.oplBank.reset")) {

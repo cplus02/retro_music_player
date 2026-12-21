@@ -27,19 +27,18 @@ public struct BackendDescriptor: Sendable, Equatable {
     /// names and no SoundFont file names: the LCD shows music facts only.
     public var lcdLabelKeys: [BackendNameKey] { [nameKey] }
     /// Title in the sound-source menu, or nil when this backend has no menu
-    /// row of its own (.opl3 shares the OPL3 row; .opna and .coremidi are
-    /// never listed). The MT-32 row's dynamic ROM-set title replaces this
-    /// base title when `usesROMSetTitle` is true.
+    /// row of its own (.opna and .coremidi are never listed). The MT-32
+    /// row's dynamic ROM-set title replaces this base title when
+    /// `usesROMSetTitle` is true.
     public let hasMenuTitle: Bool
-    /// The `BackendID` whose menu row represents this backend (.opl3 maps
-    /// to the shared OPL3 row, everything else to itself).
+    /// The `BackendID` whose menu row represents this backend (every
+    /// backend represents itself).
     public let menuRowID: BackendID
     public let channelPeakKind: ChannelPeakKind
     /// Loads a SoundFont stack (and can therefore name it in labels).
     public let usesSoundFontStack: Bool
     /// Labels show the loaded MT-32 ROM set's title instead of the bare name.
     public let usesROMSetTitle: Bool
-    /// An FM engine selectable behind the shared OPL3 row.
     /// Can lower its own reverb level (SoundStage reverb adjustment).
     public let canLowerOwnReverb: Bool
 
@@ -50,16 +49,6 @@ public struct BackendDescriptor: Sendable, Equatable {
                 id: id, nameKey: .gmGS, hasMenuTitle: true, menuRowID: .fluidsynth,
                 channelPeakKind: .perChannelPeak, usesSoundFontStack: true,
                 usesROMSetTitle: false, canLowerOwnReverb: true)
-        case .adlmidi:
-            self.init(
-                id: id, nameKey: .fm, hasMenuTitle: false, menuRowID: .ymf262,
-                channelPeakKind: .mixedPeak, usesSoundFontStack: false,
-                usesROMSetTitle: false, canLowerOwnReverb: false)
-        case .opl3:
-            self.init(
-                id: id, nameKey: .fm, hasMenuTitle: false, menuRowID: .ymf262,
-                channelPeakKind: .mixedPeak, usesSoundFontStack: false,
-                usesROMSetTitle: false, canLowerOwnReverb: false)
         case .ymf262:
             self.init(
                 id: id, nameKey: .fm, hasMenuTitle: true, menuRowID: .ymf262,

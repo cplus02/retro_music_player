@@ -5,6 +5,8 @@
 
 import CYMFM
 import Foundation
+import MidiCompat
+import MidiEngineCore
 import Testing
 
 @testable import MidiBackends
@@ -69,4 +71,81 @@ import Testing
     let facadeRate = Double(cymf262_sample_rate(chip))
     // Facade truncates 49,715.9… to 49,715; nativeRate rounds like upstream.
     #expect(abs(facadeRate - Double(YMF262Backend.nativeRate)) <= 1.0)
+}
+
+// MARK: - Public-backend consumer pitch check
+
+/// Goertzel power at `frequency` over `samples` (no per-sample trig).
+private func pbGoertzelPower(_ samples: ArraySlice<Float>, frequency: Double, sampleRate: Double)
+    -> Double
+{
+    let omega = 2.0 * Double.pi * frequency / sampleRate
+    let coeff = 2.0 * cos(omega)
+    var s1 = 0.0
+    var s2 = 0.0
+    for sample in samples {
+        let s = Double(sample) + coeff * s1 - s2
+        s2 = s1
+        s1 = s
+    }
+    return s1 * s1 + s2 * s2 - coeff * s1 * s2
+}
+
+@Test func pitchThroughBackendMatchesTargetFrequencies() throws {
+    // Same guarantee as the register-level test above, through the
+    // public Swift backend consumers use: note-ons on the bundled
+    // bank must sound at the target frequency. The fundamental is
+    // located by a Goertzel power scan over the settled span, so
+    // harmonics of the piano patch cannot skew the measurement the
+    // way raw zero-crossings would.
+    let sampleRate = 48_000.0
+    for midiNote in [48.0, 60, 69, 84, 96, 108] {
+        let backend = YMF262Backend()
+        try backend.configure(sampleRate: sampleRate)
+        #expect(backend.sampleRate == sampleRate)
+        backend.reset(port: 0, standard: .gm1)
+        let noteOn = [
+            TimedBackendEvent(
+                sampleOffset: 0, port: 0, channel: 0,
+                event: .noteOn(note: UInt8(midiNote), velocity: 100))
+        ]
+        noteOn.withUnsafeBufferPointer { backend.send($0) }
+
+        // Render 1.2 s in max-size blocks, keeping the left channel.
+        var left = [Float]()
+        left.reserveCapacity(Int(1.2 * sampleRate))
+        var remaining = Int(1.2 * sampleRate)
+        while remaining > 0 {
+            let frames = min(YMF262Backend.maxBlockFrames, remaining)
+            var block = [Float](repeating: 0, count: frames)
+            var right = [Float](repeating: 0, count: frames)
+            block.withUnsafeMutableBufferPointer { lp in
+                right.withUnsafeMutableBufferPointer { rp in
+                    backend.render(
+                        left: lp.baseAddress!, right: rp.baseAddress!, frameCount: frames)
+                }
+            }
+            left.append(contentsOf: block)
+            remaining -= frames
+        }
+
+        // Settled span: skip the 0.4 s attack, measure the next 0.6 s.
+        let start = Int(0.4 * sampleRate)
+        let window = left[start..<(start + Int(0.6 * sampleRate))]
+        let target = 440.0 * pow(2.0, (midiNote - 69) / 12)
+        // Scan ±5% around the target in 0.25% steps for the peak.
+        var bestFrequency = target
+        var bestPower = -1.0
+        for step in -20...20 {
+            let candidate = target * (1.0 + Double(step) * 0.0025)
+            let power = pbGoertzelPower(window, frequency: candidate, sampleRate: sampleRate)
+            if power > bestPower {
+                bestPower = power
+                bestFrequency = candidate
+            }
+        }
+        #expect(
+            abs(bestFrequency - target) / target < 0.025,
+            "MIDI \(Int(midiNote)): measured \(bestFrequency) Hz vs target \(target) Hz")
+    }
 }

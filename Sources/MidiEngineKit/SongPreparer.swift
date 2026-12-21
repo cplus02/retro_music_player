@@ -243,7 +243,7 @@ enum SongPreparer {
             liveID = built.resolvedID
             if let notice = built.fmNotice {
                 diagnostics.append(
-                    Diagnostic(severity: .warning, code: .oplEngineFailed, engineMessage: notice))
+                    Diagnostic(severity: .warning, code: .fmBankUnreadable, engineMessage: notice))
             }
         }
         // Defensive refill for fresh backends only — never on the reused

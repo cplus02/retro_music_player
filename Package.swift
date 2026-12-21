@@ -22,7 +22,12 @@ let package = Package(
         .executable(name: "MidiPlayerApp", targets: ["MidiPlayerApp"]),
     ],
     targets: [
-        .target(name: "CMU", exclude: ["LICENSE", "NOTICE.txt"], cxxSettings: [.headerSearchPath("src"), .headerSearchPath("src/compat"), .unsafeFlags(["-std=c++20", "-O3"])]),
+        .target(
+            name: "CMU", exclude: ["LICENSE", "NOTICE.txt"],
+            cxxSettings: [
+                .headerSearchPath("src"), .headerSearchPath("src/compat"),
+                .unsafeFlags(["-std=c++20", "-O3"]),
+            ]),
         // S01 vendored dynamic libraries.
         .binaryTarget(
             name: "FluidSynth",
@@ -31,14 +36,6 @@ let package = Package(
         .binaryTarget(
             name: "MT32Emu",
             path: "Vendor/Frameworks/MT32Emu.xcframework"
-        ),
-        .binaryTarget(
-            name: "ADLMIDI",
-            path: "Vendor/Frameworks/ADLMIDI.xcframework"
-        ),
-        .binaryTarget(
-            name: "OPL3",
-            path: "Binaries/OPL3.xcframework"
         ),
         .binaryTarget(
             name: "YMFM",
@@ -53,16 +50,6 @@ let package = Package(
         .target(
             name: "CMT32Emu",
             dependencies: ["MT32Emu"],
-            publicHeadersPath: "."
-        ),
-        .target(
-            name: "CADLMIDI",
-            dependencies: ["ADLMIDI"],
-            publicHeadersPath: "."
-        ),
-        .target(
-            name: "COPL3",
-            dependencies: ["OPL3"],
             publicHeadersPath: "."
         ),
         .target(
@@ -85,10 +72,10 @@ let package = Package(
             name: "MidiBackends",
             dependencies: [
                 "MidiEngineCore", "MidiCompat", "MidiAudio",
-                "CFluidSynth", "CMT32Emu", "CADLMIDI", "COPL3", "CYMFM",
+                "CFluidSynth", "CMT32Emu", "CYMFM",
             ],
             resources: [
-                .copy("OPL3/fatman.wopl")
+                .copy("YMFM262/dmxopl.wopl")
             ],
             swiftSettings: releaseExclusivity
         ),
@@ -141,10 +128,7 @@ let package = Package(
             name: "MidiCompatTests",
             dependencies: [
                 "MidiCompat", "MidiEngineCore", "MidiBackends", "CFluidSynth", "CMT32Emu",
-                "CADLMIDI", "COPL3", "CYMFM",
-            ],
-            // Binary blobs are read source-relative (#filePath); not resources.
-            exclude: ["Fixtures/adlmidi-test.wopl"]
+            ]
         ),
         .testTarget(
             name: "MidiSequencerTests",

@@ -5,14 +5,11 @@
 # Produces (arm64, macOS 27+, no Homebrew linkage):
 #   Vendor/Frameworks/FluidSynth.xcframework
 #   Vendor/Frameworks/MT32Emu.xcframework
-#   Vendor/Frameworks/ADLMIDI.xcframework
-#   Vendor/SoundFonts/GeneralUser-GS.sf2 (+ LICENSE)
+#   Vendor/Frameworks/YMFM.xcframework (via Scripts/build-ymfm.sh, see below)
 #
 # LICENSE POSTURE (user decision 2026-12-12): the app is GPL-3.0-or-later
-# (see /LICENSE), so libADLMIDI's GPL-3.0+ core is permitted. The GPL
-# tripwire below therefore exempts ADLMIDI sources explicitly and loudly,
-# while still guarding every other dep. Emulator set stays minimal
-# (Nuked/Opal/Java/ESFMu/YMFM) for binary size; E22 uses Nuked OPL3 only.
+# (see /LICENSE). The GPL tripwire below guards every dep shipped in the
+# xcframeworks — no exemptions.
 #
 # Usage:
 #   bash Scripts/fetch-deps.sh [--force] [--clean] [--jobs N]
@@ -65,10 +62,10 @@ need_tool() {
   command -v "$1" >/dev/null 2>&1 || die "required tool missing: $1"
 }
 need_tool curl; need_tool shasum; need_tool cmake; need_tool xcodebuild
-need_tool patch; need_tool unzip; need_tool otool; need_tool file; need_tool nm
+need_tool patch; need_tool unzip; need_tool otool; need_tool file
 need_tool sysctl; need_tool find; need_tool tar; need_tool ar
-
 # Hermetic builds: pkg-config must see ONLY our prefix (never /opt/homebrew).
+
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
 
 if [ "$CLEAN" = 1 ]; then
@@ -303,52 +300,17 @@ build_mt32emu() {
   mark_done mt32emu
 }
 
-# --- ADLMIDI: OPL3 synth (GPL-3.0+ core, permitted: app is GPL) -----------------
-build_adlmidi() {
-  is_done adlmidi && { info "[adlmidi] up to date"; return 0; }
-  if [ "$ADLMIDI_STATUS" != "GPL-ALLOWED" ]; then
-    die "[adlmidi] unexpected deps.lock status: $ADLMIDI_STATUS"
-  fi
-  fetch adlmidi "$ADLMIDI_URL" "$ADLMIDI_SHA256" "libadlmidi-$ADLMIDI_VERSION.tar.gz"
-  extract "$SOURCES/libadlmidi-$ADLMIDI_VERSION.tar.gz" "$SRCROOT/adlmidi"
-  local stage="$BUILD/stage-adlmidi"
-  rm -rf "$stage"; mkdir -p "$stage"
-  # Minimal emulator set (binary size; E22 uses Nuked only) + realtime API
-  # (our engine does its own sequencing) + embedded banks (E22 bank switching).
-  # -exported_symbol,_adl*: export ONLY the adl_* C API from
-  # libADLMIDI. Without it the dylib re-exports its embedded ymfm (200+
-  # __ZN4ymfm symbols); at app link time OPNA's static libYMFM.a references
-  # to ymfm::ssg_engine then bind to libADLMIDI's copy instead of the
-  # static archive's — a cross-image type confusion. This is a linker-only
-  # change: no code changes, only the export list shrinks. The pattern is a
-  # wildcard ld accepts (verified against this toolchain's ld); if a future
-  # ld drops wildcard support, switch to -exported_symbols_list with the
-  # explicit _adl* names from `nm -gU` on the pre-fix dylib.
-  cmake -S "$SRCROOT/adlmidi" -B "$BUILD/adlmidi" $(cmake_common) \
-    -DCMAKE_INSTALL_PREFIX="$stage" \
-    -DlibADLMIDI_SHARED=ON -DlibADLMIDI_STATIC=OFF \
-    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-exported_symbol,_adl*" \
-    -DCMAKE_INSTALL_NAME_DIR="@rpath" \
-    -DBUILD_TESTING=OFF -DWITH_UNIT_TESTS=OFF \
-    -DUSE_DOSBOX_EMULATOR=OFF -DUSE_MAME_EMULATOR=OFF \
-    -DUSE_NUKED_OPL2_LLE_EMULATOR=OFF -DUSE_NUKED_OPL3_LLE_EMULATOR=OFF \
-    -DWITH_MIDI_SEQUENCER=OFF -DWITH_EMBEDDED_BANKS=ON -DWITH_HQ_RESAMPLER=OFF \
-    -DBUILD_NO_GREY_BANKS=ON
-  # BUILD_NO_GREY_BANKS=ON: upstream "greyzone" banks (fm_banks_new/greyzone/README.txt:
-  # picked up without explicit author permission, legal status unclear) are replaced
-  # by upstream's MIT-licensed placeholders (same bank slots/indices). Do not remove.
-  cmake --build "$BUILD/adlmidi" -j "$JOBS"
-  cmake --install "$BUILD/adlmidi" --prefix "$stage"
-  local dylib
-  dylib="$(find "$stage/lib" -name 'libADLMIDI*.dylib' -type f | head -1)"
-  [ -n "$dylib" ] || die "[adlmidi] built dylib not found under $stage/lib"
-  # xcframework ships the real file only (no SONAME symlinks): point the
-  # install_name at the actual filename so dependents load it.
-  install_name_tool -id "@rpath/$(basename "$dylib")" "$dylib"
-  rm -rf "$FRAMEWORKS/ADLMIDI.xcframework"
-  xcodebuild -create-xcframework -library "$dylib" -headers "$stage/include" \
-    -output "$FRAMEWORKS/ADLMIDI.xcframework"
-  mark_done adlmidi
+# ymfm (YM2203 + YMF262 register-level cymf262 facade) is built by
+# Scripts/build-ymfm.sh. It has its own pin (commit + SHA-256 in that
+# script, not deps.lock) and always rebuilds: it is 8 small translation
+# units, and always rebuilding guarantees Vendor/ never silently keeps a
+# stale YMFM.xcframework (e.g. one still exporting the retired
+# cymfmidi/ymfmidi driver instead of cymf262_*). Offline rebuilds pass
+# YMFM_TARBALL=$path/to/ymfm.tar.gz through the environment.
+build_ymfm() {
+  info "[ymfm] building via Scripts/build-ymfm.sh"
+  bash "$ROOT/Scripts/build-ymfm.sh"
+  mark_done ymfm
 }
 
 # --- GeneralUser GS (Google Drive 2-step download) -----------------------------
@@ -414,7 +376,7 @@ gpl_tripwire() {
   # 1. static archives named on final dylib link lines (link.txt of the
   #    shared-lib targets; @response files expanded).
   local f tok rsp
-  for f in $(find "$BUILD/fluidsynth" "$BUILD/mt32emu" "$BUILD/adlmidi" -name 'link.txt' 2>/dev/null); do
+  for f in $(find "$BUILD/fluidsynth" "$BUILD/mt32emu" -name 'link.txt' 2>/dev/null); do
     if ! grep -q '\.dylib' "$f" 2>/dev/null; then continue; fi
     tr ' ' '\n' < "$f" | grep '\.a$' | sort -u >> "$linked_a" || true
     for tok in $(tr ' ' '\n' < "$f" | grep '^@' || true); do
@@ -439,17 +401,15 @@ gpl_tripwire() {
 
   # 3. classify every compiled TU: "output<TAB>file" pairs per build dir.
   local cc
-  for cc in "$BUILD"/*/compile_commands.json; do
+  # Explicit dep list only: stale build dirs left in $BUILD by retired
+  # dependencies must not enter the scan (unused caches must not fail us).
+  for cc in "$BUILD"/ogg/compile_commands.json "$BUILD"/vorbis/compile_commands.json \
+            "$BUILD"/flac/compile_commands.json "$BUILD"/opus/compile_commands.json \
+            "$BUILD"/sndfile/compile_commands.json "$BUILD"/soxr/compile_commands.json \
+            "$BUILD"/fluidsynth/compile_commands.json "$BUILD"/mt32emu/compile_commands.json; do
     if [ ! -f "$cc" ]; then continue; fi
     local dep final_only
     dep="$(basename "$(dirname "$cc")")"
-    # ADLMIDI is GPL-3.0+ by design (app is GPL-3.0-or-later, user decision
-    # 2026-12-12): exempt with a loud count, never silently.
-    if [ "$dep" = "adlmidi" ]; then
-      adlmidi_exempt="$(grep -c '"file": "' "$cc")"
-      info "  ADLMIDI TUs exempt (GPL-permitted): $adlmidi_exempt"
-      continue
-    fi
     final_only=0
     if [ "$dep" = "fluidsynth" ] || [ "$dep" = "mt32emu" ]; then final_only=1; fi
     awk -v final="$final_only" '
@@ -502,7 +462,7 @@ gpl_tripwire() {
 }
 
 # check_gpl_file <path> <suspects-file>: flag GPL-without-LGPL text or
-# forbidden (ADLMIDI GPL-core) emulator filenames.
+# forbidden emulator-core filenames.
 check_gpl_file() {
   local f="$1" suspects="$2" base
   if grep -qi "general public license" "$f" 2>/dev/null; then
@@ -522,7 +482,7 @@ check_gpl_file() {
 verify_artifacts() {
   info "verifying final artifacts..."
   local fail=0 fw dylib
-  for fw in FluidSynth MT32Emu ADLMIDI; do
+  for fw in FluidSynth MT32Emu; do
     dylib="$(find "$FRAMEWORKS/${fw}.xcframework" -name '*.dylib' -type f | head -1)"
     if [ -z "$dylib" ]; then err "missing dylib in ${fw}.xcframework"; fail=1; continue; fi
     info "  $dylib"
@@ -534,28 +494,20 @@ verify_artifacts() {
       fail=1
     fi
   done
+  [ -d "$FRAMEWORKS/YMFM.xcframework" ] \
+    || { err "missing $FRAMEWORKS/YMFM.xcframework (run Scripts/build-ymfm.sh)"; fail=1; }
+  if [ -d "$FRAMEWORKS/YMFM.xcframework" ] && find "$FRAMEWORKS/YMFM.xcframework" -name 'cymfmidi.h' | grep -q .; then
+    err "stale YMFM.xcframework still ships retired cymfmidi.h (rebuild via Scripts/build-ymfm.sh)"; fail=1
+  fi
+  if [ -d "$FRAMEWORKS/YMFM.xcframework" ] && ! find "$FRAMEWORKS/YMFM.xcframework" -name 'cymf262.h' | grep -q .; then
+    err "stale YMFM.xcframework missing cymf262.h (rebuild via Scripts/build-ymfm.sh)"; fail=1
+  fi
   [ -f "$SOUNDFONTS/GeneralUser-GS.sf2" ] \
     || { err "missing $SOUNDFONTS/GeneralUser-GS.sf2"; fail=1; }
-  # ADLMIDI export gate: the dylib must export the adl_* C API only — no
-  # ymfm symbols (they would satisfy OPNA's static libYMFM.a references at
-  # app link time and bind OPNA to libADLMIDI's embedded ymfm copy).
-  local adl_dylib adl_ymfm adl_api
-  adl_dylib="$(find "$FRAMEWORKS/ADLMIDI.xcframework" -name '*.dylib' -type f | head -1)"
-  if [ -n "$adl_dylib" ]; then
-    adl_ymfm="$(nm -gU "$adl_dylib" | awk '$NF ~ /^__ZN4ymfm/ {n++} END{print n+0}')"
-    adl_api="$(nm -gU "$adl_dylib" | awk '$NF ~ /^_adl/ {n++} END{print n+0}')"
-    if [ "$adl_ymfm" != 0 ] || [ "$adl_api" = 0 ]; then
-      err "[adlmidi] export gate failed: $adl_dylib exports $adl_ymfm ymfm symbol(s) and $adl_api adl_* symbol(s) (expect 0 ymfm, >0 adl_*)."
-      err "  Cause: the dylib predates the -Wl,-exported_symbol,_adl* restriction in build_adlmidi (linker-level, no codegen change), or that flag stopped working."
-      err "  Fix: rebuild only ADLMIDI — rm Vendor/build/.stamps/adlmidi && bash Scripts/fetch-deps.sh"
-      err "  (stamps key on the deps.lock hash only, so a flag change alone does NOT rebuild the stamp; do NOT use --clean/--force — they rebuild and re-download everything.)"
-      fail=1
-    fi
-  fi
   [ "$fail" = 0 ] || return 1
   info "artifacts verified."
   info "linkage:"
-  for fw in FluidSynth MT32Emu ADLMIDI; do
+  for fw in FluidSynth MT32Emu; do
     dylib="$(find "$FRAMEWORKS/${fw}.xcframework" -name '*.dylib' -type f | head -1)"
     otool -L "$dylib" | sed 's/^/    /'
   done
@@ -571,14 +523,14 @@ main() {
   build_soxr
   build_fluidsynth
   build_mt32emu
-  build_adlmidi
+  build_ymfm
   fetch_soundfont
   gpl_tripwire
   verify_artifacts
   info "S01 fetch-deps OK"
-  info "  frameworks: $FRAMEWORKS/FluidSynth.xcframework $FRAMEWORKS/MT32Emu.xcframework $FRAMEWORKS/ADLMIDI.xcframework"
+  info "  frameworks: $FRAMEWORKS/FluidSynth.xcframework $FRAMEWORKS/MT32Emu.xcframework $FRAMEWORKS/YMFM.xcframework"
   info "  soundfont:  $SOUNDFONTS/GeneralUser-GS.sf2"
-  info "  license:    app is GPL-3.0-or-later (see /LICENSE); ADLMIDI included"
+  info "  license:    app is GPL-3.0-or-later (see /LICENSE)"
 }
 
 main

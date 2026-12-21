@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Single-FM-engine backend (WP2b): ymfm YMF262 chips behind the same
-// surface as ADLMIDIBackend/OPL3Backend, registered as BackendID.ymf262
-// in WP2b-2. Data layer (WOPLBank / OPL3RegisterPlan /
+// Single-FM-engine backend (WP2b): ymfm YMF262 chips, registered as
+// BackendID.ymf262 in WP2b-2. Data layer (WOPLBank / OPL3RegisterPlan /
 // OPL3VoiceAllocator) does parsing, register planning and allocation;
 // this file owns chip instances, event handling and rendering.
 //
@@ -83,10 +82,74 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         /// whether it is still travelling toward `baseTarget`.
         var glideNow: Double = 0
         var gliding: Bool = false
-    }
+        /// Low-nibble connection/feedback bits of this physical
+        /// channel's C0 register (live CC10 preserves them).
+        var fbConn: UInt8 = 0
+        /// Constant added to the base note for this voice (noteOffset1,
+        /// or noteOffset2 + secondVoiceDetune for a pseudo-4op second
+        /// voice). Glide positions are stored absolute (shift included);
+        /// this lets a retrigger recover the raw glide position.
+        var pitchShift: Double = 0
+        /// Octave fold currently applied to this voice's multipliers
+        /// (see OPL3RegisterPlan.foldedPitch). 0 = unfolded.
+        var octaveFold: Int = 0
+        /// Original (unfolded) avekf bytes parallel to levelRegisters,
+        /// used statelessly for fold rewrites. Fixed-size inline value
+        /// (max 4 operators) so note-on never heap-allocates for this.
+        /// Empty when another live voice rewrites this slot's operators
+        /// (true-4op partner: the master covers all four operators).
+        struct AvekfOriginals {
+            var count: UInt8 = 0
+            private var v0: UInt8 = 0
+            private var v1: UInt8 = 0
+            private var v2: UInt8 = 0
+            private var v3: UInt8 = 0
 
+            init() {}
+
+            init(_ a: UInt8) {
+                v0 = a
+                count = 1
+            }
+
+            init(_ a: UInt8, _ b: UInt8) {
+                v0 = a
+                v1 = b
+                count = 2
+            }
+
+            init(_ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8) {
+                v0 = a
+                v1 = b
+                v2 = c
+                v3 = d
+                count = 4
+            }
+
+            subscript(_ index: Int) -> UInt8 {
+                switch index {
+                case 0: return v0
+                case 1: return v1
+                case 2: return v2
+                default: return v3
+                }
+            }
+        }
+
+        var avekfOriginals: AvekfOriginals = AvekfOriginals()
+        /// True-4op partner half: pitch is synced from its master
+        /// (channel - 3, same chip) instead of being recomputed.
+        var isFourOperatorPartner: Bool = false
+    }
     private var chips: [OpaquePointer] = []
     private var bankSet: WOPLBankSet
+    /// True while `bankSet` is the bundled DMXOPL builtin: volume,
+    /// pan thresholds, drum-kit selection, blank fallback and
+    /// second-voice detune then follow ymfmidi `player.cpp` /
+    /// `patches.cpp`. A successfully loaded custom WOPL clears it
+    /// and keeps the legacy AIL model above. Set only on the
+    /// control side (init / loadBank), read on the RT send path.
+    private var usesBuiltinBankModel = true
     private var allocator = OPL3VoiceAllocator(chipCount: YMF262Backend.defaultNumChips)
     /// Serializes allocator access between the send path and the render
     /// path's advance(). Product playback is already serialized by the
@@ -104,6 +167,23 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     private var rhythmEnabled = false
     /// BD trigger bits currently held (libADLMIDI m_regBD equivalent).
     private var rhythmKeyBits: UInt8 = 0
+    /// BD trigger bits last written to chip 0, the bits the chip
+    /// actually generated in its last native chunk, and retrigger
+    /// bits whose clear has been written but whose set must wait
+    /// for one generated off-sample (see pendingKonBits).
+    private var currentBdTriggerBits: UInt8 = 0
+    private var generatedBdTriggerBits: UInt8 = 0
+    private var pendingBdBits: UInt8 = 0
+    /// Per-chip KON shadows (one bit per physical channel 0...17,
+    /// max 6 chips): `currentKonBits` is the last B0 key state
+    /// written, `generatedKonBits` is that state snapshot at the
+    /// last native generate chunk (what the chip envelope has
+    /// actually heard), and `pendingKonBits` marks retriggers
+    /// whose key-off is written but whose key-on is deferred by
+    /// one native sample so ymfm sees a fresh off->on edge.
+    private var currentKonBits: [UInt32] = [UInt32](repeating: 0, count: 6)
+    private var generatedKonBits: [UInt32] = [UInt32](repeating: 0, count: 6)
+    private var pendingKonBits: [UInt32] = [UInt32](repeating: 0, count: 6)
     private var channelStates: [ChannelState]
     private var numChips = YMF262Backend.defaultNumChips
     private var deviceSampleRate: Double = 0
@@ -120,11 +200,53 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     private var activeCounts: [UInt8]
     private var mixPeak: (l: Float, r: Float) = (0, 0)
     private var liveVoices: [OPL3VoiceAllocator.Slot: LiveVoice] = [:]
+    /// Sounding rhythm voices keyed by kind: BD/SD/HH/TOM/TOP share
+    /// physical channels pairwise, so a Slot-keyed map would conflate
+    /// snare with hi-hat (and tom with cymbal).
+    private var rhythmLiveVoices: [OPL3RhythmKind: LiveVoice] = [:]
+    /// Keyed-off melodic slots still ringing a release tail, by
+    /// previous owner channel (-1 = none), indexed chip*18+channel
+    /// over the maximum 6 chips. Only CC120 needs this (it clears
+    /// the slot's C0 output bits); bend/poly/glide scans never see
+    /// tails, so a released slot can never be re-keyed-on. Cleared
+    /// when the slot is reprogrammed. Fixed-size, preallocated.
+    private var melodicTailOwners: [Int8] = [Int8](repeating: -1, count: 6 * 18)
+    /// Same for rhythm, indexed by kind (see rhythmKindIndex).
+    private var rhythmTailOwners: [Int8] = [Int8](repeating: -1, count: 5)
+    private var rhythmScanScratch: [OPL3RhythmKind] = []
     /// Fixed output gain fitted on the 7 licensed reference tracks
     /// against libADLMIDI after the AIL timbre fix (mean RMS diff
     /// +2.84 dB at 0.5 (clamped unity probe)). Chip outputs are summed without dividing by
     /// chip count (sum energy is chip-count invariant).
+    /// Deliberately retained unchanged for the builtin ymfmidi
+    /// model: no guessed refit against the new volume table.
     private static let calibrationGain: Float = 0.361
+    /// Builtin-only 5 Hz one-pole DC-blocking highpass (ymfmidi
+    /// `player.cpp` setFilter + generate): `coef = 1/(1 + 2*pi*5/rate)`,
+    /// per channel `out = coef * (out + in - lastIn)`. Coefficient is
+    /// recomputed in `configure` at the output rate; states are plain
+    /// scalars (no RT allocation) and cleared on configure /
+    /// allSoundOff (which reset also routes through). Custom banks
+    /// bypass it entirely (legacy output bit-identical).
+    private var hpCoef: Float = Float(1.0 / (1.0 + 2.0 * Double.pi * 5.0 / 48000.0))
+    private var hpLastInL: Float = 0
+    private var hpLastInR: Float = 0
+    private var hpLastOutL: Float = 0
+    private var hpLastOutR: Float = 0
+    /// Flush threshold for the HP state: only consulted when the
+    /// current and previous inputs are both exactly zero, so it can
+    /// never gate a sounding signal — it only terminates the
+    /// geometric decay tail (and its denormals) once the residual is
+    /// below audibility. 1e-8 matches the effects unit's idle
+    /// epsilon and is below half an LSB of 24-bit PCM (2^-25).
+    private static let hpFlushEpsilon: Float = 1e-8
+
+    private func resetHighpass() {
+        hpLastInL = 0
+        hpLastInR = 0
+        hpLastOutL = 0
+        hpLastOutR = 0
+    }
     private var chipMixL = [Int32](repeating: 0, count: 4096)
     private var chipMixR = [Int32](repeating: 0, count: 4096)
     private var chipOutL = [Int32](repeating: 0, count: 4096)
@@ -142,9 +264,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     private var registerCount = 0
     private static let registerRingCapacity = 8192
 
-    /// - Parameter bankData: initial WOPL bank; nil uses the bundled
-    ///   fatman.wopl. An unparseable `bankData` also falls back to the
-    ///   bundled bank (the factory layer in WP2b-2 owns surfacing that).
+    /// - Parameter bankData: initial custom WOPL bank (AIL model);
+    ///   nil uses the bundled DMXOPL builtin `dmxopl.wopl` (ymfmidi
+    ///   model). An unparseable `bankData` also falls back to the
+    ///   bundled builtin (the factory layer owns surfacing that).
     public init(bankData: Data? = nil) {
         activeBits = [UInt64](
             repeating: 0, count: Self.channelCount * Self.keyCount / 64
@@ -152,18 +275,24 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         activeCounts = [UInt8](repeating: 0, count: Self.channelCount)
         registerRing = Array(
             repeating: (address: 0, data: 0), count: Self.registerRingCapacity)
+        let custom = bankData.flatMap { try? WOPLBankParser.parse($0) }
+        usesBuiltinBankModel = custom == nil
+        // CC7 default stays at the project-wide 100 (ChannelState,
+        // matching PortAndChannelState), NOT ymfmidi's 127: chase
+        // restores CC7=100 on seek, so a builtin-only 127 default
+        // would jump audibly between fresh playback and seek.
         channelStates = Self.defaultChannelStates()
-        let bundled = try! Self.bundledBank()
-        if let bankData, let parsed = try? WOPLBankParser.parse(bankData) {
-            bankSet = parsed
+        if let custom {
+            bankSet = custom
         } else {
-            // Bundled fatman is parser-verified by WOPL tests.
-            bankSet = try! WOPLBankParser.parse(bundled)
+            // Bundled DMXOPL is parser-verified by WOPL tests.
+            bankSet = try! WOPLBankParser.parse(Self.bundledBank())
         }
-        _ = bundled
         rhythmEnabled = bankSet.hasRhythmInstruments
         allocator = OPL3VoiceAllocator(
             chipCount: numChips, rhythmReserved: rhythmEnabled)
+        rhythmLiveVoices.reserveCapacity(5)
+        rhythmScanScratch.reserveCapacity(5)
     }
 
     deinit {
@@ -179,13 +308,11 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     }
 
     private static func bundledBank() throws -> Data {
-        // SwiftPM copies the file to the resource-bundle root, not OPL3/.
+        // SwiftPM copies the file to the resource-bundle root.
         guard
-            let url = Bundle.module.url(forResource: "fatman", withExtension: "wopl")
-                ?? Bundle.module.url(
-                    forResource: "fatman", withExtension: "wopl", subdirectory: "OPL3")
+            let url = Bundle.module.url(forResource: "dmxopl", withExtension: "wopl")
         else {
-            throw EngineError.backendInitFailed("ymf262: fatman.wopl missing")
+            throw EngineError.backendInitFailed("ymf262: dmxopl.wopl missing")
         }
         return try Data(contentsOf: url)
     }
@@ -207,8 +334,15 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         allocator = OPL3VoiceAllocator(chipCount: numChips, rhythmReserved: rhythmEnabled)
         channelStates = Self.defaultChannelStates()
         masterVol = LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
+        hpCoef = Float(1.0 / (1.0 + 2.0 * Double.pi * 5.0 / sampleRate))
+        resetHighpass()
         clearTracking()
-        liveVoices.removeAll()
+        liveVoices.removeAll(keepingCapacity: true)
+        rhythmLiveVoices.removeAll(keepingCapacity: true)
+        resetTailOwners()
+        rhythmKeyBits = 0
+        resetKeyTracking()
+        glidingCount = 0
         mixPeak = (0, 0)
     }
 
@@ -223,11 +357,15 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         guard configured else { return }
         if growing {
             for _ in 0..<(clamped - chips.count) {
+                let freshIndex = chips.count
                 let chip = cymf262_new(Self.masterClock)!
                 cymf262_reset(chip)
                 cymf262_write(chip, 0x105, 0x01)  // OPL3 new mode before any 0x1xx
                 chips.append(chip)
                 fouropBytes.append(0)
+                currentKonBits[freshIndex] = 0
+                generatedKonBits[freshIndex] = 0
+                pendingKonBits[freshIndex] = 0
             }
             writeDeepBits()
             withAllocator { allocator.setChipCount(clamped) }
@@ -239,9 +377,11 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         }
     }
 
-    /// Parses and installs a WOPL bank. Throws `backendInitFailed` on any
-    /// parse rejection (the previous bank stays installed); the factory
-    /// layer (WP2b-2) owns falling back to the bundled bank + diagnostic.
+    /// Parses and installs a custom WOPL bank (AIL model). Throws
+    /// `backendInitFailed` on any parse rejection (the previous bank
+    /// and model stay installed); the factory constructs the backend
+    /// on the bundled builtin first, so a rejected custom file there
+    /// leaves the builtin sounding and the factory reports it.
     public func loadBank(_ data: Data) throws {
         let parsed: WOPLBankSet
         do {
@@ -250,6 +390,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             throw EngineError.backendInitFailed("ymf262: bank rejected (\(error))")
         }
         bankSet = parsed
+        usesBuiltinBankModel = false
         rhythmEnabled = bankSet.hasRhythmInstruments
         allocator = OPL3VoiceAllocator(chipCount: numChips, rhythmReserved: rhythmEnabled)
         if configured {
@@ -280,6 +421,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     private func makeChips(count: Int) {
         chips = []
         fouropBytes = Array(repeating: 0, count: count)
+        resetKeyTracking()
         for _ in 0..<count {
             let chip = cymf262_new(Self.masterClock)!
             cymf262_reset(chip)
@@ -305,9 +447,11 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
 
     private func writeDeepBits() {
         for (index, chip) in chips.enumerated() {
-            // Chip 0 re-writes the held rhythm bits so deep/mod changes
-            // do not key-off sounding drums.
-            let held: UInt8 = index == 0 ? rhythmKeyBits : 0
+            // Chip 0 re-writes the rhythm trigger bits last written
+            // (currentBdTriggerBits, which excludes any pending
+            // retrigger bit) so deep/mod changes neither key off
+            // sounding drums nor fire a deferred retrigger early.
+            let held: UInt8 = index == 0 ? currentBdTriggerBits : 0
             writeReg(chip, 0xBD, bdByte(chipIndex: index, trigger: held))
         }
     }
@@ -442,9 +586,13 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
 
     public func allNotesOff(port: UInt8?) {
         guard configured, port == nil || port == 0 else { return }
-        for slot in withAllocator({ allocator.allNotesOff(channel: nil) }) {
-            releaseSlot(slot)
-        }
+        _ = withAllocator { allocator.allNotesOff(channel: nil) }
+        voiceScanScratch.removeAll(keepingCapacity: true)
+        for slot in liveVoices.keys { voiceScanScratch.append(slot) }
+        for slot in voiceScanScratch { releaseMelodicSlot(slot) }
+        rhythmScanScratch.removeAll(keepingCapacity: true)
+        for kind in rhythmLiveVoices.keys { rhythmScanScratch.append(kind) }
+        for kind in rhythmScanScratch { releaseRhythmVoice(kind) }
         clearTracking()
     }
 
@@ -463,39 +611,30 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         for (slot, voice) in liveVoices where voice.gliding {
             voiceScanScratch.append(slot)
         }
-        for slot in voiceScanScratch {
-            guard var voice = liveVoices[slot] else { continue }
-            let state = channelStates[Int(voice.midiChannel)]
-            if !state.portamento || state.portamentoTime == 0 {
-                voice.gliding = false
-                voice.glideNow = voice.baseTarget
-                glidingCount -= 1
-            } else {
-                let seconds = max(Double(state.portamentoTime) / 127 * 0.8, 0.005)
-                let step = blockSeconds / seconds * 12
-                if voice.glideNow < voice.baseTarget {
-                    voice.glideNow = min(voice.baseTarget, voice.glideNow + step)
-                } else {
-                    voice.glideNow = max(voice.baseTarget, voice.glideNow - step)
+        // Pass 0 advances independent voices; pass 1 syncs true-4op
+        // partners from their already-advanced masters (no second
+        // pitch computation for the same sounding pitch).
+        for pass in 0...1 {
+            for slot in voiceScanScratch {
+                guard var voice = liveVoices[slot] else { continue }
+                if (pass == 1) != voice.isFourOperatorPartner { continue }
+                if pass == 1, syncGlideFromMaster(slot, &voice) {
+                    liveVoices[slot] = voice
+                    continue
                 }
-                if abs(voice.glideNow - voice.baseTarget) < 1e-9 {
-                    voice.gliding = false
-                    glidingCount -= 1
-                }
-            }
-            let effective = voice.glideNow + state.bendSemitones + voice.polyCents / 100
-            let p = OPL3RegisterPlan.pitch(midiNote: effective)
-            if p.block != voice.block || p.fnum != voice.fnum {
-                voice.block = p.block
-                voice.fnum = p.fnum
-                let chip = chips[slot.chip]
-                for w in OPL3RegisterPlan.keyOnWrites(
-                    channel: slot.channel, block: p.block, fnum: p.fnum)
+                let state = channelStates[Int(voice.midiChannel)]
+                advanceGlide(&voice, state: state, blockSeconds: blockSeconds)
+                let effective =
+                    effectiveBase(voice) + state.bendSemitones
+                    + voice.polyCents / 100
+                let plan = OPL3RegisterPlan.foldedPitch(midiNote: effective)
+                if plan.block != voice.block || plan.fnum != voice.fnum
+                    || plan.octaveFold != voice.octaveFold
                 {
-                    writeReg(chip, UInt16(w.address), w.data)
+                    applyPitchPlan(slot: slot, voice: &voice, plan: plan)
                 }
+                liveVoices[slot] = voice
             }
-            liveVoices[slot] = voice
         }
     }
 
@@ -525,14 +664,26 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         var producedL = 0
         var producedR = 0
         var remaining = needed
+        // Deferred retriggers fire after exactly one generated
+        // off-sample: split the first chunk to a single native
+        // sample (total generated samples unchanged), then apply
+        // the latest KON/BD. A zero-input render (needed == 0)
+        // never enters the loop and preserves the pending state.
+        let deferred = hasPendingKeyOns
+        var firedDeferred = false
         while remaining > 0 {
-            let chunk = min(remaining, Self.maxBlockFrames)
+            var chunk = min(remaining, Self.maxBlockFrames)
+            if deferred && !firedDeferred { chunk = 1 }
             remaining -= chunk
             for i in 0..<chunk {
                 chipMixL[i] = 0
                 chipMixR[i] = 0
             }
-            for chip in chips {
+            for (chipIndex, chip) in chips.enumerated() {
+                generatedKonBits[chipIndex] = currentKonBits[chipIndex]
+                if chipIndex == 0 {
+                    generatedBdTriggerBits = currentBdTriggerBits
+                }
                 chipOutL.withUnsafeMutableBufferPointer { lp in
                     chipOutR.withUnsafeMutableBufferPointer { rp in
                         cymf262_generate(chip, lp.baseAddress, rp.baseAddress, UInt32(chunk))
@@ -553,6 +704,10 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                     src.baseAddress!, count: chunk, into: right + producedR,
                     capacity: frameCount - producedR)
             }
+            if deferred && !firedDeferred {
+                firePendingKeyOns()
+                firedDeferred = true
+            }
         }
         if producedL < frameCount {
             (left + producedL).initialize(repeating: 0, count: frameCount - producedL)
@@ -563,12 +718,39 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         let calibration = Self.calibrationGain
         var peakL: Float = 0
         var peakR: Float = 0
-        for i in 0..<frameCount {
-            peakL = max(peakL, abs(left[i]))
-            peakR = max(peakR, abs(right[i]))
-            let gain = masterVol.next() * calibration
-            left[i] *= gain
-            right[i] *= gain
+        if usesBuiltinBankModel {
+            // ymfmidi generate(): gain first (updateMIDI), then the
+            // 5 Hz HP per output sample — zero-filled tail samples
+            // included, so the state decays exactly like upstream.
+            for i in 0..<frameCount {
+                peakL = max(peakL, abs(left[i]))
+                peakR = max(peakR, abs(right[i]))
+                let gain = masterVol.next() * calibration
+                let inL = left[i] * gain
+                let inR = right[i] * gain
+                let prevInL = hpLastInL
+                let prevInR = hpLastInR
+                hpLastOutL = hpCoef * (hpLastOutL + inL - prevInL)
+                hpLastOutR = hpCoef * (hpLastOutR + inR - prevInR)
+                hpLastInL = inL
+                hpLastInR = inR
+                if inL == 0 && prevInL == 0 && abs(hpLastOutL) < Self.hpFlushEpsilon {
+                    hpLastOutL = 0
+                }
+                if inR == 0 && prevInR == 0 && abs(hpLastOutR) < Self.hpFlushEpsilon {
+                    hpLastOutR = 0
+                }
+                left[i] = hpLastOutL
+                right[i] = hpLastOutR
+            }
+        } else {
+            for i in 0..<frameCount {
+                peakL = max(peakL, abs(left[i]))
+                peakR = max(peakR, abs(right[i]))
+                let gain = masterVol.next() * calibration
+                left[i] *= gain
+                right[i] *= gain
+            }
         }
         mixPeak = (peakL, peakR)
     }
@@ -583,56 +765,157 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         voice.gliding ? voice.glideNow : voice.baseTarget
     }
 
+    /// Advance one voice's glide by one block (see stepGlides).
+    private func advanceGlide(
+        _ voice: inout LiveVoice, state: ChannelState, blockSeconds: Double
+    ) {
+        if !state.portamento || state.portamentoTime == 0 {
+            if voice.gliding {
+                voice.gliding = false
+                glidingCount -= 1
+            }
+            voice.glideNow = voice.baseTarget
+            return
+        }
+        let seconds = max(Double(state.portamentoTime) / 127 * 0.8, 0.005)
+        let step = blockSeconds / seconds * 12
+        if voice.glideNow < voice.baseTarget {
+            voice.glideNow = min(voice.baseTarget, voice.glideNow + step)
+        } else {
+            voice.glideNow = max(voice.baseTarget, voice.glideNow - step)
+        }
+        if abs(voice.glideNow - voice.baseTarget) < 1e-9, voice.gliding {
+            voice.gliding = false
+            glidingCount -= 1
+        }
+    }
+
+    /// Apply one folded-pitch plan to a voice: rewrite the operator
+    /// multipliers (statelessly, from the original avekf bytes) only
+    /// when the fold count changes, then write A0/B0. A pending
+    /// deferred retrigger stays pending (key-on bit withheld) until
+    /// firePendingKeyOns; the slot's latest block/fnum are already
+    /// stored so the deferred fire uses them.
+    private func applyPitchPlan(
+        slot: OPL3VoiceAllocator.Slot, voice: inout LiveVoice,
+        plan: (block: Int, fnum: Int, octaveFold: Int)
+    ) {
+        if plan.octaveFold != voice.octaveFold {
+            voice.octaveFold = plan.octaveFold
+            let chip = chips[slot.chip]
+            let count = min(Int(voice.avekfOriginals.count), voice.levelRegisters.count)
+            for index in 0..<count {
+                writeReg(
+                    chip, UInt16(voice.levelRegisters[index] - 0x20),
+                    OPL3RegisterPlan.foldedAvekf(
+                        voice.avekfOriginals[index], octaveFold: plan.octaveFold))
+            }
+        }
+        voice.block = plan.block
+        voice.fnum = plan.fnum
+        writeKeyOn(
+            slot: slot, block: plan.block, fnum: plan.fnum, on: !isPendingKon(slot))
+    }
+
+    private func fourMasterSlot(of slot: OPL3VoiceAllocator.Slot)
+        -> OPL3VoiceAllocator.Slot
+    {
+        OPL3VoiceAllocator.Slot(chip: slot.chip, channel: slot.channel - 3)
+    }
+
+    /// Sync a true-4op partner's pitch from its (already updated)
+    /// master: same block/fnum/fold, no recomputation and no
+    /// multiplier rewrite (the master covers all four operators).
+    /// Returns false only if the master is somehow gone.
+    private func syncPitchFromMaster(
+        _ slot: OPL3VoiceAllocator.Slot, _ voice: inout LiveVoice
+    ) -> Bool {
+        guard voice.isFourOperatorPartner,
+            let master = liveVoices[fourMasterSlot(of: slot)]
+        else { return false }
+        voice.block = master.block
+        voice.fnum = master.fnum
+        voice.octaveFold = master.octaveFold
+        writeKeyOn(
+            slot: slot, block: master.block, fnum: master.fnum,
+            on: !isPendingKon(slot))
+        return true
+    }
+
+    private func syncGlideFromMaster(
+        _ slot: OPL3VoiceAllocator.Slot, _ voice: inout LiveVoice
+    ) -> Bool {
+        guard voice.isFourOperatorPartner,
+            let master = liveVoices[fourMasterSlot(of: slot)]
+        else { return false }
+        let wasGliding = voice.gliding
+        voice.glideNow = master.glideNow
+        voice.gliding = master.gliding
+        if wasGliding, !voice.gliding { glidingCount -= 1 }
+        voice.block = master.block
+        voice.fnum = master.fnum
+        voice.octaveFold = master.octaveFold
+        writeKeyOn(
+            slot: slot, block: master.block, fnum: master.fnum,
+            on: !isPendingKon(slot))
+        return true
+    }
+
     /// Re-apply the channel's current bend to its sounding voices.
     private func applyBend(_ ch: UInt8) {
         let bend = channelStates[Int(ch)].bendSemitones
         voiceScanScratch.removeAll(keepingCapacity: true)
-        for (slot, voice) in liveVoices
-        where voice.midiChannel == ch && isActive(voice.midiChannel, voice.note) {
+        // Sounding melodic voices only (liveVoices membership is the
+        // proof of life; channel+note active bits are not). Rhythm
+        // voices are keyed via BD and never take melodic key-on writes.
+        for (slot, voice) in liveVoices where voice.midiChannel == ch {
             voiceScanScratch.append(slot)
         }
-        for slot in voiceScanScratch {
-            guard var voice = liveVoices[slot] else { continue }
-            let p = OPL3RegisterPlan.pitch(
-                midiNote: effectiveBase(voice) + bend + voice.polyCents / 100)
-            voice.block = p.block
-            voice.fnum = p.fnum
-            liveVoices[slot] = voice
-            let chip = chips[slot.chip]
-            for w in OPL3RegisterPlan.keyOnWrites(
-                channel: slot.channel, block: p.block, fnum: p.fnum)
-            {
-                writeReg(chip, UInt16(w.address), w.data)
+        for pass in 0...1 {
+            for slot in voiceScanScratch {
+                guard var voice = liveVoices[slot] else { continue }
+                if (pass == 1) != voice.isFourOperatorPartner { continue }
+                if pass == 1, syncPitchFromMaster(slot, &voice) {
+                    liveVoices[slot] = voice
+                    continue
+                }
+                let plan = OPL3RegisterPlan.foldedPitch(
+                    midiNote: effectiveBase(voice) + bend + voice.polyCents / 100)
+                applyPitchPlan(slot: slot, voice: &voice, plan: plan)
+                liveVoices[slot] = voice
             }
         }
     }
 
     /// Poly pressure -> per-voice detune (max +100 cents).
-    /// [INFERENCE] OPL3 has no per-voice LFO depth register (spec \u00a75
-    /// "mod depth \u5fae\u8abf"); a static detune is the closest audible
+    /// [INFERENCE] OPL3 has no per-voice LFO depth register (spec §5
+    /// "mod depth 微調"); a static detune is the closest audible
     /// mapping without per-voice LFOs.
     private func applyPolyPressure(_ ch: UInt8, note: UInt8, pressure: UInt8) {
         voiceScanScratch.removeAll(keepingCapacity: true)
         for (slot, voice) in liveVoices
-        where voice.midiChannel == ch && voice.note == note
-            && isActive(voice.midiChannel, voice.note)
-        {
+        where voice.midiChannel == ch && voice.note == note {
             voiceScanScratch.append(slot)
         }
-        for slot in voiceScanScratch {
-            guard var voice = liveVoices[slot] else { continue }
-            voice.polyCents = Double(pressure) / 127 * 100
-            let bend = channelStates[Int(ch)].bendSemitones
-            let p = OPL3RegisterPlan.pitch(
-                midiNote: effectiveBase(voice) + bend + voice.polyCents / 100)
-            voice.block = p.block
-            voice.fnum = p.fnum
-            liveVoices[slot] = voice
-            let chip = chips[slot.chip]
-            for w in OPL3RegisterPlan.keyOnWrites(
-                channel: slot.channel, block: p.block, fnum: p.fnum)
-            {
-                writeReg(chip, UInt16(w.address), w.data)
+        let cents = Double(pressure) / 127 * 100
+        for pass in 0...1 {
+            for slot in voiceScanScratch {
+                guard var voice = liveVoices[slot] else { continue }
+                if (pass == 1) != voice.isFourOperatorPartner { continue }
+                if pass == 1, voice.isFourOperatorPartner,
+                    let master = liveVoices[fourMasterSlot(of: slot)]
+                {
+                    voice.polyCents = master.polyCents
+                    _ = syncPitchFromMaster(slot, &voice)
+                    liveVoices[slot] = voice
+                    continue
+                }
+                voice.polyCents = cents
+                let bend = channelStates[Int(ch)].bendSemitones
+                let plan = OPL3RegisterPlan.foldedPitch(
+                    midiNote: effectiveBase(voice) + bend + voice.polyCents / 100)
+                applyPitchPlan(slot: slot, voice: &voice, plan: plan)
+                liveVoices[slot] = voice
             }
         }
     }
@@ -648,48 +931,244 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         }
     }
 
-    private func keyOff(_ slot: OPL3VoiceAllocator.Slot) {
-        guard let live = liveVoices[slot] else { return }
-        let chip = chips[slot.chip]
-        let b0 = UInt16(0xB0 + OPL3RegisterPlan.channelOffset(slot.channel))
-        writeReg(
-            chip, b0, UInt8(((live.block & 7) << 2) | ((live.fnum >> 8) & 0x03)))
+    private func resetKeyTracking() {
+        for i in currentKonBits.indices {
+            currentKonBits[i] = 0
+            generatedKonBits[i] = 0
+            pendingKonBits[i] = 0
+        }
+        currentBdTriggerBits = 0
+        generatedBdTriggerBits = 0
+        pendingBdBits = 0
     }
 
-    /// BD trigger with explicit retrigger: if the bit is already held,
-    /// clear it first (ymfm restarts envelopes only on off->on edges).
+    // Slot chips are allocator-issued (0..<chipCount, chipCount is
+    // clamped to the 6-entry shadow arrays), so no bounds checks here.
+    private func isPendingKon(_ slot: OPL3VoiceAllocator.Slot) -> Bool {
+        pendingKonBits[slot.chip] & (UInt32(1) << UInt32(slot.channel)) != 0
+    }
+
+    private func cancelPendingKon(_ slot: OPL3VoiceAllocator.Slot) {
+        pendingKonBits[slot.chip] &= ~(UInt32(1) << UInt32(slot.channel))
+    }
+
+    /// Write A0/B0 for one physical channel and mirror the KON bit
+    /// into the current shadow. Pitch writes for a voice with a
+    /// deferred retrigger must pass `on: false` (callers use
+    /// `!isPendingKon(slot)`) so bend/poly/glide never fire it
+    /// before the off-sample has been generated.
+    private func writeKeyOn(
+        slot: OPL3VoiceAllocator.Slot, block: Int, fnum: Int, on: Bool
+    ) {
+        // Direct A0/B0 writes (identical encoding to
+        // OPL3RegisterPlan.keyOnWrites/keyOffWrites) to keep the
+        // render-time deferred fire allocation-free.
+        let base = OPL3RegisterPlan.channelOffset(slot.channel)
+        let chip = chips[slot.chip]
+        writeReg(chip, UInt16(0xA0 + base), UInt8(fnum & 0xFF))
+        var b0 = UInt8(((block & 7) << 2) | ((fnum >> 8) & 0x03))
+        if on { b0 |= 0x20 }
+        writeReg(chip, UInt16(0xB0 + base), b0)
+        let bit = UInt32(1) << UInt32(slot.channel)
+        if on { currentKonBits[slot.chip] |= bit } else { currentKonBits[slot.chip] &= ~bit }
+    }
+
+    private func keyOff(_ slot: OPL3VoiceAllocator.Slot) {
+        guard let live = liveVoices[slot] else { return }
+        writeKeyOn(slot: slot, block: live.block, fnum: live.fnum, on: false)
+    }
+
+    private func writeBdChip0() {
+        guard !chips.isEmpty else { return }
+        writeReg(chips[0], 0xBD, bdByte(chipIndex: 0, trigger: currentBdTriggerBits))
+    }
+
+    /// Fire every deferred retrigger after its one generated
+    /// off-sample: melodic KON uses each live voice's latest
+    /// block/fnum (bend/poly/glide may have advanced it while
+    /// pending); rhythm sets the pending BD bit(s).
+    private func firePendingKeyOns() {
+        for chipIndex in chips.indices {
+            let pending = pendingKonBits[chipIndex]
+            guard pending != 0 else { continue }
+            pendingKonBits[chipIndex] = 0
+            for channel in 0..<18 where pending & (UInt32(1) << UInt32(channel)) != 0 {
+                let slot = OPL3VoiceAllocator.Slot(chip: chipIndex, channel: channel)
+                guard let voice = liveVoices[slot] else { continue }
+                writeKeyOn(slot: slot, block: voice.block, fnum: voice.fnum, on: true)
+            }
+        }
+        if pendingBdBits != 0 {
+            currentBdTriggerBits |= pendingBdBits
+            pendingBdBits = 0
+            writeBdChip0()
+        }
+    }
+
+    private var hasPendingKeyOns: Bool {
+        if pendingBdBits != 0 { return true }
+        for chipIndex in chips.indices {
+            if pendingKonBits[chipIndex] != 0 { return true }
+        }
+        return false
+    }
+
+    /// BD trigger (ymfm restarts envelopes only on off->on edges):
+    /// if the bit was on at the last generated sample, clear it now
+    /// and defer the set by one native sample; otherwise set it
+    /// immediately (fresh hit, or the off state was generated).
     private func rhythmTrigger(_ kind: OPL3RhythmKind) {
         let bit = kind.bdBit
-        if rhythmKeyBits & bit != 0 {
-            writeReg(chips[0], 0xBD, bdByte(chipIndex: 0, trigger: rhythmKeyBits & ~bit))
-        }
         rhythmKeyBits |= bit
-        writeReg(chips[0], 0xBD, bdByte(chipIndex: 0, trigger: rhythmKeyBits))
+        if generatedBdTriggerBits & bit != 0 {
+            currentBdTriggerBits &= ~bit
+            pendingBdBits |= bit
+        } else {
+            pendingBdBits &= ~bit
+            currentBdTriggerBits |= bit
+        }
+        writeBdChip0()
     }
 
     private func rhythmRelease(_ kind: OPL3RhythmKind) {
         guard rhythmKeyBits & kind.bdBit != 0 else { return }
         rhythmKeyBits &= ~kind.bdBit
-        writeReg(chips[0], 0xBD, bdByte(chipIndex: 0, trigger: rhythmKeyBits))
+        pendingBdBits &= ~kind.bdBit
+        currentBdTriggerBits &= ~kind.bdBit
+        writeBdChip0()
     }
 
-    /// Release one voice: rhythm voices clear their BD bit; melodic
-    /// voices take the B0 key-off path.
-    private func releaseSlot(_ slot: OPL3VoiceAllocator.Slot) {
-        if let live = liveVoices[slot], let kind = live.rhythm {
-            rhythmRelease(kind)
-            liveVoices[slot] = nil
-        } else {
-            if let live = liveVoices[slot] {
-                let samples = Int(live.delayOffMs) * Self.nativeRate / 1000
-                withAllocator { allocator.setKoff(slot: slot, samples: samples) }
+    /// Reset tail-owner tables in place (fixed preallocation kept).
+    private func resetTailOwners() {
+        for i in melodicTailOwners.indices { melodicTailOwners[i] = -1 }
+        for i in rhythmTailOwners.indices { rhythmTailOwners[i] = -1 }
+    }
+
+    private func rhythmKindIndex(_ kind: OPL3RhythmKind) -> Int {
+        switch kind {
+        case .bassDrum: return 0
+        case .snare: return 1
+        case .tomTom: return 2
+        case .cymbal: return 3
+        case .hiHat: return 4
+        }
+    }
+
+    /// Release one sounding melodic voice: arm allocator koff
+    /// protection, stop glide bookkeeping, B0 key-off, then leave
+    /// the sounding set. The chip envelope keeps ringing the tail
+    /// (recorded in melodicTailOwners for CC120); no bend/poly/
+    /// glide scan can ever re-key-on this slot again.
+    private func releaseMelodicSlot(_ slot: OPL3VoiceAllocator.Slot) {
+        guard let live = liveVoices[slot] else { return }
+        let samples = Int(live.delayOffMs) * Self.nativeRate / 1000
+        withAllocator { allocator.setKoff(slot: slot, samples: samples) }
+        if live.gliding { glidingCount -= 1 }
+        keyOff(slot)
+        cancelPendingKon(slot)
+        liveVoices[slot] = nil
+        melodicTailOwners[slot.chip * 18 + slot.channel] = Int8(live.midiChannel)
+    }
+
+    /// Release one sounding rhythm voice by kind (never by physical
+    /// slot, which a second kind may share): clear its BD bit and
+    /// record the tail owner.
+    private func releaseRhythmVoice(_ kind: OPL3RhythmKind) {
+        guard let live = rhythmLiveVoices[kind] else { return }
+        rhythmRelease(kind)
+        rhythmLiveVoices[kind] = nil
+        rhythmTailOwners[rhythmKindIndex(kind)] = Int8(live.midiChannel)
+    }
+
+    private func hasSoundingVoice(channel: UInt8, note: UInt8) -> Bool {
+        for voice in liveVoices.values
+        where voice.midiChannel == channel && voice.note == note { return true }
+        for voice in rhythmLiveVoices.values
+        where voice.midiChannel == channel && voice.note == note { return true }
+        return false
+    }
+
+    /// Clear active/held bits for a note with no sounding voice left
+    /// (stolen, sound-off, ...). A same-note replacement keeps them.
+    private func clearBookkeepingIfNoSoundingVoice(_ ch: UInt8, _ note: UInt8) {
+        guard !hasSoundingVoice(channel: ch, note: note) else { return }
+        clearActive(ch, note)
+        heldNotes[Int(ch)][Int(note)] = false
+    }
+
+    /// An evicted slot was taken away from its previous owner:
+    /// key it off, drop its bookkeeping unless a same-note voice
+    /// still sounds, and forget its tail only when the slot itself
+    /// is the new slot/partner (direct comparison, no array). A
+    /// freed 4-op partner keeps its tail until later reuse.
+    private func handleEvictedSlot(
+        _ slot: OPL3VoiceAllocator.Slot, rhythmKind: OPL3RhythmKind?,
+        newSlot: OPL3VoiceAllocator.Slot, newPartner: OPL3VoiceAllocator.Slot?
+    ) {
+        let repurposed = slot == newSlot || slot == newPartner
+        if let rhythmKind {
+            if let voice = rhythmLiveVoices[rhythmKind] {
+                let ch = voice.midiChannel
+                let note = voice.note
+                releaseRhythmVoice(rhythmKind)
+                if repurposed {
+                    rhythmTailOwners[rhythmKindIndex(rhythmKind)] = -1
+                }
+                clearBookkeepingIfNoSoundingVoice(ch, note)
+            } else if repurposed {
+                rhythmTailOwners[rhythmKindIndex(rhythmKind)] = -1
             }
-            if var live = liveVoices[slot], live.gliding {
-                live.gliding = false
-                liveVoices[slot] = live
-                glidingCount -= 1
+            return
+        }
+        if let voice = liveVoices[slot] {
+            let ch = voice.midiChannel
+            let note = voice.note
+            releaseMelodicSlot(slot)
+            if repurposed { melodicTailOwners[slot.chip * 18 + slot.channel] = -1 }
+            clearBookkeepingIfNoSoundingVoice(ch, note)
+        } else if repurposed {
+            melodicTailOwners[slot.chip * 18 + slot.channel] = -1
+        }
+    }
+
+    /// CC120 Sound Off for one channel: first release its sounding
+    /// voices normally (koff + key-off / BD-bit clear, which also
+    /// records the tails), then mute every tail of the channel in
+    /// one pass. Melodic tails sit on their own physical channel,
+    /// so clearing C0 output bits is instant digital silence.
+    /// Rhythm kinds share C registers with a sibling drum, so they
+    /// mute only their own operators (TL=63, derived from the kind)
+    /// instead. Other channels/chips/controllers are untouched.
+    private func channelAllSoundOff(_ ch: UInt8) {
+        _ = withAllocator { allocator.allNotesOff(channel: ch) }
+        voiceScanScratch.removeAll(keepingCapacity: true)
+        for (slot, voice) in liveVoices where voice.midiChannel == ch {
+            voiceScanScratch.append(slot)
+        }
+        for slot in voiceScanScratch { releaseMelodicSlot(slot) }
+        rhythmScanScratch.removeAll(keepingCapacity: true)
+        for (kind, voice) in rhythmLiveVoices where voice.midiChannel == ch {
+            rhythmScanScratch.append(kind)
+        }
+        for kind in rhythmScanScratch { releaseRhythmVoice(kind) }
+        let owner = Int8(ch)
+        for chip in chips.indices {
+            for channel in 0..<18 where melodicTailOwners[chip * 18 + channel] == owner {
+                writeReg(
+                    chips[chip],
+                    UInt16(0xC0 + OPL3RegisterPlan.channelOffset(channel)), 0)
             }
-            keyOff(slot)
+        }
+        for kind in OPL3RhythmKind.allCases
+        where rhythmTailOwners[rhythmKindIndex(kind)] == owner {
+            for spec in OPL3RegisterPlan.rhythmOperatorSpecs(kind) {
+                let reg = OPL3RegisterPlan.register(opnum: spec.opnum, kind: .level)
+                writeReg(chips[0], UInt16(reg), 0x3F)
+            }
+        }
+        for note in 0..<Self.keyCount {
+            clearActive(ch, UInt8(note))
+            heldNotes[Int(ch)][note] = false
         }
     }
 
@@ -702,12 +1181,116 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         return nil
     }
 
+    /// Glide start for one voice (Rust rules): from the channel's
+    /// last held note, or — on a retrigger — the old voice's current
+    /// raw glide position (its absolute position minus its own
+    /// shift), so the new voice's shift applies throughout the glide.
+    private func glideStart(
+        shift: Double, old: LiveVoice?, retrigger: Bool, state: ChannelState,
+        baseNote: Double, channel ch: UInt8
+    ) -> (glideNow: Double, gliding: Bool) {
+        let target = baseNote + shift
+        guard state.portamento, state.portamentoTime > 0 else {
+            return (glideNow: target, gliding: false)
+        }
+        let rawStart: Double
+        if retrigger, let old {
+            rawStart = (old.gliding ? old.glideNow : old.baseTarget) - old.pitchShift
+        } else if let from = highestHeldNote(on: ch) {
+            rawStart = Double(from)
+        } else {
+            rawStart = baseNote
+        }
+        let start = rawStart + shift
+        return (glideNow: start, gliding: abs(start - target) > 0.001)
+    }
+
+    /// Prepare a slot for a new melodic voice: glide bookkeeping,
+    /// tail-owner reset, and the deferred-retrigger decision. A slot
+    /// whose KON was on at the last generated sample needs a fresh
+    /// off->on edge, so its key-on is deferred by one native sample
+    /// in render; fresh slots key on immediately. Decided from the
+    /// generated snapshot, not the allocation outcome. The caller
+    /// stores the voice after applying pitch (single store).
+    private func prepareSlotForInstall(slot: OPL3VoiceAllocator.Slot, voice: LiveVoice) {
+        if let old = liveVoices[slot], old.gliding { glidingCount -= 1 }
+        if voice.gliding { glidingCount += 1 }
+        melodicTailOwners[slot.chip * 18 + slot.channel] = -1
+        let bit = UInt32(1) << UInt32(slot.channel)
+        if generatedKonBits[slot.chip] & bit != 0 {
+            pendingKonBits[slot.chip] |= bit
+        } else {
+            pendingKonBits[slot.chip] &= ~bit
+        }
+    }
+
+    /// Install a voice and apply its pitch (computed once here).
+    private func installAndPitch(
+        slot: OPL3VoiceAllocator.Slot, voice: LiveVoice, effectiveNote: Double
+    ) -> (block: Int, fnum: Int, octaveFold: Int) {
+        prepareSlotForInstall(slot: slot, voice: voice)
+        var installed = voice
+        let plan = OPL3RegisterPlan.foldedPitch(midiNote: effectiveNote)
+        applyPitchPlan(slot: slot, voice: &installed, plan: plan)
+        liveVoices[slot] = installed
+        return plan
+    }
+
+    /// Install a voice with an already-computed plan (true-4op
+    /// partner: same sounding pitch as its master).
+    private func installAndPitch(
+        slot: OPL3VoiceAllocator.Slot, voice: LiveVoice,
+        plan: (block: Int, fnum: Int, octaveFold: Int)
+    ) {
+        prepareSlotForInstall(slot: slot, voice: voice)
+        var installed = voice
+        applyPitchPlan(slot: slot, voice: &installed, plan: plan)
+        liveVoices[slot] = installed
+    }
+
+    /// Builtin instrument resolution (ymfmidi `findPatch`): blank
+    /// slots are absent from the patch map upstream, so lookup falls
+    /// back to bank (0,0), then to program/note 0. Melodic banks are
+    /// found by the (MSB, LSB) pair — on the DMXOPL bank this is
+    /// equivalent to ymfmidi's single-byte key (GS banks carry MSB,
+    /// XG banks LSB, never both). Percussion kits are selected by
+    /// the drum channel's program number (LSB 16 = Power Kit,
+    /// 25 = TR-808 Kit in the bundled bank), not by CC0/CC32.
+    private func builtinInstrument(state: ChannelState, note: UInt8) -> WOPLInstrument? {
+        func sounding(_ bank: WOPLBank?, program: UInt8) -> WOPLInstrument? {
+            guard let inst = bank?.instrument(program: program), !inst.isBlank else {
+                return nil
+            }
+            return inst
+        }
+        if state.drum {
+            let kit =
+                bankSet.percussionBanks.first(where: { $0.msb == 0 && $0.lsb == state.program })
+                ?? bankSet.percussionBanks.first(where: { $0.msb == 0 && $0.lsb == 0 })
+                ?? bankSet.percussionBanks.first
+            if let inst = sounding(kit, program: note) { return inst }
+            let bank0 =
+                bankSet.percussionBanks.first(where: { $0.msb == 0 && $0.lsb == 0 })
+                ?? bankSet.percussionBanks.first
+            return sounding(bank0, program: note) ?? sounding(bank0, program: 0)
+        }
+        let bank = bankSet.melodicBank(msb: state.msb, lsb: state.lsb)
+        if let inst = sounding(bank, program: state.program) { return inst }
+        let bank0 =
+            bankSet.melodicBanks.first(where: { $0.msb == 0 && $0.lsb == 0 })
+            ?? bankSet.melodicBanks.first
+        return sounding(bank0, program: state.program) ?? sounding(bank0, program: 0)
+    }
+
     private func noteOn(_ ch: UInt8, _ note: UInt8, _ velocity: UInt8) {
+        let wasHeld = heldNotes[Int(ch)][Int(note)]
         heldNotes[Int(ch)][Int(note)] = false
         let state = channelStates[Int(ch)]
         let ast = state
         let instrument: WOPLInstrument?
-        if ast.drum {
+        if usesBuiltinBankModel {
+            instrument = builtinInstrument(state: ast, note: note)
+        } else if ast.drum {
             instrument = bankSet.percussionBank(msb: ast.msb, lsb: ast.lsb)?
                 .instrument(program: note)
         } else {
@@ -715,6 +1298,19 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 .instrument(program: ast.program)
         }
         guard let instrument else { return }
+        // Blank instrument (custom banks only; the builtin resolver
+        // returns nil instead): dummy active note only — no slot, no
+        // registers, no eviction. markActive keeps
+        // note-off / sustain-pedal release and portamento source
+        // working; a voice already sounding this note is untouched,
+        // so its later release still runs normally.
+        if instrument.isBlank {
+            // Restore the pedal-held flag: a still-sounding voice on
+            // this note must still release when the pedal lifts.
+            heldNotes[Int(ch)][Int(note)] = wasHeld
+            markActive(ch, note)
+            return
+        }
         let instrumentKey =
             (ast.drum ? 0x20_0000 : 0) | (Int(ast.msb) << 14) | (Int(ast.lsb) << 7)
             | Int(ast.drum ? note : ast.program)
@@ -729,9 +1325,13 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 case .hiHat: return .hiHat
                 }
             } : nil
+        // Pseudo-4op (WOPL flags 4op|pseudo) takes pair allocation
+        // like a true 4-op voice but sounds as two independent 2-op
+        // voices; the allocator degrades it to a single 2-op voice
+        // when no pair is available.
         let kind: OPL3VoiceAllocator.Kind =
             rhythmKind.map { .rhythm($0) }
-            ?? (instrument.kind == .fourOperator ? .fourOperator : .twoOperator)
+            ?? (instrument.kind == .twoOperator ? .twoOperator : .fourOperator)
         guard
             let alloc = withAllocator({
                 allocator.noteOn(channel: ch, key: note, kind: kind, instrumentKey: instrumentKey)
@@ -741,8 +1341,9 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             return
         }
         for evicted in alloc.evicted {
-            releaseSlot(evicted)
-            liveVoices[evicted] = nil
+            handleEvictedSlot(
+                evicted, rhythmKind: rhythmKind, newSlot: alloc.slot,
+                newPartner: alloc.partner)
         }
         let chip = chips[alloc.slot.chip]
         if let rhythmKind {
@@ -761,98 +1362,156 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             lastAllocationOutcome = alloc.outcome
             return
         }
-        let useFour =
-            kind == .fourOperator
+        let paired =
+            alloc.partner != nil
             && !alloc.outcome.contains(.degradedToTwoOperator)
-        if useFour {
+        let trueFour = paired && instrument.kind == .fourOperator
+        let pseudoFour = paired && instrument.kind == .pseudoFourOperator
+        if trueFour {
             let byte = OPL3RegisterPlan.fourOperatorByte(
                 current: fouropBytes[alloc.slot.chip],
                 masterChannel: alloc.slot.channel, enabled: true)
-            fouropBytes[alloc.slot.chip] = byte
-            writeReg(chip, 0x104, byte)
+            if byte != fouropBytes[alloc.slot.chip] {
+                fouropBytes[alloc.slot.chip] = byte
+                writeReg(chip, 0x104, byte)
+            }
+        } else if let mask = fourOperatorMask(forChannel: alloc.slot.channel) {
+            // A single (2-op/degraded) voice, and each independent
+            // half of a pseudo-4op pair, must clear that pair's
+            // 0x104 bit (other pairs preserved); a stale set bit
+            // would chain the voice into the partner's operators.
+            // The byte is written only when it actually changes.
+            let byte = fouropBytes[alloc.slot.chip] & ~mask
+            if byte != fouropBytes[alloc.slot.chip] {
+                fouropBytes[alloc.slot.chip] = byte
+                writeReg(chip, 0x104, byte)
+            }
         }
         let panOutputs = panOutputs(for: ast.pan)
+        // Scale flags (shared by both models, see ailScaleFlags):
+        // true 4-op uses the coupled table; 2-op and each pseudo-4op
+        // half use their own pair's FM/AM flags. TL magnitudes come
+        // from the current bank's model inside ailTlOffsets.
         let ail = ailTlOffsets(
-            for: instrument, velocity: velocity, state: ast, fourOperator: useFour)
+            for: instrument, velocity: velocity, state: ast, fourOperator: trueFour)
         let tlOffsets = ail.offsets
         let writes = OPL3RegisterPlan.instrumentWrites(
             instrument: instrument, channel: alloc.slot.channel,
-            fourOperator: useFour, outputLeft: panOutputs.left,
-            outputRight: panOutputs.right, tlOffsets: tlOffsets)
+            fourOperator: trueFour, outputLeft: panOutputs.left,
+            outputRight: panOutputs.right, tlOffsets: tlOffsets,
+            secondVoice: pseudoFour
+                ? alloc.partner.map { partner in
+                    (
+                        channel: partner.channel,
+                        modulator: instrument.ops[3],
+                        carrier: instrument.ops[2],
+                        fbConn: instrument.fbConn2 & 0x0F,
+                        modulatorTlOffset: tlOffsets.count > 3 ? tlOffsets[3] : 0,
+                        carrierTlOffset: tlOffsets.count > 2 ? tlOffsets[2] : 0
+                    )
+                }
+                : nil)
         for w in writes {
             writeReg(chip, UInt16(w.address), w.data)
         }
         // Rust engine alignment (engine.rs:804): on the drum channel the
         // patch's fixed note wins even without the fixed-pitch flag.
+        // resolvedFixedNote wraps values > 127 down by 128 (upstream).
         let baseNote: Double =
             (ast.drum || instrument.isFixedPitch) && instrument.fixedNote > 0
-            ? Double(min(instrument.fixedNote, 127)) : Double(note)
-        let targetNote = baseNote + Double(instrument.noteOffset1)
-        // Portamento (Rust rules): glide from the channel's last held
-        // note; a retrigger keeps its current glide position.
-        var glideNow = targetNote
-        var gliding = false
-        if rhythmKind == nil, ast.portamento, ast.portamentoTime > 0 {
-            if alloc.outcome.contains(.retrigger),
-                let oldVoice = liveVoices[alloc.slot]
-            {
-                glideNow = oldVoice.gliding ? oldVoice.glideNow : oldVoice.baseTarget
-            } else if let from = highestHeldNote(on: ch) {
-                glideNow = Double(from)
-            }
-            gliding = abs(glideNow - targetNote) > 0.001
-        }
-        let p = OPL3RegisterPlan.pitch(midiNote: glideNow + ast.bendSemitones)
+            ? Double(instrument.resolvedFixedNote) : Double(note)
+        let shift1 = Double(instrument.noteOffset1)
+        // Builtin second-voice detune (ymfmidi patches.cpp): the
+        // WOPL detune byte as semitones /64, multiplicative in
+        // frequency and therefore additive here. Custom banks keep
+        // the ADLMIDI secondVoiceDetune conversion.
+        let shift2 =
+            Double(instrument.noteOffset2)
+            + (usesBuiltinBankModel
+                ? Double(instrument.detune) / 64
+                : instrument.secondVoiceDetune)
+        let retrigger = alloc.outcome.contains(.retrigger)
+        let masterGlide = glideStart(
+            shift: shift1, old: liveVoices[alloc.slot], retrigger: retrigger,
+            state: ast, baseNote: baseNote, channel: ch)
         let effVel = effectiveVelocity(for: instrument, velocity: velocity)
         // ymfm-order scale flags: levelRegisters order is [mod, carrier, ...]
         let masterScaled =
-            useFour
+            trueFour
             ? [ail.scales[1], ail.scales[0], ail.scales[3], ail.scales[2]]
             : [ail.scales[1], ail.scales[0]]
         let levelRegs = levelRegisters(
-            channel: alloc.slot.channel, fourOperator: useFour)
+            channel: alloc.slot.channel, fourOperator: trueFour)
         // levelRegisters order is [mod, carrier, ...] (ymfm opnums);
         // WOPL indices for those slots are [1, 0] (2op) / [1, 0, 3, 2] (4op).
-        let masterPatchBytes = (useFour ? [1, 0, 3, 2] : [1, 0]).map {
+        let masterPatchBytes = (trueFour ? [1, 0, 3, 2] : [1, 0]).map {
             instrument.ops[$0].kslTl
         }
-        if let oldVoice = liveVoices[alloc.slot], oldVoice.gliding {
-            glidingCount -= 1
-        }
-        if gliding { glidingCount += 1 }
-        liveVoices[alloc.slot] = LiveVoice(
-            block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
-            midiChannel: ch, baseTarget: targetNote,
-            tlPatchBytes: masterPatchBytes, effectiveVelocity: effVel,
-            delayOffMs: instrument.delayOffMs, note: note, tlScaled: masterScaled,
-            glideNow: glideNow, gliding: gliding)
-        for w in OPL3RegisterPlan.keyOnWrites(
-            channel: alloc.slot.channel, block: p.block, fnum: p.fnum)
-        {
-            writeReg(chip, UInt16(w.address), w.data)
-        }
+        let masterAvekf =
+            trueFour
+            ? LiveVoice.AvekfOriginals(
+                instrument.ops[1].avekf, instrument.ops[0].avekf,
+                instrument.ops[3].avekf, instrument.ops[2].avekf)
+            : LiveVoice.AvekfOriginals(instrument.ops[1].avekf, instrument.ops[0].avekf)
+        let masterPlan = installAndPitch(
+            slot: alloc.slot,
+            voice: LiveVoice(
+                block: 0, fnum: 0, levelRegisters: levelRegs,
+                midiChannel: ch, baseTarget: baseNote + shift1,
+                tlPatchBytes: masterPatchBytes, effectiveVelocity: effVel,
+                delayOffMs: instrument.delayOffMs, note: note, tlScaled: masterScaled,
+                glideNow: masterGlide.glideNow, gliding: masterGlide.gliding,
+                fbConn: instrument.fbConn1 & 0x0F, pitchShift: shift1,
+                avekfOriginals: masterAvekf),
+            effectiveNote: masterGlide.glideNow + ast.bendSemitones)
         if let partner = alloc.partner {
-            if let oldPartner = liveVoices[partner], oldPartner.gliding {
-                glidingCount -= 1
-            }
-            if gliding { glidingCount += 1 }
-            liveVoices[partner] = LiveVoice(
-                block: p.block, fnum: p.fnum,
-                levelRegisters: levelRegisters(channel: partner.channel, fourOperator: false),
-                midiChannel: ch, baseTarget: targetNote,
-                tlPatchBytes: [instrument.ops[3].kslTl, instrument.ops[2].kslTl],
-                effectiveVelocity: effVel, delayOffMs: instrument.delayOffMs, note: note,
-                tlScaled: [ail.scales[3], ail.scales[2]],
-                glideNow: glideNow, gliding: gliding)
-            for w in OPL3RegisterPlan.keyOnWrites(
-                channel: partner.channel, block: p.block, fnum: p.fnum)
-            {
-                writeReg(chip, UInt16(w.address), w.data)
+            if trueFour {
+                // Same sounding pitch as the master: reuse its plan
+                // (no recomputation); the master's fold rewrite
+                // already covered all four operators.
+                installAndPitch(
+                    slot: partner,
+                    voice: LiveVoice(
+                        block: 0, fnum: 0,
+                        levelRegisters: levelRegisters(
+                            channel: partner.channel, fourOperator: false),
+                        midiChannel: ch, baseTarget: baseNote + shift1,
+                        tlPatchBytes: [instrument.ops[3].kslTl, instrument.ops[2].kslTl],
+                        effectiveVelocity: effVel, delayOffMs: instrument.delayOffMs,
+                        note: note, tlScaled: [ail.scales[3], ail.scales[2]],
+                        glideNow: masterGlide.glideNow, gliding: masterGlide.gliding,
+                        fbConn: instrument.fbConn2 & 0x0F, pitchShift: shift1,
+                        isFourOperatorPartner: true),
+                    plan: masterPlan)
+            } else {
+                // Pseudo-4op second voice: independent pitch from
+                // noteOffset2 + second-voice detune, own glide/bend.
+                let partnerGlide = glideStart(
+                    shift: shift2, old: liveVoices[partner], retrigger: retrigger,
+                    state: ast, baseNote: baseNote, channel: ch)
+                _ = installAndPitch(
+                    slot: partner,
+                    voice: LiveVoice(
+                        block: 0, fnum: 0,
+                        levelRegisters: levelRegisters(
+                            channel: partner.channel, fourOperator: false),
+                        midiChannel: ch, baseTarget: baseNote + shift2,
+                        tlPatchBytes: [instrument.ops[3].kslTl, instrument.ops[2].kslTl],
+                        effectiveVelocity: effVel, delayOffMs: instrument.delayOffMs,
+                        note: note, tlScaled: [ail.scales[3], ail.scales[2]],
+                        glideNow: partnerGlide.glideNow, gliding: partnerGlide.gliding,
+                        fbConn: instrument.fbConn2 & 0x0F, pitchShift: shift2,
+                        avekfOriginals: LiveVoice.AvekfOriginals(
+                            instrument.ops[3].avekf, instrument.ops[2].avekf)),
+                    effectiveNote: partnerGlide.glideNow + ast.bendSemitones)
             }
         }
-        withAllocator { allocator.setLevelHint(slot: alloc.slot, Double(velocity) / 127) }
+        // Steal hint only (never touches volume): normalized model
+        // term, consistent with live CC7/CC11 updates.
+        let levelHint = levelHint(effectiveVelocity: effVel, state: ast)
+        withAllocator { allocator.setLevelHint(slot: alloc.slot, levelHint) }
         if let partner = alloc.partner {
-            withAllocator { allocator.setLevelHint(slot: partner, Double(velocity) / 127) }
+            withAllocator { allocator.setLevelHint(slot: partner, levelHint) }
         }
         markActive(ch, note)
         withAllocator { allocator.setInstrumentKey(slot: alloc.slot, instrumentKey) }
@@ -874,19 +1533,40 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         channel ch: UInt8, note: UInt8, velocity: UInt8
     ) {
         let effVel = effectiveVelocity(for: instrument, velocity: velocity)
-        let mv = ailMidiVolume(effectiveVelocity: effVel, state: state)
+        // Only the active model's term is computed.
+        let mv = usesBuiltinBankModel ? 0 : ailMidiVolume(effectiveVelocity: effVel, state: state)
+        let atten =
+            usesBuiltinBankModel ? ymfmidiAtten(effectiveVelocity: effVel, state: state) : 0
         let amScale = instrument.fbConn1 & 1 != 0
+        // resolvedFixedNote wraps values > 127 down by 128 (upstream).
+        let baseNote: Double =
+            (state.drum || instrument.isFixedPitch) && instrument.fixedNote > 0
+            ? Double(instrument.resolvedFixedNote) : Double(note)
+        let targetNote = baseNote + Double(instrument.noteOffset1)
+        let plan = OPL3RegisterPlan.foldedPitch(
+            midiNote: targetNote + state.bendSemitones)
         let specs = OPL3RegisterPlan.rhythmOperatorSpecs(rhythmKind)
         var levelRegs: [Int] = []
         var patchBytes: [UInt8] = []
         var carrierFlags: [Bool] = []
-        for spec in specs {
+        var avekfFirst: UInt8 = 0
+        var avekfSecond: UInt8 = 0
+        for (index, spec) in specs.enumerated() {
             let op = instrument.ops[spec.woplIndex]
             let scaled = spec.isCarrier || amScale
-            let tl = ailTl(patch: Int(op.kslTl & 0x3F), midiVolume: mv, scale: scaled)
+            let patchTl = Int(op.kslTl & 0x3F)
+            let tl =
+                usesBuiltinBankModel
+                ? builtinTL(patch: patchTl, atten: atten, scale: scaled)
+                : ailTl(patch: patchTl, midiVolume: mv, scale: scaled)
             carrierFlags.append(scaled)
+            if index == 0 {
+                avekfFirst = op.avekf
+            } else {
+                avekfSecond = op.avekf
+            }
             let fields: [(OPL3RegisterPlan.RegKind, UInt8)] = [
-                (.character, op.avekf),
+                (.character, OPL3RegisterPlan.foldedAvekf(op.avekf, octaveFold: plan.octaveFold)),
                 (.level, (op.kslTl & 0xC0) | UInt8(tl)),
                 (.attackDecay, op.atdec),
                 (.sustainRelease, op.susrel),
@@ -915,26 +1595,38 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         case .tomTom, .cymbal:
             writeReg(chip, UInt16(0xC0 + OPL3RegisterPlan.channelOffset(8)), outputBits)
         }
-        let baseNote: Double =
-            (state.drum || instrument.isFixedPitch) && instrument.fixedNote > 0
-            ? Double(min(instrument.fixedNote, 127)) : Double(note)
-        let targetNote = baseNote + Double(instrument.noteOffset1)
-        let p = OPL3RegisterPlan.pitch(midiNote: targetNote + state.bendSemitones)
-        for w in OPL3RegisterPlan.keyOffWrites(
-            channel: alloc.slot.channel, block: p.block, fnum: p.fnum)
-        {
-            writeReg(chip, UInt16(w.address), w.data)
-        }
-        liveVoices[alloc.slot] = LiveVoice(
-            block: p.block, fnum: p.fnum, levelRegisters: levelRegs,
+        writeKeyOn(slot: alloc.slot, block: plan.block, fnum: plan.fnum, on: false)
+        rhythmTailOwners[rhythmKindIndex(rhythmKind)] = -1
+        rhythmLiveVoices[rhythmKind] = LiveVoice(
+            block: plan.block, fnum: plan.fnum, levelRegisters: levelRegs,
             midiChannel: ch, baseTarget: targetNote, tlPatchBytes: patchBytes,
             effectiveVelocity: effVel, delayOffMs: instrument.delayOffMs, note: note,
             isRhythm: true,
             rhythm: rhythmKind,
-            tlScaled: carrierFlags)
+            tlScaled: carrierFlags,
+            fbConn: rhythmKind == .bassDrum ? instrument.fbConn1 & 0x0F : 0,
+            pitchShift: Double(instrument.noteOffset1), octaveFold: plan.octaveFold,
+            avekfOriginals: specs.count > 1
+                ? LiveVoice.AvekfOriginals(avekfFirst, avekfSecond)
+                : LiveVoice.AvekfOriginals(avekfFirst))
         rhythmTrigger(rhythmKind)
         withAllocator { allocator.setLevelHint(slot: alloc.slot, Double(velocity) / 127) }
         markActive(ch, note)
+    }
+
+    /// 0x104 pair mask for either half of a 4-op pair
+    /// (0+3, 1+4, 2+5, 9+12, 10+13, 11+14 -> bits 0...5); nil for
+    /// channels outside every pair.
+    private func fourOperatorMask(forChannel channel: Int) -> UInt8? {
+        switch channel {
+        case 0, 3: return 0x01
+        case 1, 4: return 0x02
+        case 2, 5: return 0x04
+        case 9, 12: return 0x08
+        case 10, 13: return 0x10
+        case 11, 14: return 0x20
+        default: return nil
+        }
     }
 
     private func levelRegisters(channel: Int, fourOperator: Bool) -> [Int] {
@@ -943,9 +1635,56 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     }
 
     private func panOutputs(for pan: UInt8) -> (left: Bool, right: Bool) {
+        if usesBuiltinBankModel {
+            // ymfmidi player.cpp updatePanning: <32 left only,
+            // >=96 right only, otherwise both outputs.
+            if pan < 32 { return (true, false) }
+            if pan >= 96 { return (false, true) }
+            return (true, true)
+        }
         if pan < 48 { return (true, false) }
         if pan >= 80 { return (false, true) }
         return (true, true)
+    }
+
+    // Builtin volume model (ymfmidi player.cpp updateVolume,
+    // 94b0ab1): atten = opl_volume_map[(velocity * channelVolume) >> 9]
+    // added to the patch TL (capped 0x3f) of the active carriers
+    // only. The map is Nuke.YKT's, per the upstream comment
+    // ("lookup table shamelessly stolen from Nuke.YKT").
+    //
+    // CC11 is NOT upstream (ymfmidi has no case 11): the channel
+    // volume fed to the table is the AIL CC7*CC11 synthesis (the
+    // first stage of libADLMIDI `oplModel_ailVolume`, shared with
+    // `ailMidiVolume` below via `synthesizedVolume`), applied
+    // *before* the quotient. At CC11=127 the synthesis returns
+    // CC7 exactly — including CC7=1, which maps to 0 yet still
+    // yields table index 0 for every velocity, as upstream does —
+    // so upstream TLs are exact; at CC11=0 the synthesized volume
+    // is 0, atten is the table's maximum and scaled carriers cap
+    // at TL 63 (silent).
+    private static let ymfmidiVolumeMap: [Int] = [
+        80, 63, 40, 36, 32, 28, 23, 21,
+        19, 17, 15, 14, 13, 12, 11, 10,
+        9, 8, 7, 6, 5, 5, 4, 4,
+        3, 3, 2, 2, 1, 1, 0, 0,
+    ]
+
+    /// AIL CC7*CC11 synthesis (first stage of `ailMidiVolume`).
+    private func synthesizedVolume(state: ChannelState) -> Int {
+        var volume = (Int(state.volume) * Int(state.expression) * 2) >> 8
+        if volume != 0 { volume += 1 }
+        return min(volume, 127)
+    }
+
+    private func ymfmidiAtten(effectiveVelocity: UInt8, state: ChannelState) -> Int {
+        // Index is 0...31: both factors are clamped to 0...127.
+        Self.ymfmidiVolumeMap[
+            (Int(effectiveVelocity) * synthesizedVolume(state: state)) >> 9]
+    }
+
+    private func builtinTL(patch: Int, atten: Int, scale: Bool) -> Int {
+        scale ? min(63, patch + atten) : patch
     }
 
     // AIL volume model (libADLMIDI model_ail.c oplModel_ailVolume):
@@ -959,12 +1698,24 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     ]
 
     private func effectiveVelocity(for instrument: WOPLInstrument, velocity: UInt8) -> UInt8 {
-        UInt8(min(127, max(1, Int(velocity) + Int(instrument.velocityOffset))))
+        if usesBuiltinBankModel {
+            // ymfmidi midiNoteOn: clamp(velocity + patch.velocity, 0, 127).
+            return UInt8(min(127, max(0, Int(velocity) + Int(instrument.velocityOffset))))
+        }
+        return UInt8(min(127, max(1, Int(velocity) + Int(instrument.velocityOffset))))
+    }
+
+    /// Steal-priority hint (never the audible level itself).
+    private func levelHint(effectiveVelocity: UInt8, state: ChannelState) -> Double {
+        if usesBuiltinBankModel {
+            return Double(effectiveVelocity) * Double(synthesizedVolume(state: state))
+                / 16129.0
+        }
+        return Double(ailMidiVolume(effectiveVelocity: effectiveVelocity, state: state)) / 127
     }
 
     private func ailMidiVolume(effectiveVelocity: UInt8, state: ChannelState) -> Int {
-        var midiVolume = (Int(state.volume) * Int(state.expression) * 2) >> 8
-        if midiVolume != 0 { midiVolume += 1 }
+        var midiVolume = synthesizedVolume(state: state)
         let vel = Self.ailVelocityGraph[Int(effectiveVelocity >> 3)]
         midiVolume = (midiVolume * vel * 2) >> 8
         if midiVolume != 0 { midiVolume += 1 }
@@ -979,8 +1730,15 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         return 63 - scaled
     }
 
-    /// doMod/doCar per WOPL pair from the upstream do_ops table
-    /// (adlmidi_opl3.cpp touchNote): connection bit selects FM/AM.
+    /// doMod/doCar per WOPL pair from upstream libADLMIDI's `do_ops`
+    /// table (GPL-3.0-or-later, `adlmidi_opl3.cpp` touchNote):
+    /// connection bit selects FM/AM. Rows are (mod, car) per pair —
+    /// FM-FM: (F,F)/(F,T); AM-FM: (T,F)/(F,T); FM-AM: (F,T)/(F,T);
+    /// AM-AM: (T,F)/(T,T), i.e. the first pair's carrier is NOT scaled.
+    /// The same rows are ymfmidi `activeCarriers` (player.cpp): 2-op
+    /// scales the carrier (plus the modulator when AM); true 4-op
+    /// scales per the FM/AM combination with the AM-AM first carrier
+    /// unscaled. One flag table therefore serves both models.
     private func ailScaleFlags(
         instrument: WOPLInstrument, fourOperator: Bool
     ) -> (car1: Bool, mod1: Bool, car2: Bool, mod2: Bool) {
@@ -996,32 +1754,43 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         case 0: first = (false, false)
         case 1: first = (true, false)
         case 2: first = (false, true)
-        default: first = (true, true)
+        default: first = (true, false)  // AM-AM: carrier unscaled (do_ops[5])
         }
         let second: (mod: Bool, car: Bool) = idx == 3 ? (true, true) : (false, true)
         return (first.car, first.mod, second.car, second.mod)
     }
 
-    /// Per-WOPL-operator TL offsets (AIL absolute TL minus patch TL),
-    /// indexed by WOPL operator (0 carrier1, 1 modulator1, 2 carrier2,
-    /// 3 modulator2), plus the scale flags for live CC7/CC11 updates.
+    /// Per-WOPL-operator TL offsets (model absolute TL minus patch
+    /// TL), indexed by WOPL operator (0 carrier1, 1 modulator1,
+    /// 2 carrier2, 3 modulator2), plus the scale flags for live
+    /// CC7/CC11 updates. Builtin: ymfmidi atten addition; custom:
+    /// AIL loudness scaling.
     private func ailTlOffsets(
         for instrument: WOPLInstrument, velocity: UInt8, state: ChannelState,
         fourOperator: Bool
     ) -> (offsets: [Int], scales: [Bool]) {
         let flags = ailScaleFlags(instrument: instrument, fourOperator: fourOperator)
         let effVel = effectiveVelocity(for: instrument, velocity: velocity)
-        let mv = ailMidiVolume(effectiveVelocity: effVel, state: state)
+        // Only the active model's term is computed.
+        let mv = usesBuiltinBankModel ? 0 : ailMidiVolume(effectiveVelocity: effVel, state: state)
+        let atten =
+            usesBuiltinBankModel ? ymfmidiAtten(effectiveVelocity: effVel, state: state) : 0
         let scales = [flags.car1, flags.mod1, flags.car2, flags.mod2]
         let offsets = (0..<4).map { i in
             let patch = Int(instrument.ops[i].kslTl & 0x3F)
+            if usesBuiltinBankModel {
+                return builtinTL(patch: patch, atten: atten, scale: scales[i]) - patch
+            }
             return ailTl(patch: patch, midiVolume: mv, scale: scales[i]) - patch
         }
         return (offsets, scales)
     }
 
     /// Re-write TL registers of the channel's sounding voices after a
-    /// CC7/CC11 change (AIL model, operators selected at note-on).
+    /// CC7/CC11 change (current bank's model, operators selected at
+    /// note-on). Sounding melodic and rhythm voices only; release
+    /// tails keep the level they were released at (CC120 mutes them
+    /// separately).
     private func applyChannelTerm(_ ch: UInt8) {
         let state = channelStates[Int(ch)]
         voiceScanScratch.removeAll(keepingCapacity: true)
@@ -1030,15 +1799,82 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         }
         for slot in voiceScanScratch {
             guard let voice = liveVoices[slot] else { continue }
-            let mv = ailMidiVolume(
-                effectiveVelocity: voice.effectiveVelocity, state: state)
-            let chip = chips[slot.chip]
-            for (i, reg) in voice.levelRegisters.enumerated() {
-                let patch = voice.tlPatchBytes[i]
-                let scaled = i < voice.tlScaled.count ? voice.tlScaled[i] : true
-                let tl = ailTl(patch: Int(patch & 0x3F), midiVolume: mv, scale: scaled)
-                writeReg(chip, UInt16(reg), (patch & 0xC0) | UInt8(tl))
+            applyVoiceTerm(slot: slot, voice: voice, state: state)
+            // Refresh the steal hint from the same model term
+            // (melodic slots incl. 4-op partners, which are
+            // separate liveVoices entries); hint only, the volume
+            // itself was applied by applyVoiceTerm above.
+            let hint = levelHint(effectiveVelocity: voice.effectiveVelocity, state: state)
+            withAllocator { allocator.setLevelHint(slot: slot, hint) }
+        }
+        rhythmScanScratch.removeAll(keepingCapacity: true)
+        for (kind, voice) in rhythmLiveVoices where voice.midiChannel == ch {
+            rhythmScanScratch.append(kind)
+        }
+        for kind in rhythmScanScratch {
+            guard let voice = rhythmLiveVoices[kind] else { continue }
+            applyVoiceTerm(
+                slot: OPL3VoiceAllocator.Slot(
+                    chip: 0, channel: OPL3VoiceAllocator.rhythmPhysicalChannel(kind)),
+                voice: voice, state: state)
+        }
+    }
+
+    private func applyVoiceTerm(
+        slot: OPL3VoiceAllocator.Slot, voice: LiveVoice, state: ChannelState
+    ) {
+        // Only the active model's term is computed.
+        let mv =
+            usesBuiltinBankModel
+            ? 0 : ailMidiVolume(effectiveVelocity: voice.effectiveVelocity, state: state)
+        let atten =
+            usesBuiltinBankModel
+            ? ymfmidiAtten(effectiveVelocity: voice.effectiveVelocity, state: state) : 0
+        let chip = chips[slot.chip]
+        for (i, reg) in voice.levelRegisters.enumerated() {
+            let patch = i < voice.tlPatchBytes.count ? voice.tlPatchBytes[i] : 0
+            let scaled = i < voice.tlScaled.count ? voice.tlScaled[i] : true
+            let tl: Int
+            if usesBuiltinBankModel {
+                tl = builtinTL(
+                    patch: Int(patch & 0x3F), atten: atten, scale: scaled)
+            } else {
+                tl = ailTl(patch: Int(patch & 0x3F), midiVolume: mv, scale: scaled)
             }
+            writeReg(chip, UInt16(reg), (patch & 0xC0) | UInt8(tl))
+        }
+    }
+
+    /// Live CC10: rewrite only the C0 pan/output bits of sounding
+    /// voices (melodic masters and 4-op partners keep their own
+    /// connection bits; rhythm keeps its per-kind C register).
+    private func applyPan(_ ch: UInt8) {
+        let out = panOutputs(for: channelStates[Int(ch)].pan)
+        let bits: UInt8 = (out.left ? 0x10 : 0) | (out.right ? 0x20 : 0)
+        voiceScanScratch.removeAll(keepingCapacity: true)
+        for (slot, voice) in liveVoices where voice.midiChannel == ch {
+            voiceScanScratch.append(slot)
+        }
+        for slot in voiceScanScratch {
+            guard let voice = liveVoices[slot] else { continue }
+            writeReg(
+                chips[slot.chip],
+                UInt16(0xC0 + OPL3RegisterPlan.channelOffset(slot.channel)),
+                voice.fbConn | bits)
+        }
+        rhythmScanScratch.removeAll(keepingCapacity: true)
+        for (kind, voice) in rhythmLiveVoices where voice.midiChannel == ch {
+            rhythmScanScratch.append(kind)
+        }
+        for kind in rhythmScanScratch {
+            guard let voice = rhythmLiveVoices[kind] else { continue }
+            writeReg(
+                chips[0],
+                UInt16(
+                    0xC0
+                        + OPL3RegisterPlan.channelOffset(
+                            OPL3VoiceAllocator.rhythmPhysicalChannel(kind))),
+                voice.fbConn | bits)
         }
     }
 
@@ -1051,9 +1887,22 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     }
 
     private func releaseNote(_ ch: UInt8, _ note: UInt8) {
-        for slot in withAllocator({ allocator.noteOff(channel: ch, key: note) }) {
-            releaseSlot(slot)
+        // Snapshot the sounding entries first: the allocator also
+        // frees the 4-op partner, whose entry matches the same
+        // channel+note here.
+        voiceScanScratch.removeAll(keepingCapacity: true)
+        for (slot, voice) in liveVoices
+        where voice.midiChannel == ch && voice.note == note {
+            voiceScanScratch.append(slot)
         }
+        rhythmScanScratch.removeAll(keepingCapacity: true)
+        for (kind, voice) in rhythmLiveVoices
+        where voice.midiChannel == ch && voice.note == note {
+            rhythmScanScratch.append(kind)
+        }
+        _ = withAllocator { allocator.noteOff(channel: ch, key: note) }
+        for slot in voiceScanScratch { releaseMelodicSlot(slot) }
+        for kind in rhythmScanScratch { releaseRhythmVoice(kind) }
         clearActive(ch, note)
     }
 
@@ -1088,27 +1937,45 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
             channelStates[Int(ch)].portamento = value >= 64
         case 10:
             channelStates[Int(ch)].pan = value
-        case 120:
-            allSoundOff(port: 0)
-        case 121:  // reset controllers (RP-015: RPN data values untouched;
-            // drum assignment is CompatEngine's, also preserved)
-            let drum = channelStates[Int(ch)].drum
-            let rangeSemitones = channelStates[Int(ch)].bendRangeSemitones
-            let rangeCents = channelStates[Int(ch)].bendRangeCents
+            applyPan(ch)
+        case 120:  // Sound Off: only this channel, tails included.
+            channelAllSoundOff(ch)
+        case 121:  // RP-015 Reset All Controllers (PortAndChannelState:
+            // resetControllersRP015). Preserve program/bank, CC7, CC10,
+            // CC5, drum assignment and bend range; reset expression,
+            // bend, pressures, sustain/mod/portamento switches.
             releaseHeldNotes(ch)
-            channelStates[Int(ch)] = ChannelState()
-            channelStates[Int(ch)].drum = drum
-            channelStates[Int(ch)].bendRangeSemitones = rangeSemitones
-            channelStates[Int(ch)].bendRangeCents = rangeCents
+            channelStates[Int(ch)].expression = 127
+            channelStates[Int(ch)].bendValue = 8192
+            channelStates[Int(ch)].sustainPedal = false
+            channelStates[Int(ch)].portamento = false
+            channelStates[Int(ch)].modWheel = 0
+            channelStates[Int(ch)].channelPressure = 0
+            voiceScanScratch.removeAll(keepingCapacity: true)
+            for (slot, voice) in liveVoices where voice.midiChannel == ch {
+                voiceScanScratch.append(slot)
+            }
+            for slot in voiceScanScratch {
+                if var voice = liveVoices[slot] {
+                    voice.polyCents = 0
+                    liveVoices[slot] = voice
+                }
+            }
+            applyChannelTerm(ch)
             applyBend(ch)
             writeDeepBits()
-        case 123:
-            for slot in withAllocator({ allocator.allNotesOff(channel: ch) }) {
-                releaseSlot(slot)
-            }
-            for key in 0..<Self.keyCount {
-                clearActive(ch, UInt8(key))
-                heldNotes[Int(ch)][key] = false
+        case 123:  // All Notes Off on this channel: per-note note-off
+            // semantics, so a down sustain pedal keeps voices sounding
+            // (held) until CC64 is lifted.
+            if channelStates[Int(ch)].sustainPedal {
+                for note in 0..<Self.keyCount where isActive(ch, UInt8(note)) {
+                    heldNotes[Int(ch)][note] = true
+                }
+            } else {
+                for note in 0..<Self.keyCount where isActive(ch, UInt8(note)) {
+                    heldNotes[Int(ch)][note] = false
+                    releaseNote(ch, UInt8(note))
+                }
             }
         default:
             break
@@ -1126,10 +1993,13 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         }
         fouropBytes = Array(repeating: 0, count: chips.count)
         rhythmKeyBits = 0
+        resetKeyTracking()
         glidingCount = 0
         writeDeepBits()  // rhythm bits cleared by reset; deep bits restored
         withAllocator { allocator.allSoundOff() }
-        liveVoices.removeAll()
+        liveVoices.removeAll(keepingCapacity: true)
+        rhythmLiveVoices.removeAll(keepingCapacity: true)
+        resetTailOwners()
         clearTracking()
         mixPeak = (0, 0)
         for ch in 0..<16 {
@@ -1138,6 +2008,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
         // Flush resampler history so no pre-silence samples ring out.
         resamplerL?.reset()
         resamplerR?.reset()
+        resetHighpass()
     }
     private func bitIndex(_ channel: UInt8, _ note: UInt8) -> (word: Int, mask: UInt64) {
         let bit = Int(channel) * Self.keyCount + Int(note)

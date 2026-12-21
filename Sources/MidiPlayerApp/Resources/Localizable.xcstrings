@@ -2834,54 +2834,6 @@
         }
       }
     },
-    "EngineMessage+Display.fmFallback": {
-      "comment": "Design/EngineMessage+Display.swift:49",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "進階 FM 模式載入失敗，已自動切回標準模式。"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Advanced FM mode failed to load. Switched back to standard mode automatically."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "詳細FMモードの読み込みに失敗したため、標準モードに自動で切り替えました。"
-          }
-        }
-      }
-    },
-    "EngineMessage+Display.fmPanic": {
-      "comment": "Design/EngineMessage+Display.swift:50",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "進階 FM 模式發生錯誤，已自動切回標準模式。"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "An error occurred in advanced FM mode. Switched back to standard mode automatically."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "詳細FMモードでエラーが発生したため、標準モードに自動で切り替えました。"
-          }
-        }
-      }
-    },
     "EngineMessage+Display.gmGS": {
       "comment": "Design/EngineMessage+Display.swift:7",
       "extractionState": "manual",
@@ -4842,30 +4794,6 @@
         }
       }
     },
-    "ui.0cc6389c05": {
-      "comment": "Views/Settings/AboutLicensesView.swift:36",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OPL3 FM 合成引擎（進階調音模式）"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OPL3 FM Synthesis Engine (Advanced Tuning Mode)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OPL3 FM合成エンジン（詳細チューニングモード）"
-          }
-        }
-      }
-    },
     "ui.0d542bef34": {
       "comment": "Views/Settings/SoundStageSettingsView.swift:339",
       "extractionState": "manual",
@@ -5054,30 +4982,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "ループ回数：%1$@"
-          }
-        }
-      }
-    },
-    "ui.11a792c151": {
-      "comment": "Views/Settings/AboutLicensesView.swift:33",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OPL3 FM 合成引擎（標準模式）"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OPL3 FM Synthesis Engine (Standard Mode)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OPL3 FM合成エンジン（標準モード）"
           }
         }
       }
@@ -5663,19 +5567,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "鎖定 MIDI 標準後，所有曲子都用這個標準判讀音色。FM 音源的微調在「FM 音源」分頁。"
+            "value": "鎖定 MIDI 標準後，所有曲子都用這個標準判讀音色。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Locking the MIDI standard uses it to interpret timbres for all songs. Fine-tune FM settings in the FM Sound Source tab."
+            "value": "Locking the MIDI standard uses it to interpret timbres for all songs."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "MIDI規格を固定すると、すべての曲がこの規格で音色を解釈します。FM音源の微調整は「FM音源」タブにあります。"
+            "value": "MIDI規格を固定すると、すべての曲がこの規格で音色を解釈します。"
           }
         }
       }
@@ -6802,30 +6706,6 @@
         }
       }
     },
-    "ui.3b84e2053b": {
-      "comment": "Views/Settings/SafariSettingsView.swift:33",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "FM 音源"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "FM"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "FM 音源"
-          }
-        }
-      }
-    },
     "ui.3df24c065f": {
       "comment": "ViewModels/SoundStageUIModel.swift:56",
       "extractionState": "manual",
@@ -7901,43 +7781,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "YM2203 / PC-98 晶片模擬引擎"
+            "value": "YMF262（OPL3）／YM2203・PC-98 晶片模擬引擎"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "YM2203 / PC-98 Chip Emulator"
+            "value": "YMF262 (OPL3) / YM2203 / PC-98 chip emulation engine"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "YM2203 / PC-98チップエミュレーションエンジン"
-          }
-        }
-      }
-    },
-    "ui.51941dc034": {
-      "comment": "Views/Settings/SafariSettingsView.swift:183",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "音源選「FM 音源（OPL3）」時才會用到這裡的設定。選用進階調音模式會開啟清澈度與音色微調，播放中即可即時調整。"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "These settings apply only to FM Sound Source (OPL3). Choose Advanced Tuning Mode to adjust clarity and timbre during playback."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ここでの設定は、音源に「FM音源（OPL3）」を選んだときだけ使われます。詳細チューニングモードを選ぶと、クリアさと音色の微調整が有効になり、再生中にリアルタイムで調整できます。"
+            "value": "YMF262（OPL3）／YM2203・PC-98チップエミュレーションエンジン"
           }
         }
       }
@@ -7986,54 +7842,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "現在：適用中（いつでもオフにして原音に戻せます）"
-          }
-        }
-      }
-    },
-    "ui.5383cc8d4b": {
-      "comment": "Views/Settings/SafariSettingsView.swift:189",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "這個音源不會用到 FM 模式。到「音源」分頁把預設音源改成「FM 音源（OPL3）」，這裡的設定才會生效。"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This sound source doesn’t use FM mode. To use these settings, set the default to FM Sound Source (OPL3) in the Sound Source tab."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "この音源ではFMモードは使われません。「音源」タブでデフォルトの音源を「FM音源（OPL3）」に変更すると、ここでの設定が有効になります。"
-          }
-        }
-      }
-    },
-    "ui.53a6bd82a5": {
-      "comment": "Views/Settings/SafariSettingsView.swift:186",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "目前音源"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Current Sound Source"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "現在の音源"
           }
         }
       }
@@ -8178,30 +7986,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "内蔵デフォルトSoundFont"
-          }
-        }
-      }
-    },
-    "ui.55e0858735": {
-      "comment": "Views/Settings/FMEngineSettings.swift:39",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "FM 模式"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "FM Mode"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "FMモード"
           }
         }
       }
@@ -17989,71 +17773,25 @@
         }
       }
     },
-    "insp.fm.bankFatMan": {
+    "insp.fm.bankDMXOPL3": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fat Man（fatman.wopl）"
+            "value": "DMXOPL3（dmxopl.wopl）"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fat Man (fatman.wopl)"
+            "value": "DMXOPL3 (dmxopl.wopl)"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fat Man（fatman.wopl）"
-          }
-        }
-      }
-    },
-    "insp.fm.engineBuiltIn": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "進階調音模式"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Advanced tuning mode"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "詳細チューニングモード"
-          }
-        }
-      }
-    },
-    "insp.fm.engineLib": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "標準模式"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Standard mode"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "標準モード"
+            "value": "DMXOPL3（dmxopl.wopl）"
           }
         }
       }
@@ -20318,19 +20056,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "內建 fatman"
+            "value": "內建 DMXOPL3"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Built-in fatman"
+            "value": "Built-in DMXOPL3"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "内蔵fatman"
+            "value": "内蔵DMXOPL3"
           }
         }
       }
@@ -20341,19 +20079,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "自選的 WOPL 音色檔；留空使用內建 fatman。檔案損壞時會退回內建音色並顯示提示。"
+            "value": "自選的 WOPL 音色檔；留空使用內建 DMXOPL3。檔案損壞時會退回內建音色並顯示提示。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "A user-selected WOPL bank file; empty uses the built-in fatman. A damaged file falls back to the built-in bank with a notice."
+            "value": "A user-selected WOPL bank file; empty uses the built-in DMXOPL3. A damaged file falls back to the built-in bank with a notice."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "任意選択のWOPLバンクファイル。空欄の場合は内蔵fatmanを使用します。破損したファイルは内蔵バンクにフォールバックし、通知を表示します。"
+            "value": "任意選択のWOPLバンクファイル。空欄の場合は内蔵DMXOPL3を使用します。破損したファイルは内蔵バンクにフォールバックし、通知を表示します。"
           }
         }
       }

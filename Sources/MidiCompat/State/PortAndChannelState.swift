@@ -79,8 +79,6 @@ public struct ChannelState: Sendable, Equatable {
     public var rpnLSB: UInt8
     public var nrpnMSB: UInt8
     public var nrpnLSB: UInt8
-    /// ADLMIDI XG NRPN 01 08/09/0A. Nil means the native reset default.
-    public var adlVibrato: InlineArray<3, UInt8?> = [nil, nil, nil]
     /// RPN 00 00 (default ±2; MT-32 degraded ±12).
     public var bendRangeSemitones: UInt8
     public var bendRangeCents: UInt8
@@ -262,9 +260,6 @@ public struct ChannelState: Sendable, Equatable {
             lhs.modDepthCents == rhs.modDepthCents,
             lhs.octaveTuning == rhs.octaveTuning, lhs.lastFallback == rhs.lastFallback
         else { return false }
-        for i in 0..<3 {
-            if lhs.adlVibrato[i] != rhs.adlVibrato[i] { return false }
-        }
         for i in 0..<64 where lhs.sf2Set & (1 << UInt64(i)) != 0 {
             if lhs.sf2Generators[i] != rhs.sf2Generators[i] { return false }
         }

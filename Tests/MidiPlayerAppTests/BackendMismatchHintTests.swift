@@ -10,7 +10,7 @@ import Testing
 
 @Suite(TraditionalChinese()) struct BackendMismatchHintRuleTests {
     @Test func mt32SongOnOtherFixedBackendsSuggestsMT32() {
-        for id in [BackendID.adlmidi, .opl3, .fluidsynth, .audiounit] {
+        for id in [BackendID.ymf262, .fluidsynth, .audiounit] {
             let hint = backendMismatchHint(selection: .fixed(id), standard: .mt32)
             #expect(hint?.action == .switchMT32)
             #expect(hint?.text.contains("MT-32 格式") == true)
@@ -29,10 +29,10 @@ import Testing
         #expect(backendMismatchHint(selection: .fixed(.mt32), standard: .mt32) == nil)
         #expect(backendMismatchHint(selection: .automatic, standard: .mt32) == nil)
         #expect(backendMismatchHint(selection: .automatic, standard: .gs) == nil)
-        #expect(backendMismatchHint(selection: .fixed(.adlmidi), standard: nil) == nil)
+        #expect(backendMismatchHint(selection: .fixed(.ymf262), standard: nil) == nil)
         #expect(backendMismatchHint(selection: .fixed(.mt32), standard: .gm1) == nil)
         // GS／XG 曲用 FM 音源或 GM/GS 音源都是合理選擇，不提醒。
-        #expect(backendMismatchHint(selection: .fixed(.adlmidi), standard: .gs) == nil)
+        #expect(backendMismatchHint(selection: .fixed(.ymf262), standard: .gs) == nil)
     }
 }
 
@@ -71,11 +71,11 @@ private final class Harness {
             segmentCount: 1, trackCount: 1, standards: standards, allSegmentsMT32: strict)
     }
 
-    @Test @MainActor func mt32SongOnFixedOPL3PromptsOnceUntilBackendChanges() async throws {
+    @Test @MainActor func mt32SongOnFixedYmf262PromptsOnceUntilBackendChanges() async throws {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.backendSelection = .fixed(.adlmidi)
+        p.backendSelection = .fixed(.ymf262)
         p.transport.standardOverride = .mt32
 
         p.noteBackendMismatch()
@@ -106,7 +106,7 @@ private final class Harness {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.backendSelection = .fixed(.adlmidi)
+        p.backendSelection = .fixed(.ymf262)
         p.transport.standardOverride = .mt32
 
         p.settings.backendMismatchHintEnabled = false  // 按下「不再提醒」
@@ -124,7 +124,7 @@ private final class Harness {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        p.backendSelection = .fixed(.adlmidi)
+        p.backendSelection = .fixed(.ymf262)
 
         // 只有部分段落／埠是 MT-32（allSegmentsMT32 = false）：不提醒。
         p.songMetadata = Self.metadata([.mt32, .gm1], strict: false)

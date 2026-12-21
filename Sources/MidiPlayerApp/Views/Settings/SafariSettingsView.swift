@@ -7,7 +7,7 @@ import SwiftUI
 
 public struct SafariSettingsView: View {
     private enum SettingsTab: Hashable {
-        case general, source, soundStage, soundFonts, rom, fm, appearance, about
+        case general, source, soundStage, soundFonts, rom, appearance, about
     }
 
     @Environment(PlayerViewModel.self) private var player
@@ -20,10 +20,14 @@ public struct SafariSettingsView: View {
             Tab(L10n.tr("ui.f0aaccbc0d"), systemImage: "gearshape", value: SettingsTab.general) {
                 GeneralSettingsPage()
             }
-            Tab(L10n.tr("ui.32590f2e04"), systemImage: "cable.connector", value: SettingsTab.source) {
+            Tab(L10n.tr("ui.32590f2e04"), systemImage: "cable.connector", value: SettingsTab.source)
+            {
                 SourceSettingsPage()
             }
-            Tab(L10n.tr("ui.ef2a6e9a83"), systemImage: "slider.horizontal.3", value: SettingsTab.soundStage) {
+            Tab(
+                L10n.tr("ui.ef2a6e9a83"), systemImage: "slider.horizontal.3",
+                value: SettingsTab.soundStage
+            ) {
                 Form {
                     Section {
                         SoundStageSettingsView()
@@ -31,16 +35,15 @@ public struct SafariSettingsView: View {
                 }
                 .formStyle(.grouped)
             }
-            Tab(L10n.tr("ui.1c760e6a84"), systemImage: "music.note", value: SettingsTab.soundFonts) {
+            Tab(L10n.tr("ui.1c760e6a84"), systemImage: "music.note", value: SettingsTab.soundFonts)
+            {
                 SoundFontStackView()
             }
             Tab(L10n.tr("rom.tab"), systemImage: "externaldrive", value: SettingsTab.rom) {
                 MT32ROMSettingsView()
             }
-            Tab(L10n.tr("ui.3b84e2053b"), systemImage: "waveform", value: SettingsTab.fm) {
-                FMSettingsPage()
-            }
-            Tab(L10n.tr("ui.3231c51541"), systemImage: "paintbrush", value: SettingsTab.appearance) {
+            Tab(L10n.tr("ui.3231c51541"), systemImage: "paintbrush", value: SettingsTab.appearance)
+            {
                 AppearanceSettingsPage()
             }
             Tab(L10n.tr("ui.9c419c9559"), systemImage: "info.circle", value: SettingsTab.about) {
@@ -170,9 +173,12 @@ private struct GeneralSettingsPage: View {
             switch player.updates.manualCheckState {
             case .updateAvailable(let release):
                 HStack(spacing: DesignTokens.space8) {
-                    Text(L10n.tr("update.settings.availableInline", "\(release.version.canonicalString)"))
-                        .font(.caption)
-                        .foregroundStyle(DesignTokens.accentAmber)
+                    Text(
+                        L10n.tr(
+                            "update.settings.availableInline", "\(release.version.canonicalString)")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(DesignTokens.accentAmber)
                     Button(L10n.tr("update.action.viewUpdate")) {
                         player.updates.viewUpdate(release)
                     }
@@ -193,14 +199,22 @@ private struct GeneralSettingsPage: View {
             case .idle, .checking:
                 if let release = player.updates.latestAvailableRelease {
                     if player.settings.skippedUpdateVersion == release.version.canonicalString {
-                        Text(L10n.tr("update.settings.skippedInline", "\(release.version.canonicalString)"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Text(
+                            L10n.tr(
+                                "update.settings.skippedInline",
+                                "\(release.version.canonicalString)")
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     } else {
                         HStack(spacing: DesignTokens.space8) {
-                            Text(L10n.tr("update.settings.availableInline", "\(release.version.canonicalString)"))
-                                .font(.caption)
-                                .foregroundStyle(DesignTokens.accentAmber)
+                            Text(
+                                L10n.tr(
+                                    "update.settings.availableInline",
+                                    "\(release.version.canonicalString)")
+                            )
+                            .font(.caption)
+                            .foregroundStyle(DesignTokens.accentAmber)
                             Button(L10n.tr("update.action.viewUpdate")) {
                                 player.updates.viewUpdate(release)
                             }
@@ -230,12 +244,18 @@ private struct SourceSettingsPage: View {
                     BackendChoices.options(player)
                 }
                 .disabled(player.backendChanging)
+                if OPL3BankSettings.isVisible(player) {
+                    OPL3BankSettings()
+                }
                 Picker(
                     L10n.tr("ui.9672839569"),
                     selection: Binding(
                         get: { player.transport.standardOverride?.rawValue ?? "auto" },
                         set: { raw in
-                            Task { await player.transport.setStandardOverride(MIDIStandard(rawValue: raw)) }
+                            Task {
+                                await player.transport.setStandardOverride(
+                                    MIDIStandard(rawValue: raw))
+                            }
                         }
                     )
                 ) {
@@ -273,41 +293,6 @@ private struct SourceSettingsPage: View {
             }
         }
         .formStyle(.grouped)
-    }
-}
-
-// MARK: - FM 音源
-
-private struct FMSettingsPage: View {
-    @Environment(PlayerViewModel.self) private var player
-
-    var body: some View {
-        Form {
-            Section {
-                OPL3BankSettings()
-            } header: {
-                Text(L10n.tr("ui.55e0858735"))
-            } footer: {
-                Text(L10n.tr("ui.51941dc034"))
-                    .font(.caption)
-            }
-            Section(L10n.tr("ui.53a6bd82a5")) {
-                LabeledContent(L10n.tr("ui.fecfa30d93"), value: currentSourceName)
-                if !OPL3BankSettings.isVisible(player) {
-                    Text(L10n.tr("ui.5383cc8d4b"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private var currentSourceName: String {
-        switch player.backendSelection {
-        case .automatic: L10n.tr("SafariSettingsView.automatic")
-        case .fixed(let id): displayName(for: id.descriptor.menuRowID)
-        }
     }
 }
 

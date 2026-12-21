@@ -99,14 +99,18 @@ public final class SettingsStore {
 
     public var backendSelection: BackendSelection {
         get {
-            guard backendRaw != "auto", let id = BackendID(rawValue: backendRaw) else {
-                return .automatic
-            }
-            // WP3-1 migration: the old FM engines' saved selections now
-            // mean the ymfm engine (the OPL3 menu row's representative).
-            if id == .adlmidi || id == .opl3 {
+            let raw = backendRaw
+            // WP3-2b migration: must run on the raw string before
+            // BackendID(rawValue:) — the legacy FM cases no longer
+            // exist, so decoding first would silently drop those
+            // users back to automatic. Persist the new value so the
+            // migration happens exactly once.
+            if raw == "adlmidi" || raw == "opl3" {
                 defaults.set(BackendID.ymf262.rawValue, forKey: Key.backend)
                 return .fixed(.ymf262)
+            }
+            guard raw != "auto", let id = BackendID(rawValue: raw) else {
+                return .automatic
             }
             return .fixed(id)
         }
@@ -118,7 +122,7 @@ public final class SettingsStore {
         }
     }
 
-    /// User-selected WOPL bank for ymf262 (nil = bundled fatman).
+    /// User-selected WOPL bank for ymf262 (nil = bundled DMXOPL3).
     /// The plain path is the fallback; the bookmark (when present) is
     /// resolved first so a moved file still loads when possible.
     public var oplBankPath: String? {

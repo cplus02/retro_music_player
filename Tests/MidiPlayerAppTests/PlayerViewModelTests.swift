@@ -73,8 +73,7 @@ private func makeSnap(
 
     @Test func backendVocab() {
         #expect(displayName(for: BackendID.fluidsynth) == "GM/GS 音源")
-        #expect(displayName(for: BackendID.adlmidi) == "FM 音源（OPL3）")
-        #expect(displayName(for: BackendID.opl3) == "FM 音源（OPL3）")
+        #expect(displayName(for: BackendID.ymf262) == "FM 音源（OPL3）")
         #expect(displayName(for: BackendID.mt32) == "MT-32 音源")
         #expect(displayName(for: BackendID.opna) == "PC-98 音源")
         #expect(displayName(for: BackendID.audiounit) == "系統內建音源")

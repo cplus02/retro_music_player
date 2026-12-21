@@ -8,7 +8,7 @@ import MidiEngineKit
 ///
 /// Backend honesty:
 /// - FluidSynth reports a real per-channel peak → used directly.
-/// - MT-32 / ADLMIDI / AudioUnit only have a mixed peak, so it is gated and
+/// - MT-32 / YMF262 / AudioUnit only have a mixed peak, so it is gated and
 ///   weighted by the channel's activity (volume, polyphony). It is a
 ///   *visual estimate*, not a per-part measurement.
 /// - CoreMIDI sends events to an external synth (no audio): level is the

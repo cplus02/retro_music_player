@@ -4,7 +4,7 @@
 # isolates the offending file(s) with fuzz-one and records findings.
 #
 #   python3 Scripts/fuzz-run.py --stage inspect|loadseek|render \
-#       --corpus DIR --backend adlmidi [--chunk 200] [--limit N]
+#       --corpus DIR --backend ymf262 [--chunk 200] [--limit N]
 #
 # Findings land in --findings DIR (copied seed files + findings.jsonl).
 # Exit code 0 = sweep finished (findings, if any, are data, not failure).

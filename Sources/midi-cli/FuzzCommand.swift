@@ -189,7 +189,7 @@ enum FuzzCommand {
         let deadline = Date().addingTimeInterval(2)
         var muted = [Bool](repeating: false, count: 16)
         var soloed = [Bool](repeating: false, count: 16)
-        let backendNames = ["fluidsynth", "adlmidi", "opl3", "opna"]
+        let backendNames = ["fluidsynth", "ymf262", "opna"]
         var op = 0
         while op < 40, Date() < deadline {
             op += 1

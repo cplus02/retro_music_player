@@ -1,9 +1,11 @@
 # Third-Party Licenses (S01)
 
 >  Native dependency inventory for MIDI Player. Versions + checksums are pinned in
-> `Scripts/deps.lock`; everything is built from source by `Scripts/fetch-deps.sh`
-> (no Homebrew binaries). **The app itself is GPL-3.0-or-later** (user decision
-> 2026-12-12, see `/LICENSE`) because it links libADLMIDI's GPL-3.0+ core.
+> `Scripts/fetch-deps.sh` (no Homebrew binaries). **The app itself is
+> GPL-3.0-or-later** (user decision 2026-12-12, see `/LICENSE`). That license
+> is unchanged by the FM engine consolidation below: the app's own code
+> remains GPL, and the third-party components it links keep their own
+> licenses (including the upstream algorithm sources credited below).
 > Copyright (C) 2026 Retro Music Player contributors. Source code:
 > https://github.com/cplus02/retro_music_player
 > The U12 bundle step copies the applicable license texts into `MIDIPlayer.app`
@@ -14,41 +16,1354 @@
 | Component | Version | License | Role |
 | :--- | :--- | :--- | :--- |
 | FluidSynth | 2.6.4 | LGPL-2.1-or-later | Main SoundFont (SF2/SF3/DLS) synth, dynamic `.dylib` |
-| libsndfile | 1.2.2 | LGPL-2.1-or-later | Sample I/O for FluidSynth (static, PIC) |
+| libsndfile | 1.2.2 | LGPL-2.1-or-later (embeds GSM610 TU Berlin, ALAC Apache-2.0 and G72x Sun notices — see below) | Sample I/O for FluidSynth (static, PIC) |
 | libogg | 1.3.6 | BSD-3-Clause | Ogg container for SF3 (static) |
-| libvorbis | 1.3.7 | BSD-3-Clause | Vorbis codec for SF3 (static) |
+| libvorbis | 1.3.7 | BSD-3-Clause (incl. TU Berlin preserved notice in `lpc.c` — see below) | Vorbis codec for SF3 (static) |
 | FLAC (libraries only) | 1.5.0 | BSD-3-Clause | Required by libsndfile's build gate (static) |
-| Opus | 1.6.1 | BSD-3-Clause | Required by libsndfile's build gate (static) |
-| libmt32emu (munt) | 2.8.6 | LGPL-2.1-or-later | MT-32/CM-32L emulator (BYOR), dynamic `.dylib` |
-| libsoxr | 0.1.3 | LGPL-2.1-or-later | Resampler for mt32emu 32kHz → 48kHz (static) |
-| libADLMIDI | 1.6.2.1 | GPL-3.0-or-later (core) | OPL3 FM synth (Nuked), dynamic `.dylib` |
+| Opus | 1.6.1 | BSD-3-Clause (incl. Koen Vos and Arm Limited 2024 copyright lines — see below) | Required by libsndfile's build gate (static) |
+| libmt32emu (munt) | 2.8.6 | LGPL-2.1-or-later (embeds sha1 by Micael Hildenborg, BSD-3 — see below) | MT-32/CM-32L emulator (BYOR), dynamic `.dylib` |
+| libsoxr | 0.1.3 | LGPL-2.1-or-later (incl. Takuya OOURA fft4g/dbesi0 notices — see below) | Resampler for mt32emu 32kHz → 48kHz (static) |
+| ymfm | commit 7c14828 (2026-12) | BSD-3-Clause | YMF262 (OPL3) chip emulation — the sole FM engine's chip — and YM2203 emulation for PLAY5 (OPNA backend), static |
+| ymfmidi | 0.6.0, commit 94b0ab1 | BSD-3-Clause | 32-step volume table & panning rules followed by the in-house Swift driver for the bundled DMXOPL3 bank (algorithms/data only; no ymfmidi code linked — see below) |
+| DMXOPL3 timbre bank (`dmxopl.wopl`) | DMXOPL master e83c144; byte-identical to ymfmidi 0.6.0 `GENMIDI.wopl` | MIT (see below) | Bundled default OPL3 timbre bank for the ymfm engine |
+| libADLMIDI (algorithm provenance only) | upstream master (reference, 2026-12-20) | MIT for `src/models/model_ail.c` & `src/wopl/wopl_file.h`; GPL-3.0-or-later for `src/adlmidi_opl3.cpp` (`do_ops`, rhythm map) | AIL volume model, scale flags & rhythm assignment followed by the Swift driver for user WOPL banks; no libADLMIDI code linked (see below) |
 | GeneralUser GS | 2.0.3 rev.6 | Custom permissive (see below) | Default bundled SoundFont |
-| ymfm | commit 7c14828 (2026-12) | BSD-3-Clause | YM2203 emulation for PLAY5 (OPNA backend), static |
 
 ## License notes
 
 ### LGPL-2.1 components (FluidSynth, libsndfile, libmt32emu, libsoxr)
 
-- `libfluidsynth` and `libmt32emu` ship as **dynamic libraries** inside the app's
-  `Contents/Frameworks/` (LGPL-2.1 §6 compliant: replaceable at runtime).
-- Transitive static libs (`libsndfile`, `libsoxr`, …) are rebuilt from pinned
-  source by `Scripts/fetch-deps.sh`; the script + `Scripts/deps.lock` serve as
-  the relink/source-availability mechanism. Upstream sources:
-  - https://github.com/FluidSynth/fluidsynth (LICENSE = LGPL-2.1)
-  - https://github.com/libsndfile/libsndfile (COPYING = LGPL-2.1; source headers: 2.1 or later)
-  - https://github.com/munt/munt (`mt32emu/COPYING.LESSER.txt` = LGPL-2.1)
-  - https://sourceforge.net/projects/soxr/ (LICENCE = LGPL-2.1-or-later)
+Versions, source URLs and SHA-256 checksums for every component below are
+pinned in `Scripts/deps.lock` (the single source of truth, sourced by
+`Scripts/fetch-deps.sh`); the extracted pinned sources live under
+`Vendor/src/`. The complete, unmodified GNU Lesser General Public License
+version 2.1 text is reproduced **once** after the per-component notes below;
+each component's applicable copyright/grant lines and special terms are
+recorded here individually, because the grant ("2.1 only" vs "2.1-or-later")
+comes from each component's own headers, not from the licence text alone.
+
+#### FluidSynth 2.6.4 (LGPL-2.1-or-later, dynamic `.dylib`)
+
+- Pinned: tag `v2.6.4`, commit
+  `38a823746e55b19aa703efaecd5933e214bc2d6f` (`Scripts/deps.lock`); shipped as
+  `libfluidsynth.3.6.4.dylib` inside `Contents/Frameworks/` via
+  `Vendor/Frameworks/FluidSynth.xcframework`.
+- Applicable copyright/grant lines (upstream headers, e.g.
+  `include/fluidsynth/synth.h` and `src/synth/fluid_synth.c` in the pinned
+  source): "Copyright (C) 2003 Peter Hanappe and others." Individual source
+  files carry their own holder/year lines in the pinned source, which govern
+  those files; `AUTHORS` in the pinned tarball lists contributors. The
+  headers grant the library under the GNU Lesser General Public License as
+  published by the Free Software Foundation, either version 2.1 of the
+  License, or (at your option) any later version.
+- Special terms for this build: it is built with `-Denable-libsndfile=ON`,
+  so the statically built libsndfile (and its static Ogg/Vorbis/FLAC/Opus
+  dependencies, below) is linked into `libfluidsynth`. One **local
+  modification** is applied by
+  `Scripts/fetch-deps.sh` (`build_fluidsynth()`):
+  `Scripts/patches/fluidsynth-sfloader-accessor.patch` adds
+  `fluid_synth_get_sfloader()` for memory-DLS loading; otherwise the library
+  is unmodified upstream 2.6.4. This patch is part of the corresponding
+  source for the shipped dylib (see "GPL/LGPL corresponding source" below).
+
+#### libsndfile 1.2.2 (LGPL-2.1-or-later, static, PIC)
+
+- Pinned release tarball (`Scripts/deps.lock`); built static-only into
+  `Vendor/prefix/lib/libsndfile.a` and linked into `libfluidsynth`.
+- Applicable copyright/grant lines: `include/sndfile.h` carries
+  "Copyright (C) 1999-2016 Erik de Castro Lopo <erikd@mega-nerd.com>" and
+  `src/sndfile.c` carries "Copyright (C) 1999-2018 Erik de Castro Lopo
+  <erikd@mega-nerd.com>"; both state the library is free software under the
+  GNU Lesser General Public License as published by the Free Software
+  Foundation, either version 2.1 of the License, or (at your option) any
+  later version. The tarball's `COPYING` file itself is the LGPL-2.1 text.
+- Special terms for this build: statically linked into `libfluidsynth`
+  (with the external Xiph codecs below); MPEG support is OFF. No source
+  modification.
+- libsndfile itself embeds three components under separate notices, all
+  linked into the shipped `libfluidsynth` and reproduced here because their
+  terms so require (or, for G72x, as attribution):
+
+  **GSM610 (TU Berlin) — notice to be preserved.** `src/GSM610/COPYRIGHT`
+  in the pinned tarball; use is permitted provided this notice is not
+  removed:
+
+```text
+Copyright 1992, 1993, 1994 by Jutta Degener and Carsten Bormann,
+Technische Universitaet Berlin
+
+Any use of this software is permitted provided that this notice is not
+removed and that neither the authors nor the Technische Universitaet Berlin
+are deemed to have made any representations as to the suitability of this
+software for any purpose nor are held responsible for any defects of
+this software.  THERE IS ABSOLUTELY NO WARRANTY FOR THIS SOFTWARE.
+
+As a matter of courtesy, the authors request to be informed about uses
+this software has found, about bugs in this software, and about any
+improvements that may be of general interest.
+
+Berlin, 28.11.1994
+Jutta Degener
+Carsten Bormann
+```
+
+  **ALAC (Apple) — Apache License 2.0.** Copyright lines from
+  `src/ALAC/alac_decoder.c` (identical in the other ALAC files):
+  "Copyright (c) 2011 Apple Inc. All rights reserved." and
+  "Copyright (C) 2012-2015 Erik de Castro Lopo
+  <erikd@mega-nerd.com>". No NOTICE file is included in the ALAC directory
+  of the pinned tarball, so Apache-2.0 section 4(d) NOTICE delivery is not
+  triggered; the full official Apache-2.0 text
+  (https://www.apache.org/licenses/LICENSE-2.0.txt) is reproduced here:
+
+```text
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+```
+
+  **G72x (Sun Microsystems) — header notice.** From `src/G72x/g721.c`
+  (identical in `g723_16/24/40.c` in the pinned tarball):
+
+```text
+/*
+ * This source code is a product of Sun Microsystems, Inc. and is provided
+ * for unrestricted use.  Users may copy or modify this source code without
+ * charge.
+ *
+ * SUN SOURCE CODE IS PROVIDED AS IS WITH NO WARRANTIES OF ANY KIND INCLUDING
+ * THE WARRANTIES OF DESIGN, MERCHANTIBILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE, OR ARISING FROM A COURSE OF DEALING, USAGE OR TRADE PRACTICE.
+ *
+ * Sun source code is provided with no support and without any obligation on
+ * the part of Sun Microsystems, Inc. to assist in its use, correction,
+ * modification or enhancement.
+ *
+ * SUN MICROSYSTEMS, INC. SHALL HAVE NO LIABILITY WITH RESPECT TO THE
+ * INFRINGEMENT OF COPYRIGHTS, TRADE SECRETS OR ANY PATENTS BY THIS SOFTWARE
+ * OR ANY PART THEREOF.
+ *
+ * In no event will Sun Microsystems, Inc. be liable for any lost revenue
+ * or profits or other special, indirect and consequential damages, even if
+ * Sun has been advised of the possibility of such damages.
+ *
+ * Sun Microsystems, Inc.
+ * 2550 Garcia Avenue
+ * Mountain View, California  94043
+```
+
+#### libmt32emu 2.8.6 / munt (LGPL-2.1-or-later, dynamic `.dylib`)
+
+- Pinned: tag `libmt32emu_2_8_6`, commit
+  `965213b0859ae11c970965f6ecb5b8e055ea9e40` (`Scripts/deps.lock`); shipped
+  as `libmt32emu.2.8.6.dylib` inside `Contents/Frameworks/` via
+  `Vendor/Frameworks/MT32Emu.xcframework`.
+- Applicable copyright/grant lines (upstream `mt32emu/README.md` in the
+  pinned source): "Copyright (C) 2003, 2004, 2005, 2006, 2008, 2009 Dean
+  Beeler, Jerome Fisher" and "Copyright (C) 2011-2026 Dean Beeler, Jerome
+  Fisher, Sergey V. Mikayev", under the GNU Lesser General Public License
+  as published by the Free Software Foundation, either version 2.1 of the
+  License, or (at your option) any later version. Per-file headers carry
+  their own year ranges in the pinned source (for example
+  `mt32emu/src/mt32emu.h` lines 1-2 run to 2022 and `mt32emu/src/Part.h`
+  lines 1-2 run to 2025) and govern those files.
+- Special terms for this build: built shared as a dylib, with the
+  statically built libsoxr below doing the resampling. Upstream ships
+  `mt32emu/COPYING.LESSER.txt` (the LGPL-2.1 text) together with
+  `mt32emu/COPYING.txt` (the GPL version 2 text the LGPL refers to). No
+  source modification.
+- libmt32emu embeds an SHA-1 implementation under BSD-3-Clause, not covered
+  by `COPYING.LESSER.txt`; reproduced verbatim from
+  `mt32emu/src/sha1/sha1.cpp` lines 1-26 in the pinned source:
+
+```text
+/*
+ Copyright (c) 2011, Micael Hildenborg
+ All rights reserved.
+
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of Micael Hildenborg nor the
+      names of its contributors may be used to endorse or promote products
+      derived from this software without specific prior written permission.
+
+ THIS SOFTWARE IS PROVIDED BY Micael Hildenborg ''AS IS'' AND ANY
+ EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ DISCLAIMED. IN NO EVENT SHALL Micael Hildenborg BE LIABLE FOR ANY
+ DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+#### libsoxr 0.1.3 (LGPL-2.1-or-later, static, PIC)
+
+- Pinned `-Source` tarball (`Scripts/deps.lock`); built static-only into
+  `Vendor/prefix/lib/libsoxr.a` and linked into `libmt32emu` for the
+  32 kHz -> 48 kHz resampling.
+- Applicable copyright/grant lines and special terms are in the upstream
+  `LICENCE` file, reproduced verbatim immediately below. Note in particular
+  LICENCE note 1 (works based on the `examples/` directory that are not
+  resampling examples are not derivative works of the examples) and note 2
+  (building with `pffft.c` requires the licence embedded in that file).
+  **PFFFT in this build:** the pinned build's CMake cache sets
+  `WITH_PFFFT=ON`, but the resulting `libsoxr.a` contains no `pffft.o`
+  (it contains `fft4g32.c.o`/`fft4g64.c.o` instead) and the shipped
+  `libmt32emu` dylib contains no pffft symbols — so PFFFT/FFTPACK code is
+  **not** linked into the shipped binary in this build. The embedded
+  header is nevertheless retained below for completeness per LICENCE
+  note 2; its terms would apply if a future build actually links
+  `pffft.c`. Examples are not built.
+- One **local modification** is applied by `Scripts/fetch-deps.sh`
+  (`build_soxr()`): `patches/soxr-arm64.patch` as named by `SOXR_PATCH` in
+  `Scripts/deps.lock` (vendored file: `Scripts/patches/soxr-arm64.patch`),
+  adding `__arm64__` SIMD guards because soxr 0.1.3 predates Apple Silicon.
+  This patch is part of the corresponding source for the shipped code.
+
+```text
+SoX Resampler Library       Copyright (c) 2007-18 robs@users.sourceforge.net
+
+This library is free software; you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License as published by
+the Free Software Foundation; either version 2.1 of the License, or (at
+your option) any later version.
+
+This library is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser
+General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public License
+along with this library; if not, see <https://www.gnu.org/licenses/>.
+
+
+Notes
+
+1. Re software in the `examples' directory: works that are not resampling
+examples but are based on the given examples -- for example, applications using
+the library -- shall not be considered to be derivative works of the examples.
+
+2. If building with pffft.c, see the licence embedded in that file.
+```
+
+libsoxr also embeds two components by Takuya OOURA, reproduced here:
+
+From `src/fft4g.c` lines 1-7 (note the request to refer to the package
+when modifying this code; this project's patch does not modify
+`fft4g.c`):
+
+```text
+/* Copyright Takuya OOURA, 1996-2001.
+
+You may use, copy, modify and distribute this code for any
+purpose (include commercial use) and without fee.  Please
+refer to this package when you modify this code.
+
+Package home:  http://www.kurims.kyoto-u.ac.jp/~ooura/fft.html
+```
+
+From `src/dbesi0.c` lines 1-7:
+
+```text
+/*  Copyright(C) 1996 Takuya OOURA
+
+You may use, copy, modify this code for any purpose and
+without fee.
+
+Package home:  http://www.kurims.kyoto-u.ac.jp/~ooura/bessel.html
+*/
+```
+
+Embedded licence header from `Vendor/src/soxr/src/pffft.c`, retained per
+LICENCE note 2 (not linked into the shipped binary in this build — see the
+PFFFT note above):
+
+```text
+/* https://bitbucket.org/jpommier/pffft/raw/483453d8f7661058e74aa4e7cf5c27bcd7887e7a/pffft.c
+ * with minor changes for libsoxr. */
+
+/* Copyright (c) 2013  Julien Pommier ( pommier@modartt.com )
+
+   Based on original fortran 77 code from FFTPACKv4 from NETLIB
+   (http://www.netlib.org/fftpack), authored by Dr Paul Swarztrauber
+   of NCAR, in 1985.
+
+   As confirmed by the NCAR fftpack software curators, the following
+   FFTPACKv5 license applies to FFTPACKv4 sources. My changes are
+   released under the same terms.
+
+   FFTPACK license:
+
+   http://www.cisl.ucar.edu/css/software/fftpack5/ftpk.html
+
+   Copyright (c) 2004 the University Corporation for Atmospheric
+   Research ("UCAR"). All rights reserved. Developed by NCAR's
+   Computational and Information Systems Laboratory, UCAR,
+   www.cisl.ucar.edu.
+
+   Redistribution and use of the Software in source and binary forms,
+   with or without modification, is permitted provided that the
+   following conditions are met:
+
+   - Neither the names of NCAR's Computational and Information Systems
+   Laboratory, the University Corporation for Atmospheric Research,
+   nor the names of its sponsors or contributors may be used to
+   endorse or promote products derived from this Software without
+   specific prior written permission.
+
+   - Redistributions of source code must retain the above copyright
+   notices, this list of conditions, and the disclaimer below.
+
+   - Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions, and the disclaimer below in the
+   documentation and/or other materials provided with the
+   distribution.
+
+   THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+   EXPRESS OR IMPLIED, INCLUDING, BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+   NONINFRINGEMENT. IN NO EVENT SHALL THE CONTRIBUTORS OR COPYRIGHT
+   HOLDERS BE LIABLE FOR ANY CLAIM, INDIRECT, INCIDENTAL, SPECIAL,
+   EXEMPLARY, OR CONSEQUENTIAL DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+   ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+   CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE
+   SOFTWARE.
+```
+
+#### GNU Lesser General Public License version 2.1 (complete text, reproduced once)
+
+The following is the complete, unmodified LGPL-2.1 text as shipped in the
+pinned FluidSynth 2.6.4 tarball at `Vendor/src/fluidsynth/LICENSE`. The
+other LGPL components ship the same licence version in their own pinned
+files (`Vendor/src/sndfile/COPYING`, `Vendor/src/munt/mt32emu/COPYING.LESSER.txt`,
+`Vendor/src/soxr/COPYING.LGPL`); those copies differ from this one only in
+Free Software Foundation address lines, indentation/blank lines and the
+example signature in "How to Apply These Terms", and remain the
+authoritative copies in the pinned sources.
+
+```text
+                  GNU LESSER GENERAL PUBLIC LICENSE
+                       Version 2.1, February 1999
+
+ Copyright (C) 1991, 1999 Free Software Foundation, Inc.
+ <https://fsf.org/>
+ Everyone is permitted to copy and distribute verbatim copies
+ of this license document, but changing it is not allowed.
+
+[This is the first released version of the Lesser GPL.  It also counts
+ as the successor of the GNU Library Public License, version 2, hence
+ the version number 2.1.]
+
+                            Preamble
+
+  The licenses for most software are designed to take away your
+freedom to share and change it.  By contrast, the GNU General Public
+Licenses are intended to guarantee your freedom to share and change
+free software--to make sure the software is free for all its users.
+
+  This license, the Lesser General Public License, applies to some
+specially designated software packages--typically libraries--of the
+Free Software Foundation and other authors who decide to use it.  You
+can use it too, but we suggest you first think carefully about whether
+this license or the ordinary General Public License is the better
+strategy to use in any particular case, based on the explanations below.
+
+  When we speak of free software, we are referring to freedom of use,
+not price.  Our General Public Licenses are designed to make sure that
+you have the freedom to distribute copies of free software (and charge
+for this service if you wish); that you receive source code or can get
+it if you want it; that you can change the software and use pieces of
+it in new free programs; and that you are informed that you can do
+these things.
+
+  To protect your rights, we need to make restrictions that forbid
+distributors to deny you these rights or to ask you to surrender these
+rights.  These restrictions translate to certain responsibilities for
+you if you distribute copies of the library or if you modify it.
+
+  For example, if you distribute copies of the library, whether gratis
+or for a fee, you must give the recipients all the rights that we gave
+you.  You must make sure that they, too, receive or can get the source
+code.  If you link other code with the library, you must provide
+complete object files to the recipients, so that they can relink them
+with the library after making changes to the library and recompiling
+it.  And you must show them these terms so they know their rights.
+
+  We protect your rights with a two-step method: (1) we copyright the
+library, and (2) we offer you this license, which gives you legal
+permission to copy, distribute and/or modify the library.
+
+  To protect each distributor, we want to make it very clear that
+there is no warranty for the free library.  Also, if the library is
+modified by someone else and passed on, the recipients should know
+that what they have is not the original version, so that the original
+author's reputation will not be affected by problems that might be
+introduced by others.
+
+  Finally, software patents pose a constant threat to the existence of
+any free program.  We wish to make sure that a company cannot
+effectively restrict the users of a free program by obtaining a
+restrictive license from a patent holder.  Therefore, we insist that
+any patent license obtained for a version of the library must be
+consistent with the full freedom of use specified in this license.
+
+  Most GNU software, including some libraries, is covered by the
+ordinary GNU General Public License.  This license, the GNU Lesser
+General Public License, applies to certain designated libraries, and
+is quite different from the ordinary General Public License.  We use
+this license for certain libraries in order to permit linking those
+libraries into non-free programs.
+
+  When a program is linked with a library, whether statically or using
+a shared library, the combination of the two is legally speaking a
+combined work, a derivative of the original library.  The ordinary
+General Public License therefore permits such linking only if the
+entire combination fits its criteria of freedom.  The Lesser General
+Public License permits more lax criteria for linking other code with
+the library.
+
+  We call this license the "Lesser" General Public License because it
+does Less to protect the user's freedom than the ordinary General
+Public License.  It also provides other free software developers Less
+of an advantage over competing non-free programs.  These disadvantages
+are the reason we use the ordinary General Public License for many
+libraries.  However, the Lesser license provides advantages in certain
+special circumstances.
+
+  For example, on rare occasions, there may be a special need to
+encourage the widest possible use of a certain library, so that it becomes
+a de-facto standard.  To achieve this, non-free programs must be
+allowed to use the library.  A more frequent case is that a free
+library does the same job as widely used non-free libraries.  In this
+case, there is little to gain by limiting the free library to free
+software only, so we use the Lesser General Public License.
+
+  In other cases, permission to use a particular library in non-free
+programs enables a greater number of people to use a large body of
+free software.  For example, permission to use the GNU C Library in
+non-free programs enables many more people to use the whole GNU
+operating system, as well as its variant, the GNU/Linux operating
+system.
+
+  Although the Lesser General Public License is Less protective of the
+users' freedom, it does ensure that the user of a program that is
+linked with the Library has the freedom and the wherewithal to run
+that program using a modified version of the Library.
+
+  The precise terms and conditions for copying, distribution and
+modification follow.  Pay close attention to the difference between a
+"work based on the library" and a "work that uses the library".  The
+former contains code derived from the library, whereas the latter must
+be combined with the library in order to run.
+
+                  GNU LESSER GENERAL PUBLIC LICENSE
+   TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
+
+  0. This License Agreement applies to any software library or other
+program which contains a notice placed by the copyright holder or
+other authorized party saying it may be distributed under the terms of
+this Lesser General Public License (also called "this License").
+Each licensee is addressed as "you".
+
+  A "library" means a collection of software functions and/or data
+prepared so as to be conveniently linked with application programs
+(which use some of those functions and data) to form executables.
+
+  The "Library", below, refers to any such software library or work
+which has been distributed under these terms.  A "work based on the
+Library" means either the Library or any derivative work under
+copyright law: that is to say, a work containing the Library or a
+portion of it, either verbatim or with modifications and/or translated
+straightforwardly into another language.  (Hereinafter, translation is
+included without limitation in the term "modification".)
+
+  "Source code" for a work means the preferred form of the work for
+making modifications to it.  For a library, complete source code means
+all the source code for all modules it contains, plus any associated
+interface definition files, plus the scripts used to control compilation
+and installation of the library.
+
+  Activities other than copying, distribution and modification are not
+covered by this License; they are outside its scope.  The act of
+running a program using the Library is not restricted, and output from
+such a program is covered only if its contents constitute a work based
+on the Library (independent of the use of the Library in a tool for
+writing it).  Whether that is true depends on what the Library does
+and what the program that uses the Library does.
+
+  1. You may copy and distribute verbatim copies of the Library's
+complete source code as you receive it, in any medium, provided that
+you conspicuously and appropriately publish on each copy an
+appropriate copyright notice and disclaimer of warranty; keep intact
+all the notices that refer to this License and to the absence of any
+warranty; and distribute a copy of this License along with the
+Library.
+
+  You may charge a fee for the physical act of transferring a copy,
+and you may at your option offer warranty protection in exchange for a
+fee.
+
+  2. You may modify your copy or copies of the Library or any portion
+of it, thus forming a work based on the Library, and copy and
+distribute such modifications or work under the terms of Section 1
+above, provided that you also meet all of these conditions:
+
+    a) The modified work must itself be a software library.
+
+    b) You must cause the files modified to carry prominent notices
+    stating that you changed the files and the date of any change.
+
+    c) You must cause the whole of the work to be licensed at no
+    charge to all third parties under the terms of this License.
+
+    d) If a facility in the modified Library refers to a function or a
+    table of data to be supplied by an application program that uses
+    the facility, other than as an argument passed when the facility
+    is invoked, then you must make a good faith effort to ensure that,
+    in the event an application does not supply such function or
+    table, the facility still operates, and performs whatever part of
+    its purpose remains meaningful.
+
+    (For example, a function in a library to compute square roots has
+    a purpose that is entirely well-defined independent of the
+    application.  Therefore, Subsection 2d requires that any
+    application-supplied function or table used by this function must
+    be optional: if the application does not supply it, the square
+    root function must still compute square roots.)
+
+These requirements apply to the modified work as a whole.  If
+identifiable sections of that work are not derived from the Library,
+and can be reasonably considered independent and separate works in
+themselves, then this License, and its terms, do not apply to those
+sections when you distribute them as separate works.  But when you
+distribute the same sections as part of a whole which is a work based
+on the Library, the distribution of the whole must be on the terms of
+this License, whose permissions for other licensees extend to the
+entire whole, and thus to each and every part regardless of who wrote
+it.
+
+Thus, it is not the intent of this section to claim rights or contest
+your rights to work written entirely by you; rather, the intent is to
+exercise the right to control the distribution of derivative or
+collective works based on the Library.
+
+In addition, mere aggregation of another work not based on the Library
+with the Library (or with a work based on the Library) on a volume of
+a storage or distribution medium does not bring the other work under
+the scope of this License.
+
+  3. You may opt to apply the terms of the ordinary GNU General Public
+License instead of this License to a given copy of the Library.  To do
+this, you must alter all the notices that refer to this License, so
+that they refer to the ordinary GNU General Public License, version 2,
+instead of to this License.  (If a newer version than version 2 of the
+ordinary GNU General Public License has appeared, then you can specify
+that version instead if you wish.)  Do not make any other change in
+these notices.
+
+  Once this change is made in a given copy, it is irreversible for
+that copy, so the ordinary GNU General Public License applies to all
+subsequent copies and derivative works made from that copy.
+
+  This option is useful when you wish to copy part of the code of
+the Library into a program that is not a library.
+
+  4. You may copy and distribute the Library (or a portion or
+derivative of it, under Section 2) in object code or executable form
+under the terms of Sections 1 and 2 above provided that you accompany
+it with the complete corresponding machine-readable source code, which
+must be distributed under the terms of Sections 1 and 2 above on a
+medium customarily used for software interchange.
+
+  If distribution of object code is made by offering access to copy
+from a designated place, then offering equivalent access to copy the
+source code from the same place satisfies the requirement to
+distribute the source code, even though third parties are not
+compelled to copy the source along with the object code.
+
+  5. A program that contains no derivative of any portion of the
+Library, but is designed to work with the Library by being compiled or
+linked with it, is called a "work that uses the Library".  Such a
+work, in isolation, is not a derivative work of the Library, and
+therefore falls outside the scope of this License.
+
+  However, linking a "work that uses the Library" with the Library
+creates an executable that is a derivative of the Library (because it
+contains portions of the Library), rather than a "work that uses the
+library".  The executable is therefore covered by this License.
+Section 6 states terms for distribution of such executables.
+
+  When a "work that uses the Library" uses material from a header file
+that is part of the Library, the object code for the work may be a
+derivative work of the Library even though the source code is not.
+Whether this is true is especially significant if the work can be
+linked without the Library, or if the work is itself a library.  The
+threshold for this to be true is not precisely defined by law.
+
+  If such an object file uses only numerical parameters, data
+structure layouts and accessors, and small macros and small inline
+functions (ten lines or less in length), then the use of the object
+file is unrestricted, regardless of whether it is legally a derivative
+work.  (Executables containing this object code plus portions of the
+Library will still fall under Section 6.)
+
+  Otherwise, if the work is a derivative of the Library, you may
+distribute the object code for the work under the terms of Section 6.
+Any executables containing that work also fall under Section 6,
+whether or not they are linked directly with the Library itself.
+
+  6. As an exception to the Sections above, you may also combine or
+link a "work that uses the Library" with the Library to produce a
+work containing portions of the Library, and distribute that work
+under terms of your choice, provided that the terms permit
+modification of the work for the customer's own use and reverse
+engineering for debugging such modifications.
+
+  You must give prominent notice with each copy of the work that the
+Library is used in it and that the Library and its use are covered by
+this License.  You must supply a copy of this License.  If the work
+during execution displays copyright notices, you must include the
+copyright notice for the Library among them, as well as a reference
+directing the user to the copy of this License.  Also, you must do one
+of these things:
+
+    a) Accompany the work with the complete corresponding
+    machine-readable source code for the Library including whatever
+    changes were used in the work (which must be distributed under
+    Sections 1 and 2 above); and, if the work is an executable linked
+    with the Library, with the complete machine-readable "work that
+    uses the Library", as object code and/or source code, so that the
+    user can modify the Library and then relink to produce a modified
+    executable containing the modified Library.  (It is understood
+    that the user who changes the contents of definitions files in the
+    Library will not necessarily be able to recompile the application
+    to use the modified definitions.)
+
+    b) Use a suitable shared library mechanism for linking with the
+    Library.  A suitable mechanism is one that (1) uses at run time a
+    copy of the library already present on the user's computer system,
+    rather than copying library functions into the executable, and (2)
+    will operate properly with a modified version of the library, if
+    the user installs one, as long as the modified version is
+    interface-compatible with the version that the work was made with.
+
+    c) Accompany the work with a written offer, valid for at
+    least three years, to give the same user the materials
+    specified in Subsection 6a, above, for a charge no more
+    than the cost of performing this distribution.
+
+    d) If distribution of the work is made by offering access to copy
+    from a designated place, offer equivalent access to copy the above
+    specified materials from the same place.
+
+    e) Verify that the user has already received a copy of these
+    materials or that you have already sent this user a copy.
+
+  For an executable, the required form of the "work that uses the
+Library" must include any data and utility programs needed for
+reproducing the executable from it.  However, as a special exception,
+the materials to be distributed need not include anything that is
+normally distributed (in either source or binary form) with the major
+components (compiler, kernel, and so on) of the operating system on
+which the executable runs, unless that component itself accompanies
+the executable.
+
+  It may happen that this requirement contradicts the license
+restrictions of other proprietary libraries that do not normally
+accompany the operating system.  Such a contradiction means you cannot
+use both them and the Library together in an executable that you
+distribute.
+
+  7. You may place library facilities that are a work based on the
+Library side-by-side in a single library together with other library
+facilities not covered by this License, and distribute such a combined
+library, provided that the separate distribution of the work based on
+the Library and of the other library facilities is otherwise
+permitted, and provided that you do these two things:
+
+    a) Accompany the combined library with a copy of the same work
+    based on the Library, uncombined with any other library
+    facilities.  This must be distributed under the terms of the
+    Sections above.
+
+    b) Give prominent notice with the combined library of the fact
+    that part of it is a work based on the Library, and explaining
+    where to find the accompanying uncombined form of the same work.
+
+  8. You may not copy, modify, sublicense, link with, or distribute
+the Library except as expressly provided under this License.  Any
+attempt otherwise to copy, modify, sublicense, link with, or
+distribute the Library is void, and will automatically terminate your
+rights under this License.  However, parties who have received copies,
+or rights, from you under this License will not have their licenses
+terminated so long as such parties remain in full compliance.
+
+  9. You are not required to accept this License, since you have not
+signed it.  However, nothing else grants you permission to modify or
+distribute the Library or its derivative works.  These actions are
+prohibited by law if you do not accept this License.  Therefore, by
+modifying or distributing the Library (or any work based on the
+Library), you indicate your acceptance of this License to do so, and
+all its terms and conditions for copying, distributing or modifying
+the Library or works based on it.
+
+  10. Each time you redistribute the Library (or any work based on the
+Library), the recipient automatically receives a license from the
+original licensor to copy, distribute, link with or modify the Library
+subject to these terms and conditions.  You may not impose any further
+restrictions on the recipients' exercise of the rights granted herein.
+You are not responsible for enforcing compliance by third parties with
+this License.
+
+  11. If, as a consequence of a court judgment or allegation of patent
+infringement or for any other reason (not limited to patent issues),
+conditions are imposed on you (whether by court order, agreement or
+otherwise) that contradict the conditions of this License, they do not
+excuse you from the conditions of this License.  If you cannot
+distribute so as to satisfy simultaneously your obligations under this
+License and any other pertinent obligations, then as a consequence you
+may not distribute the Library at all.  For example, if a patent
+license would not permit royalty-free redistribution of the Library by
+all those who receive copies directly or indirectly through you, then
+the only way you could satisfy both it and this License would be to
+refrain entirely from distribution of the Library.
+
+If any portion of this section is held invalid or unenforceable under any
+particular circumstance, the balance of the section is intended to apply,
+and the section as a whole is intended to apply in other circumstances.
+
+It is not the purpose of this section to induce you to infringe any
+patents or other property right claims or to contest validity of any
+such claims; this section has the sole purpose of protecting the
+integrity of the free software distribution system which is
+implemented by public license practices.  Many people have made
+generous contributions to the wide range of software distributed
+through that system in reliance on consistent application of that
+system; it is up to the author/donor to decide if he or she is willing
+to distribute software through any other system and a licensee cannot
+impose that choice.
+
+This section is intended to make thoroughly clear what is believed to
+be a consequence of the rest of this License.
+
+  12. If the distribution and/or use of the Library is restricted in
+certain countries either by patents or by copyrighted interfaces, the
+original copyright holder who places the Library under this License may add
+an explicit geographical distribution limitation excluding those countries,
+so that distribution is permitted only in or among countries not thus
+excluded.  In such case, this License incorporates the limitation as if
+written in the body of this License.
+
+  13. The Free Software Foundation may publish revised and/or new
+versions of the Lesser General Public License from time to time.
+Such new versions will be similar in spirit to the present version,
+but may differ in detail to address new problems or concerns.
+
+Each version is given a distinguishing version number.  If the Library
+specifies a version number of this License which applies to it and
+"any later version", you have the option of following the terms and
+conditions either of that version or of any later version published by
+the Free Software Foundation.  If the Library does not specify a
+license version number, you may choose any version ever published by
+the Free Software Foundation.
+
+  14. If you wish to incorporate parts of the Library into other free
+programs whose distribution conditions are incompatible with these,
+write to the author to ask for permission.  For software which is
+copyrighted by the Free Software Foundation, write to the Free
+Software Foundation; we sometimes make exceptions for this.  Our
+decision will be guided by the two goals of preserving the free status
+of all derivatives of our free software and of promoting the sharing
+and reuse of software generally.
+
+                            NO WARRANTY
+
+  15. BECAUSE THE LIBRARY IS LICENSED FREE OF CHARGE, THERE IS NO
+WARRANTY FOR THE LIBRARY, TO THE EXTENT PERMITTED BY APPLICABLE LAW.
+EXCEPT WHEN OTHERWISE STATED IN WRITING THE COPYRIGHT HOLDERS AND/OR
+OTHER PARTIES PROVIDE THE LIBRARY "AS IS" WITHOUT WARRANTY OF ANY
+KIND, EITHER EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE.  THE ENTIRE RISK AS TO THE QUALITY AND PERFORMANCE OF THE
+LIBRARY IS WITH YOU.  SHOULD THE LIBRARY PROVE DEFECTIVE, YOU ASSUME
+THE COST OF ALL NECESSARY SERVICING, REPAIR OR CORRECTION.
+
+  16. IN NO EVENT UNLESS REQUIRED BY APPLICABLE LAW OR AGREED TO IN
+WRITING WILL ANY COPYRIGHT HOLDER, OR ANY OTHER PARTY WHO MAY MODIFY
+AND/OR REDISTRIBUTE THE LIBRARY AS PERMITTED ABOVE, BE LIABLE TO YOU
+FOR DAMAGES, INCLUDING ANY GENERAL, SPECIAL, INCIDENTAL OR
+CONSEQUENTIAL DAMAGES ARISING OUT OF THE USE OR INABILITY TO USE THE
+LIBRARY (INCLUDING BUT NOT LIMITED TO LOSS OF DATA OR DATA BEING
+RENDERED INACCURATE OR LOSSES SUSTAINED BY YOU OR THIRD PARTIES OR A
+FAILURE OF THE LIBRARY TO OPERATE WITH ANY OTHER SOFTWARE), EVEN IF
+SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGES.
+
+                     END OF TERMS AND CONDITIONS
+
+           How to Apply These Terms to Your New Libraries
+
+  If you develop a new library, and you want it to be of the greatest
+possible use to the public, we recommend making it free software that
+everyone can redistribute and change.  You can do so by permitting
+redistribution under these terms (or, alternatively, under the terms of the
+ordinary General Public License).
+
+  To apply these terms, attach the following notices to the library.  It is
+safest to attach them to the start of each source file to most effectively
+convey the exclusion of warranty; and each file should have at least the
+"copyright" line and a pointer to where the full notice is found.
+
+    <one line to give the library's name and a brief idea of what it does.>
+    Copyright (C) <year>  <name of author>
+
+    This library is free software; you can redistribute it and/or
+    modify it under the terms of the GNU Lesser General Public
+    License as published by the Free Software Foundation; either
+    version 2.1 of the License, or (at your option) any later version.
+
+    This library is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+    Lesser General Public License for more details.
+
+    You should have received a copy of the GNU Lesser General Public
+    License along with this library; if not, see <https://www.gnu.org/licenses/>.
+
+Also add information on how to contact you by electronic and paper mail.
+
+You should also get your employer (if you work as a programmer) or your
+school, if any, to sign a "copyright disclaimer" for the library, if
+necessary.  Here is a sample; alter the names:
+
+  Yoyodyne, Inc., hereby disclaims all copyright interest in the
+  library `Frob' (a library for tweaking knobs) written by James Random Hacker.
+
+  <signature of Moe Ghoul>, 1 April 1990
+  Moe Ghoul, President of Vice
+
+That's all there is to it!
+```
 
 ### BSD-3-Clause components (libogg, libvorbis, FLAC libraries, Opus)
 
-- Permissive; statically linked. Copyright/attribution:
-  - libogg / libvorbis / Opus / FLAC libraries © Xiph.Org Foundation
-    (https://xiph.org, https://opus-codec.org).
-- NOTE on FLAC: only the BSD-licensed **libraries** are built
-  (`-DBUILD_PROGRAMS=OFF`). The GPL-licensed `flac`/`metaflac` CLI tools are
-  present in the upstream tarball but never compiled; the GPL tripwire in
-  `fetch-deps.sh` scans exactly the compiled translation units
-  (`compile_commands.json`) to enforce this.
+All four are Xiph.Org components, statically linked (PIC) into the prefix
+build and into `libfluidsynth` via libsndfile; none is built shared
+(`fetch-deps.sh` fails if any `.dylib` appears in `Vendor/prefix`). Each
+component's original `COPYING` file from its pinned tarball is reproduced
+verbatim below. Copyright/attribution in brief: libogg / libvorbis /
+Opus / FLAC (codec libraries) — Xiph.Org Foundation and the individual
+holders named in each text.
+
+#### libogg 1.3.6 — copyright and full licence text (`Vendor/src/ogg/COPYING`)
+
+```text
+Copyright (c) 2002, Xiph.org Foundation
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+- Neither the name of the Xiph.org Foundation nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+#### libvorbis 1.3.7 — copyright and full licence text (`Vendor/src/vorbis/COPYING`)
+
+```text
+Copyright (c) 2002-2020 Xiph.org Foundation
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+- Neither the name of the Xiph.org Foundation nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+Additional preserved notice in libvorbis: `lib/lpc.c` in the pinned
+tarball states that the entirety of that file is freely redistributable
+on the condition that both copyright notices therein are preserved
+without modification, and embeds the following Degener/Bormann notice.
+It is not part of the libvorbis `COPYING` text above, so it is reproduced
+here verbatim from `lib/lpc.c` lines 23-43:
+
+```text
+/* Preserved Copyright: *********************************************/
+
+/* Copyright 1992, 1993, 1994 by Jutta Degener and Carsten Bormann,
+Technische Universita"t Berlin
+
+Any use of this software is permitted provided that this notice is not
+removed and that neither the authors nor the Technische Universita"t
+Berlin are deemed to have made any representations as to the
+suitability of this software for any purpose nor are held responsible
+for any defects of this software. THERE IS ABSOLUTELY NO WARRANTY FOR
+THIS SOFTWARE.
+
+As a matter of courtesy, the authors request to be informed about uses
+this software has found, about bugs in this software, and about any
+improvements that may be of general interest.
+
+Berlin, 28.11.1994
+Jutta Degener
+Carsten Bormann
+
+*********************************************************************/
+```
+
+#### FLAC 1.5.0 libraries only — copyright and full licence text (`Vendor/src/flac/COPYING.Xiph`)
+
+Only the BSD-licensed FLAC **codec libraries** are built
+(`-DBUILD_PROGRAMS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF` in
+`build_flac()`); the GPL-licensed `flac`/`metaflac` CLI tools present in the
+upstream tarball are never compiled, and the GPL tripwire in
+`fetch-deps.sh` scans exactly the compiled translation units
+(`compile_commands.json`) to enforce this. Accordingly the applicable text
+reproduced here is upstream `COPYING.Xiph` **only** — the tarball's
+`COPYING.GPL`, `COPYING.LGPL` and `COPYING.FDL` files govern other upstream
+components (the CLI programs, other programs/libraries/plugins, and the
+documentation, per `README.md` in the pinned tarball) and are intentionally
+**not** reproduced as terms of this build; do not substitute the GPL text
+for the libraries.
+
+```text
+Copyright (C) 2000-2009  Josh Coalson
+Copyright (C) 2011-2025  Xiph.Org Foundation
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+- Neither the name of the Xiph.Org Foundation nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+#### Opus 1.6.1 — copyright and full licence text, including patent notice (`Vendor/src/opus/COPYING`)
+
+The text below is reproduced complete, including the closing paragraph of
+the original `COPYING` file stating that Opus is subject to the
+royalty-free patent licenses specified at the listed IETF datatracker
+disclosures (Xiph.Org Foundation, Microsoft Corporation and Broadcom
+Corporation); that paragraph is part of the upstream file, not an addition.
+Note also that Opus's third clause, as written upstream, names the Internet
+Society, IETF and IETF Trust rather than Xiph.Org.
+
+```text
+Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
+                    Jean-Marc Valin, Timothy B. Terriberry,
+                    CSIRO, Gregory Maxwell, Mark Borgerding,
+                    Erik de Castro Lopo, Mozilla, Amazon
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+- Neither the name of Internet Society, IETF or IETF Trust, nor the
+names of specific contributors, may be used to endorse or promote
+products derived from this software without specific prior written
+permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Opus is subject to the royalty-free patent licenses which are
+specified at:
+
+Xiph.Org Foundation:
+https://datatracker.ietf.org/ipr/1524/
+
+Microsoft Corporation:
+https://datatracker.ietf.org/ipr/1914/
+
+Broadcom Corporation:
+https://datatracker.ietf.org/ipr/1526/
+```
+
+Additional copyright lines in Opus, not in the collective list in
+`COPYING` above: "Copyright (c) 2013, Koen Vos" (`silk/LPC_fit.c`, with
+Jean-Marc Valin and Koen Vos also credited as "Written by" in
+`src/opus.c` and `src/opus_decoder.c`), and "Copyright (c) 2024 Arm
+Limited" (`src/opus.c`, `src/opus_decoder.c`, `celt/mathops.c`).
+
+### GPL/LGPL corresponding source, modifications, and relinking/replacement
+
+**Correction of earlier wording.** An earlier version of this section
+stated that the transitive static libraries are rebuilt by
+`Scripts/fetch-deps.sh` and that "the script + `Scripts/deps.lock` serve as
+the relink/source-availability mechanism". That was misleading and is
+corrected here: `Scripts/fetch-deps.sh` and `Scripts/deps.lock` are a
+pinned **build recipe**, not by themselves source-availability compliance.
+Whoever distributes the app binary (or either `.dylib`) must actually
+furnish the corresponding source for the exact versions distributed —
+accompanying the binary, or by an equivalent prominently offered download
+or written offer valid for as long as the applicable licence (GPL-3.0 for
+the app itself; LGPL-2.1 for the libraries above) requires — including the
+build scripts and patches needed to rebuild and relink modified library
+versions. **This document does not claim that a separate source package has
+been uploaded.** The project source URL stated at the top of this file is
+this project's stated source location; a distributor must verify that it
+actually serves the corresponding source for the distributed build before
+distributing, and must not rely on this notice alone.
+
+The corresponding source for a distributed build comprises:
+
+- this app's own GPL-3.0-or-later source at the version/commit
+  corresponding to the distributed binary (see `/LICENSE` and the source
+  URL at the top of this file);
+- the complete pinned upstream sources of FluidSynth, libsndfile,
+  libmt32emu (munt), libsoxr and the static Xiph libraries (URLs and
+  SHA-256 checksums in `Scripts/deps.lock`), **as modified by this
+  project** — namely with `Scripts/patches/fluidsynth-sfloader-accessor.patch`
+  applied to FluidSynth and `Scripts/patches/soxr-arm64.patch` (the
+  `SOXR_PATCH` entry in `Scripts/deps.lock`) applied to libsoxr, both
+  applied by `Scripts/fetch-deps.sh` — together with `Scripts/fetch-deps.sh`
+  and `Scripts/deps.lock` themselves, so the libraries can be rebuilt from
+  that source exactly as shipped;
+- the copyright and licence notices in this file (bundled into the app at
+  `Contents/Resources/THIRD_PARTY_LICENSES.md`, with `/LICENSE` copied to
+  `Contents/Resources/LICENSE.txt`, by `Scripts/bundle-app.sh`).
+
+Modifications must not strip or alter the upstream copyright/licence
+notices, and modified library source must be provided as modified so
+recipients can see and reuse it under the same licence terms; changes to
+the GPL-licensed app code itself are conveyed under GPL-3.0-or-later.
+
+**Rebuilding and replacing the two dynamic libraries.** `libfluidsynth`
+and `libmt32emu` are replaceable at runtime: they ship as dylibs in the
+app's `Contents/Frameworks/` (copied by `Scripts/bundle-app.sh` from
+`Vendor/Frameworks/FluidSynth.xcframework/macos-arm64/` and
+`Vendor/Frameworks/MT32Emu.xcframework/macos-arm64/`), and the bundle step
+rewrites their install names to `@executable_path/../Frameworks/<name>`
+and adds that `@executable_path/../Frameworks` rpath to the executable.
+
+1. Rebuild from pinned source (relinking any modified static libraries —
+   libsndfile/libogg/libvorbis/FLAC/Opus into `libfluidsynth`, libsoxr into
+   `libmt32emu` — in the process). From the repository root:
+
+   ```sh
+   bash Scripts/fetch-deps.sh --force
+   ```
+
+   This downloads the archives pinned in `Scripts/deps.lock` (verifying
+   each SHA-256), builds the static prefix under `Vendor/prefix/`, and
+   recreates `Vendor/Frameworks/FluidSynth.xcframework` and
+   `Vendor/Frameworks/MT32Emu.xcframework`.
+
+   **Warning — `--force`/`--clean` wipe local edits under `Vendor/src/`.**
+   Whenever a dependency is (re)built, `fetch-deps.sh` re-extracts its
+   pinned tarball over `Vendor/src/<dep>` (`rm -rf` first) and only then
+   applies the patches it knows about (the two in `Scripts/patches/`
+   named above); any hand edits made inside `Vendor/src/` are destroyed,
+   and `--clean` additionally deletes `Vendor/src/`, `Vendor/build/`,
+   `Vendor/prefix/` and `Vendor/Frameworks/`. The per-dependency stamps
+   in `Vendor/build/.stamps` track only the hash of `Scripts/deps.lock`,
+   so editing files under `Vendor/src/` alone may conversely be silently
+   skipped on a plain re-run. Therefore, to relink a **modified** LGPL
+   library: first save your changes outside `Vendor/src/` (as a patch
+   file, or a copied source tree); a change stored as a patch under
+   `Scripts/patches/` and wired into the corresponding `build_<dep>()`
+   in `fetch-deps.sh` survives `--force`, whereas an in-place edit under
+   `Vendor/src/` does not — re-apply your saved patch after extraction
+   (or build that one dependency manually from your copied tree using
+   the CMake options in `fetch-deps.sh`) before re-running this step, so
+   the modified code is actually linked into the rebuilt dylib.
+2. Re-bundle (or replace in place). Re-running `Scripts/bundle-app.sh`
+   rebuilds the app and copies the two rebuilt dylibs into
+   `Contents/Frameworks/` with the install-name rewrite and signing
+   described above. To replace a dylib in an existing bundle by hand
+   instead: keep the same file name (`libfluidsynth.3.6.4.dylib` or
+   `libmt32emu.2.8.6.dylib`), copy it into `Contents/Frameworks/`, reset
+   its install name with
+   `install_name_tool -id "@executable_path/../Frameworks/<name>" <dylib>`,
+   and re-sign the dylib and the app (`codesign --force --sign -`) — the
+   bundle's ad-hoc signatures no longer cover a replaced binary. A
+   replacement under a different file name will not be loaded unless the
+   executable's load commands are updated to match.
 
 ### GeneralUser GS v2.0.3 — License v2.0 (S. Christian Collins)
 
@@ -114,41 +1429,248 @@ Thank you!
 -~Chris
 ```
 
-## libADLMIDI (GPL-3.0-or-later core) — included; app is GPL
+## ymfm YMF262 (OPL3) (BSD-3-Clause) — the sole FM engine
 
-- Version 1.6.2.1 (Wohlstand/libADLMIDI). Finding (verified 2026-12-11): the
-  README license matrix ends with "**Other parts of library are licensed
-  under GPLv3+**", and the unavoidable core file `src/adlmidi.cpp` carries a
-  GPL-3.0+ header. Disabling the GPL emulator cores is therefore **not
-  sufficient** to avoid GPL — any use pulls GPL-3.0 into the product.
-- Decision (user, 2026-12-12): ship the whole app as **GPL-3.0-or-later**
-  (see `/LICENSE`) instead of dropping OPL3. This file + `/LICENSE` + the
-  pinned source builds (`Scripts/fetch-deps.sh`) are the compliance basis;
-  the U12 bundle must convey the GPL notice and source availability.
-- Build config: minimal emulator set (`USE_DOSBOX/MAME/NUKED_LLE=OFF`,
-  keeping Nuked/Opal/Java/ESFMu/YMFM) for binary size, `WITH_MIDI_SEQUENCER=OFF`
-  (own engine sequences), `WITH_EMBEDDED_BANKS=ON`. Dynamic `.dylib` in
-  `ADLMIDI.xcframework`.
+- The app's only FM (OPL3) engine is the YMF262 chip emulation from Aaron
+  Giles' ymfm (BSD-3-Clause, commit
+  `7c14828549bcfc0fde5347aa32518eb25386d68b`,
+  https://github.com/aaronsgiles/ymfm; full license text in the ymfm
+  section below, which covers both chips). Chip-level synthesis
+  (register-level YMF262 rendering) is ymfm's.
+- The Swift driver in `Sources/MidiBackends/YMFM262/`
+  (GPL-3.0-or-later, like the rest of the app) is **not wholly original**:
+  its voice-level algorithm tables and formulas follow upstream sources:
+  - The `do_ops` table (which operators of a 2-op/4-op voice pair get the
+    channel-volume/expression scaling, per FM/AM connection) follows
+    `OPL3::touchNote` in libADLMIDI's `src/adlmidi_opl3.cpp`. That file is
+    GPL-3.0-or-later: "Original ADLMIDI code: Copyright (c) 2010-2014
+    Joel Yliluoma <bisqwit@iki.fi>; ADLMIDI Library API: Copyright (c)
+    2015-2026 Vitaly Novichkov <admin@wohlnet.ru>".
+  - The AIL volume model (`oplModel_ailVolume` and its 16-entry velocity
+    graph `s_ail_vel_graph`) follows libADLMIDI's `src/models/model_ail.c`.
+    Copyright (c) 2025-2026 Vitaly Novichkov <admin@wohlnet.ru>, MIT License
+    (full text below).
+  - The rhythm-mode operator assignment (which physical operator(s) each
+    drum kind uses) follows `g_operatorsMap` in `src/adlmidi_opl3.cpp`
+    (GPL-3.0-or-later header above), and the WOPL rhythm-mode flag bits
+    (`WOPL_RhythmModeMask`, 0x38) follow `src/wopl/wopl_file.h`:
+    "Wohlstand's OPL3 Bank File, Copyright (c) 2015-2026 Vitaly Novichkov
+    <admin@wohlnet.ru>", MIT License.
+  - For the bundled DMXOPL3 bank only, the 32-step volume table and the
+    panning rules follow ymfmidi (BSD-3-Clause; see the ymfmidi section
+    below). The CC11 expression synthesis feeding that table is the AIL
+    CC7*CC11 stage above, not upstream ymfmidi behavior.
+- Difference from linking upstream drivers: no libADLMIDI or ymfmidi code,
+  library, or binary is linked into, shipped with, or called by the app,
+  and there is no vendored OPLPlayer in the build; sound is rendered by
+  the in-house Swift driver over ymfm's YMF262 master. Only the
+  tables/formulas listed above were ported into this project's Swift
+  driver, under their respective licenses, and they are credited here as
+  upstream sources. The WOPL bank parser/register planning in this
+  project likewise implement Wohlstand's published WOPL layout under
+  GPL-3.0-or-later.
+- The app itself remains **GPL-3.0-or-later** (see `/LICENSE`); this file +
+  `/LICENSE` + the pinned source builds are the compliance basis, and the
+  bundle step must convey the GPL notice and source availability.
 
-## In-house OPL3 (MIT) — optional second FM engine
+MIT License notice for `model_ail.c` (Copyright (c) 2025-2026 Vitaly
+Novichkov) and `wopl_file.h` (Copyright (c) 2015-2026 Vitaly Novichkov),
+reproduced as its terms require:
 
-- Engine code: MIT (`Engines/opl3/LICENSE`), written for this project, zero
-  third-party crate dependencies. Full Rust source lives in this repository at
-  `Engines/opl3/`. Linked as a static library from `Binaries/OPL3.xcframework`
-  (arm64); `Scripts/build-opl3.sh` rebuilds it reproducibly from `Engines/opl3/`
-  (rustc 1.97.1, `cargo build --offline --release`, opt-level 3, panic = unwind,
-  no LTO; normal Swift builds do not require Rust unless regenerating the
-  framework).
-- The bundled timbre file `fatman.wopl` is the AIL Fat Man bank already
-  embedded in libADLMIDI (GPL-3.0-or-later). It is not part of the MIT
-  engine. Shipping it does not change the app's GPL-3.0-or-later license.
-- Default FM engine remains libADLMIDI. The in-house engine is opt-in.
+```text
+MIT License
+
+Copyright (c) 2025-2026 Vitaly Novichkov <admin@wohlnet.ru> (model_ail.c)
+Copyright (c) 2015-2026 Vitaly Novichkov <admin@wohlnet.ru> (wopl_file.h)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## DMXOPL3 timbre bank (MIT) — bundled default OPL3 bank
+
+- The bundled `dmxopl.wopl` (SHA-256
+  `f2e7fb4b644f26f0650b41b8f7d324dedd86c420d14d156f4bae9a1e58be9161`,
+  212069 bytes) is byte-identical to both `GENMIDI(GS).wopl` in
+  sneakernets/DMXOPL (master commit
+  `e83c144a2e6d3c283e20f9d16d011126931892f5`, 2018-07-13) and
+  `GENMIDI.wopl` in devinacker/ymfmidi (master commit
+  `94b0ab10f901c2208ffe8c28f7373e56a782dde7`, version 0.6.0, 2024-08-24).
+  Verified by SHA-256 comparison against both upstream files.
+- WOPL v3 header: 22 melodic banks + 3 percussion banks; bank flags
+  `0x00` (deep tremolo off, deep vibrato off, MT-32 defaults off);
+  volume-model byte 0. Bank 0 is the GM bank (MSB 0 / LSB 0); the
+  remaining banks are GS/XG banks. Not bundled: DMXOPL's repository-root
+  `GENMIDI.wopl` (SHA-256
+  `87bc5cf20e49a37e15557c52d95d25ffd153728ff8dcfb8166f92469cfe39862`,
+  16983 bytes, 1 melodic + 1 percussion bank, volume-model byte 1) is a
+  different GM-only file and is not byte-identical to ymfmidi's bank.
+- Credit, per the DMXOPL README ("I'd like to use this in my project.
+  Go ahead, just give credit"): "DMXOPL3 by Sneakernets". Upstream:
+  https://github.com/sneakernets/DMXOPL . Users may select their own
+  WOPL bank in Settings; the bundled bank is only the default, and
+  user-selected external banks keep the AIL volume model credited in
+  the ymfm section above.
+- Full MIT license text, as its terms require (the upstream `LICENSE`
+  file leaves the copyright holder's name blank after
+  `Copyright (c) 2017`; reproduced verbatim):
+
+```text
+MIT License
+
+Copyright (c) 2017
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## ymfmidi (BSD-3-Clause) — 32-step volume & panning algorithms followed (no OPLPlayer code used)
+
+- Devin Acker's ymfmidi (https://github.com/devinacker/ymfmidi, master
+  commit `94b0ab10f901c2208ffe8c28f7373e56a782dde7`, version 0.6.0,
+  2024-08-24), BSD-3-Clause (full text below). The bundled bank file is
+  adopted from DMXOPL under MIT above; ymfmidi's BSD license does not
+  relicense that bank, and the two are credited separately.
+- No ymfmidi code is linked, shipped, or called by the app. For the
+  bundled DMXOPL3 bank only, the in-house Swift driver follows ymfmidi's
+  `updateVolume` and `updatePanning` algorithms (`src/player.cpp` at
+  commit `94b0ab1`):
+  - `updateVolume` uses the 32-entry `opl_volume_map`
+    (80, 63, 40, 36, 32, 28, 23, 21, 19, 17, 15, 14, 13, 12, 11, 10, 9, 8,
+    7, 6, 5, 5, 4, 4, 3, 3, 2, 2, 1, 1, 0, 0), indexed by
+    `(velocity * channel volume) >> 9` and added to the active
+    carriers' operator levels (capped at `0x3f`). ymfmidi's own comment
+    on the table reads: "lookup table shamelessly stolen from
+    Nuke.YKT" — the table's origin is credited to Nuke.YKT as upstream
+    records it; no separate license terms for that table are stated
+    upstream, and none are claimed here.
+  - `updatePanning` (stereo only): channel pan `< 32` selects the left
+    output only, pan `>= 96` selects the right output only, otherwise
+    both outputs (the Swift driver maps these to the YMF262 stereo bits
+    `0x10` / `0x20` / `0x30`).
+  - Note ymfmidi's WOPL loader states global LFO flags and volume
+    model options are "currently not supported"; the bundled bank's
+    header flags/volume-model byte are therefore not misrepresented as
+    ymfmidi behavior.
+  - The channel volume fed to the table is this project's AIL CC7*CC11
+    synthesis (libADLMIDI `model_ail.c`, MIT, above): ymfmidi has no
+    CC11 case, so at CC11=127 the synthesis returns CC7 exactly and
+    upstream TLs are reproduced exactly.
+- User-selected external WOPL banks are unaffected by this adoption
+  and keep the AIL volume model credited in the ymfm section above.
+- Full BSD-3-Clause license text, as its terms require:
+
+```text
+BSD 3-Clause License
+
+Copyright (c) 2021-2024, Devin Acker
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## The Fat Man timbre bank (MIT) — test fixture only (not bundled)
+
+- Tone libraries for OPL2 and OPL3 chips produced by The Fat Man, developed
+  by K. Weston Phelan and George Alistair Sanger. Upstream timbres:
+  https://github.com/Wohlstand/TheFatManOPL (MIT; verified against the
+  vendored `fm_banks/LICENSE-TheFatMan.txt` and reachable 2026-12-20).
+- The former bundled `fatman.wopl` (SHA-256
+  `ef3bc6e8f7c7aa7d22233c7596293456703196fafe2d996cae89f028d7760f92`) now lives
+  at `Tests/Fixtures/fatman.wopl` as test-fixture input only and is not
+  shipped in the app; the bundled default bank is DMXOPL3 above. That file is
+  a project-local **2-operator conversion derived from AIL Fat Man bank data**.
+  It is not bit-identical to, and is not claimed to be, any specific upstream
+  Fat Man file.
+- Full MIT license text, as its terms require:
+
+```text
+Tone libraries for OPL2 and OPL3 chips produced by The Fat Man.
+
+Developed by K. Weston Phelan and George Alistair Sanger
+
+Copyright (c) 1993-2025 The Fat Man (TM)
+----
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## ymfm (BSD-3-Clause) — OPNA backend for PLAY5 / DK4
 
 - Aaron Giles' Yamaha FM/SSG emulation (https://github.com/aaronsgiles/ymfm),
-  the MAME chip cores. Only the YM2203 (3 FM + 3 SSG) is linked, through the
-  C facade in `Scripts/ymfm/` (GPL-3.0-or-later, this project).
+  the MAME chip cores. The linked chips are the YM2203 (3 FM + 3 SSG, through
+  the C facade in `Scripts/ymfm/`, GPL-3.0-or-later, this project) and the
+  YMF262 (OPL3, the sole FM engine — see the section above).
 - Pinned by commit and SHA-256 in `Scripts/build-ymfm.sh`; built as a static
   archive into `Vendor/Frameworks/YMFM.xcframework`. No ROMs, no tables
   beyond ymfm's own BSD-licensed source.

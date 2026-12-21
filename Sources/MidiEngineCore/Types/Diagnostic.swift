@@ -86,10 +86,6 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     /// ROM set is missing (v1.8 A4 bug 3; `.automatic` only).
     case mu2000ROMFallback
     case mt32ROMFallback
-    /// The in-house OPL3 engine failed to load, or panicked on the render
-    /// thread. Playback falls back to libADLMIDI. Render after a panic is
-    /// silence until that switch completes.
-    case oplEngineFailed
     /// A backend's pre-render MIDI queue overflowed and events were
     /// dropped (AudioUnit backend; e.g. a black-MIDI burst landing on one
     /// tick). Playback continues; dropped events are lost for that burst.
@@ -124,6 +120,10 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     /// A loose MT-32 .syx patch bank beside the song was applied, skipped
     /// (the song already embeds DT1 writes), deduplicated, or unreadable.
     case mt32SyxPatchBank
+    /// The user-selected FM (ymf262) WOPL bank could not be read; playback
+    /// continues on the bundled bank. Not a preset fallback: no preset
+    /// was substituted, so diagnostics must not count it as one.
+    case fmBankUnreadable
 }
 
 /// Optional source location of a diagnostic.
@@ -153,6 +153,4 @@ public enum EngineMessage: Sendable, Equatable {
     case bankTooLarge(String)
     case bankApplied(String, count: Int)
     case banksIgnored(String, count: Int)
-    case fmFallback
-    case fmPanic
 }

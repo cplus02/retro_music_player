@@ -1058,7 +1058,7 @@ public final class PlayerViewModel {
         await setBackend(backendSelection)
     }
 
-    /// Back to the bundled fatman bank.
+    /// Back to the bundled DMXOPL3 bank.
     public func clearOplBank() async {
         settings.oplBankBookmark = nil
         settings.oplBankPath = nil

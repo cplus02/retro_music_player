@@ -18,11 +18,7 @@ import MidiSequencer
 /// Backend identity (stable raw values for UI/CLI).
 public enum BackendID: String, Sendable, Equatable, Hashable, CaseIterable {
     case fluidsynth
-    case adlmidi
-    /// In-house OPL3. The sound-source menu still shows one OPL3 row;
-    /// this id is the second FM engine behind that row.
-    case opl3
-    /// ymfm OPL3; becomes the only FM engine in WP3.
+    /// ymfm OPL3; the only FM engine.
     case ymf262
     case mt32
     case mu2000
@@ -57,7 +53,7 @@ public struct LoadOptions: Sendable, Equatable {
     public var useEmbeddedDLS: Bool
     /// SoundFont stack override (nil = profile default).
     public var soundFonts: [String]?
-    /// Audio Unit selection (ADLMIDIBackend; used only when the target is audiounit).
+    /// Audio Unit selection (used only when the target is audiounit).
     public var auUnit: AudioUnitSelection
     /// MT-32 ROM directory override (MT-32 BYOR; nil = saved value, then
     /// MIDI_PLAYER_MT32_ROM). Used only when the target is mt32.
@@ -557,7 +553,7 @@ public protocol PacingGate: Sendable {
     func waitForDrain() async throws
 }
 
-/// Immediate gate (FluidSynth/ADL/AU: no pacing exists).
+/// Immediate gate (FluidSynth/FM/AU: no pacing exists).
 public struct ImmediatePacingGate: PacingGate, Sendable {
     public init() {}
     public func waitForDrain() async throws {}

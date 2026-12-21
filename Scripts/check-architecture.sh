@@ -44,7 +44,7 @@ check() {
   fi
 }
 
-backend_types='MT32PacingBackend|OPL3Backend|FluidSynthBackend|ADLMIDIBackend|MT32Backend|AudioUnitBackend|OPNABackend'
+backend_types='MT32PacingBackend|FluidSynthBackend|MT32Backend|AudioUnitBackend|OPNABackend'
 
 check "App does not switch over BackendID" \
   'switch[[:space:]]+(backend([[:space:]]|\{)|[A-Za-z0-9_.]*backend([[:space:]]|\{)|id[[:space:]]*\{)' \

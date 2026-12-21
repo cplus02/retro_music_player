@@ -176,13 +176,12 @@ public actor MIDIPlayerEngine {
     }
     private var savedMT32ROMDirectory: URL?
     private var savedMT32MachineID: String?
-    /// In-house OPL3 knobs. Applied when that engine is built. Defaults
-    /// match the ear-verified offline renders (smart off, both trims on, 4 chips).
+    /// ymfm OPL3 knobs. Applied when that engine is built.
     /// Fixed at 4 virtual chips (72 voices); no user setting.
     private let savedOplChips = 4
-    /// User-selected WOPL bank for ymf262 (nil = bundled fatman).
+    /// User-selected WOPL bank for ymf262 (nil = bundled DMXOPL
+    /// builtin, ymfmidi model; a selected file keeps the AIL model).
     private var savedOplBankPath: String?
-    /// One line after OPL3 load failure. Cleared by a successful OPL3 build.
     /// Last fold-pacing freeze ID for which a resume waiter was spawned (§6.4).
     /// Keyed by monotonic ID (not a boolean rising edge) so consecutive fast
     /// folds that complete and re-freeze between telemetry polls never deadlock.
@@ -473,9 +472,6 @@ public actor MIDIPlayerEngine {
             oplChips: savedOplChips,
             oplBankPath: savedOplBankPath
         )
-        if case .fixed(.ymf262) = selection, song.backendIDs.first != .ymf262 {
-            throw EngineError.backendInitFailed(DiagnosticCode.oplEngineFailed.rawValue)
-        }
         let payload = CommitSongPayload(
             song: SequencerSong(
                 prepared: song.prepared, streams: song.streams,
@@ -1381,7 +1377,7 @@ public actor MIDIPlayerEngine {
         live.backendIDs = [resolvedID]
         if let notice = built.fmNotice {
             live.diagnostics.append(
-                Diagnostic(severity: .warning, code: .oplEngineFailed, engineMessage: notice))
+                Diagnostic(severity: .warning, code: .fmBankUnreadable, engineMessage: notice))
         }
         live.catalogs = built.catalogs
         live.stackPaths = wantedStack
@@ -1593,7 +1589,8 @@ public actor MIDIPlayerEngine {
     /// Backend actually sounding, after a load or a switch.
     public func liveBackendID() -> BackendID? { current?.backendIDs.first }
 
-    /// User-selected WOPL bank path for ymf262 (nil = bundled fatman).
+    /// User-selected WOPL bank path for ymf262 (nil = bundled DMXOPL
+    /// builtin, ymfmidi model; a selected file keeps the AIL model).
     /// Stored only; the caller rebuilds the backend to apply it.
     public func setOplBankPath(_ path: String?) {
         savedOplBankPath = path
