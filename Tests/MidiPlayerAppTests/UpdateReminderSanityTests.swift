@@ -73,7 +73,8 @@ private func makeReleaseJSON(
     assetSize: Int = 39_288_480,
     assetState: String = "uploaded"
 ) -> Data {
-    let resolvedHTML = htmlURL ?? "https://github.com/cplus02/retro_music_player/releases/tag/\(tag)"
+    let resolvedHTML =
+        htmlURL ?? "https://github.com/cplus02/retro_music_player/releases/tag/\(tag)"
     var assets: [[String: Any]] = []
     if let assetName {
         let dl =
@@ -161,7 +162,8 @@ private func httpResponse(
         #expect(candidate.version.canonicalString == "1.1.10")
         #expect(
             candidate.releasePageURL
-                == URL(string: "https://github.com/cplus02/retro_music_player/releases/tag/v1.1.10")!)
+                == URL(
+                    string: "https://github.com/cplus02/retro_music_player/releases/tag/v1.1.10")!)
 
         // Verify privacy headers (no cookies, fixed GitHub API headers, no personal data).
         let req = try! #require(transport.recordedRequests.last)
@@ -172,22 +174,182 @@ private func httpResponse(
         #expect(req.value(forHTTPHeaderField: "User-Agent") == "RetroMusicPlayer/1.1.9")
     }
 
+    @Test @MainActor func actualAppSuffixedVersionUpdatesTo1_6_0InBackgroundAndManual() async throws
+    {
+        let iso = IsolatedDefaults()
+        defer { iso.scrub() }
+        let settings = SettingsStore(defaults: iso.defaults)
+        settings.automaticallyChecksForUpdates = true
+        let clock = MutableClock()
+        let transport = MockFeedTransport { _, _ in
+            (makeReleaseJSON(tag: "v1.6.0"), httpResponse(statusCode: 200))
+        }
+        // Regression: the shipped test .app carries
+        // CFBundleShortVersionString "1.5.0-swift-opl3-test". Resolve the
+        // local version through a real staged .app bundle (not a literal)
+        // so a bundle-parsing regression in currentAppVersionString fails
+        // here even if the client-side suffix handling stays correct.
+        let appRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rmp-update-app-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: appRoot) }
+        let contentsDir = appRoot.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contentsDir, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleShortVersionString": "1.5.0-swift-opl3-test",
+            "CFBundlePackageType": "APPL",
+        ]
+        try (plist as NSDictionary).write(
+            to: contentsDir.appendingPathComponent("Info.plist"), atomically: true)
+        let stagedBundle = try #require(Bundle(url: appRoot))
+        let resolvedVersion = try #require(
+            GitHubReleaseClient.currentAppVersionString(bundle: stagedBundle))
+        #expect(resolvedVersion == "1.5.0-swift-opl3-test")
+        // Capture only the resolved String (Sendable), never the Bundle,
+        // in the @Sendable provider closure.
+        let coordinator = UpdateCoordinator(
+            settings: settings,
+            client: GitHubReleaseClient(transport: transport),
+            currentVersionProvider: { resolvedVersion },
+            nowProvider: { clock.now },
+            idleSettleDelay: .zero
+        )
+
+        let background = await coordinator.checkInBackgroundIfNeeded()
+        guard case .updateAvailable(let bgCandidate) = background else {
+            Issue.record(
+                "Expected background updateAvailable, got \(String(describing: background))")
+            return
+        }
+        #expect(bgCandidate.version.canonicalString == "1.6.0")
+        #expect(coordinator.menuAvailableVersion == "1.6.0")
+        // No async wait needed for the banner: with idleSettleDelay == .zero
+        // and neither busy nor non-presentable defaults, applyOutcome commits
+        // the presentation synchronously before the check returns.
+        #expect(coordinator.activeBannerRelease?.version.canonicalString == "1.6.0")
+
+        let manual = await coordinator.checkManually()
+        guard case .updateAvailable(let manualCandidate) = manual else {
+            Issue.record("Expected manual updateAvailable, got \(String(describing: manual))")
+            return
+        }
+        #expect(manualCandidate.version.canonicalString == "1.6.0")
+        #expect(coordinator.manualCheckState == .updateAvailable(manualCandidate))
+        #expect(transport.requestCount == 2)
+    }
+
+    @Test func suffixedLocalVersionComparesByNumericCoreAndStayNumericInUserAgent() async {
+        let transport = MockFeedTransport { _, _ in
+            (makeReleaseJSON(tag: "v1.6.0"), httpResponse(statusCode: 200))
+        }
+        let client = GitHubReleaseClient(transport: transport)
+
+        // The actual test-build suffix must not block the 1.5.0 -> 1.6.0 update.
+        let suffixed = await client.checkLatestRelease(localVersionString: "1.5.0-swift-opl3-test")
+        guard case .updateAvailable(let candidate) = suffixed else {
+            Issue.record(
+                "Expected updateAvailable for 1.5.0-swift-opl3-test -> v1.6.0, got \(suffixed)")
+            return
+        }
+        #expect(candidate.version.canonicalString == "1.6.0")
+        // User-Agent carries the numeric core only, never the local suffix.
+        let req = try! #require(transport.recordedRequests.last)
+        #expect(req.value(forHTTPHeaderField: "User-Agent") == "RetroMusicPlayer/1.5.0")
+
+        // A prerelease local build of the same numbers upgrades to the stable release.
+        let beta = await client.checkLatestRelease(localVersionString: "1.6.0-beta.1")
+        guard case .updateAvailable(let betaCandidate) = beta else {
+            Issue.record("Expected 1.6.0-beta.1 -> v1.6.0 stable updateAvailable, got \(beta)")
+            return
+        }
+        #expect(betaCandidate.version.canonicalString == "1.6.0")
+
+        // A numerically newer suffixed local build must never be downgraded.
+        let newerLocal = await client.checkLatestRelease(
+            localVersionString: "1.7.0-swift-opl3-test")
+        guard case .upToDate = newerLocal else {
+            Issue.record(
+                "Expected upToDate for newer local 1.7.0-swift-opl3-test vs v1.6.0, got \(newerLocal)"
+            )
+            return
+        }
+    }
+
+    @Test func invalidLocalSuffixIsRejectedWithoutSendingRequest() async {
+        let transport = MockFeedTransport { _, _ in
+            (makeReleaseJSON(tag: "v1.6.0"), httpResponse(statusCode: 200))
+        }
+        let client = GitHubReleaseClient(transport: transport)
+
+        for invalid in ["1.5.0-", "1.5.0-swift_opl3!"] {
+            #expect(
+                await client.checkLatestRelease(localVersionString: invalid)
+                    == .failed(.invalidLocalVersion),
+                "Expected invalidLocalVersion for \(invalid)")
+        }
+        #expect(transport.requestCount == 0)
+    }
+
+    @Test func remoteSuffixedTagIsStillRejected() async {
+        // Only the local test-build side tolerates a suffix; a remote tag
+        // carrying the same kind of suffix is not a stable release.
+        let transport = MockFeedTransport { _, _ in
+            (
+                makeReleaseJSON(tag: "v1.6.0-swift-opl3-test", prerelease: false),
+                httpResponse(statusCode: 200)
+            )
+        }
+        let client = GitHubReleaseClient(transport: transport)
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.5.0-swift-opl3-test")
+                == .failed(.prereleaseOrDraft))
+    }
+
+    @Test func forbiddenWithRemainingQuotaIsNotRateLimited() async {
+        // 403 with quota still remaining (and a reset timestamp) is a plain
+        // HTTP error, not a rate limit; remaining == 0 is covered elsewhere.
+        let resetEpoch = Int(Date().addingTimeInterval(1800).timeIntervalSince1970)
+        let transport = MockFeedTransport { _, _ in
+            (
+                Data("{\"message\":\"Forbidden\"}".utf8),
+                httpResponse(
+                    statusCode: 403,
+                    headers: [
+                        "X-RateLimit-Remaining": "42",
+                        "X-RateLimit-Reset": "\(resetEpoch)",
+                    ])
+            )
+        }
+        let client = GitHubReleaseClient(transport: transport)
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.5.0")
+                == .failed(.httpError(statusCode: 403)))
+    }
+
     @Test func rejectsPrereleasesAndDrafts() async {
         let transport = MockFeedTransport { _, _ in
             (makeReleaseJSON(tag: "v1.2.0", prerelease: true), httpResponse(statusCode: 200))
         }
         let client = GitHubReleaseClient(transport: transport)
-        #expect(await client.checkLatestRelease(localVersionString: "1.1.0") == .failed(.prereleaseOrDraft))
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.1.0")
+                == .failed(.prereleaseOrDraft))
 
         transport.setHandler { _, _ in
             (makeReleaseJSON(tag: "v1.2.0", draft: true), httpResponse(statusCode: 200))
         }
-        #expect(await client.checkLatestRelease(localVersionString: "1.1.0") == .failed(.prereleaseOrDraft))
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.1.0")
+                == .failed(.prereleaseOrDraft))
 
         transport.setHandler { _, _ in
-            (makeReleaseJSON(tag: "v1.2.0-beta.1", prerelease: false), httpResponse(statusCode: 200))
+            (
+                makeReleaseJSON(tag: "v1.2.0-beta.1", prerelease: false),
+                httpResponse(statusCode: 200)
+            )
         }
-        #expect(await client.checkLatestRelease(localVersionString: "1.1.0") == .failed(.prereleaseOrDraft))
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.1.0")
+                == .failed(.prereleaseOrDraft))
     }
 
     @Test func rejectsMissingOrInvalidDMGAsset() async {
@@ -195,22 +357,33 @@ private func httpResponse(
             (makeReleaseJSON(tag: "v1.1.10", assetName: nil), httpResponse(statusCode: 200))
         }
         let client = GitHubReleaseClient(transport: transport)
-        #expect(await client.checkLatestRelease(localVersionString: "1.1.0") == .failed(.missingExpectedAsset))
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.1.0")
+                == .failed(.missingExpectedAsset))
 
         transport.setHandler { _, _ in
-            (makeReleaseJSON(tag: "v1.1.10", assetName: "unrelated.zip"), httpResponse(statusCode: 200))
+            (
+                makeReleaseJSON(tag: "v1.1.10", assetName: "unrelated.zip"),
+                httpResponse(statusCode: 200)
+            )
         }
-        #expect(await client.checkLatestRelease(localVersionString: "1.1.0") == .failed(.missingExpectedAsset))
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.1.0")
+                == .failed(.missingExpectedAsset))
 
         transport.setHandler { _, _ in
             (makeReleaseJSON(tag: "v1.1.10", assetSize: 0), httpResponse(statusCode: 200))
         }
-        #expect(await client.checkLatestRelease(localVersionString: "1.1.0") == .failed(.missingExpectedAsset))
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.1.0")
+                == .failed(.missingExpectedAsset))
 
         transport.setHandler { _, _ in
             (makeReleaseJSON(tag: "v1.1.10", assetState: "starter"), httpResponse(statusCode: 200))
         }
-        #expect(await client.checkLatestRelease(localVersionString: "1.1.0") == .failed(.missingExpectedAsset))
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.1.0")
+                == .failed(.missingExpectedAsset))
     }
 
     @Test func rejectsAbnormalResponsesAndUntrustedURLs() async {
@@ -218,7 +391,9 @@ private func httpResponse(
             (Data("not-json".utf8), httpResponse(statusCode: 200))
         }
         let client = GitHubReleaseClient(transport: transport)
-        #expect(await client.checkLatestRelease(localVersionString: "1.1.0") == .failed(.malformedResponse))
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.1.0")
+                == .failed(.malformedResponse))
 
         // Untrusted html_url redirect must be rejected.
         transport.setHandler { _, _ in
@@ -227,22 +402,29 @@ private func httpResponse(
                 httpResponse(statusCode: 200)
             )
         }
-        #expect(await client.checkLatestRelease(localVersionString: "1.1.0") == .failed(.malformedResponse))
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.1.0")
+                == .failed(.malformedResponse))
 
         // Untrusted download URL must be rejected.
         transport.setHandler { _, _ in
             (
-                makeReleaseJSON(tag: "v1.1.10", assetURL: "https://evil.example/Retro.Music.Player.dmg"),
+                makeReleaseJSON(
+                    tag: "v1.1.10", assetURL: "https://evil.example/Retro.Music.Player.dmg"),
                 httpResponse(statusCode: 200)
             )
         }
-        #expect(await client.checkLatestRelease(localVersionString: "1.1.0") == .failed(.missingExpectedAsset))
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.1.0")
+                == .failed(.missingExpectedAsset))
 
         // HTTP 500 server error must not report up-to-date.
         transport.setHandler { _, _ in
             (Data(), httpResponse(statusCode: 500))
         }
-        #expect(await client.checkLatestRelease(localVersionString: "1.1.0") == .failed(.httpError(statusCode: 500)))
+        #expect(
+            await client.checkLatestRelease(localVersionString: "1.1.0")
+                == .failed(.httpError(statusCode: 500)))
     }
 
     // MARK: - 2. Offline, rate limits, 24h gating, coalescing & backoff
@@ -489,7 +671,8 @@ private func httpResponse(
             idleSettleDelay: .zero
         )
 
-        let engine = MIDIPlayerEngine(soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
         let vm = PlayerViewModel(
             engine: engine,
             settings: settings,
@@ -594,7 +777,11 @@ private func httpResponse(
         let opened = openedURLs.withLock { $0 }
         #expect(
             opened
-                == [URL(string: "https://github.com/cplus02/retro_music_player/releases/tag/v1.1.10")!])
+                == [
+                    URL(
+                        string: "https://github.com/cplus02/retro_music_player/releases/tag/v1.1.10"
+                    )!
+                ])
     }
 
     // MARK: - 5. Trilingual copy sanity check
@@ -605,7 +792,8 @@ private func httpResponse(
             "GitHub", "DMG", "HTTPS", "cplus02", "prerelease", "rate limit", "rate-limit",
         ]
         for lang in ["zh-Hant", "en", "ja"] {
-            let bundle = try #require(Bundle(url: resources.appendingPathComponent("\(lang).lproj")))
+            let bundle = try #require(
+                Bundle(url: resources.appendingPathComponent("\(lang).lproj")))
             L10n.$bundle.withValue(bundle) {
                 L10n.$locale.withValue(Locale(identifier: lang)) {
                     let messages = [
@@ -629,6 +817,17 @@ private func httpResponse(
                                 "Unexpected implementation detail '\(term)' in [\(lang)]: \(msg)")
                         }
                     }
+                    // Rate-limit, invalid-local-version, offline and the generic
+                    // fallback must each say something recognizably different.
+                    let offlineMsg = SoftwareUpdateWindowView.errorMessage(for: .offline)
+                    let rateLimitedMsg = SoftwareUpdateWindowView.errorMessage(
+                        for: .rateLimited(retryAfter: nil))
+                    let invalidLocalMsg = SoftwareUpdateWindowView.errorMessage(
+                        for: .invalidLocalVersion)
+                    let genericMsg = SoftwareUpdateWindowView.errorMessage(
+                        for: .httpError(statusCode: 500))
+                    #expect(
+                        Set([offlineMsg, rateLimitedMsg, invalidLocalMsg, genericMsg]).count == 4)
                 }
             }
         }

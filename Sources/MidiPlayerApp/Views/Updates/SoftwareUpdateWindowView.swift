@@ -136,20 +136,31 @@ public struct SoftwareUpdateWindowView: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(L10n.tr("update.action.retry")) {
-                    Task { await player.updates.checkManually() }
+                if !Self.isInvalidLocalVersion(error) {
+                    Button(L10n.tr("update.action.retry")) {
+                        Task { await player.updates.checkManually() }
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
             }
         }
+    }
+
+    private static func isInvalidLocalVersion(_ error: UpdateCheckError) -> Bool {
+        if case .invalidLocalVersion = error { return true }
+        return false
     }
 
     nonisolated public static func errorMessage(for error: UpdateCheckError) -> String {
         switch error {
         case .offline:
             L10n.tr("update.error.offline")
-        case .rateLimited, .prereleaseOrDraft, .missingExpectedAsset,
-            .httpError, .malformedResponse, .invalidLocalVersion:
+        case .invalidLocalVersion:
+            L10n.tr("update.error.invalidLocalVersion")
+        case .rateLimited:
+            L10n.tr("update.error.rateLimited")
+        case .prereleaseOrDraft, .missingExpectedAsset,
+            .httpError, .malformedResponse:
             L10n.tr("update.error.unavailable")
         }
     }

@@ -139,7 +139,7 @@ public struct GitHubReleaseClient: Sendable {
     ) -> String? {
         if let shortVersion = bundle.infoDictionary?["CFBundleShortVersionString"] as? String {
             let trimmed = shortVersion.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, AppVersion(parsing: trimmed) != nil {
+            if !trimmed.isEmpty, AppVersion(parsing: trimmed, allowPrereleaseSuffix: true) != nil {
                 return trimmed
             }
         }
@@ -150,7 +150,7 @@ public struct GitHubReleaseClient: Sendable {
             let url = directory.appendingPathComponent("VERSION")
             if let text = try? String(contentsOf: url, encoding: .utf8) {
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if AppVersion(parsing: trimmed) != nil {
+                if AppVersion(parsing: trimmed, allowPrereleaseSuffix: true) != nil {
                     return trimmed
                 }
             }
@@ -199,7 +199,8 @@ public struct GitHubReleaseClient: Sendable {
         request.timeoutInterval = 15
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-        request.setValue("RetroMusicPlayer/\(localVersion.canonicalString)", forHTTPHeaderField: "User-Agent")
+        request.setValue(
+            "RetroMusicPlayer/\(localVersion.numericString)", forHTTPHeaderField: "User-Agent")
         return request
     }
 
@@ -208,7 +209,7 @@ public struct GitHubReleaseClient: Sendable {
         now: Date = Date()
     ) async -> UpdateCheckOutcome {
         guard let localVersionString,
-            let localVersion = AppVersion(parsing: localVersionString)
+            let localVersion = AppVersion(parsing: localVersionString, allowPrereleaseSuffix: true)
         else {
             return .failed(.invalidLocalVersion)
         }
@@ -325,8 +326,13 @@ public struct GitHubReleaseClient: Sendable {
 
     private func isRateLimitResponse(_ http: HTTPURLResponse, body: Data) -> Bool {
         if http.value(forHTTPHeaderField: "Retry-After") != nil { return true }
-        if http.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0" { return true }
-        if http.value(forHTTPHeaderField: "X-RateLimit-Reset") != nil { return true }
+        if http.value(forHTTPHeaderField: "X-RateLimit-Remaining")?.trimmingCharacters(
+            in: .whitespacesAndNewlines) == "0"
+        {
+            return true
+        }
+        // X-RateLimit-Reset alone is sent on ordinary responses; with a
+        // nonzero remaining quota it does not mean the request was limited.
         if let err = try? JSONDecoder().decode(GitHubErrorPayload.self, from: body),
             let message = err.message?.lowercased(),
             message.contains("rate limit")
@@ -337,7 +343,8 @@ public struct GitHubReleaseClient: Sendable {
     }
 
     private func parseRateLimitReset(from http: HTTPURLResponse, now: Date) -> Date? {
-        if let retryRaw = http.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let retryRaw = http.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(
+            in: .whitespacesAndNewlines),
             !retryRaw.isEmpty
         {
             if let seconds = TimeInterval(retryRaw), seconds > 0 {
@@ -347,7 +354,8 @@ public struct GitHubReleaseClient: Sendable {
                 return date
             }
         }
-        if let resetRaw = http.value(forHTTPHeaderField: "X-RateLimit-Reset")?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let resetRaw = http.value(forHTTPHeaderField: "X-RateLimit-Reset")?.trimmingCharacters(
+            in: .whitespacesAndNewlines),
             let epoch = TimeInterval(resetRaw),
             epoch > 0
         {

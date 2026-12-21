@@ -19958,6 +19958,52 @@
         }
       }
     },
+    "update.error.invalidLocalVersion": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法辨識這個應用程式的版本，請重新安裝正式版。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The version of this app could not be recognized. Please reinstall the official release."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このアプリのバージョンを認識できません。正式版を再インストールしてください。"
+          }
+        }
+      }
+    },
+    "update.error.rateLimited": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢查次數已達上限，請稍後再試。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The check limit has been reached. Please try again later."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認回数の上限に達しました。しばらくしてからもう一度お試しください。"
+          }
+        }
+      }
+    },
     "update.settings.upToDateInline": {
       "extractionState": "manual",
       "localizations": {

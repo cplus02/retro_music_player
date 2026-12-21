@@ -99,7 +99,7 @@ public final class UpdateCoordinator {
     public func checkInBackgroundIfNeeded() async -> UpdateCheckOutcome? {
         guard settings.automaticallyChecksForUpdates else { return nil }
         guard let versionString = currentVersionProvider(),
-            AppVersion(parsing: versionString) != nil
+            AppVersion(parsing: versionString, allowPrereleaseSuffix: true) != nil
         else { return nil }
 
         let now = nowProvider()
