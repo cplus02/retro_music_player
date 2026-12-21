@@ -410,6 +410,11 @@ private func pairsMatch(
     #expect(OPL3VoiceAllocator(chipCount: 4, rhythmReserved: true).melodicSlotCount == 69)
     #expect(OPL3VoiceAllocator(chipCount: 1, rhythmReserved: true).melodicSlotCount == 15)
     #expect(OPL3VoiceAllocator(chipCount: 1).melodicSlotCount == 18)
+    #expect(OPL3VoiceAllocator(chipCount: 12).melodicSlotCount == 216)
+    #expect(OPL3VoiceAllocator(chipCount: 99).melodicSlotCount == 216)
+    #expect(
+        OPL3VoiceAllocator(chipCount: YMF262Backend.maxNumChips).melodicSlotCount
+            == YMF262Backend.maxNumChips * 18)
 }
 
 @Test func allocatorFourOperatorPairOccupancyAndRelease() {
@@ -450,23 +455,30 @@ private func pairsMatch(
         #expect(r != nil && r!.outcome == [])
     }
     // Fill the remaining six melodic channels with 2-op notes.
+    var singleSlots: [OPL3VoiceAllocator.Slot] = []
     for i in 0..<6 {
-        _ = a.noteOn(channel: 0, key: UInt8(70 + i), kind: .twoOperator)
+        singleSlots.append(
+            a.noteOn(channel: 0, key: UInt8(70 + i), kind: .twoOperator)!.slot)
     }
     let degraded = a.noteOn(channel: 0, key: 80, kind: .fourOperator)
+    // Strategy C: the degraded fallback never steals a sounding
+    // true pair; it takes the quietest (here oldest) single whole.
     #expect(degraded?.outcome == [.degradedToTwoOperator, .stolen])
     #expect(degraded?.partner == nil)
-    #expect((degraded?.evicted.count ?? 0) == 2)  // both halves of the broken pair
+    #expect(degraded?.slot == singleSlots[0])
+    #expect(degraded?.evicted == [singleSlots[0]])
+    #expect(a.isOccupied(singleSlots[1]))
 }
 
 @Test func allocatorReusesKoffProtectedPairInsteadOfDegrading() {
     var a = OPL3VoiceAllocator(chipCount: 1)
-    var released: [(key: UInt8, slots: [OPL3VoiceAllocator.Slot])] = []
+    var released: [(key: UInt8, slots: OPL3VoiceAllocator.SlotList)] = []
     for i in 0..<6 {
         let key = UInt8(60 + i)
         let allocated = a.noteOn(channel: 0, key: key, kind: .fourOperator)!
         #expect(allocated.partner != nil)
-        var slots = [allocated.slot]
+        var slots = OPL3VoiceAllocator.SlotList()
+        slots.append(allocated.slot)
         if let partner = allocated.partner { slots.append(partner) }
         released.append((key, slots))
     }
@@ -856,4 +868,348 @@ private func pairsMatch(
     #expect(single.outcome == [.stolen])
     #expect(single.slot != four.slot && single.slot != four.partner!)
     #expect(a.isOccupied(four.partner!))
+}
+
+// MARK: - Pseudo-4op / silent reclaim / Strategy C
+
+private func silentMaskProvider(
+    for silent: [OPL3VoiceAllocator.Slot]
+) -> (Int) -> UInt32 {
+    { chip in
+        var mask: UInt32 = 0
+        for slot in silent where slot.chip == chip {
+            mask |= UInt32(1) << UInt32(slot.channel)
+        }
+        return mask
+    }
+}
+
+@Test func allocatorFullLoad216StealsOldestWholeSingleForPseudo() {
+    var a = OPL3VoiceAllocator(chipCount: YMF262Backend.maxNumChips)
+    #expect(a.melodicSlotCount == YMF262Backend.maxNumChips * 18)
+    var slots: [OPL3VoiceAllocator.Slot] = []
+    for i in 0..<a.melodicSlotCount {
+        let r = a.noteOn(
+            channel: UInt8(i % 16), key: UInt8(i / 16), kind: .twoOperator)!
+        slots.append(r.slot)
+    }
+    #expect(Set(slots).count == slots.count)
+    // Zero reusable slots: a pseudo takes the quietest whole note
+    // (all levels tied -> oldest single) and degrades onto it.
+    let pseudo = a.noteOn(channel: 0, key: 120, kind: .pseudoFourOperator)!
+    #expect(pseudo.partner == nil)
+    #expect(pseudo.slot == slots[0])
+    #expect(pseudo.outcome == [.stolen, .degradedToTwoOperator])
+    #expect(pseudo.evicted == [slots[0]])
+}
+
+@Test func pseudoCrossChipForcedFreePlusTail() {
+    var a = OPL3VoiceAllocator(chipCount: 2)
+    for key in 0..<18 {
+        _ = a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)
+    }
+    for key in 20..<37 {
+        _ = a.noteOn(channel: 1, key: UInt8(key), kind: .twoOperator)
+    }
+    let tail = a.noteOff(channel: 0, key: 0)[0]
+    let pseudo = a.noteOn(channel: 2, key: 60, kind: .pseudoFourOperator)!
+    #expect(pseudo.slot.chip == 1)
+    #expect(pseudo.partner?.chip == 0)
+    #expect(pseudo.partner == tail)
+    #expect(pseudo.outcome.contains(.pairPartnerReleased))
+    #expect(pseudo.evicted.contains(tail))
+    let freed = a.noteOff(channel: 2, key: 60)
+    #expect(Set(freed) == [pseudo.slot, pseudo.partner!])
+}
+
+@Test func pseudoRetriggerPreservesPrimaryAndTwoOpConversion() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let first = a.noteOn(channel: 0, key: 60, kind: .pseudoFourOperator)!
+    let again = a.noteOn(channel: 0, key: 60, kind: .pseudoFourOperator)!
+    #expect(again.outcome == [.retrigger])
+    #expect(again.slot == first.slot)
+    #expect(again.partner == first.partner)
+    #expect(again.evicted.isEmpty)
+    // A 2-op same-key note converts the primary half and retires
+    // the whole pseudo voice, never leaving the other half sounding.
+    let converted = a.noteOn(channel: 0, key: 60, kind: .twoOperator)!
+    #expect(converted.outcome == [.retrigger])
+    #expect(converted.slot == first.slot)
+    #expect(converted.partner == nil)
+    #expect(converted.evicted == [first.partner!])
+    #expect(!a.isOccupied(first.partner!))
+}
+
+@Test func trueFourSameKeyReplacesWholePseudoGroup() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let pseudo = a.noteOn(channel: 0, key: 60, kind: .pseudoFourOperator)!
+    let four = a.noteOn(channel: 0, key: 60, kind: .fourOperator)!
+    #expect(four.partner != nil)
+    #expect(four.partner!.channel == four.slot.channel + 3)
+    #expect(four.slot != pseudo.slot && four.partner != pseudo.partner)
+    #expect(four.outcome.contains(.retrigger))
+    #expect(!four.outcome.contains(.degradedToTwoOperator))
+    #expect(four.evicted.contains(pseudo.slot))
+    #expect(four.evicted.contains(pseudo.partner!))
+    #expect(Set(a.noteOff(channel: 0, key: 60)) == [four.slot, four.partner!])
+}
+
+@Test func pseudoTailReusePreservesReleasingPartnerTail() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let old = a.noteOn(channel: 0, key: 60, kind: .pseudoFourOperator)!
+    for key in 20..<35 {
+        _ = a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)
+    }
+    _ = a.noteOff(channel: 0, key: 60)  // both pseudo halves are tails
+    let pseudo = a.noteOn(channel: 0, key: 70, kind: .pseudoFourOperator)!
+    // One free slot + the older tail; the other tail half keeps its
+    // release tail (severed link only, not evicted).
+    #expect(pseudo.evicted.contains(old.slot))
+    #expect(!pseudo.evicted.contains(old.partner!))
+    #expect(a.isOccupied(old.partner!))
+    a.markReleaseFinished(slot: old.partner!)
+    let single = a.noteOn(channel: 0, key: 80, kind: .twoOperator)!
+    #expect(single.slot == old.partner!)
+    #expect(!single.outcome.contains(.stolen))
+}
+
+@Test func pseudoAvoidsRhythmReservedChannels() {
+    var a = OPL3VoiceAllocator(chipCount: 1, rhythmReserved: true)
+    for key in 60..<67 {
+        let r = a.noteOn(channel: 0, key: UInt8(key), kind: .pseudoFourOperator)!
+        #expect(r.partner != nil)
+        #expect(!(6...8).contains(r.slot.channel))
+        #expect(!(6...8).contains(r.partner!.channel))
+    }
+}
+
+@Test func silentSingleReclaimedByTwoOperatorWithoutStolen() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    var slots: [OPL3VoiceAllocator.Slot] = []
+    for key in 0..<18 {
+        slots.append(a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)!.slot)
+    }
+    let next = a.noteOn(
+        channel: 0, key: 100, kind: .twoOperator,
+        silentMask: silentMaskProvider(for: [slots[5]]))!
+    #expect(next.slot == slots[5])
+    #expect(next.outcome == [.silentReclaimed])
+    #expect(next.evicted == [slots[5]])
+}
+
+@Test func silentPseudoGroupReclaimedWholeByTwoOperator() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let pseudo = a.noteOn(channel: 0, key: 60, kind: .pseudoFourOperator)!
+    for key in 20..<36 {
+        _ = a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)
+    }
+    let next = a.noteOn(
+        channel: 0, key: 100, kind: .twoOperator,
+        silentMask: silentMaskProvider(for: [pseudo.slot, pseudo.partner!]))!
+    #expect(next.slot == pseudo.slot)
+    #expect(next.outcome == [.silentReclaimed])
+    #expect(Set(next.evicted) == [pseudo.slot, pseudo.partner!])
+}
+
+@Test func mixedSilentPseudoGroupIsNotSplitByTwoOperator() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let pseudo = a.noteOn(
+        channel: 0, key: 60, kind: .pseudoFourOperator, incomingLevel: 2)!
+    var firstSingle: OPL3VoiceAllocator.Slot?
+    for key in 20..<36 {
+        let r = a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)!
+        if firstSingle == nil { firstSingle = r.slot }
+    }
+    // Only one half is EG-silent: the group must stay whole, so the
+    // single steals an unrelated voice instead of splitting it.
+    // (The pseudo group is also the louder victim, so Strategy C
+    // does not divert the steal onto it.)
+    let next = a.noteOn(
+        channel: 0, key: 100, kind: .twoOperator,
+        silentMask: silentMaskProvider(for: [pseudo.slot]))!
+    #expect(next.slot == firstSingle)
+    #expect(next.outcome == [.stolen])
+    #expect(a.isOccupied(pseudo.slot) && a.isOccupied(pseudo.partner!))
+}
+
+@Test func pseudoSilentWholeGroupCompletionAtFullLoad() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    _ = a.noteOn(channel: 0, key: 60, kind: .pseudoFourOperator)
+    let quiet = a.noteOn(channel: 0, key: 61, kind: .pseudoFourOperator)!
+    for key in 20..<34 {
+        _ = a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)
+    }
+    let pseudo = a.noteOn(
+        channel: 0, key: 70, kind: .pseudoFourOperator,
+        silentMask: silentMaskProvider(for: [quiet.slot, quiet.partner!]))!
+    #expect(Set([pseudo.slot, pseudo.partner!]) == [quiet.slot, quiet.partner!])
+    #expect(pseudo.outcome == [.silentReclaimed])
+    #expect(Set(pseudo.evicted) == [quiet.slot, quiet.partner!])
+}
+
+@Test func pseudoMissingOneKeepsLouderVictimAndDegrades() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    var firstSlot: OPL3VoiceAllocator.Slot?
+    for key in 0..<17 {
+        let r = a.noteOn(
+            channel: 0, key: UInt8(key), kind: .twoOperator, incomingLevel: 1)!
+        if firstSlot == nil { firstSlot = r.slot }
+    }
+    // One reusable (free) slot, every victim louder than the new
+    // note: degrade onto the free slot, steal nothing.
+    let pseudo = a.noteOn(
+        channel: 0, key: 60, kind: .pseudoFourOperator, incomingLevel: 0.1)!
+    #expect(pseudo.partner == nil)
+    #expect(pseudo.slot.channel == 17)
+    #expect(pseudo.outcome == [.degradedToTwoOperator])
+    #expect(a.noteOff(channel: 0, key: 0) == [firstSlot!])
+}
+
+@Test func pseudoMissingOneCompletesWithQuieterVictim() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    var quietSlot: OPL3VoiceAllocator.Slot?
+    for key in 0..<17 {
+        let r = a.noteOn(
+            channel: 0, key: UInt8(key), kind: .twoOperator, incomingLevel: 1)!
+        if key == 3 { quietSlot = r.slot }
+    }
+    a.setLevelHint(slot: quietSlot!, 0.05)
+    let pseudo = a.noteOn(
+        channel: 0, key: 60, kind: .pseudoFourOperator, incomingLevel: 0.5)!
+    #expect(pseudo.slot.channel == 17)
+    #expect(pseudo.partner == quietSlot)
+    #expect(pseudo.outcome == [.stolen])
+    #expect(pseudo.evicted.contains(quietSlot!))
+    #expect(Set(a.noteOff(channel: 0, key: 60)) == [pseudo.slot, quietSlot!])
+}
+
+@Test func pseudoZeroSlotsTakesQuietestWholePseudoGroup() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    _ = a.noteOn(
+        channel: 0, key: 60, kind: .pseudoFourOperator, incomingLevel: 0.8)
+    let quiet = a.noteOn(
+        channel: 0, key: 61, kind: .pseudoFourOperator, incomingLevel: 0.2)!
+    for key in 20..<34 {
+        _ = a.noteOn(
+            channel: 0, key: UInt8(key), kind: .twoOperator, incomingLevel: 1)
+    }
+    let pseudo = a.noteOn(
+        channel: 0, key: 70, kind: .pseudoFourOperator, incomingLevel: 0.5)!
+    #expect(Set([pseudo.slot, pseudo.partner!]) == [quiet.slot, quiet.partner!])
+    #expect(pseudo.outcome == [.stolen])
+    #expect(Set(pseudo.evicted) == [quiet.slot, quiet.partner!])
+}
+
+@Test func twoOperatorYieldsToQuieterWholePseudoGroup() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    let pseudo = a.noteOn(
+        channel: 0, key: 60, kind: .pseudoFourOperator, incomingLevel: 0.2)!
+    for key in 20..<36 {
+        _ = a.noteOn(
+            channel: 0, key: UInt8(key), kind: .twoOperator, incomingLevel: 1)
+    }
+    let single = a.noteOn(
+        channel: 0, key: 100, kind: .twoOperator, incomingLevel: 1)!
+    #expect(single.slot == pseudo.slot)
+    #expect(single.outcome == [.stolen])
+    #expect(Set(single.evicted) == [pseudo.slot, pseudo.partner!])
+    #expect(a.noteOff(channel: 0, key: 60).isEmpty)
+}
+
+@Test func silentMaskQueriedAtMostOncePerChipPerNoteOn() {
+    var a = OPL3VoiceAllocator(chipCount: 2)
+    for i in 0..<36 {
+        _ = a.noteOn(channel: UInt8(i % 2), key: UInt8(i / 2), kind: .twoOperator)
+    }
+    var calls: [Int: Int] = [:]
+    let counting: (Int) -> UInt32 = { chip in
+        calls[chip, default: 0] += 1
+        return 0
+    }
+    _ = a.noteOn(channel: 0, key: 120, kind: .pseudoFourOperator, silentMask: counting)
+    #expect((calls[0] ?? 0) <= 1)
+    #expect((calls[1] ?? 0) <= 1)
+}
+
+@Test func singleReusesOneReleasingPseudoTailWithoutDropping() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    // Fill every hardware pair with sounding true-4op voices.
+    for i in 0..<6 {
+        _ = a.noteOn(channel: 0, key: UInt8(60 + i), kind: .fourOperator)
+    }
+    // Remaining six channels are three pseudo groups; release them
+    // all with koff still pending.
+    var pseudoSlots: [OPL3VoiceAllocator.Slot] = []
+    for i in 0..<3 {
+        let p = a.noteOn(channel: 1, key: UInt8(40 + i), kind: .pseudoFourOperator)!
+        pseudoSlots.append(p.slot)
+        pseudoSlots.append(p.partner!)
+    }
+    for i in 0..<3 {
+        _ = a.noteOff(channel: 1, key: UInt8(40 + i))
+        a.setKoff(slot: pseudoSlots[i * 2], samples: 80_000)
+        a.setKoff(slot: pseudoSlots[i * 2 + 1], samples: 80_000)
+    }
+    // No free/finished slot and no sounding victim a 2-op may take:
+    // the oldest releasing pseudo tail is reused on its own, and
+    // its partner tail is preserved.
+    let single = a.noteOn(channel: 2, key: 90, kind: .twoOperator)!
+    #expect(single.slot == pseudoSlots[0])
+    #expect(single.outcome == [])
+    #expect(single.evicted == [pseudoSlots[0]])
+    #expect(a.isOccupied(pseudoSlots[1]))
+    let next = a.noteOn(channel: 2, key: 91, kind: .twoOperator)!
+    #expect(next.slot == pseudoSlots[1])
+    #expect(a.isOccupied(pseudoSlots[2]))
+}
+
+@Test func pseudoToTwoOpConversionKeepsPrimaryWhenSecondaryHitFirst() {
+    var a = OPL3VoiceAllocator(chipCount: 1)
+    // Fill channels 0...16, release channel 0, leave 17 free: the
+    // pseudo then gets primary = free slot 17, secondary = tail 0.
+    var tailSlot: OPL3VoiceAllocator.Slot?
+    for key in 0..<17 {
+        let r = a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)!
+        if key == 0 { tailSlot = r.slot }
+    }
+    _ = a.noteOff(channel: 0, key: 0)
+    let pseudo = a.noteOn(channel: 0, key: 60, kind: .pseudoFourOperator)!
+    #expect(pseudo.partner == tailSlot)
+    #expect(pseudo.slot.channel == 17)
+    // Same-key 2-op conversion scans channel 0 (the secondary)
+    // first, but must keep the primary slot 17 as the voice.
+    let converted = a.noteOn(channel: 0, key: 60, kind: .twoOperator)!
+    #expect(converted.slot == pseudo.slot)
+    #expect(converted.partner == nil)
+    #expect(converted.evicted == [tailSlot!])
+    #expect(a.isOccupied(pseudo.slot))
+    #expect(!a.isOccupied(tailSlot!))
+    #expect(a.noteOff(channel: 0, key: 60) == [pseudo.slot])
+}
+
+@Test func shrinkSeversCrossChipPseudoPartner() {
+    var a = OPL3VoiceAllocator(chipCount: 2)
+    for key in 0..<18 {
+        _ = a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator)
+    }
+    for key in 20..<37 {
+        _ = a.noteOn(channel: 1, key: UInt8(key), kind: .twoOperator)
+    }
+    _ = a.noteOff(channel: 0, key: 0)  // chip 0 channel 0 becomes a tail
+    let pseudo = a.noteOn(channel: 2, key: 60, kind: .pseudoFourOperator)!
+    #expect(pseudo.slot.chip == 1 && pseudo.partner!.chip == 0)
+    _ = a.noteOff(channel: 2, key: 60)
+    a.markReleaseFinished(slot: pseudo.slot)
+    a.markReleaseFinished(slot: pseudo.partner!)
+    let retained = pseudo.partner!
+    a.setChipCount(1)
+    #expect(a.melodicSlotCount == 18)
+    // The retained finished tail is reused as an independent
+    // single; no stale partner index into the dropped chip.
+    let single = a.noteOn(channel: 0, key: 70, kind: .twoOperator)!
+    #expect(single.slot == retained)
+    for key in 71...90 {
+        #expect(a.noteOn(channel: 0, key: UInt8(key), kind: .twoOperator) != nil)
+        #expect(a.noteOn(channel: 0, key: UInt8(key + 40), kind: .pseudoFourOperator) != nil)
+    }
 }

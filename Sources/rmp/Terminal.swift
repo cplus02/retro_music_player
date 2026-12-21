@@ -233,6 +233,8 @@ final class Session {
             }
             if let lines = value as? [String] {
                 setMessage(lines.prefix(3).joined(separator: " · "))
+            } else if args.starts(with: ["synth", "fm"]) {
+                setMessage(PlainText.render(value).replacingOccurrences(of: "\n", with: "   "))
             } else if let row = value as? Row, let job = row["jobId"] as? String {
                 setMessage("匯出工作 \(job)")
             } else {

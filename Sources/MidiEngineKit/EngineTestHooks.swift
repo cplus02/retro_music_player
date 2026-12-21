@@ -9,6 +9,7 @@
 // the actor methods they wrap).
 
 import Foundation
+import MidiCompat
 
 /// SPI-only test hooks for `MIDIPlayerEngine` (see `testHooks`).
 @_spi(Testing) public struct EngineTestHooks: Sendable {
@@ -92,6 +93,12 @@ import Foundation
 
     public func savedMT32ROMSettings() async -> (directory: URL?, machineID: String?) {
         await engine.savedMT32ROMSettings()
+    }
+
+    /// The live song's first backend (cast it test-side to the concrete
+    /// backend type through your own `@testable` import).
+    public func liveFirstBackend() async -> (any AudioSynthBackend)? {
+        await engine.liveFirstBackend()
     }
 
     public func staleCompletionsDiscardedCount() async -> Int {

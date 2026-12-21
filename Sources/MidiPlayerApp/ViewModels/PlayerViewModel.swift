@@ -227,6 +227,9 @@ public final class PlayerViewModel {
     public let demoDirectory: URL
     private var romSetupTask: Task<Void, Never>?
     public private(set) var backendChanging = false
+    /// True while an FM mode switch is being applied by the engine
+    /// (the settings picker disables itself on this, like backendChanging).
+    public private(set) var oplModeChanging = false
     /// SoundFont stack editing (debounced apply + rollback); views read it directly.
     public let soundFontEditor: SoundFontEditor
     /// Phase-1 GitHub Releases update reminder coordinator.
@@ -1059,7 +1062,7 @@ public final class PlayerViewModel {
         await romSetupTask?.value
         guard !backendChanging else { return false }
         await soundFontEditor.waitForSoundFontEdits()
-        guard !backendChanging else { return false }
+        guard !backendChanging, !oplModeChanging else { return false }
         backendChanging = true
         defer { backendChanging = false }
         await pushOplControls()
@@ -1086,22 +1089,68 @@ public final class PlayerViewModel {
 
     /// User-selected WOPL bank for the ymfm engine: store bookmark +
     /// path, push to the engine, rebuild the live backend to apply.
+    /// GUI entry point: failures surface as a toast (see `report`).
     public func setOplBank(url: URL) async {
-        settings.oplBankBookmark = try? BookmarkResolver.makeBookmark(for: url)
-        settings.oplBankPath = url.path
-        await engine.setOplBankPath(settings.resolvedOplBankPath)
-        await setBackend(backendSelection)
+        do { try await applyOplBank(url) } catch { report(error) }
     }
 
-    /// Back to the bundled DMXOPL3 bank.
+    /// Back to the bundled DMXOPL3 bank (GUI: failures toast).
     public func clearOplBank() async {
-        settings.oplBankBookmark = nil
-        settings.oplBankPath = nil
-        await engine.setOplBankPath(nil)
-        await setBackend(backendSelection)
+        do { try await applyOplBank(nil) } catch { report(error) }
+    }
+
+    /// CLI selections must parse before committing; the GUI allows a bundled fallback.
+    func applyOplBank(_ url: URL?, validate: Bool = false) async throws {
+        guard !oplModeChanging, !backendChanging else {
+            throw ControlError.busy("FM settings are changing")
+        }
+        oplModeChanging = true
+        defer { oplModeChanging = false }
+        if validate, let url {
+            do {
+                try await Task.detached { try OPL3Settings.validateBank(at: url) }.value
+            } catch {
+                throw ControlError.invalid("Invalid WOPL bank \(url.path): \(error)")
+            }
+        }
+        let bookmark = url.flatMap { try? BookmarkResolver.makeBookmark(for: $0) }
+        try await engine.applyOplBankPath(url?.path)
+        settings.oplBankBookmark = bookmark
+        settings.oplBankPath = url?.path
+    }
+
+    /// FM/OPL3 synthesis mode (原版 1 顆 / 專業版 12 顆): persists the
+    /// choice, then lets the engine apply it to the live FM backend
+    /// (force-rebuild when needed; also covers a load in flight).
+    /// The persisted backend selection — including a session-only
+    /// choice — is never touched, and non-FM sessions are unaffected.
+    /// On failure the engine keeps the mode still sounding, so the
+    /// persisted choice reverts to it — unless a newer choice has
+    /// since superseded this one, which is never rolled back.
+    public func setOplMode(_ mode: OPL3Mode) async {
+        do { try await applyOplMode(mode) } catch { report(error) }
+    }
+
+    func applyOplMode(_ mode: OPL3Mode) async throws {
+        guard !oplModeChanging, !backendChanging else {
+            throw ControlError.busy("FM settings are changing")
+        }
+        guard settings.oplMode != mode else { return }
+        let previous = settings.oplMode
+        settings.oplMode = mode
+        oplModeChanging = true
+        defer { oplModeChanging = false }
+        do {
+            try await engine.applyOplMode(mode)
+        } catch {
+            guard settings.oplMode == mode else { return }
+            settings.oplMode = previous
+            throw error
+        }
     }
 
     private func pushOplControls() async {
+        await engine.setOplMode(settings.oplMode)
         await engine.setOplBankPath(settings.resolvedOplBankPath)
     }
 

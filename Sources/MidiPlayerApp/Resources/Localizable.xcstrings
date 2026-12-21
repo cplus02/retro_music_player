@@ -20027,6 +20027,29 @@
         }
       }
     },
+    "ui.3b84e2053b": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM 音源"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FM 音源"
+          }
+        }
+      }
+    },
     "ui.oplBank.title": {
       "extractionState": "manual",
       "localizations": {
@@ -20138,6 +20161,75 @@
           "stringUnit": {
             "state": "translated",
             "value": "任意選択のWOPLバンクファイル。空欄の場合は内蔵DMXOPL3を使用します。破損したファイルは内蔵バンクにフォールバックし、通知を表示します。"
+          }
+        }
+      }
+    },
+    "ui.oplBank.modeTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OPL3 模式"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OPL3 Mode"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OPL3モード"
+          }
+        }
+      }
+    },
+    "ui.oplBank.modeOriginal": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原版"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オリジナル"
+          }
+        }
+      }
+    },
+    "ui.oplBank.modeProfessional": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "專業版"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Professional"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロフェッショナル"
           }
         }
       }

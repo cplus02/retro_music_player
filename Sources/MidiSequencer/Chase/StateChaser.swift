@@ -203,6 +203,16 @@ public enum StateChaser {
         }
         for port in 0..<target.ports.count {
             let state = target.ports[port]
+            // ymfmidi (original OPL3) driver profile only: restore the
+            // target standard first so the bank/program replay below
+            // selects banks under the mode that was in effect at the
+            // target (route/CC0/CC32 meanings differ per mode). The
+            // backend's reset(port:standard:) sets its midiType; calls
+            // execute before any chase event is sent. Other backends
+            // keep the existing chase (no reset call).
+            if caps[port].contains(.ymfmidi) {
+                calls.append(.reset(port: UInt8(port), standard: state.activeStandard))
+            }
             if caps[port].contains(.masterVolume) {
                 calls.append(.setMasterVolume(port: UInt8(port), gain: state.masterVolume))
             }
@@ -300,6 +310,23 @@ public enum StateChaser {
         case .catalog(let source, let bank, let program):
             emit(.selectPreset(source: source, bank: bank, program: program))
         }
+        // ymfmidi only: re-select the selector actually in effect at the
+        // target. Its single RPN register is nulled by any CC98/99 write,
+        // so the unconditional four-register replay would erase a live
+        // RPN 0/0 selection and later CC6 data entry would be ignored.
+        func emitSelectorRestore() {
+            switch state.selectorMode {
+            case .rpn:
+                emit(.controlChange(controller: 101, value: state.rpnMSB))
+                emit(.controlChange(controller: 100, value: state.rpnLSB))
+            case .nrpn:
+                emit(.controlChange(controller: 99, value: state.nrpnMSB))
+                emit(.controlChange(controller: 98, value: state.nrpnLSB))
+            case .none:
+                emit(.controlChange(controller: 101, value: 0x7F))
+                emit(.controlChange(controller: 100, value: 0x7F))
+            }
+        }
         // RPN values.
         if catalog {
             emit(
@@ -336,10 +363,14 @@ public enum StateChaser {
                 dataMSB: state.modDepthSemitones, dataLSB: state.modDepthCents,
                 events: &events
             )
-            emit(.controlChange(controller: 101, value: state.rpnMSB))
-            emit(.controlChange(controller: 100, value: state.rpnLSB))
-            emit(.controlChange(controller: 99, value: state.nrpnMSB))
-            emit(.controlChange(controller: 98, value: state.nrpnLSB))
+            if caps.contains(.ymfmidi) {
+                emitSelectorRestore()
+            } else {
+                emit(.controlChange(controller: 101, value: state.rpnMSB))
+                emit(.controlChange(controller: 100, value: state.rpnLSB))
+                emit(.controlChange(controller: 99, value: state.nrpnMSB))
+                emit(.controlChange(controller: 98, value: state.nrpnLSB))
+            }
         }
         // Drum table (catalog: translated; native: raw NRPN replay).
         for entry in state.drumEntries {
@@ -366,6 +397,11 @@ public enum StateChaser {
                 emit(.controlChange(controller: 98, value: entry.key))
                 emit(.controlChange(controller: 6, value: entry.value))
             }
+        }
+        if !catalog, caps.contains(.ymfmidi), !state.drumEntries.isEmpty {
+            // Drum NRPN replay above re-selects CC99/98 per entry; restore
+            // the target selector last so following data entry lands right.
+            emitSelectorRestore()
         }
         // Controllers (all except path-consumed/routed ones).
         for controller in 0..<128 {

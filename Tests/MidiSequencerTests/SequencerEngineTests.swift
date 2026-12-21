@@ -128,11 +128,11 @@ private final class Rig: @unchecked Sendable {
     var diagnostics: [DiagnosticCode] { captures.diagnostics }
     var telemetry: [ChannelTelemetry] { captures.telemetry }
     var renders: [(frames: Int, g0: Float, g1: Float)] { captures.renders }
-    init() {
+    init(capabilities: BackendCapabilities = fullCaps, sampleRate: Double = 48_000) {
         let log = self.log
         let captures = self.captures
-        backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
-        clock = OfflineClock(sampleRate: 48_000)
+        backend = RecordingBackend(supportedPortCount: 4, capabilities: capabilities)
+        clock = OfflineClock(sampleRate: sampleRate)
         routing = makeRouting()
         engine = SequencerEngine(
             onLyric: { [log, captures] sec, text in
@@ -477,6 +477,43 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
             guard_ += 1
         }
         #expect(update.reachedEnd)
+    }
+
+    @Test func ymfmidiKeepsDistinctTicksWithinOneFrame() throws {
+        let rig = Rig(capabilities: [.ymfmidi, .ignoresHoldPedals], sampleRate: 12_000)
+        try rig.load(
+            song: makeSong([makeSegment(index: 0, endTick: 100)]),
+            streams: [
+                scheduled([
+                    voice(.noteOn, tick: 0, channel: 0, data1: 60, data2: 90),
+                    voice(.noteOff, tick: 1, channel: 0, data1: 60),
+                ])
+            ])
+        _ = rig.advance(8)
+        let batches = sendEntries(rig.log).filter { $0.contains("note: 60") }
+        #expect(batches.count == 2)
+        #expect(batches.first?.hasPrefix("send@0:") == true)
+        #expect(batches.last?.hasPrefix("send@0:") == true)
+    }
+
+    @Test func ignoredPedalsNeverDeferNoteOff() throws {
+        let rig = Rig(capabilities: [.masterVolume, .ignoresHoldPedals])
+        try rig.load(
+            song: makeSong([makeSegment(index: 0, endTick: 100)]),
+            streams: [
+                scheduled([
+                    voice(.noteOn, tick: 0, channel: 0, data1: 60, data2: 90),
+                    voice(.controlChange, tick: 5, channel: 0, data1: 66, data2: 127),
+                    voice(.controlChange, tick: 10, channel: 0, data1: 64, data2: 127),
+                    voice(.noteOff, tick: 20, channel: 0, data1: 60),
+                    voice(.controlChange, tick: 30, channel: 0, data1: 64, data2: 0),
+                    voice(.controlChange, tick: 40, channel: 0, data1: 66, data2: 0),
+                ])
+            ])
+        _ = rig.advance(50)
+        let offs = sendEntries(rig.log).filter { $0.contains("noteOff(note: 60") }
+        #expect(offs.count == 1)
+        #expect(offs.first?.hasPrefix("send@20:") == true)
     }
 
     /// §9.2: sustain/sostenuto across 3 foldbacks + mute/solo — no accumulated
@@ -1106,9 +1143,10 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
     rig.advance(128)
     #expect(rig.log.beats == [0.5, 1])
     #expect(rig.renders.map { $0.frames } == [64, 64])
-    rig.engine.applySeek(SeekPackage(
-        engines: [makeEngine()], applies: [(events: [], calls: [])],
-        segment: 0, eventIndex: 0, songSeconds: 0, tick: 0))
+    rig.engine.applySeek(
+        SeekPackage(
+            engines: [makeEngine()], applies: [(events: [], calls: [])],
+            segment: 0, eventIndex: 0, songSeconds: 0, tick: 0))
     rig.advance(32)
     #expect(rig.log.beats.last == 0.5)
     rig.advance(96)

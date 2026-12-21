@@ -7,7 +7,7 @@ import SwiftUI
 
 public struct SafariSettingsView: View {
     private enum SettingsTab: Hashable {
-        case general, source, soundStage, soundFonts, rom, appearance, about
+        case general, source, soundStage, soundFonts, rom, fm, appearance, about
     }
 
     @Environment(PlayerViewModel.self) private var player
@@ -42,6 +42,9 @@ public struct SafariSettingsView: View {
             Tab(L10n.tr("rom.tab"), systemImage: "externaldrive", value: SettingsTab.rom) {
                 MT32ROMSettingsView()
             }
+            Tab(L10n.tr("ui.3b84e2053b"), systemImage: "waveform", value: SettingsTab.fm) {
+                OPL3BankSettings()
+            }
             Tab(L10n.tr("ui.3231c51541"), systemImage: "paintbrush", value: SettingsTab.appearance)
             {
                 AppearanceSettingsPage()
@@ -63,6 +66,7 @@ public struct SafariSettingsView: View {
         case "mt32", "rom": selectedTab = .rom
         case "soundfonts": selectedTab = .soundFonts
         case "source": selectedTab = .source
+        case "fm": selectedTab = .fm
         case "general", "updates": selectedTab = .general
         default: break
         }
@@ -244,9 +248,6 @@ private struct SourceSettingsPage: View {
                     BackendChoices.options(player)
                 }
                 .disabled(player.backendChanging)
-                if OPL3BankSettings.isVisible(player) {
-                    OPL3BankSettings()
-                }
                 Picker(
                     L10n.tr("ui.9672839569"),
                     selection: Binding(
@@ -287,7 +288,9 @@ private struct SourceSettingsPage: View {
             }
             Section(L10n.tr("ui.de96e2cccb")) {
                 LabeledContent(L10n.tr("ui.e1f87e2cf4"), value: "48 kHz")
-                LabeledContent(L10n.tr("ui.7755970e3a"), value: "512")
+                if player.backendSelection != .fixed(.ymf262) {
+                    LabeledContent(L10n.tr("ui.7755970e3a"), value: "512")
+                }
                 LabeledContent(L10n.tr("ui.4fd4bfe8fb"), value: L10n.tr("ui.2211c217ad"))
                 LabeledContent(L10n.tr("ui.2c6e5a9911"), value: L10n.tr("ui.7228313845"))
             }

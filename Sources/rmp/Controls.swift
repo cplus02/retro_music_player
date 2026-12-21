@@ -64,6 +64,11 @@ final class Controls {
 
     // Synth state (rows come from `synth list`).
     private var synthRows: [Row] = []
+    // FM state (`synth fm` dict); empty means the server has no FM
+    // surface (older servers), in which case no FM rows are shown
+    // and plain synth use keeps working untouched.
+    private var fm: Row = [:]
+    private var fmBankDraft = ""
     private var skipDraft = ""
 
     // SoundStage state (dictionary comes from `soundstage status`).
@@ -134,6 +139,7 @@ final class Controls {
             mode = .synth
             active = true
             await refreshSynthRows(session: session, announce: false)
+            await refreshFM(session: session)
             if let i = synthRows.firstIndex(where: { flag($0, "selected") }) {
                 selected = i
             }
@@ -165,7 +171,7 @@ final class Controls {
     func handle(_ key: String, session: Session) async {
         guard active else { return }
         if editingID != nil {
-            handleEditing(key, session: session)
+            await handleEditing(key, session: session)
             return
         }
         if mode == .skip, selected == 1 {
@@ -198,6 +204,15 @@ final class Controls {
             if mode != .export { await activateSelected(session: session) }
         case "r":
             await refreshCurrent(session: session)
+        case "m" where mode == .synth && !fm.isEmpty:
+            await toggleFMMode(session: session)
+        case "b" where mode == .synth && !fm.isEmpty:
+            if let index = currentItems(session: session).firstIndex(where: { $0.id == "fmBank" }) {
+                selected = index
+                beginEditing("fmBank")
+            }
+        case "x" where mode == .synth && !fm.isEmpty:
+            await resetFMBank(session: session)
         case "c" where mode == .export:
             await cancelSelectedJob(session: session)
         default:
@@ -209,9 +224,7 @@ final class Controls {
         guard active, box.w > 0, box.h > headerRows + 1 else { return }
         guard x >= box.x, x < box.right, y >= box.y, y < box.bottom else { return }
         if editingID != nil {
-            guard validateEditingField(session: session) else { return }
-            editingID = nil
-            editingBackup = ""
+            guard await finishEditing(session: session) else { return }
         }
         let listTop = box.y + headerRows
         guard y >= listTop, y < box.bottom - 1 else { return }  // last row is hints
@@ -221,7 +234,7 @@ final class Controls {
         let wasSelected = index == selected
         selected = index
         let id = items[index].id
-        if Self.textFields.contains(id) {
+        if Self.textFields.contains(id) || id == "fmBank" {
             beginEditing(id)
         } else if wasSelected {
             await activateSelected(session: session)
@@ -236,6 +249,7 @@ final class Controls {
         case "rounds": roundsText
         case "fade": fadeText
         case "limit": limitText
+        case "fmBank": fmBankDraft
         default: ""
         }
     }
@@ -246,6 +260,7 @@ final class Controls {
         case "rounds": roundsText = value
         case "fade": fadeText = value
         case "limit": limitText = value
+        case "fmBank": fmBankDraft = value
         default: break
         }
     }
@@ -253,9 +268,11 @@ final class Controls {
     private func beginEditing(_ id: String) {
         editingID = id
         editingBackup = fieldValue(id)
+        if id == "fmBank" { fmBankDraft = "" }
     }
 
     /// Validates numeric fields in place; paths accept any text.
+    /// The FM bank path must be absolute and .wopl-suffixed (spaces ok).
     /// Returns false (and keeps editing) when the value is unusable.
     private func validateEditingField(session: Session) -> Bool {
         guard let id = editingID else { return true }
@@ -273,13 +290,36 @@ final class Controls {
                     error: true, session: session)
                 return false
             }
+        case "fmBank":
+            let path = text.trimmingCharacters(in: .whitespaces)
+            guard path.hasPrefix("/") else {
+                setNotice("FM 音色庫請輸入絕對路徑（/ 開頭）", error: true, session: session)
+                return false
+            }
+            guard path.lowercased().hasSuffix(".wopl") else {
+                setNotice("FM 音色庫路徑必須以 .wopl 結尾", error: true, session: session)
+                return false
+            }
         default:
             break
         }
         return true
     }
 
-    private func handleEditing(_ key: String, session: Session) {
+    /// Ends the current edit, committing the FM bank path when that is
+    /// the field being edited. Returns true when editing has ended.
+    private func finishEditing(session: Session) async -> Bool {
+        guard editingID != nil else { return true }
+        guard validateEditingField(session: session) else { return false }
+        if editingID == "fmBank" {
+            return await commitFMBank(session: session)
+        }
+        editingID = nil
+        editingBackup = ""
+        return true
+    }
+
+    private func handleEditing(_ key: String, session: Session) async {
         guard let id = editingID else { return }
         switch key {
         case "escape":
@@ -287,11 +327,13 @@ final class Controls {
             editingID = nil
             editingBackup = ""
         case "enter":
-            if validateEditingField(session: session) {
-                editingID = nil
-                editingBackup = ""
-            }
+            _ = await finishEditing(session: session)
         case "tab":
+            // The FM bank is the only synth-mode text field: Tab commits.
+            if id == "fmBank" {
+                _ = await finishEditing(session: session)
+                return
+            }
             guard validateEditingField(session: session) else { return }
             editingID = nil
             editingBackup = ""
@@ -367,7 +409,17 @@ final class Controls {
             skipDraft = ""
             await session.updateStatus()
         case .synth:
-            await refreshSynthRows(session: session, announce: true)
+            let hadFM = !fm.isEmpty
+            await refreshSynthRows(session: session, announce: false)
+            let fmOK = await refreshFM(session: session)
+            if fmOK {
+                setNotice("已重新整理合成器清單與 FM 狀態", session: session)
+            } else if hadFM {
+                setNotice("FM 狀態：無法重新整理", error: true, session: session)
+            } else {
+                // Server without the FM surface: keep the plain notice.
+                setNotice("已重新整理合成器清單（共 \(synthRows.count) 項）", session: session)
+            }
         case .soundstage:
             await refreshStage(session: session, announce: true)
         case .export:
@@ -386,6 +438,75 @@ final class Controls {
             if announce {
                 setNotice("合成器清單：\(error.localizedDescription)", error: true, session: session)
             }
+        }
+    }
+
+    /// Loads `synth fm status`. Returns false when the server has no
+    /// FM surface (older servers) or the call fails; the previous FM
+    /// state is kept on failure so the overlay does not flicker rows.
+    @discardableResult
+    private func refreshFM(session: Session) async -> Bool {
+        do {
+            let dict = try await callDict(["synth", "fm", "status"])
+            guard !dict.isEmpty else { return false }
+            fm = dict
+            fmBankDraft = str(fm, "bankPath")
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func applyFM(_ args: [String], _ success: String, session: Session) async {
+        do {
+            let dict = try await callDict(args)
+            if !dict.isEmpty {
+                fm = dict
+                fmBankDraft = str(fm, "bankPath")
+            }
+            setNotice(success, session: session)
+        } catch {
+            setNotice("套用失敗：\(error.localizedDescription)", error: true, session: session)
+            await refreshFM(session: session)
+        }
+    }
+
+    private func toggleFMMode(session: Session) async {
+        guard !fm.isEmpty else { return }
+        let next = str(fm, "mode") == "professional" ? "original" : "professional"
+        await applyFM(
+            ["synth", "fm", "mode", next],
+            "FM 模式已切換為\(fmModeLabel(next))（已寫入設定）", session: session)
+    }
+
+    private func resetFMBank(session: Session) async {
+        guard !fm.isEmpty else { return }
+        await applyFM(
+            ["synth", "fm", "bank", "reset"],
+            "FM 音色庫已重置為內建 DMXOPL3（已寫入設定）", session: session)
+    }
+
+    /// Commits the edited bank path (one argv element, spaces intact).
+    /// Returns true when editing ended; on failure editing stays open.
+    private func commitFMBank(session: Session) async -> Bool {
+        let path = fmBankDraft.trimmingCharacters(in: .whitespaces)
+        fmBankDraft = path
+        do {
+            let dict = try await callDict(["synth", "fm", "bank", path])
+            if !dict.isEmpty {
+                fm = dict
+                fmBankDraft = str(fm, "bankPath")
+                if fmBankDraft.isEmpty { fmBankDraft = path }
+            }
+            editingID = nil
+            editingBackup = ""
+            setNotice("FM 音色庫已套用（已寫入設定）：\(path)", session: session)
+            return true
+        } catch {
+            setNotice(
+                "套用 FM 音色庫失敗：\(error.localizedDescription)", error: true,
+                session: session)
+            return false
         }
     }
 
@@ -456,8 +577,15 @@ final class Controls {
                 ])
             }
         case .synth:
-            guard item.id.hasPrefix("synth:") else { return }
-            await applySynth(String(item.id.dropFirst(6)), session: session)
+            if item.id == "fm:mode" {
+                await toggleFMMode(session: session)
+            } else if item.id == "fmBank" {
+                beginEditing(item.id)
+            } else if item.id == "fm:resetBank" {
+                await resetFMBank(session: session)
+            } else if item.id.hasPrefix("synth:") {
+                await applySynth(String(item.id.dropFirst(6)), session: session)
+            }
         case .soundstage:
             await activateSoundStageItem(item.id, session: session)
         case .export:
@@ -484,7 +612,15 @@ final class Controls {
                 await session.execute(["skip-short", direction > 0 ? "on" : "off"])
             }
         case .synth:
-            moveSelection(by: direction, session: session)
+            if item.id == "fm:mode" {
+                await toggleFMMode(session: session)
+            } else if item.id == "fmBank" {
+                beginEditing(item.id)
+            } else if item.id == "fm:resetBank" {
+                if direction > 0 { await resetFMBank(session: session) }
+            } else {
+                moveSelection(by: direction, session: session)
+            }
         case .soundstage:
             await adjustSoundStageItem(item.id, by: direction, session: session)
         case .export:
@@ -519,6 +655,7 @@ final class Controls {
             if status["state"] != nil { session.status = status }
             await session.updateStatus()
             await refreshSynthRows(session: session, announce: false)
+            await refreshFM(session: session)
             if let index = synthRows.firstIndex(where: { str($0, "id") == id }) {
                 selected = index
             }
@@ -872,7 +1009,7 @@ final class Controls {
     }
 
     private func synthItems() -> [OverlayItem] {
-        synthRows.map { row in
+        var items = synthRows.map { row in
             let id = str(row, "id")
             var value = ""
             if flag(row, "selected") { value += "已選擇" }
@@ -882,6 +1019,30 @@ final class Controls {
             let name = str(row, "name")
             let label = id == "automatic" ? "自動" : (name.isEmpty ? id : name)
             return OverlayItem(id: "synth:" + id, label: label, value: value)
+        }
+        if !fm.isEmpty {
+            let modeValue = fmModeLabel(str(fm, "mode"))
+            items.append(OverlayItem(id: "fm:mode", label: "FM 模式", value: modeValue))
+            let bankValue: String
+            if editingID == "fmBank" {
+                bankValue = fmBankDraft + "▏"
+            } else if fmBankDraft.isEmpty {
+                bankValue = "內建 DMXOPL3"
+            } else {
+                bankValue = fmBankDraft
+            }
+            items.append(OverlayItem(id: "fmBank", label: "FM 音色庫", value: bankValue))
+            items.append(
+                OverlayItem(id: "fm:resetBank", label: "重置 FM 音色庫", value: "內建 DMXOPL3"))
+        }
+        return items
+    }
+
+    private func fmModeLabel(_ token: String) -> String {
+        switch token {
+        case "original": "原版"
+        case "professional": "專業版"
+        default: token.isEmpty ? "—" : token
         }
     }
 
@@ -1065,7 +1226,7 @@ final class Controls {
             info =
                 "目前選擇：\(name.isEmpty ? (backend.isEmpty ? "—" : backend) : name)"
                 + " · 實際發聲：\(activeBackend.isEmpty ? "—" : activeBackend)"
-                + " · 僅本次工作階段"
+                + (fm.isEmpty ? " · 僅本次工作階段" : " · 音源僅限本次，FM 模式與音色庫會儲存")
         case .soundstage:
             title = "SoundStage"
             info =
@@ -1134,13 +1295,17 @@ final class Controls {
 
     private func hints() -> String {
         if editingID != nil {
-            return "Enter 確認 · Esc 取消 · Backspace 刪除 · Tab 下一欄"
+            return editingID == "fmBank"
+                ? "輸入絕對路徑（可含空白）· Enter 套用 · Tab 套用 · Esc 取消 · Backspace 刪除"
+                : "Enter 確認 · Esc 取消 · Backspace 刪除 · Tab 下一欄"
         }
         switch mode {
         case .skip:
             return "↑↓ 選擇 · ←→ 調整 · 數字輸入秒數 · Enter 套用 · Esc 返回"
         case .synth:
-            return "↑↓ 選擇 · Enter 使用 · r 重新整理 · Esc 關閉"
+            return fm.isEmpty
+                ? "↑↓ 選擇 · Enter 使用 · r 重新整理 · Esc 關閉"
+                : "m 切換 FM 模式 · b 選音色庫 · x 恢復內建 · ↑↓ 選擇 · Enter 套用 · r 更新 · Esc 關閉"
         case .soundstage:
             return "↑↓ 選擇 · ←→ 調整 · Enter 切換或增加 · r 重新整理 · Esc 關閉"
         case .export:

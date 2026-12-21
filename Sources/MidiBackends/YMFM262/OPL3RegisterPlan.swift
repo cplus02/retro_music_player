@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pure register-write planning for the YMF262 (OPL3). No chip calls here:
-// every function returns a deterministic [(address, data)] list the WP2b
-// driver feeds to cymf262_write in order.
+// hot-path functions emit each (address, data) write through a
+// non-escaping callback in driver order, allocating nothing; the
+// array-returning overloads collect the same sequence for tests and
+// other non-realtime callers.
 
 import Foundation
 
@@ -56,16 +58,30 @@ enum OPL3RegisterPlan {
         return (channel % 9) + 0x100 * (channel / 9)
     }
 
-    /// ymfm operator_map opnums for a channel: 2-op `[mod, mod+3]`;
-    /// 4-op chains the partner channel's pair as well.
-    static func operatorOpnums(channel: Int, fourOperator: Bool) -> [Int] {
+    /// First (modulator) ymfm opnum of a channel.
+    static func firstOperatorOpnum(channel: Int) -> Int {
         precondition((0..<18).contains(channel))
-        let bankBase = (channel / 9) * 18
         let within = channel % 9
-        let modBase = bankBase + within + 3 * (within / 3)
+        return (channel / 9) * 18 + within + 3 * (within / 3)
+    }
+
+    /// ymfm opnum of the `slot`-th operator of a channel (slot 0 is
+    /// the modulator; slots step by 3). Zero-allocation scalar form
+    /// of `operatorOpnums(channel:fourOperator:)` for realtime paths.
+    static func operatorOpnum(channel: Int, slot: Int) -> Int {
+        precondition((0..<4).contains(slot))
+        return firstOperatorOpnum(channel: channel) + 3 * slot
+    }
+
+    /// ymfm operator_map opnums for a channel: 2-op `[mod, mod+3]`;
+    /// 4-op chains the partner channel's pair as well. Array form is
+    /// retained for tests/non-realtime callers; realtime code uses
+    /// `operatorOpnum(channel:slot:)`.
+    static func operatorOpnums(channel: Int, fourOperator: Bool) -> [Int] {
+        let first = firstOperatorOpnum(channel: channel)
         return fourOperator
-            ? [modBase, modBase + 3, modBase + 6, modBase + 9]
-            : [modBase, modBase + 3]
+            ? [first, first + 3, first + 6, first + 9]
+            : [first, first + 3]
     }
 
     static func register(opnum: Int, kind: RegKind) -> Int {
@@ -267,18 +283,72 @@ enum OPL3RegisterPlan {
     /// (WOPL ops 2/3) as an independent 2-op voice on another channel:
     /// `modulator`/`carrier` are its WOPL ops[3]/ops[2], `fbConn` its
     /// low-nibble fbConn2 bits, and the TL offsets its tlOffsets[3]/[2].
-    private static func appendOperatorWrites(
-        _ writes: inout [(Int, UInt8)], op: WOPLOpRegs, tlOffset: Int, ymfmOp: Int
+    private static func emitOperatorWrites(
+        write: (Int, UInt8) -> Void, op: WOPLOpRegs, tlOffset: Int, ymfmOp: Int
     ) {
         let tl = min(63, max(0, Int(op.kslTl & 0x3F) + tlOffset))
-        writes.append((register(opnum: ymfmOp, kind: .character), op.avekf))
-        writes.append(
-            (register(opnum: ymfmOp, kind: .level), (op.kslTl & 0xC0) | UInt8(tl)))
-        writes.append((register(opnum: ymfmOp, kind: .attackDecay), op.atdec))
-        writes.append((register(opnum: ymfmOp, kind: .sustainRelease), op.susrel))
-        writes.append((register(opnum: ymfmOp, kind: .waveform), op.wave))
+        write(register(opnum: ymfmOp, kind: .character), op.avekf)
+        write(
+            register(opnum: ymfmOp, kind: .level), (op.kslTl & 0xC0) | UInt8(tl))
+        write(register(opnum: ymfmOp, kind: .attackDecay), op.atdec)
+        write(register(opnum: ymfmOp, kind: .sustainRelease), op.susrel)
+        write(register(opnum: ymfmOp, kind: .waveform), op.wave)
     }
 
+    /// Callback form of `instrumentWrites(...)`: emits the same
+    /// sequence one write at a time through the non-escaping
+    /// `write` closure, with no intermediate array.
+    static func instrumentWrites(
+        instrument: WOPLInstrument,
+        channel: Int,
+        fourOperator: Bool,
+        outputLeft: Bool,
+        outputRight: Bool,
+        tlOffsets: [Int] = [],
+        secondVoice: (
+            channel: Int, modulator: WOPLOpRegs, carrier: WOPLOpRegs, fbConn: UInt8,
+            modulatorTlOffset: Int, carrierTlOffset: Int
+        )? = nil,
+        write: (Int, UInt8) -> Void
+    ) {
+        precondition((0..<18).contains(channel))
+        // WOPL ops[] order is carrier-first per pair (bank.rs); ymfm
+        // operator slots are [modulator, carrier] pairs, so the WOPL
+        // index for a slot is `slot ^ 1` ([1, 0, 3, 2]) and the ymfm
+        // opnum strides by 3 from the channel's first opnum.
+        let firstOpnum = firstOperatorOpnum(channel: channel)
+        for slot in 0..<(fourOperator ? 4 : 2) {
+            let woplIndex = slot ^ 1
+            let tlOffset = woplIndex < tlOffsets.count ? tlOffsets[woplIndex] : 0
+            emitOperatorWrites(
+                write: write, op: instrument.ops[woplIndex], tlOffset: tlOffset,
+                ymfmOp: firstOpnum + 3 * slot)
+        }
+        let outputBits: UInt8 = (outputLeft ? 0x10 : 0) | (outputRight ? 0x20 : 0)
+        write(0xC0 + channelOffset(channel), (instrument.fbConn1 & 0x0F) | outputBits)
+        if fourOperator {
+            let partner = channel + 3
+            write(0xC0 + channelOffset(partner), (instrument.fbConn2 & 0x0F) | outputBits)
+        }
+        if let secondVoice {
+            let secondFirst = firstOperatorOpnum(channel: secondVoice.channel)
+            for slot in 0..<2 {
+                let isModulator = slot == 0
+                emitOperatorWrites(
+                    write: write,
+                    op: isModulator ? secondVoice.modulator : secondVoice.carrier,
+                    tlOffset: isModulator
+                        ? secondVoice.modulatorTlOffset : secondVoice.carrierTlOffset,
+                    ymfmOp: secondFirst + 3 * slot)
+            }
+            write(
+                0xC0 + channelOffset(secondVoice.channel),
+                (secondVoice.fbConn & 0x0F) | outputBits)
+        }
+    }
+
+    /// Array form of the callback `instrumentWrites`: collects the
+    /// shared emission logic into a list for tests/non-realtime use.
     static func instrumentWrites(
         instrument: WOPLInstrument,
         channel: Int,
@@ -291,89 +361,136 @@ enum OPL3RegisterPlan {
             modulatorTlOffset: Int, carrierTlOffset: Int
         )? = nil
     ) -> [(address: Int, data: UInt8)] {
+        var writes: [(address: Int, data: UInt8)] = []
+        instrumentWrites(
+            instrument: instrument, channel: channel, fourOperator: fourOperator,
+            outputLeft: outputLeft, outputRight: outputRight, tlOffsets: tlOffsets,
+            secondVoice: secondVoice,
+            write: { writes.append((address: $0, data: $1)) })
+        return writes
+    }
+
+    /// Callback form of `pseudoSecondVoiceWrites(...)`: emits the
+    /// same sequence one write at a time through the non-escaping
+    /// `write` closure, with no intermediate array.
+    static func pseudoSecondVoiceWrites(
+        instrument: WOPLInstrument, channel: Int, outputLeft: Bool,
+        outputRight: Bool, tlOffsets: [Int] = [],
+        write: (Int, UInt8) -> Void
+    ) {
         precondition((0..<18).contains(channel))
-        // WOPL ops[] order is carrier-first per pair (bank.rs); ymfm
-        // operator indices for a channel are [modulator, carrier] pairs:
-        let ymfmOps = operatorOpnums(channel: channel, fourOperator: fourOperator)
-        let woplOps: [Int] = fourOperator ? [1, 0, 3, 2] : [1, 0]
-        var writes: [(Int, UInt8)] = []
-        for (slot, ymfmOp) in ymfmOps.enumerated() {
-            let woplIndex = woplOps[slot]
+        let firstOpnum = firstOperatorOpnum(channel: channel)
+        // WOPL order is carrier-first: ops[3] is the modulator,
+        // ops[2] the carrier (ymfm opnums are [modulator, carrier]).
+        for slot in 0..<2 {
+            let woplIndex = 3 - slot
             let tlOffset = woplIndex < tlOffsets.count ? tlOffsets[woplIndex] : 0
-            appendOperatorWrites(
-                &writes, op: instrument.ops[woplIndex], tlOffset: tlOffset, ymfmOp: ymfmOp)
+            emitOperatorWrites(
+                write: write, op: instrument.ops[woplIndex], tlOffset: tlOffset,
+                ymfmOp: firstOpnum + 3 * slot)
         }
         let outputBits: UInt8 = (outputLeft ? 0x10 : 0) | (outputRight ? 0x20 : 0)
-        writes.append(
-            (0xC0 + channelOffset(channel), (instrument.fbConn1 & 0x0F) | outputBits))
-        if fourOperator {
-            let partner = channel + 3
-            writes.append(
-                (0xC0 + channelOffset(partner), (instrument.fbConn2 & 0x0F) | outputBits))
-        }
-        if let secondVoice {
-            let opnums = operatorOpnums(channel: secondVoice.channel, fourOperator: false)
-            for slot in 0..<2 {
-                let isModulator = slot == 0
-                appendOperatorWrites(
-                    &writes,
-                    op: isModulator ? secondVoice.modulator : secondVoice.carrier,
-                    tlOffset: isModulator
-                        ? secondVoice.modulatorTlOffset : secondVoice.carrierTlOffset,
-                    ymfmOp: opnums[slot])
-            }
-            writes.append(
-                (
-                    0xC0 + channelOffset(secondVoice.channel),
-                    (secondVoice.fbConn & 0x0F) | outputBits
-                ))
-        }
+        write(0xC0 + channelOffset(channel), (instrument.fbConn2 & 0x0F) | outputBits)
+    }
+
+    /// Array form of the callback `pseudoSecondVoiceWrites`: collects
+    /// the shared emission logic into a list for tests/non-realtime use.
+    static func pseudoSecondVoiceWrites(
+        instrument: WOPLInstrument, channel: Int, outputLeft: Bool,
+        outputRight: Bool, tlOffsets: [Int] = []
+    ) -> [(address: Int, data: UInt8)] {
+        var writes: [(address: Int, data: UInt8)] = []
+        pseudoSecondVoiceWrites(
+            instrument: instrument, channel: channel, outputLeft: outputLeft,
+            outputRight: outputRight, tlOffsets: tlOffsets,
+            write: { writes.append((address: $0, data: $1)) })
         return writes
     }
 
     /// A0/B0 key-on: bit5 key-on, bits 4-2 block, bits 1-0 F-number high.
+    /// Callback form: emits both writes through the non-escaping
+    /// `write` closure, with no intermediate array.
+    static func keyOnWrites(
+        channel: Int, block: Int, fnum: Int, write: (Int, UInt8) -> Void
+    ) {
+        let base = channelOffset(channel)
+        write(0xA0 + base, UInt8(fnum & 0xFF))
+        write(0xB0 + base, UInt8(0x20 | ((block & 7) << 2) | ((fnum >> 8) & 0x03)))
+    }
+
+    /// Array form of the callback `keyOnWrites` for tests/non-realtime use.
     static func keyOnWrites(
         channel: Int, block: Int, fnum: Int
     ) -> [(address: Int, data: UInt8)] {
-        let base = channelOffset(channel)
-        return [
-            (0xA0 + base, UInt8(fnum & 0xFF)),
-            (0xB0 + base, UInt8(0x20 | ((block & 7) << 2) | ((fnum >> 8) & 0x03))),
-        ]
+        var writes: [(address: Int, data: UInt8)] = []
+        keyOnWrites(channel: channel, block: block, fnum: fnum) {
+            writes.append((address: $0, data: $1))
+        }
+        return writes
     }
 
+    /// Callback form of `keyOffWrites`: emits both writes through the
+    /// non-escaping `write` closure, with no intermediate array.
+    static func keyOffWrites(
+        channel: Int, block: Int, fnum: Int, write: (Int, UInt8) -> Void
+    ) {
+        let base = channelOffset(channel)
+        write(0xA0 + base, UInt8(fnum & 0xFF))
+        write(0xB0 + base, UInt8(((block & 7) << 2) | ((fnum >> 8) & 0x03)))
+    }
+
+    /// Array form of the callback `keyOffWrites` for tests/non-realtime use.
     static func keyOffWrites(
         channel: Int, block: Int, fnum: Int
     ) -> [(address: Int, data: UInt8)] {
-        let base = channelOffset(channel)
-        return [
-            (0xA0 + base, UInt8(fnum & 0xFF)),
-            (0xB0 + base, UInt8(((block & 7) << 2) | ((fnum >> 8) & 0x03))),
-        ]
+        var writes: [(address: Int, data: UInt8)] = []
+        keyOffWrites(channel: channel, block: block, fnum: fnum) {
+            writes.append((address: $0, data: $1))
+        }
+        return writes
     }
 
-    /// Rhythm-mode operator assignment (libADLMIDI g_operatorsMap):
-    /// each drum uses only its own operator(s); the other operator(s) of
-    /// the shared physical channel must not be touched. `woplIndex` is
-    /// the WOPL ops[] index feeding that operator (carrier-first pairs).
-    static func rhythmOperatorSpecs(
-        _ kind: OPL3RhythmKind
-    ) -> [(opnum: Int, woplIndex: Int, isCarrier: Bool)] {
+    /// Number of operators a rhythm kind drives (bass drum uses two;
+    /// every other kind uses one). Scalar companion of
+    /// `rhythmOperatorSpecs(_:)` for realtime paths.
+    static func rhythmOperatorCount(_ kind: OPL3RhythmKind) -> Int {
+        kind == .bassDrum ? 2 : 1
+    }
+
+    /// Rhythm-mode operator assignment (libADLMIDI g_operatorsMap)
+    /// for one operator index: each drum uses only its own
+    /// operator(s); the other operator(s) of the shared physical
+    /// channel must not be touched. `woplIndex` is the WOPL ops[]
+    /// index feeding that operator (carrier-first pairs).
+    /// Zero-allocation scalar form of `rhythmOperatorSpecs(_:)`.
+    static func rhythmOperatorSpec(
+        _ kind: OPL3RhythmKind, index: Int
+    ) -> (opnum: Int, woplIndex: Int, isCarrier: Bool) {
+        precondition((0..<rhythmOperatorCount(kind)).contains(index))
         switch kind {
-        case .bassDrum: return [(12, 1, false), (15, 0, true)]
-        case .snare: return [(16, 0, true)]
-        case .tomTom: return [(14, 1, false)]
-        case .cymbal: return [(17, 0, true)]
-        case .hiHat: return [(13, 1, false)]
+        case .bassDrum: return index == 0 ? (12, 1, false) : (15, 0, true)
+        case .snare: return (16, 0, true)
+        case .tomTom: return (14, 1, false)
+        case .cymbal: return (17, 0, true)
+        case .hiHat: return (13, 1, false)
         }
     }
 
+    /// Array form of `rhythmOperatorSpec(_:index:)` over all of a
+    /// kind's operators, retained for tests/non-realtime callers.
+    static func rhythmOperatorSpecs(
+        _ kind: OPL3RhythmKind
+    ) -> [(opnum: Int, woplIndex: Int, isCarrier: Bool)] {
+        (0..<rhythmOperatorCount(kind)).map { rhythmOperatorSpec(kind, index: $0) }
+    }
+
     /// BD (0xBD): bit7 deep tremolo, bit6 deep vibrato, bit5 rhythm mode,
-    /// bits 4-0 per-kind key bits.
+    /// bits 4-0 per-kind key bits. Callback form: emits the single
+    /// write through the non-escaping `write` closure.
     static func rhythmWrites(
         rhythmEnabled: Bool, deepTremolo: Bool, deepVibrato: Bool,
-        triggers: Set<OPL3RhythmKind>
-    ) -> [(address: Int, data: UInt8)] {
+        triggers: Set<OPL3RhythmKind>, write: (Int, UInt8) -> Void
+    ) {
         var value: UInt8 = 0
         if deepTremolo { value |= 0x80 }
         if deepVibrato { value |= 0x40 }
@@ -381,6 +498,19 @@ enum OPL3RegisterPlan {
             value |= 0x20
             for kind in triggers { value |= kind.bdBit }
         }
-        return [(0xBD, value)]
+        write(0xBD, value)
+    }
+
+    /// Array form of the callback `rhythmWrites` for tests/non-realtime use.
+    static func rhythmWrites(
+        rhythmEnabled: Bool, deepTremolo: Bool, deepVibrato: Bool,
+        triggers: Set<OPL3RhythmKind>
+    ) -> [(address: Int, data: UInt8)] {
+        var writes: [(address: Int, data: UInt8)] = []
+        rhythmWrites(
+            rhythmEnabled: rhythmEnabled, deepTremolo: deepTremolo,
+            deepVibrato: deepVibrato, triggers: triggers,
+            write: { writes.append((address: $0, data: $1)) })
+        return writes
     }
 }

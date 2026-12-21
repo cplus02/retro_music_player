@@ -25,7 +25,9 @@ import MidiEngineCore
 public enum CompatInput: Sendable, Equatable {
     case voice(RawMIDIEvent)
     case sysEx(port: UInt8, decoded: DecodedSysEx, handle: SysExHandle)
-    /// Undecodable SysEx PortRouting kept for raw-capable backends (MT-32 DT1 only).
+    /// Undecodable SysEx PortRouting kept for raw-capable backends (MT-32 DT1)
+    /// and ymfmidi-profile drivers (their midiSysEx entry sees every packet
+    /// the decoder could not classify).
     case sysExRaw(port: UInt8, handle: SysExHandle)
 }
 
@@ -161,6 +163,9 @@ public struct CompatEngine: Sendable {
         PresetTables.warm()
         ports = profiles.map { PortState(standard: $0.standard) }
         configs = profiles.map { PortConfig(caps: $0.caps, catalogs: $0.catalogs) }
+        for port in ports.indices where configs[port].caps.contains(.ymfmidi) {
+            applyYmfmidiDriverDefaults(port: port)
+        }
     }
 
     /// RT-safe §7.4 handoff primitive: exchanges full state with another
@@ -185,7 +190,11 @@ public struct CompatEngine: Sendable {
             processSysEx(port: Int(port), decoded: decoded, handle: handle, into: &output)
         case .sysExRaw(let port, let handle):
             guard Int(port) < ports.count else { return }
-            if configs[Int(port)].caps.contains(.rawSysEx) {
+            // MT-32 (rawSysEx) and the ymfmidi driver both own a raw SysEx
+            // entry point; decoded packets never reach this path (resets
+            // arrive as .reset backend calls instead).
+            let caps = configs[Int(port)].caps
+            if caps.contains(.rawSysEx) || caps.contains(.ymfmidi) {
                 output.appendEvent(port: port, channel: 0, event: .sysEx(handle))
             }
         }
@@ -288,10 +297,30 @@ public struct CompatEngine: Sendable {
 
     // MARK: - Controllers
 
+    /// ymfmidi-profile reset defaults: the upstream driver's channels power
+    /// on with volume 127 (the §5.5 table's 100 is the professional/other
+    /// backends' default). Compat owns this layer because ChannelState has
+    /// no caps; applied at init, every system reset, and on entry via
+    /// setBackendCaps, so Chase scratch snapshots (copies of live ports)
+    /// carry 127 for untouched channels and replay restores it verbatim.
+    private mutating func applyYmfmidiDriverDefaults(port: Int) {
+        for channel in 0..<16 {
+            ports[port].channels[channel].controllers[7] = 127
+        }
+    }
+
     private mutating func processCC(
         port: Int, channel: Int, controller: UInt8, value: UInt8, into output: inout CompatOutput
     ) {
         ports[port].channels[channel].controllers[Int(controller)] = value
+        // ymfmidi original driver ignores CC121 outright: forward the raw
+        // message and touch nothing — no RP-015 reset of tracked state, no
+        // compensation events (a centred pitch-bend would reach the driver
+        // and audibly cancel bends the song left in place).
+        if controller == 121, configs[port].caps.contains(.ymfmidi) {
+            forwardCC(port: port, channel: channel, controller: 121, value: value, into: &output)
+            return
+        }
         let catalog = configs[port].caps.contains(.presetSelection)
         switch controller {
         case 0:
@@ -1058,6 +1087,9 @@ public struct CompatEngine: Sendable {
         port: Int, standard: MIDIStandard, into output: inout CompatOutput
     ) {
         ports[port].systemReset(standard: standard)
+        if configs[port].caps.contains(.ymfmidi) {
+            applyYmfmidiDriverDefaults(port: port)
+        }
         output.appendCall(.reset(port: UInt8(port), standard: standard))
         for c in 0..<16 {
             output.appendEvent(
@@ -1130,6 +1162,13 @@ public struct CompatEngine: Sendable {
         configs[Int(port)].caps = caps
         configs[Int(port)].catalogs = catalogs
         ports[Int(port)].diagnosedCaps = 0
+        // Entering the ymfmidi profile: the rebuilt driver powers on at
+        // CC7=127, so tracked state must agree until the next reset replays
+        // the song's own CC7 (if any). Leaving the profile keeps the last
+        // tracked values; the next load/reset restores the §5.5 default.
+        if caps.contains(.ymfmidi) {
+            applyYmfmidiDriverDefaults(port: Int(port))
+        }
     }
 
     /// Chase：MTS 八度調律（08 08/09）會把遮罩內頻道接回 0/0 表（FluidSynth 行為，

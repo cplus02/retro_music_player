@@ -140,6 +140,137 @@ struct ControlTransportTests {
         #expect(settings.backendSelection == persisted)
     }
 
+    /// Minimal structurally valid WOPL v1 file: 1 melodic bank, 0
+    /// percussion, 128 zeroed instruments (parser-exact size).
+    private func validWoplData() -> Data {
+        var data = Data("WOPL3-BANK".utf8)
+        data.append(0)  // magic NUL
+        data.append(contentsOf: [1, 0])  // version 1 (LE)
+        data.append(contentsOf: [0, 1])  // melodic count 1 (BE)
+        data.append(contentsOf: [0, 0, 0, 0])  // percussion 0, flags, volume model
+        data.append(Data(repeating: 0, count: 128 * 62))
+        return data
+    }
+
+    @Test @MainActor func synthFMStatusDefaultsAndHelp() async throws {
+        let (service, _, _) = try makeService()
+        let dict = try #require(
+            try await service.transport(["synth", "fm", "status"]) as? [String: Any])
+        #expect(dict["mode"] as? String == "professional")
+        #expect(dict["chips"] as? Int == 12)
+        #expect(dict["bankPath"] is NSNull)
+        #expect(dict["active"] as? Bool == false)
+        let capabilities = try #require(
+            try await service.execute(["capabilities"]) as? [String: Any])
+        #expect(
+            capabilities["persistentSettings"] as? [String] == ["synth fm mode", "synth fm bank"])
+        let help = try #require(
+            try await service.execute(["help", "synth", "fm"]) as? [String])
+        #expect(help.contains("synth fm status"))
+    }
+
+    @Test @MainActor func synthFMModePersistsWithoutTouchingSessionSelection() async throws {
+        let (service, vm, settings) = try makeService()
+        _ = try await service.transport(["synth", "use", "ymf262"])
+        let persistedBackend = settings.backendSelection
+        // Re-selecting the active mode is a no-op success.
+        var dict = try #require(
+            try await service.transport(["synth", "fm", "mode", "professional"])
+                as? [String: Any])
+        #expect(dict["mode"] as? String == "professional")
+        #expect(dict["chips"] as? Int == 12)
+        dict = try #require(
+            try await service.transport(["synth", "fm", "mode", "original"]) as? [String: Any])
+        #expect(dict["mode"] as? String == "original")
+        #expect(dict["chips"] as? Int == 1)
+        #expect(dict["active"] as? Bool == false)
+        #expect(settings.oplMode == .original)
+        #expect(vm.sessionBackendSelection == .fixed(.ymf262))
+        #expect(settings.backendSelection == persistedBackend)
+        dict = try #require(
+            try await service.transport(["synth", "fm", "mode", "professional"])
+                as? [String: Any])
+        #expect(dict["chips"] as? Int == 12)
+        #expect(settings.oplMode == .professional)
+    }
+
+    @Test @MainActor func synthFMBankValidatesBeforePersistingAndResetClears() async throws {
+        let (service, vm, settings) = try makeService()
+        _ = try await service.transport(["synth", "use", "ymf262"])
+        let persistedBackend = settings.backendSelection
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let validURL = root.appendingPathComponent("good.wopl")
+        try validWoplData().write(to: validURL)
+        let garbageURL = root.appendingPathComponent("garbage.wopl")
+        try Data("not a wopl bank".utf8).write(to: garbageURL)
+        let wrongExtURL = root.appendingPathComponent("good.txt")
+        try validWoplData().write(to: wrongExtURL)
+
+        for args in [
+            ["synth", "fm", "bank", "relative/good.wopl"],
+            ["synth", "fm", "bank", root.appendingPathComponent("missing.wopl").path],
+            ["synth", "fm", "bank", wrongExtURL.path],
+            ["synth", "fm", "bank", root.path],
+            ["synth", "fm", "bank", garbageURL.path],
+        ] {
+            await #expect(throws: ControlError.self) {
+                _ = try await service.transport(args)
+            }
+            #expect(settings.oplBankPath == nil)
+            #expect(settings.oplBankBookmark == nil)
+        }
+
+        let dict = try #require(
+            try await service.transport(["synth", "fm", "bank", validURL.path])
+                as? [String: Any])
+        // Bookmark resolution can turn /var into /private/var on macOS.
+        let returnedPath = try #require(dict["bankPath"] as? String)
+        #expect(
+            URL(fileURLWithPath: returnedPath).resolvingSymlinksInPath().path
+                == validURL.resolvingSymlinksInPath().path)
+        #expect(settings.oplBankPath == validURL.path)
+        #expect(vm.sessionBackendSelection == .fixed(.ymf262))
+        #expect(settings.backendSelection == persistedBackend)
+
+        // A later invalid bank never clobbers the persisted choice.
+        await #expect(throws: ControlError.self) {
+            _ = try await service.transport(["synth", "fm", "bank", garbageURL.path])
+        }
+        #expect(settings.oplBankPath == validURL.path)
+
+        let reset = try #require(
+            try await service.transport(["synth", "fm", "bank", "reset"]) as? [String: Any])
+        #expect(reset["bankPath"] is NSNull)
+        #expect(settings.oplBankPath == nil)
+        #expect(settings.oplBankBookmark == nil)
+        #expect(vm.sessionBackendSelection == .fixed(.ymf262))
+    }
+
+    @Test @MainActor func synthFMInvalidArgumentsThrow() async throws {
+        let (service, _, settings) = try makeService()
+        for args in [
+            ["synth", "fm"],
+            ["synth", "fm", "bogus"],
+            ["synth", "fm", "status", "extra"],
+            ["synth", "fm", "mode"],
+            ["synth", "fm", "mode", "pro"],
+            ["synth", "fm", "mode", "auto"],
+            ["synth", "fm", "mode", "original", "extra"],
+            ["synth", "fm", "bank"],
+            ["synth", "fm", "bank", "/tmp/a.wopl", "extra"],
+            ["synth", "fm", "bank", "reset", "extra"],
+        ] {
+            await #expect(throws: ControlError.self) {
+                _ = try await service.transport(args)
+            }
+        }
+        #expect(settings.oplMode == .professional)
+        #expect(settings.oplBankPath == nil)
+    }
+
     @Test @MainActor func channelMuteSoloResetRoundTrip() async throws {
         let harness = try ControlQueueHarness()
         defer { harness.tearDown() }

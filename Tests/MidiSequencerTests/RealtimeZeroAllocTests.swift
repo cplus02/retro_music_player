@@ -958,9 +958,10 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
     }
 
     // ymfm YMF262 event path, including the live master-volume knob.
-    @Test func ymf262EventPathMeasurement() throws {
+    @Test(arguments: [false, true])
+    func ymf262EventPathMeasurement(original: Bool) throws {
         func measure() throws -> UInt64 {
-            let backend = YMF262Backend()
+            let backend = YMF262Backend(original: original)
             try backend.configure(sampleRate: 48_000)
             var l = [Float](repeating: 0, count: 512)
             var r = [Float](repeating: 0, count: 512)
@@ -998,7 +999,9 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         }
         let first = try measure()
         let second = try measure()
-        print("E21(RT) ymf262 event-path 1000 blocks: first=\(first) second=\(second)")
+        print(
+            "E21(RT) ymf262 original=\(original) event-path 1000 blocks: first=\(first) second=\(second)"
+        )
         #expect(first == 0 && second == 0)
     }
 }

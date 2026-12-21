@@ -155,6 +155,16 @@ struct WOPLBankSet: Equatable {
     }
 }
 
+/// Validate a user selection without constructing or resetting a synth.
+package func validateWOPLBank(at url: URL) throws {
+    let file = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+    guard file.isRegularFile == true else { throw WOPLError.malformed }
+    guard let size = file.fileSize, size <= WOPLBankParser.maxFileBytes else {
+        throw WOPLError.tooLarge
+    }
+    _ = try WOPLBankParser.parse(Data(contentsOf: url))
+}
+
 enum WOPLBankParser {
     // 64 MiB ceiling: real WOPL banks (the bundled DMXOPL builtin is
     // 212 KiB) are far below this; the bound only exists so a hostile

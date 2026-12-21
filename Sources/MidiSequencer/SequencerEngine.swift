@@ -1228,6 +1228,15 @@ public final class SequencerEngine: @unchecked Sendable {
         let stream = song.streams[segPos]
         guard eventIndex < stream.count else { return }
         let sev = stream[eventIndex]
+        // Separate MIDI ticks may quantize to one output frame. ymfmidi
+        // clears its same-tick retrigger guard between them, even without PCM.
+        if eventIndex > 0, stream[eventIndex - 1].tick != sev.tick {
+            for b in 0..<backends.count
+            where !sendBuffers[b].isEmpty && backends[b].capabilities.contains(.ymfmidi) {
+                sendBuffers[b].withUnsafeBufferPointer { backends[b].send($0) }
+                sendBuffers[b].removeAll(keepingCapacity: true)
+            }
+        }
         eventIndex += 1
         switch sev.input {
         case .voice(let raw):
@@ -1587,6 +1596,10 @@ public final class SequencerEngine: @unchecked Sendable {
         b < backends.count && backends[b].capabilities.contains(.nativeSustainPedal)
     }
 
+    private func ignoresHoldPedals(backend b: Int) -> Bool {
+        b < backends.count && backends[b].capabilities.contains(.ignoresHoldPedals)
+    }
+
     private func emitNoteOff(
         backend b: Int, destPort: UInt8, destChannel: UInt8,
         outputPitch: UInt8, velocity: UInt8, sourceKey: UInt8, muted: Bool
@@ -1617,7 +1630,10 @@ public final class SequencerEngine: @unchecked Sendable {
             let offVelocity = tracker?.lastOffVelocity ?? 0
             // Offs fire at the recorded (transposed-at-On) pitch — never
             // re-transposed (acceptance: drum-key stability across flips).
-            let state = engines[b].channelState(port: destPort, channel: destChannel)
+            // A driver without pedal support must not replay released keys on resume.
+            let state =
+                ignoresHoldPedals(backend: b)
+                ? nil : engines[b].channelState(port: destPort, channel: destChannel)
             let sustainDown = (state?.controllers[64] ?? 0) >= 64
             if hasNativeSustainPedal(backend: b) {
                 // Native-pedal parity: forward Note Off immediately so the
@@ -1673,6 +1689,7 @@ public final class SequencerEngine: @unchecked Sendable {
         backend b: Int, destPort: UInt8, destChannel: UInt8,
         controller: UInt8, value: UInt8, muted: Bool, pre66: UInt8
     ) {
+        guard !ignoresHoldPedals(backend: b) else { return }
         // Cause before effect: the CC itself sends first, then the model acts
         // (pedal-up releases read as "pedal lifted, notes released").
         if !muted {
@@ -1779,6 +1796,7 @@ public final class SequencerEngine: @unchecked Sendable {
 
     private func parkPedals(backend b: Int, port: UInt8, channel: UInt8) {
         guard b < engines.count, b < sendBuffers.count else { return }
+        guard !ignoresHoldPedals(backend: b) else { return }
         guard let state = engines[b].channelState(port: port, channel: channel) else { return }
         if hasNativeSustainPedal(backend: b) {
             // Native-pedal backends honor CC64 only (CC66/CC69 ignored).
@@ -1808,6 +1826,7 @@ public final class SequencerEngine: @unchecked Sendable {
         // CompatEngine's CC state is the logical truth (§6.5 mute design); nonzero
         // values return to the backend, zeros are already parked.
         guard b < engines.count, b < sendBuffers.count else { return }
+        guard !ignoresHoldPedals(backend: b) else { return }
         guard let state = engines[b].channelState(port: port, channel: channel) else { return }
         if hasNativeSustainPedal(backend: b) {
             let value = state.controllers[64]

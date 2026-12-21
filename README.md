@@ -14,13 +14,13 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 畫面
 
-**1.7.2 新功能：** 執行 `rmp quit` 或在 TUI 按 `Shift+Q` 可完全退出播放器，包括已開啟的 App 視窗。按 `q` 只離開 TUI，音樂會繼續播放。
+**1.8.0 新功能：** 在「設定 → FM 音源」切換原版／專業版或選擇 WOPL 音色檔。終端播放器按 `y` 也能調整。
 
 | 畫面 | 看點 |
 | :---: | --- |
 | ![播放清單與待播佇列](Assets/Screenshots/playlist-queue.png) | **播放清單與待播佇列。** 左側依合成器種類分類，右側是這次的待播順序；每首曲子都標出使用的音源與長度，可以直接雙擊切換。 |
 | ![MT-32 自訂音色播放中的琥珀色 LCD 與總譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 自訂音色播放中。** 套用同資料夾的 `.syx` 或曲目內嵌的自訂音色時，LCD 與總譜會標示「自訂音色」，琥珀色主題呈現另一種年代的質感。 |
-| ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」；音源、MT-32 ROM 與外觀則各有獨立分頁。音源選「FM 音源（OPL3）」時，WOPL 音色庫設定會顯示在「音源」分頁。 |
+| ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」。在「設定 → FM 音源」可選 WOPL 音色檔，並切換原版或專業版。 |
 | ![設定（軟體更新）](Assets/Screenshots/settings-update.png) | **自動更新。** 可手動檢查 GitHub 正式版，也能開啟每天自動檢查；播放或匯出時只標示新版，閒置後才顯示提醒。 |
 | ![跳過短曲](Assets/Screenshots/short-skip.png) | **跳過短曲。** 播放列可設定跳過 N 秒以下的曲目，支援播放清單記憶與系統預設；短曲在待播清單中會輕微淡化。 |
 
@@ -108,7 +108,9 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 
 單次指令預設輸出純文字（`rmp status`、`rmp --text queue list`），AI 或腳本請用 `rmp status --json`。以 `rmp --help` 查詢指令。
 
-指令會按需背景啟動播放器，透過同一使用者的 Unix socket 操作，不提供 HTTP 或全域設定。`rmp capabilities --json` 列出語法；`rmp watch --json` 每秒輸出狀態。結束碼：0 成功、1 操作失敗、2 參數錯誤、3 找不到、4 需確認、5 忙碌、6 無法連線。僅在確認目標後加 `--yes`。
+按 `y` 開啟音源面板。`rmp synth use ymf262` 只在本次工作階段選用 FM。`rmp synth fm status` 顯示模式和音色檔。`rmp synth fm mode original` 或 `rmp synth fm mode professional` 切換模式；`rmp synth fm bank "/path/to/bank.wopl"` 選擇音色檔，`rmp synth fm bank reset` 恢復內建音色。模式和音色檔會儲存到「設定 → FM 音源」，不會切換目前音源。
+
+指令會按需背景啟動播放器，透過同一使用者的 Unix socket 操作，不提供 HTTP。`rmp capabilities --json` 列出語法；`rmp watch --json` 每秒輸出狀態。結束碼：0 成功、1 操作失敗、2 參數錯誤、3 找不到、4 需確認、5 忙碌、6 無法連線。僅在確認目標後加 `--yes`。
 
 ### 系統需求與安裝
 
@@ -148,7 +150,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### スクリーンショット
 
-**1.7.2 の新機能：** `rmp quit` または TUI の `Shift+Q` で、開いているウインドウも含めてプレイヤーを終了できます。`q` は TUI だけを閉じ、再生を続けます。
+**1.8.0 の新機能：** 「設定 → FM 音源」でオリジナルとプロフェッショナルの切り替えや WOPL 音色ファイルの選択ができます。ターミナルでは `y` を押します。
 
 | 画面 | 見どころ |
 | :---: | --- |
@@ -180,7 +182,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 | 音源 | 聞こえ方 | 必要なもの |
 |---|---|---|
 | GM/GS 音源 | 現代の一般的な MIDI | 内蔵 SoundFont（カスタムで積み重ね可能） |
-| FM 音源（OPL3） | 90年代ゲームの FM 音源カード | なし |
+| FM 音源（OPL3） | 90年代ゲームの FM 音源カード。設定の「FM 音源」タブで WOPL 音色ファイルを選び、オリジナルとプロフェッショナルを切り替えられます。 | なし |
 | MT-32 音源 | 名機 Roland MT-32 | ROM を自分で用意 |
 | PC-98 音源 | 日本 PC-98 の OPNA | なし |
 | システム内蔵音源 | macOS のフォールバック音色 | なし |
@@ -238,7 +240,9 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 
 ![今回の再生で 10 秒以下の曲を自動スキップ](Assets/Screenshots/rmp-skip-short.png)
 
-単発のコマンドはテキスト出力（`rmp status`、`rmp --text queue list`）、自動化には `rmp status --json` を使います。`rmp --help` でコマンド一覧を確認できます。必要に応じてアプリをバックグラウンドで起動し、同じユーザーの Unix ソケットで通信します。HTTP や全体設定の変更には対応しません。
+単発のコマンドはテキスト出力（`rmp status`、`rmp --text queue list`）、自動化には `rmp status --json` を使います。`rmp --help` でコマンド一覧を確認できます。必要に応じてアプリをバックグラウンドで起動し、同じユーザーの Unix ソケットで通信します。HTTP には対応しません。
+
+`y` で音源パネルを開きます。`rmp synth use ymf262` は今回のセッションだけ FM を選択します。`rmp synth fm status` で設定を確認し、`rmp synth fm mode original` または `rmp synth fm mode professional` でモードを切り替えます。`rmp synth fm bank "/path/to/bank.wopl"` で音色を選び、`rmp synth fm bank reset` で内蔵音色に戻します。モードと音色は現在の音源を切り替えずにアプリの FM 設定に保存されます。
 
 ### 動作環境とインストール
 
@@ -278,7 +282,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Screenshots
 
-**New in 1.7.2:** Run `rmp quit` or press `Shift+Q` in the TUI to quit the player, including open app windows. Lowercase `q` only closes the TUI and leaves playback running.
+**New in 1.8.0:** Choose Original or Professional mode and a WOPL bank in Settings → FM, or press `y` in the terminal player.
 
 | Screen | Highlights |
 | :---: | --- |
@@ -309,7 +313,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 | Sound Source | Sounds Like | Needs |
 |---|---|---|
 | GM/GS Sound Source | Modern general MIDI | Built-in SoundFont (custom stacking supported) |
-| FM Sound Source (OPL3) | 1990s game FM sound cards | Nothing |
+| FM Sound Source (OPL3) | 1990s game FM sound cards. In Settings → FM, select a WOPL bank and choose Original or Professional. | Nothing |
 | MT-32 Sound Source | The classic Roland MT-32 | Your own ROM |
 | PC-98 Sound Source | The OPNA of Japanese PC-98 | Nothing |
 | System Built-in Sound Source | macOS fallback timbres | Nothing |
@@ -367,7 +371,9 @@ Press `t` to open short-track skipping. Press Enter to toggle it, or ↓ then ty
 
 ![Skip tracks of 10 seconds or less for this session](Assets/Screenshots/rmp-skip-short.png)
 
-One-shot commands such as `rmp status` and `rmp --text queue list` use plain text. Use `rmp status --json` for automation and `rmp --help` to list commands. Commands start the app in the background as needed and use a same-user Unix socket, not HTTP. Global settings are excluded. Confirm targets before using `--yes`.
+One-shot commands such as `rmp status` and `rmp --text queue list` use plain text. Use `rmp status --json` for automation and `rmp --help` to list commands. Commands start the app in the background as needed and use a same-user Unix socket, not HTTP. Confirm targets before using `--yes`.
+
+Press `y` for the synth panel. `rmp synth use ymf262` selects FM for this session only. Check `rmp synth fm status`, switch with `rmp synth fm mode original` or `rmp synth fm mode professional`, and choose a bank with `rmp synth fm bank "/path/to/bank.wopl"`. `rmp synth fm bank reset` restores the bundled bank. Mode and bank changes persist in FM settings without switching the current synth.
 
 ### Requirements and Installation
 

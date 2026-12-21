@@ -111,6 +111,7 @@ struct RMP {
                 || previous == "--output" || previous == "--path"
                 || previous == "--background" || previous == "--file"
                 || (i == 3 && args.starts(with: ["queue", "relink"]))
+                || (i == 3 && args[i] != "reset" && args.starts(with: ["synth", "fm", "bank"]))
                 || (i >= 2 && args.starts(with: ["queue", "add"])
                     && UUID(uuidString: args[i]) == nil)
             {

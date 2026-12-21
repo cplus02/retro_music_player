@@ -58,8 +58,10 @@ public final class PlayerControlService {
             return lines
         case "capabilities":
             guard args.count == 1 else { throw ControlError.invalid("Usage: rmp capabilities") }
-            return ["protocolVersion": 1, "commands": Self.commands, "settings": false]
-                as [String: Any]
+            return [
+                "protocolVersion": 1, "commands": Self.commands, "settings": true,
+                "persistentSettings": ["synth fm mode", "synth fm bank"],
+            ] as [String: Any]
         case "quit":
             guard args.count == 1 else { throw ControlError.invalid("Usage: rmp quit") }
             return ["quitting": true]

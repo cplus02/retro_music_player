@@ -13,6 +13,7 @@
 import Foundation
 import MidiCompat
 import MidiEngineCore
+@_spi(Testing) import MidiEngineKit
 import Testing
 
 @testable import MidiBackends
@@ -163,6 +164,7 @@ private func makeMultiBankWOPL(melodic: Int, percussion: Int) -> Data {
                 && counts.percussion == defaultCounts.percussion,
             "no user bank must keep bundled dmxopl (22+3), got \(counts)")
         #expect(built.fmNotice == nil)
+        #expect(backend.numChipsForTesting() == YMF262Backend.defaultNumChips)
     }
 }
 
@@ -372,6 +374,253 @@ private func makeV1WOPL(melodic: Int, percussion: Int) -> Data {
     #expect(built.fmNotice == nil)
     let counts = backend.bankCountsForTesting()
     #expect(counts.melodic == 2 && counts.percussion == 1)
+}
+
+// MARK: - OPL3 mode (original vs professional)
+
+// The original model is a single chip; the professional model keeps the
+// multi-chip default. The mode must not disturb the WOPL path.
+@Test func factoryOriginalModeUsesSingleChipWithDefaultBank() throws {
+    let built = try LiveBackendFactory().build(
+        .ymf262, context: BackendBuildContext(oplMode: .original))
+    let backend = try #require(built.backend as? YMF262Backend)
+    #expect(built.resolvedID == .ymf262)
+    #expect(built.fmNotice == nil)
+    #expect(backend.numChipsForTesting() == 1)
+    let counts = backend.bankCountsForTesting()
+    #expect(
+        counts.melodic == defaultCounts.melodic
+            && counts.percussion == defaultCounts.percussion)
+}
+
+@Test func factoryProfessionalModeUsesDefaultChipCount() throws {
+    let built = try LiveBackendFactory().build(
+        .ymf262, context: BackendBuildContext(oplMode: .professional))
+    let backend = try #require(built.backend as? YMF262Backend)
+    #expect(built.fmNotice == nil)
+    #expect(backend.numChipsForTesting() == YMF262Backend.defaultNumChips)
+}
+
+// Same build source, mode mutated between builds: the rebuild must really
+// switch models (not reuse the first backend).
+@Test func factorySameSourceRebuildSwitchesMode() throws {
+    var context = BackendBuildContext()
+    let professional = try LiveBackendFactory().build(.ymf262, context: context)
+    let professionalBackend = try #require(professional.backend as? YMF262Backend)
+    #expect(professionalBackend.numChipsForTesting() == YMF262Backend.defaultNumChips)
+    context.oplMode = .original
+    let original = try LiveBackendFactory().build(.ymf262, context: context)
+    let originalBackend = try #require(original.backend as? YMF262Backend)
+    #expect(originalBackend.numChipsForTesting() == 1)
+    context.oplMode = .professional
+    let restored = try LiveBackendFactory().build(.ymf262, context: context)
+    let restoredBackend = try #require(restored.backend as? YMF262Backend)
+    #expect(restoredBackend.numChipsForTesting() == YMF262Backend.defaultNumChips)
+}
+
+@Test func factoryOriginalModeKeepsUserSelectedWOPL() throws {
+    let data = makeMultiBankWOPL(melodic: 11, percussion: 3)
+    let path =
+        NSTemporaryDirectory() + "ymf262-original-multibank-\(UUID().uuidString).wopl"
+    try data.write(to: URL(fileURLWithPath: path))
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let built = try LiveBackendFactory().build(
+        .ymf262, context: BackendBuildContext(oplBankPath: path, oplMode: .original))
+    let backend = try #require(built.backend as? YMF262Backend)
+    #expect(built.fmNotice == nil)
+    #expect(backend.numChipsForTesting() == 1)
+    let counts = backend.bankCountsForTesting()
+    #expect(counts.melodic == 11 && counts.percussion == 3)
+}
+
+@Test func factoryOriginalModeDamagedBankFallsBackToDefault() throws {
+    let path =
+        NSTemporaryDirectory() + "ymf262-original-damaged-\(UUID().uuidString).wopl"
+    try Data([0x00, 0x01, 0x02, 0x03]).write(to: URL(fileURLWithPath: path))
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let built = try LiveBackendFactory().build(
+        .ymf262, context: BackendBuildContext(oplBankPath: path, oplMode: .original))
+    let backend = try #require(built.backend as? YMF262Backend)
+    #expect(backend.numChipsForTesting() == 1)
+    let counts = backend.bankCountsForTesting()
+    #expect(
+        counts.melodic == defaultCounts.melodic
+            && counts.percussion == defaultCounts.percussion)
+    #expect(built.fmNotice == .bankUnreadable(path))
+}
+
+// Load path: `prepare` must thread the mode into the built backend.
+@Test func prepareThreadsOplModeToYMF262Backend() async throws {
+    let url = try longNoteSMF(program: 0)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let expectations: [(OPL3Mode, Int)] = [
+        (.original, 1),
+        (.professional, YMF262Backend.defaultNumChips),
+    ]
+    for (mode, expectedChips) in expectations {
+        let song = try await MIDIPlayerEngine.prepare(
+            url: url, options: LoadOptions(backend: .fixed(.ymf262)),
+            selection: .fixed(.ymf262), lockedStandard: nil, generation: 1,
+            profile: SoundFontProfile(defaultStack: []),
+            liveBackends: nil, liveIDs: nil, liveStacks: nil, liveCatalogs: nil,
+            liveDLS: nil, oplMode: mode)
+        #expect(song.backendIDs == [.ymf262])
+        let backend = try #require(song.backends.first as? YMF262Backend)
+        #expect(
+            backend.numChipsForTesting() == expectedChips,
+            "mode \(mode) must build \(expectedChips) chip(s), got \(backend.numChipsForTesting())")
+    }
+}
+
+// MARK: - applyOplMode (live rebuild / rollback / in-flight load)
+
+/// The live backend captured through the SPI hook, cast test-side.
+private func fbLiveYMF262(_ engine: MIDIPlayerEngine) async -> YMF262Backend? {
+    await engine.testHooks.liveFirstBackend() as? YMF262Backend
+}
+
+/// Factory that fails the next ymf262 build on demand (rollback tests).
+private final class fbFlakyFactory: BackendFactory, @unchecked Sendable {
+    private let lock = NSLock()
+    private var failNextYMF262 = false
+
+    var hasInjectedMT32Emulator: Bool { false }
+
+    func armFailure() {
+        lock.withLock { failNextYMF262 = true }
+    }
+
+    func build(_ target: BackendID, context: BackendBuildContext) throws -> BuiltBackend {
+        if target == .ymf262 {
+            let fail = lock.withLock { () -> Bool in
+                let value = failNextYMF262
+                failNextYMF262 = false
+                return value
+            }
+            if fail { throw EngineError.backendInitFailed("fbFlakyFactory injected") }
+        }
+        return try LiveBackendFactory().build(target, context: context)
+    }
+}
+
+// The mode must really switch the sounding instance (same source, new
+// backend), and re-applying the sounding mode must not churn.
+@Test func applyOplModeRebuildsLiveFMBackendSameSource() async throws {
+    let engine = MIDIPlayerEngine(startAudio: false)
+    let pump = RuntimePump(engine)
+    defer { Task { await pump.stop() } }
+    let url = try longNoteSMF(program: 0)
+    defer { try? FileManager.default.removeItem(at: url) }
+    try await engine.load(url: url, options: LoadOptions(backend: .fixed(.ymf262)))
+    let professional = try #require(await fbLiveYMF262(engine))
+    #expect(professional.numChipsForTesting() == YMF262Backend.defaultNumChips)
+
+    try await engine.applyOplMode(.original)
+    #expect(await engine.liveBackendID() == .ymf262)
+    let original = try #require(await fbLiveYMF262(engine))
+    #expect(original.numChipsForTesting() == 1)
+    #expect(ObjectIdentifier(original) != ObjectIdentifier(professional))
+
+    // Already sounding the requested mode: no rebuild churn.
+    try await engine.applyOplMode(.original)
+    let unchanged = try #require(await fbLiveYMF262(engine))
+    #expect(ObjectIdentifier(unchanged) == ObjectIdentifier(original))
+
+    try await engine.applyOplMode(.professional)
+    let restored = try #require(await fbLiveYMF262(engine))
+    #expect(restored.numChipsForTesting() == YMF262Backend.defaultNumChips)
+    #expect(ObjectIdentifier(restored) != ObjectIdentifier(original))
+}
+
+// A failed rebuild keeps the old instance sounding and rolls the stored
+// mode back (proven by the next load building the old mode again).
+@Test func applyOplModeFailureRollsBackAndKeepsLiveInstance() async throws {
+    let factory = fbFlakyFactory()
+    let engine = MIDIPlayerEngine(backendFactory: factory, startAudio: false)
+    let pump = RuntimePump(engine)
+    defer { Task { await pump.stop() } }
+    let url = try longNoteSMF(program: 0)
+    defer { try? FileManager.default.removeItem(at: url) }
+    try await engine.load(url: url, options: LoadOptions(backend: .fixed(.ymf262)))
+    let before = try #require(await fbLiveYMF262(engine))
+    #expect(before.numChipsForTesting() == YMF262Backend.defaultNumChips)
+
+    factory.armFailure()
+    var threw = false
+    do {
+        try await engine.applyOplMode(.original)
+    } catch {
+        threw = true
+    }
+    #expect(threw)
+    let after = try #require(await fbLiveYMF262(engine))
+    #expect(ObjectIdentifier(after) == ObjectIdentifier(before))
+    #expect(after.numChipsForTesting() == YMF262Backend.defaultNumChips)
+
+    // Rollback proof: a fresh FM load builds with the pre-failure mode.
+    try await engine.load(url: url, options: LoadOptions(backend: .fixed(.ymf262)))
+    let reloaded = try #require(await fbLiveYMF262(engine))
+    #expect(reloaded.numChipsForTesting() == YMF262Backend.defaultNumChips)
+}
+
+// A mode change landing while the first FM candidate is still preparing
+// must not commit the stale build: the load re-prepares with the new mode.
+@Test func applyOplModeDuringGatedLoadCommitsLatestMode() async throws {
+    let engine = MIDIPlayerEngine(startAudio: false)
+    let pump = RuntimePump(engine)
+    defer { Task { await pump.stop() } }
+    let url = try longNoteSMF(program: 0)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let gate = RuntimeGate()
+    await engine.testHooks.setPrepareGate { await gate.wait() }
+    let task = Task {
+        try await engine.load(url: url, options: LoadOptions(backend: .fixed(.ymf262)))
+    }
+    while gate.enteredCount == 0 {
+        try await Task.sleep(nanoseconds: 5_000_000)
+    }
+    try await engine.applyOplMode(.original)
+    gate.open()
+    await engine.testHooks.setPrepareGate(nil)
+    try await task.value
+    let backend = try #require(await fbLiveYMF262(engine))
+    #expect(backend.numChipsForTesting() == 1)
+}
+
+// Non-FM live songs are untouched (same instance, same selection); the
+// stored mode applies on the next FM load.
+@Test func applyOplModeLeavesNonFMUntouched() async throws {
+    let engine = MIDIPlayerEngine(
+        soundFontProfile: SoundFontProfile(defaultStack: [RuntimePaths.generalUser]),
+        startAudio: false)
+    let pump = RuntimePump(engine)
+    defer { Task { await pump.stop() } }
+    let url = try longNoteSMF(program: 0)
+    defer { try? FileManager.default.removeItem(at: url) }
+    try await engine.load(url: url, options: LoadOptions(backend: .fixed(.fluidsynth)))
+    #expect(await engine.liveBackendID() == .fluidsynth)
+    let before = try #require(await engine.testHooks.liveFirstBackend())
+
+    let path = NSTemporaryDirectory() + "fm-tab-\(UUID().uuidString).wopl"
+    try makeMultiBankWOPL(melodic: 11, percussion: 3).write(to: URL(fileURLWithPath: path))
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    try await engine.applyOplBankPath(path)
+    try await engine.applyOplMode(.original)
+    #expect(await engine.liveBackendID() == .fluidsynth)
+    let after = try #require(await engine.testHooks.liveFirstBackend())
+    #expect(ObjectIdentifier(after as AnyObject) == ObjectIdentifier(before as AnyObject))
+
+    try await engine.load(url: url, options: LoadOptions(backend: .fixed(.ymf262)))
+    let fm = try #require(await fbLiveYMF262(engine))
+    #expect(fm.numChipsForTesting() == 1)
+    #expect(fm.bankCountsForTesting().melodic == 11)
+    try await engine.applyOplBankPath(nil)
+    let bundled = try #require(await fbLiveYMF262(engine))
+    #expect(bundled.bankCountsForTesting().melodic == 22)
+    #expect(bundled.numChipsForTesting() == 1)
+    try await engine.applyOplBankPath(path)
+    let custom = try #require(await fbLiveYMF262(engine))
+    #expect(custom.bankCountsForTesting().melodic == 11)
 }
 
 private struct fbSplitMix64 {

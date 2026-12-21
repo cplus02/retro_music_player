@@ -748,6 +748,117 @@ func ymf262ChaseRestoresNativeRPNRegistersWithoutSharedAddress(afterCC121: Bool)
     #expect(events.contains(cc(1, 127)))
 }
 
+@Test func ymfmidiChaseRestoresStandardBeforeBankReplay() throws {
+    // Original-mode (ymfmidi) chase must restore the target standard via a
+    // reset call BEFORE any bank/program replay (the driver interprets
+    // CC0/CC32 per mode), and the reset must land ahead of master volume.
+    // Professional (no .ymfmidi) keeps the plain chase: no reset call.
+    let ymCaps: BackendCapabilities = [.masterVolume, .ignoresHoldPedals, .ymfmidi]
+    func chase(
+        _ caps: BackendCapabilities
+    ) throws -> (
+        target: ChaseTargetState, applied: (events: [CompatEvent], calls: [CompatBackendCall])
+    ) {
+        var arena = PayloadArena()
+        let raw: [RawMIDIEvent] = [
+            sysEx(gsReset, tick: 0, arena: &arena),
+            voice(.controlChange, tick: 0, channel: 0, data1: 0, data2: 8),
+            voice(.programChange, tick: 0, channel: 0, data1: 40),
+            voice(.controlChange, tick: 10, channel: 0, data1: 32, data2: 3),
+        ]
+        let merged = mergeFixture(
+            [ParsedMIDIFile.Track(events: raw, endTick: 480)], arena: arena)
+        let base = CompatEngine(profiles: [(standard: .gm1, caps: caps, catalogs: [:])])
+        var budget = MemoryBudget()
+        let index = try KeyframeIndex.build(
+            events: merged,
+            tempoMap: TempoMap(events: merged, division: .ppq(480), endTick: 480),
+            routing: routing1to1(), arena: arena, baseEngine: base, loop: .disabled,
+            budget: &budget)
+        let target = StateChaser.computeTargetState(
+            atTick: 480, events: merged, keyframes: index, routing: routing1to1(),
+            arena: arena, baseEngine: base)
+        return (target, StateChaser.applyEvents(target: target, caps: [caps]))
+    }
+    let ym = try chase(ymCaps)
+    #expect(ym.target.ports[0].activeStandard == .gs)
+    #expect(ym.applied.calls.first == CompatBackendCall.reset(port: 0, standard: .gs))
+    let ch0 = channelEvents(ym.applied, 0)
+    let bank8 = try #require(ch0.firstIndex(of: .controlChange(controller: 0, value: 8)))
+    let program40 = try #require(ch0.firstIndex(of: .programChange(40)))
+    let pending3 = try #require(ch0.lastIndex(of: .controlChange(controller: 32, value: 3)))
+    #expect(bank8 < program40 && program40 < pending3)
+    // CC7 never written: after the GS reset the original default is 127.
+    #expect(ch0.contains(.controlChange(controller: 7, value: 127)))
+    // Professional backend: same song, no reset call, CC7 default stays 100.
+    let pro = try chase([.masterVolume])
+    #expect(
+        !pro.applied.calls.contains {
+            if case .reset = $0 { return true } else { return false }
+        })
+    #expect(channelEvents(pro.applied, 0).contains(.controlChange(controller: 7, value: 100)))
+}
+
+@Test func ymfmidiChaseDefaultsCC7To127ProfessionalKeeps100() throws {
+    // No CC7 anywhere and no reset SysEx: the initial/reset default alone
+    // decides the chased volume (original driver powers on at 127,
+    // professional stays at the project-wide 100). A song-written CC7 wins.
+    let ymCaps: BackendCapabilities = [.masterVolume, .ignoresHoldPedals, .ymfmidi]
+    let untouched = [voice(.controlChange, tick: 0, channel: 0, data1: 74, data2: 100)]
+    let ym = channelEvents(
+        try chaseApply(untouched, atTick: 480, caps: ymCaps, catalogs: false), 0)
+    #expect(ym.contains(.controlChange(controller: 7, value: 127)))
+    let pro = channelEvents(
+        try chaseApply(untouched, atTick: 480, caps: [.masterVolume], catalogs: false), 0)
+    #expect(pro.contains(.controlChange(controller: 7, value: 100)))
+    #expect(!pro.contains(.controlChange(controller: 7, value: 127)))
+    let written = [voice(.controlChange, tick: 0, channel: 0, data1: 7, data2: 90)]
+    let ymWritten = channelEvents(
+        try chaseApply(written, atTick: 480, caps: ymCaps, catalogs: false), 0)
+    #expect(ymWritten.contains(.controlChange(controller: 7, value: 90)))
+}
+
+@Test func ymfmidiChaseRestoresEffectiveSelectorOnly() throws {
+    // After the RPN value replay, only the selector in effect at the target
+    // may be re-selected: the original driver's single register is nulled
+    // by any CC98/99, so the legacy four-register replay would erase a
+    // live RPN 0/0 and strand later CC6 data entry. Professional backends
+    // keep the unconditional replay.
+    let ymCaps: BackendCapabilities = [.masterVolume, .ignoresHoldPedals, .ymfmidi]
+    func selectors(_ events: [BackendEvent]) -> [(UInt8, UInt8)] {
+        events.compactMap {
+            if case .controlChange(let controller, let value) = $0,
+                [98, 99, 100, 101].contains(controller)
+            {
+                return (controller, value)
+            }
+            return nil
+        }
+    }
+    func chase(_ setup: [(UInt8, UInt8)], caps: BackendCapabilities) throws -> [BackendEvent] {
+        let raw = setup.map {
+            voice(.controlChange, tick: 0, channel: 0, data1: $0.0, data2: $0.1)
+        }
+        return channelEvents(try chaseApply(raw, atTick: 480, caps: caps, catalogs: false), 0)
+    }
+    // RPN 0/0 selected at the target: selector CCs end at (101,0)(100,0),
+    // with no CC99/98 after the value replay to null it.
+    let rpn = try chase([(101, 0), (100, 0)], caps: ymCaps)
+    #expect(selectors(rpn).suffix(2).elementsEqual([(101, 0), (100, 0)], by: ==))
+    #expect(rpn.contains(.controlChange(controller: 6, value: 2)))
+    // NRPN selected: ends at its own pair.
+    let nrpn = try chase([(99, 1), (98, 9)], caps: ymCaps)
+    #expect(selectors(nrpn).suffix(2).elementsEqual([(99, 1), (98, 9)], by: ==))
+    // Nothing ever selected: explicit null pair (101,127)(100,127).
+    let none = try chase([(74, 100)], caps: ymCaps)
+    #expect(selectors(none).suffix(2).elementsEqual([(101, 0x7F), (100, 0x7F)], by: ==))
+    // Professional: unconditional legacy four-register replay unchanged.
+    let pro = try chase([(101, 0), (100, 0)], caps: [.masterVolume])
+    #expect(
+        selectors(pro).suffix(4).elementsEqual(
+            [(101, 0), (100, 0), (99, 0x7F), (98, 0x7F)], by: ==))
+}
+
 @Test func chaseDefaultsCenterBalanceAndSkipsOneShotControllers() throws {
     // Untouched channels must replay CC8=64 (hard-left 0 silences the right
     // channel on FluidSynth), CC43=127 and CC70/79=64, and must NOT replay

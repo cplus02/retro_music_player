@@ -60,12 +60,14 @@ private func makeBackend(rate: Double = 48_000) throws -> YMF262Backend {
 /// Explicit old AIL fatman bank (Tests/Fixtures/fatman.wopl, volume
 /// model 6). Only for tests that truly pin custom-bank AIL semantics
 /// (midiVolume law, 48/80 pan thresholds) or fatman's
-/// one-voice-per-note capacity arithmetic (72 notes fill 4 chips
-/// exactly; the GM default program 0 is pseudo-4op, two voices per
-/// note, which would break those counts).
+/// one-voice-per-note capacity arithmetic -- pinned to 4 chips here
+/// (72 notes fill them exactly), since the backend default is now
+/// 12 chips; the GM default program 0 is pseudo-4op, two voices per
+/// note, which would break those counts.
 private func makeAILBackend(rate: Double = 48_000) throws -> YMF262Backend {
     let backend = YMF262Backend()
     try backend.loadBank(Data(contentsOf: URL(fileURLWithPath: fatmanPath())))
+    backend.setNumChips(4)
     try backend.configure(sampleRate: rate)
     return backend
 }
@@ -283,12 +285,46 @@ private func rhythmHit(
     #expect(peaks[0] > peaks[1] && peaks[1] > peaks[2] && peaks[2] > 0)
 }
 
-@Test func seventyThirdNoteStealsAndAllSoundOffSilences() throws {
-    let backend = try makeBackend()
-    for key in 0..<73 {
-        ymfSend(backend, [ymfTimed(.noteOn(note: UInt8(key), velocity: 100))])
+@Test func defaultTwelveChipsFill216SlotsThenStealAndAllSoundOffSilences() throws {
+    // Actual backend default: 12 chips (max too) = 216 melodic slots
+    // on the single-voice synth bank (no rhythm reservation). The
+    // 216th note still allocates fresh; the 217th must steal.
+    #expect(YMF262Backend.defaultNumChips == 12)
+    #expect(YMF262Backend.maxNumChips == 12)
+    let clamped = YMF262Backend()
+    clamped.setNumChips(99)
+    #expect(clamped.numChipsForTesting() == 12, "chip count clamps at max 12")
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
+    try backend.configure(sampleRate: 48_000)
+    #expect(backend.numChipsForTesting() == 12)
+    _ = backend.consumeDroppedVoiceCount()
+    var sent = 0
+    var maxChip = -1
+    // Channel 9 is the drum channel: the synth bank has no
+    // percussion bank, so its notes would not allocate at all.
+    // 12 melodic channels x 18 keys = 216 distinct notes.
+    outer: for ch in [UInt8(0), 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12] {
+        for key in 36..<54 {
+            if sent >= 216 { break outer }
+            ymfSend(
+                backend,
+                [ymfTimed(.noteOn(note: UInt8(key), velocity: 100), channel: ch)])
+            sent += 1
+            if let alloc = backend.lastAllocationForTesting() {
+                maxChip = max(maxChip, alloc.slot.chip)
+            }
+        }
     }
+    #expect(sent == 216)
+    #expect(maxChip == 11, "allocation reached chip 11 of 12, max \(maxChip)")
+    let fullOutcome = backend.lastAllocationOutcomeForTesting()
+    #expect(!fullOutcome.contains(.stolen) && !fullOutcome.contains(.silentReclaimed))
+    #expect(backend.consumeDroppedVoiceCount() == 0)
+    // 217th distinct note (ch12, key 54 is the next unsent combo).
+    ymfSend(backend, [ymfTimed(.noteOn(note: 54, velocity: 100), channel: 12)])
     #expect(backend.lastAllocationOutcomeForTesting().contains(.stolen))
+    #expect(!backend.lastAllocationOutcomeForTesting().contains(.silentReclaimed))
     let sounding = ymfRender(backend, seconds: 0.1, rate: 48_000)
     #expect(ymfRMS(sounding.l[...]) > 0)
     backend.allSoundOff(port: 0)
@@ -369,7 +405,10 @@ private func rhythmHit(
 }
 
 @Test func growingChipsKeepsSoundingVoices() throws {
+    // Single-voice synth bank: 18 notes fill 1 chip exactly (the GM
+    // default program 0 is pseudo-4op at two slots per note).
     let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
     backend.setNumChips(1)
     try backend.configure(sampleRate: 48_000)
     for key in 48..<66 {
@@ -991,8 +1030,8 @@ private func rhythmHit(
     #expect(abs(settled - 523.25) / 523.25 < 0.025, "settled \(settled) Hz")
 }
 
-@Test func chipCountsOneFourSixBuildAndSound() throws {
-    for chips in [1, 4, 6] {
+@Test func chipCountsOneFourSixTwelveBuildAndSound() throws {
+    for chips in [1, 4, 6, 12] {
         let backend = YMF262Backend()
         backend.setNumChips(chips)
         try backend.configure(sampleRate: 48_000)
@@ -3140,4 +3179,336 @@ private func builtinVoiceTLs(
     let after = backend.bankCountsForTesting()
     #expect(
         after.melodic == 1 && after.percussion == 1, "failed loadBankFile must keep previous bank")
+}
+
+// MARK: - 12-chip integration (free pseudo, silent reclaim, CC120/pedal)
+
+/// Edge-bank recipes shared below: program 0 = loud 2-op single,
+/// program 1 = fast-decay to silent sustain (SL=15) 2-op single,
+/// program 2 = pseudo-4op with second voice +12 semitones,
+/// program 3 = true 4-op (alg 10 by zero fbConn) whose carriers
+/// (ops 0/2) decay to silent sustain while modulator ops[3] stays
+/// loud -- inaudible only while the pair stays chained.
+private func makeIntegrationWOPL() -> Data {
+    var silentDecay = YMFEdgeInstrument()
+    silentDecay.atdec = [0xFF, 0xFF, 0xFF, 0xFF]
+    silentDecay.susrel = [0xFF, 0xFF, 0xFF, 0xFF]
+    var pseudo = YMFEdgeInstrument()
+    pseudo.flags = 0x03
+    pseudo.noteOffset2 = 12
+    var trueSilentCarriers = YMFEdgeInstrument()
+    trueSilentCarriers.flags = 0x01
+    trueSilentCarriers.atdec = [0xFF, 0xF0, 0xFF, 0xF0]
+    trueSilentCarriers.susrel = [0xFF, 0x77, 0xFF, 0x07]
+    return makeEdgeWOPL([
+        0: YMFEdgeInstrument(), 1: silentDecay, 2: pseudo, 3: trueSilentCarriers,
+    ])
+}
+
+private func ymfHz(_ note: Int) -> Double {
+    440.0 * pow(2.0, Double(note - 69) / 12.0)
+}
+
+@Test func pseudoFourOperatorHalvesCanLiveOnDifferentChips() throws {
+    // Fill 2 chips with singles, release one slot per chip, then a
+    // pseudo note must take the two freed slots across chips and
+    // program the second voice on the partner's own chip.
+    let backend = YMF262Backend()
+    backend.setNumChips(2)
+    try backend.loadBank(makeIntegrationWOPL())
+    try backend.configure(sampleRate: 48_000)
+    backend.setRegisterRecordingEnabled(true)
+    var slotByIndex: [Int: OPL3VoiceAllocator.Slot] = [:]
+    var index = 0
+    for ch in [UInt8(0), UInt8(1)] {
+        for key in 36..<54 {
+            ymfSend(
+                backend,
+                [
+                    ymfTimed(.programChange(0), channel: ch),
+                    ymfTimed(.noteOn(note: UInt8(key), velocity: 127), channel: ch),
+                ])
+            if let alloc = backend.lastAllocationForTesting() {
+                slotByIndex[index] = alloc.slot
+            }
+            index += 1
+        }
+    }
+    #expect(slotByIndex.count == 36)
+    // Release the newest slot on each chip.
+    for chip in [0, 1] {
+        guard
+            let newest = slotByIndex.filter({ $0.value.chip == chip }).max(by: { $0.key < $1.key })
+        else {
+            Issue.record("no slot found on chip \(chip)")
+            continue
+        }
+        let ch: UInt8 = newest.key < 18 ? 0 : 1
+        let key = UInt8(36 + (newest.key % 18))
+        ymfSend(backend, [ymfTimed(.noteOff(note: key, velocity: 64), channel: ch)])
+    }
+    _ = ymfRender(backend, seconds: 0.4, rate: 48_000)  // release tails finish
+    let mark = backend.recordedRegisterWrites().count
+    ymfSend(
+        backend,
+        [
+            ymfTimed(.programChange(2)),
+            ymfTimed(.noteOn(note: 60, velocity: 127)),
+        ])
+    let alloc = backend.lastAllocationForTesting()
+    #expect(alloc?.partner != nil, "pseudo granted complete: \(String(describing: alloc))")
+    if let alloc, let partner = alloc.partner {
+        #expect(
+            alloc.slot.chip != partner.chip,
+            "halves on different chips: master \(alloc.slot) partner \(partner)")
+        let writes = Array(backend.recordedRegisterWritesWithChipForTesting().dropFirst(mark))
+        let partnerC0 = UInt16(0xC0 + OPL3RegisterPlan.channelOffset(partner.channel))
+        let partnerB0 = UInt16(0xB0 + OPL3RegisterPlan.channelOffset(partner.channel))
+        #expect(
+            writes.contains { $0.chip == partner.chip && $0.address == partnerC0 },
+            "second voice C0 programmed on partner chip \(partner.chip)")
+        #expect(
+            writes.contains {
+                $0.chip == partner.chip && $0.address == partnerB0 && $0.data & 0x20 != 0
+            },
+            "second voice keyed on partner chip \(partner.chip)")
+        // Master/partner may share a channel number (both freed
+        // slots here are channel 17 on their chips), so addresses
+        // coincide across chips; the partner's own programming is
+        // proven by its C0/level writes landing on the partner
+        // chip exactly once each, plus both pitches sounding.
+        let partnerC0Count = writes.filter {
+            $0.chip == partner.chip && $0.address == partnerC0
+        }.count
+        #expect(
+            partnerC0Count == 1, "partner C0 written once on partner chip, got \(partnerC0Count)")
+        let partnerCarrierLevel = UInt16(
+            OPL3RegisterPlan.register(
+                opnum: OPL3RegisterPlan.operatorOpnum(channel: partner.channel, slot: 1),
+                kind: .level))
+        #expect(
+            writes.contains {
+                $0.chip == partner.chip && $0.address == partnerCarrierLevel
+            },
+            "second voice carrier programmed on partner chip")
+    }
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)  // flush deferred key-ons
+    let audio = ymfRender(backend, seconds: 0.4, rate: 48_000)
+    #expect(ymfToneAmplitude(audio.l[...], hz: ymfHz(60)) > 0.002, "master half sounds")
+    #expect(ymfToneAmplitude(audio.l[...], hz: ymfHz(72)) > 0.002, "partner half sounds")
+}
+
+@Test func silentHeldVoicesAreReclaimedBeforeStealingSoundingOnes() throws {
+    // 1 chip full: 16 loud held singles + 2 held singles decayed to
+    // a silent sustain (EG proven silent). A new pseudo note must
+    // reclaim exactly those two slots (silentReclaimed, no steal)
+    // and sound both halves.
+    let backend = YMF262Backend()
+    backend.setNumChips(1)
+    try backend.loadBank(makeIntegrationWOPL())
+    try backend.configure(sampleRate: 48_000)
+    var silentSlots = Set<OPL3VoiceAllocator.Slot>()
+    for key in 40...55 {
+        ymfSend(
+            backend,
+            [
+                ymfTimed(.programChange(0)),
+                ymfTimed(.noteOn(note: UInt8(key), velocity: 127)),
+            ])
+    }
+    for key in [UInt8(56), UInt8(57)] {
+        ymfSend(
+            backend,
+            [
+                ymfTimed(.programChange(1)),
+                ymfTimed(.noteOn(note: key, velocity: 127)),
+            ])
+        if let alloc = backend.lastAllocationForTesting() {
+            silentSlots.insert(alloc.slot)
+        }
+    }
+    #expect(silentSlots.count == 2)
+    _ = ymfRender(backend, seconds: 0.8, rate: 48_000)  // decay to silent sustain
+    ymfSend(
+        backend,
+        [
+            ymfTimed(.programChange(2)),
+            ymfTimed(.noteOn(note: 72, velocity: 127)),
+        ])
+    let alloc = backend.lastAllocationForTesting()
+    #expect(alloc?.partner != nil, "pseudo complete via reclaim: \(String(describing: alloc))")
+    if let alloc {
+        #expect(alloc.outcome.contains(.silentReclaimed), "outcome \(alloc.outcome)")
+        #expect(!alloc.outcome.contains(.stolen), "outcome \(alloc.outcome)")
+        #expect(Set(alloc.evicted) == silentSlots, "evicted \(alloc.evicted)")
+    }
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    let audio = ymfRender(backend, seconds: 0.4, rate: 48_000)
+    #expect(ymfToneAmplitude(audio.l[...], hz: ymfHz(72)) > 0.002, "master half sounds")
+    #expect(ymfToneAmplitude(audio.l[...], hz: ymfHz(84)) > 0.002, "partner half sounds")
+}
+
+@Test func loudLongNoteIsNotChosenAsVictimOverQuietFillers() throws {
+    // 1 chip full of sounding held singles: one loud long note
+    // (velocity 127) plus 17 quiet ones (velocity 24). A new pseudo
+    // at zero free slots steals the quietest single (degraded), all
+    // voices are sounding so nothing is silent-reclaimed, and the
+    // loud long note keeps sounding.
+    let backend = YMF262Backend()
+    backend.setNumChips(1)
+    try backend.loadBank(makeIntegrationWOPL())
+    try backend.configure(sampleRate: 48_000)
+    ymfSend(
+        backend,
+        [ymfTimed(.programChange(0)), ymfTimed(.noteOn(note: 40, velocity: 127))])
+    let longSlot = backend.lastAllocationForTesting()?.slot
+    for key in 41...57 {
+        ymfSend(
+            backend,
+            [
+                ymfTimed(.programChange(0)),
+                ymfTimed(.noteOn(note: UInt8(key), velocity: 24)),
+            ])
+    }
+    _ = ymfRender(backend, seconds: 0.4, rate: 48_000)
+    let before = ymfRender(backend, seconds: 0.3, rate: 48_000)
+    let beforeTone = ymfToneAmplitude(before.l[...], hz: ymfHz(40))
+    #expect(beforeTone > 0.002, "long note sounding before, tone \(beforeTone)")
+    ymfSend(
+        backend,
+        [
+            ymfTimed(.programChange(2)),
+            ymfTimed(.noteOn(note: 72, velocity: 127)),
+        ])
+    let alloc = backend.lastAllocationForTesting()
+    #expect(alloc != nil, "degraded allocation expected")
+    if let alloc, let longSlot {
+        #expect(alloc.partner == nil, "single victim degrades pseudo: \(alloc)")
+        #expect(alloc.evicted.count == 1, "one victim: \(alloc.evicted)")
+        #expect(!alloc.evicted.contains(longSlot), "long loud slot must survive")
+        #expect(alloc.outcome.contains(.stolen), "outcome \(alloc.outcome)")
+        #expect(!alloc.outcome.contains(.silentReclaimed), "outcome \(alloc.outcome)")
+    }
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    let after = ymfRender(backend, seconds: 0.3, rate: 48_000)
+    let afterTone = ymfToneAmplitude(after.l[...], hz: ymfHz(40))
+    #expect(afterTone > beforeTone * 0.5, "long note still sounding: \(afterTone) vs \(beforeTone)")
+}
+
+@Test func cc120SilencesPedalHeldTailOnHighChip() throws {
+    // Default 12-chip backend: fill chips 0...5 with filler notes on
+    // other channels so the target note lands on chip 6; hold it with
+    // the sustain pedal, then CC120 must cut it (and its tail record
+    // on chip 6) instantly.
+    let backend = YMF262Backend()
+    try backend.loadBank(makeSynthWOPL())
+    try backend.configure(sampleRate: 48_000)
+    #expect(backend.numChipsForTesting() == 12)
+    // Filler keys stay below 48: key 48's fundamental is exactly
+    // target key 60's octave-down, whose spectral leakage into the
+    // 60 Hz measurement would swamp the cut ratio. (Channel 9 is
+    // the drum channel and would not allocate on this bank.)
+    var filled = 0
+    outer: for ch in [UInt8(1), 2, 3, 4, 5, 6, 7, 8, 10] {
+        for key in 36..<48 {
+            if filled >= 108 { break outer }
+            ymfSend(
+                backend,
+                [ymfTimed(.noteOn(note: UInt8(key), velocity: 100), channel: ch)])
+            filled += 1
+        }
+    }
+    ymfSend(backend, [ymfTimed(.noteOn(note: 60, velocity: 127))])
+    let targetChip = backend.lastAllocationForTesting()?.slot.chip ?? -1
+    #expect(targetChip >= 6, "target must land past chip 5, got \(targetChip)")
+    _ = ymfRender(backend, seconds: 0.3, rate: 48_000)
+    // Isolate the target: CC120 every filler channel so their
+    // combined leakage cannot masquerade as target tone after the
+    // cut (probe-verified: isolated cut ratio is 0).
+    for ch in [UInt8(1), 2, 3, 4, 5, 6, 7, 8, 10] {
+        ymfSend(backend, [ymfTimed(.controlChange(controller: 120, value: 0), channel: ch)])
+    }
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    ymfSend(
+        backend,
+        [
+            ymfTimed(.controlChange(controller: 64, value: 127)),
+            ymfTimed(.noteOff(note: 60, velocity: 64)),
+        ])
+    let held = ymfRender(backend, seconds: 0.3, rate: 48_000)
+    let heldTone = ymfToneAmplitude(held.l[7200...], hz: ymfHz(60))
+    #expect(heldTone > 0.002, "pedal-held target sounding, tone \(heldTone)")
+    ymfSend(backend, [ymfTimed(.controlChange(controller: 120, value: 0))])
+    let cut = ymfRender(backend, seconds: 0.3, rate: 48_000)
+    let cutTone = ymfToneAmplitude(cut.l[7200...], hz: ymfHz(60))
+    #expect(cutTone < heldTone * 0.1, "CC120 cuts target: \(cutTone) vs \(heldTone)")
+}
+
+@Test func splitTruePairSilencesUnusedHalfBeforeClearingChainBit() throws {
+    // Audit regression: a silent true-4op pair (carriers decayed
+    // silent, modulator ops[3] still loud) is half-reclaimed by a
+    // new pseudo note. Untying the pair must close the unused
+    // half's C0 routing BEFORE the 0x104 write, or its former
+    // modulator becomes an audible independent carrier.
+    let backend = YMF262Backend()
+    backend.setNumChips(1)
+    try backend.loadBank(makeIntegrationWOPL())
+    try backend.configure(sampleRate: 48_000)
+    ymfSend(
+        backend,
+        [ymfTimed(.programChange(3)), ymfTimed(.noteOn(note: 60, velocity: 127))])
+    let trueAlloc = backend.lastAllocationForTesting()
+    #expect(trueAlloc?.partner != nil, "true pair allocated: \(String(describing: trueAlloc))")
+    // 15 loud singles: 2 (true pair) + 15 = 17 of 18 slots occupied.
+    for key in 40...54 {
+        ymfSend(
+            backend,
+            [
+                ymfTimed(.programChange(0)),
+                ymfTimed(.noteOn(note: UInt8(key), velocity: 127)),
+            ])
+    }
+    _ = ymfRender(backend, seconds: 0.8, rate: 48_000)  // carriers decay silent
+    backend.setRegisterRecordingEnabled(true)
+    ymfSend(
+        backend,
+        [
+            ymfTimed(.programChange(2)),
+            ymfTimed(.noteOn(note: 72, velocity: 127)),
+        ])
+    let alloc = backend.lastAllocationForTesting()
+    #expect(alloc?.partner != nil, "pseudo complete: \(String(describing: alloc))")
+    #expect(
+        alloc?.outcome.contains(.silentReclaimed) == true,
+        "outcome \(String(describing: alloc?.outcome))")
+    guard let alloc, let partner = alloc.partner, let trueAlloc, let truePartner = trueAlloc.partner
+    else { return }
+    let unused = [trueAlloc.slot, truePartner].filter { $0 != alloc.slot && $0 != partner }
+    #expect(unused.count == 1, "exactly one true half unused: \(unused) alloc \(alloc)")
+    #expect(alloc.evicted.contains(trueAlloc.slot) && alloc.evicted.contains(truePartner))
+    if let unusedHalf = unused.first {
+        let writes = backend.recordedRegisterWritesWithChipForTesting()
+        let mateC0 = UInt16(0xC0 + OPL3RegisterPlan.channelOffset(unusedHalf.channel))
+        guard let untieIndex = writes.firstIndex(where: { $0.address == 0x104 }) else {
+            Issue.record("no 0x104 untie write in pseudo segment")
+            return
+        }
+        let muteIndex = writes.indices.first {
+            writes[$0].chip == unusedHalf.chip && writes[$0].address == mateC0
+                && writes[$0].data == 0
+        }
+        #expect(muteIndex != nil, "unused half C0 closed in segment")
+        #expect(
+            muteIndex != nil && muteIndex! < untieIndex,
+            "C0 close (at \(String(describing: muteIndex))) must precede 0x104 untie (at \(untieIndex))"
+        )
+        let lastMateC0 = writes.last { $0.chip == unusedHalf.chip && $0.address == mateC0 }
+        #expect(
+            lastMateC0?.data == 0,
+            "unused half routing stays closed: \(String(describing: lastMateC0))")
+    }
+    _ = ymfRender(backend, seconds: 0.2, rate: 48_000)
+    let audio = ymfRender(backend, seconds: 0.4, rate: 48_000)
+    #expect(ymfToneAmplitude(audio.l[...], hz: ymfHz(72)) > 0.002, "pseudo master sounds")
+    #expect(ymfToneAmplitude(audio.l[...], hz: ymfHz(84)) > 0.002, "pseudo partner sounds")
 }

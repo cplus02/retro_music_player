@@ -31,6 +31,18 @@ public struct BackendCapabilities: OptionSet, Sendable {
     /// Native sustain-pedal handling: the backend itself holds CC64
     /// (sustain notes stay held in the synth) and ignores CC66.
     public static let nativeSustainPedal = BackendCapabilities(rawValue: 1 << 14)
+    /// Opt out of pedal emulation and held-note replay. Mutually exclusive
+    /// with nativeSustainPedal, so this restriction isn't part of `all`.
+    public static let ignoresHoldPedals = BackendCapabilities(rawValue: 1 << 15)
+    /// ymfmidi original-mode driver profile (the upstream ymfmidi player
+    /// semantics, e.g. YMF262 original mode): a driver-personality marker,
+    /// not a generic capability, so it is excluded from `all`. Compat consults
+    /// it for exactly the paths where the upstream driver diverges from the
+    /// RP-015/§5.5 defaults: undecodable SysEx delivery, CC121 pass-through,
+    /// and the CC7=127 reset default. Deliberately distinct from `rawSysEx`:
+    /// rawSysEx also unlocks MT-32-only paths (setup patches, LCD display,
+    /// chase bank-skip) that must not apply to this driver.
+    public static let ymfmidi = BackendCapabilities(rawValue: 1 << 16)
 
     /// Every capability (test doubles; extend when adding flags).
     public static let all: BackendCapabilities = [

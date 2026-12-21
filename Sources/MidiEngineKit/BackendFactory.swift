@@ -17,10 +17,11 @@ struct BackendBuildContext: Sendable {
     var mt32ROMDirectory: URL?
     var mt32MachineID: String?
     var mt32ROMSetOverride: MT32ROMSet?
-    var oplChips: Int = 4
     /// User-selected WOPL bank for ymf262 (nil = bundled DMXOPL
     /// builtin, ymfmidi model; a selected file keeps the AIL model).
     var oplBankPath: String? = nil
+    /// OPL3 synthesis mode for ymf262 (default `.professional`).
+    var oplMode: OPL3Mode = .professional
 }
 
 /// A built + configured backend, ready to go live on the control side.
@@ -112,8 +113,7 @@ struct LiveBackendFactory: BackendFactory {
                 resolvedID: .mt32, fmNotice: nil)
         case .ymf262:
             // No fallback: build failure throws.
-            let backend = YMF262Backend()
-            backend.setNumChips(context.oplChips)
+            let backend = YMF262Backend(original: context.oplMode == .original)
             var loadNotice: EngineMessage?
             if let path = context.oplBankPath, !path.isEmpty {
                 do {

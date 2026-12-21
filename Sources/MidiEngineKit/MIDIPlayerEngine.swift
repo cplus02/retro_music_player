@@ -88,6 +88,9 @@ struct ActiveSong: Sendable {
     /// (K2TEST10_10). Set once in prepare(); re-synced post-handoff via
     /// adoptLoopData after the seek chase restores the fresh device.
     var setupSysExPreloaded: Bool
+    /// OPL3 mode the live FM backend was built with (meaningful only when
+    /// `backendIDs == [.ymf262]`; lets `applyOplMode` skip a no-op rebuild).
+    var oplMode: OPL3Mode = .professional
 }
 
 /// Small async mutex for hot swaps (control-side only; actor reentrancy
@@ -176,12 +179,12 @@ public actor MIDIPlayerEngine {
     }
     private var savedMT32ROMDirectory: URL?
     private var savedMT32MachineID: String?
-    /// ymfm OPL3 knobs. Applied when that engine is built.
-    /// Fixed at 4 virtual chips (72 voices); no user setting.
-    private let savedOplChips = 4
     /// User-selected WOPL bank for ymf262 (nil = bundled DMXOPL
     /// builtin, ymfmidi model; a selected file keeps the AIL model).
     private var savedOplBankPath: String?
+    /// OPL3 synthesis mode for ymf262 (default `.professional`); stored
+    /// only, applied on the next load / rebuild (see `setOplMode`).
+    private var savedOplMode: OPL3Mode = .professional
     /// Last fold-pacing freeze ID for which a resume waiter was spawned (§6.4).
     /// Keyed by monotonic ID (not a boolean rising edge) so consecutive fast
     /// folds that complete and re-freeze between telemetry polls never deadlock.
@@ -319,8 +322,8 @@ public actor MIDIPlayerEngine {
             options.mt32ROMDirectory != nil || options.mt32MachineID != nil
         let mt32ROMDirectory = options.mt32ROMDirectory ?? savedMT32ROMDirectory
         let mt32MachineID = options.mt32MachineID ?? savedMT32MachineID
-        let oplChips = savedOplChips
         let oplBankPath = savedOplBankPath
+        let oplMode = savedOplMode
         let task = Task<ActiveSong, Error> {
             var song = try await Self.prepare(
                 url: url, options: options, selection: selection, lockedStandard: locked,
@@ -330,8 +333,7 @@ public actor MIDIPlayerEngine {
                 mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                 mt32ExplicitROMOverride: mt32ExplicitROMOverride,
                 backendFactory: backendFactory,
-                oplChips: oplChips,
-                oplBankPath: oplBankPath
+                oplBankPath: oplBankPath, oplMode: oplMode
             )
             song.generation = myGeneration
             return song
@@ -371,11 +373,42 @@ public actor MIDIPlayerEngine {
                         mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                         mt32ExplicitROMOverride: mt32ExplicitROMOverride,
                         backendFactory: backendFactory,
-                        oplChips: oplChips,
-                        oplBankPath: oplBankPath
+                        oplBankPath: oplBankPath, oplMode: oplMode
                     )
                     song.generation = myGeneration
                     reattempts += 1
+                }
+            } catch {
+                if myGeneration == generation, current == nil {
+                    transition(to: .idle)
+                }
+                if error is CancellationError {
+                    throw EngineError.cancelled
+                }
+                throw error
+            }
+        }
+        // A bank or mode change during preparation must reach the committed FM instance.
+        if song.backendIDs.first == .ymf262 {
+            do {
+                var preparedBankPath = oplBankPath
+                while song.oplMode != savedOplMode || preparedBankPath != savedOplBankPath {
+                    guard myGeneration == generation else { throw EngineError.cancelled }
+                    let latestMode = savedOplMode
+                    let latestBankPath = savedOplBankPath
+                    song = try await Self.prepare(
+                        url: url, options: options, selection: selection, lockedStandard: locked,
+                        generation: myGeneration, profile: soundFontProfile,
+                        liveBackends: liveBackends,
+                        liveIDs: liveIDs, liveStacks: liveStacks, liveCatalogs: liveCatalogs,
+                        liveDLS: liveDLS, gate: nil,
+                        mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
+                        mt32ExplicitROMOverride: mt32ExplicitROMOverride,
+                        backendFactory: backendFactory,
+                        oplBankPath: latestBankPath, oplMode: latestMode
+                    )
+                    song.generation = myGeneration
+                    preparedBankPath = latestBankPath
                 }
             } catch {
                 if myGeneration == generation, current == nil {
@@ -449,7 +482,7 @@ public actor MIDIPlayerEngine {
     /// Generation 0: export never commits.
     public func renderOffline(
         url: URL, loadOptions: LoadOptions, to outputURL: URL,
-        exportOptions optionsIn: ExportOptions
+        exportOptions optionsIn: ExportOptions, oplSettings: OPL3Settings? = nil
     ) async throws {
         var stagedOptions = optionsIn
         if stagedOptions.applySoundStage, stagedOptions.soundStage == nil {
@@ -460,6 +493,10 @@ public actor MIDIPlayerEngine {
         let locked =
             loadOptions.songStandard ?? loadOptions.standardOverride
             ?? savedStandardOverride
+        let effectiveOplSettings =
+            oplSettings
+            ?? OPL3Settings(
+                mode: savedOplMode, bankPath: savedOplBankPath)
         let song = try await Self.prepare(
             url: url, options: loadOptions, selection: selection, lockedStandard: locked,
             generation: 0, profile: soundFontProfile, liveBackends: nil,
@@ -469,8 +506,7 @@ public actor MIDIPlayerEngine {
             mt32ExplicitROMOverride:
                 loadOptions.mt32ROMDirectory != nil || loadOptions.mt32MachineID != nil,
             backendFactory: backendFactory,
-            oplChips: savedOplChips,
-            oplBankPath: savedOplBankPath
+            oplBankPath: effectiveOplSettings.bankPath, oplMode: effectiveOplSettings.mode
         )
         let payload = CommitSongPayload(
             song: SequencerSong(
@@ -1300,13 +1336,13 @@ public actor MIDIPlayerEngine {
         }
         // Candidate first (control-side; any failure leaves the old backend
         // playing — nothing live was touched yet).
+        let buildOplMode = savedOplMode
         let built = try backendFactory.build(
             target,
             context: BackendBuildContext(
                 stackPaths: wantedStack, dls: song.embeddedDLS, auUnit: song.auUnit,
                 mt32ROMDirectory: romDirectory, mt32MachineID: romMachine,
-                oplChips: savedOplChips,
-                oplBankPath: savedOplBankPath)
+                oplBankPath: savedOplBankPath, oplMode: buildOplMode)
         )
         if let mu = built.backend as? MU2000Backend {
             var budget = MemoryBudget()
@@ -1393,6 +1429,7 @@ public actor MIDIPlayerEngine {
                 embeddedDLS: song.embeddedDLS != nil)
             : nil
         live.mt32ROMSet = built.mt32ROMSet
+        live.oplMode = buildOplMode
         live.routing = newRouting
         live.diagnostics += newRouting.diagnostics
         live.diagnostics += resolutionDiagnostics
@@ -1594,6 +1631,46 @@ public actor MIDIPlayerEngine {
     /// Stored only; the caller rebuilds the backend to apply it.
     public func setOplBankPath(_ path: String?) {
         savedOplBankPath = path
+    }
+
+    /// A bank can be picked in the FM tab even while another source is playing.
+    public func applyOplBankPath(_ path: String?) async throws {
+        let previous = savedOplBankPath
+        savedOplBankPath = path
+        guard current?.backendIDs == [.ymf262] else { return }
+        do {
+            try await setBackend(.fixed(.ymf262), force: true, persistSelection: false)
+        } catch {
+            if savedOplBankPath == path { savedOplBankPath = previous }
+            throw error
+        }
+    }
+
+    /// OPL3 synthesis mode for ymf262 (`.original` = single-chip ymfmidi
+    /// upstream model; `.professional` = multi-chip enhanced model).
+    /// Stored only; the caller rebuilds the backend to apply it.
+    public func setOplMode(_ mode: OPL3Mode) {
+        savedOplMode = mode
+    }
+
+    /// Applies an OPL3 mode change to the live song when FM is sounding:
+    /// stores the mode, then force-rebuilds the same ymf262 source in place
+    /// (selection/session untouched). Non-FM and idle/loading calls are
+    /// stored-only — the next FM load (or the in-flight load's re-prepare)
+    /// picks the mode up. A failed rebuild keeps the old instance sounding
+    /// and rolls the stored mode back, unless a newer request already
+    /// superseded this one (latest-wins; never roll back a newer choice).
+    public func applyOplMode(_ mode: OPL3Mode) async throws {
+        let previous = savedOplMode
+        savedOplMode = mode
+        guard let song = current, song.backendIDs == [.ymf262] else { return }
+        if song.oplMode == mode { return }
+        do {
+            try await setBackend(.fixed(.ymf262), force: true, persistSelection: false)
+        } catch {
+            if savedOplMode == mode { savedOplMode = previous }
+            throw error
+        }
     }
 
     /// Latest committed sound-stage settings (as given; not re-validated).
@@ -1920,6 +1997,9 @@ public actor MIDIPlayerEngine {
     func savedMT32ROMSettings() -> (directory: URL?, machineID: String?) {
         (savedMT32ROMDirectory, savedMT32MachineID)
     }
+    /// The live song's first backend (SPI test hooks only; tests cast it to
+    /// the concrete backend through their own `@testable` import).
+    func liveFirstBackend() -> (any AudioSynthBackend)? { current?.backends.first }
 
     /// Simulates device loss (failed-state tests; production gets this from
     /// AVAudioEngine notifications).
@@ -2275,8 +2355,7 @@ extension MIDIPlayerEngine {
         mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil,
         mt32ExplicitROMOverride: Bool = false,
         backendFactory: any BackendFactory = LiveBackendFactory(),
-        oplChips: Int = 4,
-        oplBankPath: String? = nil,
+        oplBankPath: String? = nil, oplMode: OPL3Mode = .professional,
         budgetLimit: Int? = nil
     ) async throws -> ActiveSong {
         await gate?()
@@ -2288,8 +2367,7 @@ extension MIDIPlayerEngine {
             mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
             mt32ExplicitROMOverride: mt32ExplicitROMOverride,
             backendFactory: backendFactory,
-            oplChips: oplChips,
-            oplBankPath: oplBankPath,
+            oplBankPath: oplBankPath, oplMode: oplMode,
             budgetLimit: budgetLimit)
     }
 

@@ -44,6 +44,7 @@ public final class SettingsStore {
         static let sf2Stack = "soundFontStack"
         static let oplBankPath = "oplBankPath"
         static let oplBankBookmark = "oplBankBookmark"
+        static let oplMode = "oplMode"
         static let perStandard = "perStandardStacks"
         static let structuredStack = "soundFontEntriesV2"
         static let structuredPerStandard = "perStandardEntriesV2"
@@ -169,6 +170,21 @@ public final class SettingsStore {
             }
         }
         return oplBankPath
+    }
+
+    /// FM/OPL3 synthesis mode (`.original` = single-chip ymfmidi,
+    /// `.professional` = multi-chip enhanced; default `.professional`).
+    public var oplMode: OPL3Mode {
+        get {
+            access(keyPath: \.oplMode)
+            return OPL3Mode(rawValue: defaults.string(forKey: Key.oplMode) ?? "")
+                ?? .professional
+        }
+        set {
+            withMutation(keyPath: \.oplMode) {
+                defaults.set(newValue.rawValue, forKey: Key.oplMode)
+            }
+        }
     }
 
     public var sf2Stack: [String] {

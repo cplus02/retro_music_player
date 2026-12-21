@@ -40,7 +40,7 @@ public enum BackendEvent: Sendable, Equatable {
     /// Chase: forget every SF2/AWE32 NRPN effect the backend still holds on the
     /// channel; the Chase then re-applies its target's own values.
     case nativeParametersClear
-    /// rawSysEx 後端收到原始 SysEx；mtsTuning 後端僅收到 MTS（Device ID 已改為 0x7F）
+    /// 原始 SysEx：rawSysEx 後端收到轉譯後事件+MTS 透傳；ymfmidi driver 收到未解碼封包（midiSysEx 入口）；mtsTuning 後端僅收到 MTS（Device ID 已改為 0x7F）
     case sysEx(SysExHandle)
 }
 

@@ -39,6 +39,20 @@ void cymf262_write(CYMF262 *chip, uint16_t address, uint8_t data);
 // (data[1]); the discrete CHC/CHD pins (data[2]/data[3]) are dropped.
 void cymf262_generate(
     CYMF262 *chip, int32_t *left, int32_t *right, uint32_t frames);
+// Read-only snapshot of effectively silent melodic channels: bit n
+// (physical OPL3 channel 0...17) is set only when every carrier
+// operator of that channel's settled group is in EG_SUSTAIN (key on)
+// or EG_RELEASE (key off) with attenuation past the quiet threshold,
+// the applied key state agrees with the channel's B0 key-on bit, and
+// the operator prepare cache matches the current registers. Modulator
+// operators never gate a channel. A true 4-operator pair sets both
+// the primary and pseudo bits together; while the 104 register and
+// the assigned operators disagree (pending topology) both bits are
+// excluded. Rhythm mode excludes only channels 6, 7, 8 (15...17 stay
+// melodic). Before the first generated frame, and immediately after
+// reset, returns 0 without touching possibly uninitialised caches.
+// Never mutates chip state and allocates nothing.
+uint32_t cymf262_silent_mask(CYMF262 *chip);
 
 #ifdef __cplusplus
 }

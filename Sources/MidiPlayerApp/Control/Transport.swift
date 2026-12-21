@@ -3,7 +3,8 @@
 // next/previous, seek, volume, tempo, transpose, loop, synth (backend)
 // and channel mute/solo. Everything runs against the one live
 // PlayerViewModel the GUI shows; session-only overrides (volume,
-// tempo, backend) never write global settings.
+// tempo, backend) never write global settings. Exception: `synth fm`
+// persists FM mode/bank exactly like the GUI settings picker.
 
 import Foundation
 import MidiEngineKit
@@ -24,6 +25,9 @@ extension PlayerControlService {
             "loop [off | infinite | <count> | toggle]",
             "synth list",
             "synth use <id|auto>",
+            "synth fm status",
+            "synth fm mode original|professional",
+            "synth fm bank <absolute-path.wopl|reset>",
             "mute [on|off]",
             "channel list",
             "channel mute|unmute|solo|unsolo [port] <channel>",
@@ -382,9 +386,11 @@ extension PlayerControlService {
 
     private func synth(_ rest: [String]) async throws -> Any {
         guard let sub = rest.first else {
-            throw ControlError.invalid("synth needs list|use")
+            throw ControlError.invalid("synth needs list|use|fm")
         }
         switch sub {
+        case "fm":
+            return try await synthFM(Array(rest.dropFirst()))
         case "list":
             try Self.requireCount(rest, 1, "synth list")
             let selection = vm.backendSelection
@@ -425,8 +431,62 @@ extension PlayerControlService {
             }
             return await statusDict()
         default:
-            throw ControlError.invalid("synth needs list|use")
+            throw ControlError.invalid("synth needs list|use|fm")
         }
+    }
+
+    // MARK: - Synth FM (OPL3 mode / WOPL bank, persisted like the GUI)
+
+    /// `synth fm status|mode <original|professional>|bank <abs .wopl|reset>`.
+    /// Every success answers the FM status dict; mutations go through
+    /// the GUI application pipeline (`PlayerViewModel` FM methods), so
+    /// they persist and never touch the session backend selection.
+    private func synthFM(_ rest: [String]) async throws -> [String: Any] {
+        guard let sub = rest.first else {
+            throw ControlError.invalid("synth fm needs status|mode|bank")
+        }
+        switch sub {
+        case "status":
+            try Self.requireCount(rest, 1, "synth fm status")
+        case "mode":
+            try Self.requireCount(rest, 2, "synth fm mode original|professional")
+            guard let mode = OPL3Mode(rawValue: rest[1]) else {
+                throw ControlError.invalid("synth fm mode must be original|professional")
+            }
+            try await vm.applyOplMode(mode)
+        case "bank":
+            try Self.requireCount(rest, 2, "synth fm bank <absolute-path.wopl|reset>")
+            let url = rest[1] == "reset" ? nil : try Self.validatedBankURL(rest[1])
+            try await vm.applyOplBank(url, validate: true)
+        default:
+            throw ControlError.invalid("synth fm needs status|mode|bank")
+        }
+        let active = await vm.engine.liveBackendID() == .ymf262
+        let mode = vm.settings.oplMode
+        return [
+            "mode": mode.rawValue,
+            "chips": mode == .original ? 1 : 12,
+            "bankPath": (vm.settings.resolvedOplBankPath as Any?) ?? NSNull(),
+            "active": active,
+        ]
+    }
+
+    private static func validatedBankURL(_ path: String) throws -> URL {
+        guard path.hasPrefix("/") else {
+            throw ControlError.invalid("synth fm bank requires an absolute path")
+        }
+        let url = URL(fileURLWithPath: path)
+        guard url.pathExtension.lowercased() == "wopl" else {
+            throw ControlError.invalid("synth fm bank requires a .wopl file")
+        }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else {
+            throw ControlError.notFound("bank file not found: \(path)")
+        }
+        guard !isDirectory.boolValue else {
+            throw ControlError.invalid("synth fm bank path is a directory: \(path)")
+        }
+        return url
     }
 
     // MARK: - Channels

@@ -74,6 +74,10 @@ if ! grep -q "cymf262_" <<<"$symbols"; then
     echo "build-ymfm: libymfm.a does not expose cymf262_* symbols (stale/wrong build)" >&2
     exit 1
 fi
+if ! grep -q "cymf262_silent_mask" <<<"$symbols"; then
+    echo "build-ymfm: libymfm.a does not expose cymf262_silent_mask (stale framework missing the read-only carrier query)" >&2
+    exit 1
+fi
 if grep -q "cymfmidi_" <<<"$symbols" || grep -q "OPLPlayer" <<<"$symbols"; then
     echo "build-ymfm: libymfm.a still exposes the retired cymfmidi/OPLPlayer driver" >&2
     exit 1
@@ -95,6 +99,10 @@ if find "$OUT" -name 'cymfmidi.h' -o -name 'player.h' -o -name 'patches.h' | gre
 fi
 if ! find "$OUT" -name 'cymf262.h' | grep -q . || ! find "$OUT" -name 'cym2203.h' | grep -q .; then
     echo "build-ymfm: $OUT missing cymf262.h/cym2203.h headers" >&2
+    exit 1
+fi
+if ! grep -q "cymf262_silent_mask" "$(find "$OUT" -name 'cymf262.h' | head -1)"; then
+    echo "build-ymfm: shipped cymf262.h does not declare cymf262_silent_mask (stale header)" >&2
     exit 1
 fi
 

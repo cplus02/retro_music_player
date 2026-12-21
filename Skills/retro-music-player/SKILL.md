@@ -1,6 +1,6 @@
 ---
 name: retro-music-player
-description: Control the running Retro Music Player macOS app through the `rmp` CLI (search the library, play tracks, inspect status/capabilities). Use when the user asks to play, find, queue, or control music in Retro Music Player, or to check what the app is currently playing.
+description: Control Retro Music Player on macOS through the `rmp` CLI. Use for music search, playback, queue control, status, FM/OPL3 modes and WOPL sound banks, and managing saved playlists (播放清單), including creating, editing, reordering, playing, importing and exporting M3U lists.
 ---
 
 # Retro Music Player (`rmp`)
@@ -72,6 +72,98 @@ Rules:
 - If the app is not running or unreachable, report the error and suggest
   opening Retro Music Player; do not start it by other means unless the user
   asked you to.
+
+## FM / OPL3
+
+Check `rmp synth fm status --json` first. `data.mode` is `original` or `professional`.
+`data.bankPath` is the configured WOPL path or null for bundled DMXOPL3.
+`data.active` tells whether FM is the live backend, not whether audio is playing.
+
+Choose only the requested action:
+
+```sh
+rmp synth use ymf262 --json
+rmp synth fm mode original --json
+rmp synth fm mode professional --json
+rmp synth fm bank "/absolute/path/My Bank.wopl" --json
+rmp synth fm bank reset --json
+```
+
+`synth use` selects FM for this session only. The `mode` and `bank` commands
+**persist** in the app's FM settings and apply to live FM without selecting
+it over another synth. Use them only for an explicit settings request.
+`bank reset` restores the bundled bank without changing mode. Verify with
+`synth fm status --json`; check `synth list --json` for session selection.
+If FM commands are absent from capabilities, report that the running app
+needs updating; never edit preferences directly.
+
+## Saved playlists (播放清單)
+
+Distinguish a saved `playlist` from the live `queue`. If the target is unclear,
+ask which to change. Resolve IDs with the queries below; the examples are
+alternatives, not a sequence to run in full.
+
+```sh
+rmp playlist list --search "<name>" --json
+rmp playlist show "<playlist-id>" --json
+rmp queue list --json
+```
+
+- Choose `data.playlists[].id` from `list`; ask if several lists match.
+  Use `show` → `data.items[].id` for an occurrence **in that list**.
+  Use a library search result's ID for `--track`, not a playlist item ID.
+- Positions are **1-based**. Refresh `show` before moving tracks and the
+  unfiltered `playlist list` before moving lists. Never use search-result
+  positions as global positions.
+
+### Create and edit
+
+```sh
+rmp playlist create "<name>" --track "<library-id>" --json
+rmp playlist create "<name>" --from-queue --json
+rmp playlist add "<playlist-id>" --track "<library-id>" --json
+rmp playlist add "<playlist-id>" --path "<absolute-file-or-folder>" --json
+rmp playlist rename "<playlist-id>" "<new-name>" --json
+rmp playlist duplicate "<playlist-id>" --json
+rmp playlist move "<playlist-id>" 3 1 --json
+rmp playlist move-list 3 1 --json
+```
+
+Repeat `--track` or `--path` for multiple inputs. Omit both for an empty
+list. `--from-queue` saves a nonempty queue and cannot take other inputs.
+Use the returned `data.id` for a new or duplicated list.
+
+### Play or enqueue
+
+```sh
+rmp playlist play "<playlist-id>" --json
+rmp playlist play-track "<playlist-id>" "<item-id>" --json
+rmp playlist append-to-queue "<playlist-id>" --json
+rmp playlist append-to-queue "<playlist-id>" "<item-id>" --json
+```
+
+Both play commands **replace the queue**, even when starting at one item.
+Check `queue list` first. If nonempty or unsaved, explain what will be
+discarded and obtain confirmation before adding `--yes`. To keep the current
+queue, use `append-to-queue` instead. Verify with `queue list` and `status`.
+
+### Maintenance and exchange
+
+- For `playlist remove <playlist-id> <item-id> ...`, `clear <playlist-id>`
+  (all items), or `delete <playlist-id>` (whole list), confirm the exact
+  target first, then pass `--yes --json`. `playlist restore` undoes the
+  latest available deletion; `restore --file` takes a playlist JSON document.
+- `playlist relink <playlist-id> <item-id> --path <absolute-file>` repairs
+  one link. Omit the item and supply a directory only for a requested batch
+  repair by filename. `playlist skip <playlist-id> on|off|inherit` changes
+  short-track skipping for that list.
+- `playlist export <playlist-id> --output <absolute.m3u8>` writes a track
+  list, not rendered audio. Confirm before overwriting. `playlist import
+  --path <absolute.m3u8>` creates a list (optional `--name`) or appends to
+  an existing list with `--into <playlist-id>` instead of `--name`.
+- Use `--json` throughout. Verify edits with `playlist show` (order, items,
+  missing files) or `playlist list` (deletion or list order). Report any
+  missing tracks rather than assuming every entry is playable.
 
 ## Safety: confirmations and untrusted data
 

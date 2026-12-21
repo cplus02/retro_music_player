@@ -34,6 +34,7 @@ private struct EphemeralDefaults {
         let store = SettingsStore(defaults: ephemeral.defaults)
         #expect(store.backendSelection == .automatic)
         #expect(store.sf2Stack.count == 1)
+        #expect(store.oplMode == .professional)
         #expect(store.sf2Stack[0].hasSuffix("GeneralUser-GS.sf2") || store.sf2Stack[0].isEmpty)
         #expect(store.soundFontEntries.allSatisfy { $0.isEnabled && $0.isBundled })
         #expect(store.perStandardStacks.isEmpty)
@@ -205,6 +206,7 @@ private struct EphemeralDefaults {
         fired("scoreZoom", \.scoreZoom) { $0.scoreZoom = 2.0 }
         // Pattern C (pure computed over UserDefaults) — the fix targets.
         fired("masterGainDB", \.masterGainDB) { $0.masterGainDB = -6 }
+        fired("oplMode", \.oplMode) { $0.oplMode = .original }
         fired("encodingRegion", \.encodingRegion) { $0.encodingRegion = "Big5" }
         fired("backendRaw", \.backendRaw) { $0.backendRaw = "mt32" }
         fired("recentFilePaths", \.recentFilePaths) { $0.recentFilePaths = ["/a.mid"] }
@@ -272,6 +274,21 @@ private struct EphemeralDefaults {
         #expect(store.backendSelection == .fixed(.mt32))
         store.backendSelection = .automatic
         #expect(store.backendSelection == .automatic)
+    }
+
+    @Test @MainActor func oplModeRoundTripsAndDefaultsToProfessional() {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        #expect(store.oplMode == .professional)
+        for mode in OPL3Mode.allCases.reversed() {
+            store.oplMode = mode
+            #expect(SettingsStore(defaults: ephemeral.defaults).oplMode == mode)
+            #expect(ephemeral.defaults.string(forKey: "oplMode") == mode.rawValue)
+        }
+        // Unknown stored values fall back to the professional default.
+        ephemeral.defaults.set("bogus-mode", forKey: "oplMode")
+        #expect(store.oplMode == .professional)
     }
 
 }

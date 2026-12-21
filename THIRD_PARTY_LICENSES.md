@@ -24,7 +24,7 @@
 | libmt32emu (munt) | 2.8.6 | LGPL-2.1-or-later (embeds sha1 by Micael Hildenborg, BSD-3 — see below) | MT-32/CM-32L emulator (BYOR), dynamic `.dylib` |
 | libsoxr | 0.1.3 | LGPL-2.1-or-later (incl. Takuya OOURA fft4g/dbesi0 notices — see below) | Resampler for mt32emu 32kHz → 48kHz (static) |
 | ymfm | commit 7c14828 (2026-12) | BSD-3-Clause | YMF262 (OPL3) chip emulation — the sole FM engine's chip — and YM2203 emulation for PLAY5 (OPNA backend), static |
-| ymfmidi | 0.6.0, commit 94b0ab1 | BSD-3-Clause | 32-step volume table & panning rules followed by the in-house Swift driver for the bundled DMXOPL3 bank (algorithms/data only; no ymfmidi code linked — see below) |
+| ymfmidi | 0.6.0, commit 94b0ab1 | BSD-3-Clause | 32-step volume table, panning, voice-allocation and controller rules transcribed in the in-house Swift original-mode driver for the bundled DMXOPL3 bank (algorithms/data only; no ymfmidi C++ linked — see below) |
 | DMXOPL3 timbre bank (`dmxopl.wopl`) | DMXOPL master e83c144; byte-identical to ymfmidi 0.6.0 `GENMIDI.wopl` | MIT (see below) | Bundled default OPL3 timbre bank for the ymfm engine |
 | libADLMIDI (algorithm provenance only) | upstream master (reference, 2026-12-20) | MIT for `src/models/model_ail.c` & `src/wopl/wopl_file.h`; GPL-3.0-or-later for `src/adlmidi_opl3.cpp` (`do_ops`, rhythm map) | AIL volume model, scale flags & rhythm assignment followed by the Swift driver for user WOPL banks; no libADLMIDI code linked (see below) |
 | GeneralUser GS | 2.0.3 rev.6 | Custom permissive (see below) | Default bundled SoundFont |
@@ -1554,17 +1554,22 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## ymfmidi (BSD-3-Clause) — 32-step volume & panning algorithms followed (no OPLPlayer code used)
+## ymfmidi (BSD-3-Clause) — algorithms transcribed for original mode (no ymfmidi C++ linked)
 
 - Devin Acker's ymfmidi (https://github.com/devinacker/ymfmidi, master
   commit `94b0ab10f901c2208ffe8c28f7373e56a782dde7`, version 0.6.0,
   2024-08-24), BSD-3-Clause (full text below). The bundled bank file is
   adopted from DMXOPL under MIT above; ymfmidi's BSD license does not
   relicense that bank, and the two are credited separately.
-- No ymfmidi code is linked, shipped, or called by the app. For the
-  bundled DMXOPL3 bank only, the in-house Swift driver follows ymfmidi's
-  `updateVolume` and `updatePanning` algorithms (`src/player.cpp` at
-  commit `94b0ab1`):
+- No ymfmidi C++ code is linked, shipped, or called by the app. The
+  professional-mode Swift driver follows ymfmidi's `updateVolume` and
+  `updatePanning` algorithms, and the original-mode Swift driver
+  (`YMF262Backend(original: true)`) transcribes `src/player.cpp` at
+  commit `94b0ab1` (voice allocation/stealing, channel defaults,
+  controller handling, pitch calculation) in Swift under this
+  BSD-3-Clause license; only the pre-existing ymfm chip core
+  (`cymf262`) is linked, as credited in the ymfm entry above.
+- For the bundled DMXOPL3 bank the in-house Swift drivers follow ymfmidi's:
   - `updateVolume` uses the 32-entry `opl_volume_map`
     (80, 63, 40, 36, 32, 28, 23, 21, 19, 17, 15, 14, 13, 12, 11, 10, 9, 8,
     7, 6, 5, 5, 4, 4, 3, 3, 2, 2, 1, 1, 0, 0), indexed by

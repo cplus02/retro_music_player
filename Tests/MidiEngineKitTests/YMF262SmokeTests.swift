@@ -98,6 +98,183 @@ private func rms(_ samples: ArraySlice<Int32>) -> Double {
     let (left, _, _) = renderSeconds(chip, seconds: 0.2)
     #expect(rms(left[...]) > 0)
 }
+// MARK: - cymf262_silent_mask (read-only carrier snapshot)
+
+private func silentBit(_ chip: OpaquePointer, _ channel: Int) -> Bool {
+    cymf262_silent_mask(chip) & (UInt32(1) << UInt32(channel)) != 0
+}
+
+/// Hold each operator's envelope at its sustain level (EG-type bit in
+/// 0x20) and set per-operator sustain levels, before any render.
+private func tuneSilentVoice(
+    _ chip: OpaquePointer, ops: [UInt8], sustainLevels: [UInt8], releaseRate: UInt8 = 0
+) {
+    for (op, level) in zip(ops, sustainLevels) {
+        cymf262_write(chip, UInt16(0x20 + op), 0x21)
+        cymf262_write(chip, UInt16(0x80 + op), (level << 4) | releaseRate)
+    }
+}
+
+@Test func ymf262SilentMaskGateBeforeGenerateAndAfterReset() {
+    let chip = cymf262_new(14_318_180)!
+    defer { cymf262_free(chip) }
+    cymf262_reset(chip)
+    cymf262_write(chip, 0x105, 0x01)
+    cymf262_write(chip, 0x104, 0x00)
+    cymf262_write(chip, 0xBD, 0x00)
+    writeVoice(chip, fourOperator: false, baseOps: [0, 3])
+    tuneSilentVoice(chip, ops: [0, 3], sustainLevels: [15, 15])
+    // Caches are uninitialised until the first generated frame.
+    #expect(cymf262_silent_mask(chip) == 0)
+    _ = renderSeconds(chip, seconds: 0)
+    #expect(cymf262_silent_mask(chip) == 0)
+    _ = renderSeconds(chip, seconds: 0.3)
+    #expect(silentBit(chip, 0))
+    cymf262_reset(chip)
+    #expect(cymf262_silent_mask(chip) == 0)
+}
+
+@Test func ymf262SilentMaskCarrierOnlyTwoOperator() {
+    do {
+        let chip = cymf262_new(14_318_180)!
+        defer { cymf262_free(chip) }
+        cymf262_reset(chip)
+        cymf262_write(chip, 0x105, 0x01)
+        cymf262_write(chip, 0x104, 0x00)
+        cymf262_write(chip, 0xBD, 0x00)
+        writeVoice(chip, fourOperator: false, baseOps: [0, 3])
+        // FM algorithm: loud modulator, silent carrier -> silent.
+        tuneSilentVoice(chip, ops: [0, 3], sustainLevels: [0, 15])
+        _ = renderSeconds(chip, seconds: 0.3)
+        #expect(silentBit(chip, 0))
+    }
+    do {
+        let chip = cymf262_new(14_318_180)!
+        defer { cymf262_free(chip) }
+        cymf262_reset(chip)
+        cymf262_write(chip, 0x105, 0x01)
+        cymf262_write(chip, 0x104, 0x00)
+        cymf262_write(chip, 0xBD, 0x00)
+        writeVoice(chip, fourOperator: false, baseOps: [0, 3])
+        // Silent modulator, loud carrier -> not silent.
+        tuneSilentVoice(chip, ops: [0, 3], sustainLevels: [15, 0])
+        _ = renderSeconds(chip, seconds: 0.3)
+        #expect(!silentBit(chip, 0))
+    }
+}
+
+@Test func ymf262SilentMaskReleasePendingKeyAndPendingCache() {
+    let chip = cymf262_new(14_318_180)!
+    defer { cymf262_free(chip) }
+    cymf262_reset(chip)
+    cymf262_write(chip, 0x105, 0x01)
+    cymf262_write(chip, 0x104, 0x00)
+    cymf262_write(chip, 0xBD, 0x00)
+    writeVoice(chip, fourOperator: false, baseOps: [0, 3])
+    tuneSilentVoice(chip, ops: [0, 3], sustainLevels: [0, 0], releaseRate: 15)
+    _ = renderSeconds(chip, seconds: 0.05)
+    #expect(!silentBit(chip, 0))
+    // Key-off written but not yet clocked: still pending.
+    cymf262_write(chip, 0xB0, 0x12)
+    #expect(!silentBit(chip, 0))
+    _ = renderSeconds(chip, seconds: 0.5)
+    #expect(silentBit(chip, 0))
+    // Carrier TL changed but cache not yet re-prepared: pending.
+    cymf262_write(chip, 0x43, 0x20)
+    #expect(!silentBit(chip, 0))
+    _ = renderSeconds(chip, seconds: 0.01)
+    #expect(silentBit(chip, 0))
+}
+
+@Test func ymf262SilentMaskFourOperatorTopologyPendingAndSettled() {
+    let chip = cymf262_new(14_318_180)!
+    defer { cymf262_free(chip) }
+    cymf262_reset(chip)
+    cymf262_write(chip, 0x105, 0x01)
+    cymf262_write(chip, 0x104, 0x00)
+    cymf262_write(chip, 0xBD, 0x00)
+    writeVoice(chip, fourOperator: true, baseOps: [0, 3, 8, 11])
+    tuneSilentVoice(chip, ops: [0, 3, 8, 11], sustainLevels: [15, 15, 15, 15])
+    _ = renderSeconds(chip, seconds: 0.3)
+    #expect(silentBit(chip, 0))
+    #expect(silentBit(chip, 3))
+    // 4op requested but not yet clocked into an assignment: both out.
+    cymf262_write(chip, 0x104, 0x01)
+    #expect(!silentBit(chip, 0))
+    #expect(!silentBit(chip, 3))
+    _ = renderSeconds(chip, seconds: 0.3)
+    #expect(silentBit(chip, 0))
+    #expect(silentBit(chip, 3))
+    // Back to 2op: pending again, then settled as independent halves.
+    cymf262_write(chip, 0x104, 0x00)
+    #expect(!silentBit(chip, 0))
+    #expect(!silentBit(chip, 3))
+    _ = renderSeconds(chip, seconds: 0.3)
+    #expect(silentBit(chip, 0))
+    #expect(silentBit(chip, 3))
+}
+
+@Test func ymf262SilentMaskFourOperatorCarrierOnly() {
+    do {
+        let chip = cymf262_new(14_318_180)!
+        defer { cymf262_free(chip) }
+        cymf262_reset(chip)
+        cymf262_write(chip, 0x105, 0x01)
+        cymf262_write(chip, 0x104, 0x01)
+        cymf262_write(chip, 0xBD, 0x00)
+        writeVoice(chip, fourOperator: true, baseOps: [0, 3, 8, 11])
+        // Algorithm 8 carrier is op4 only: loud carrier -> not silent.
+        tuneSilentVoice(chip, ops: [0, 3, 8, 11], sustainLevels: [15, 15, 15, 0])
+        _ = renderSeconds(chip, seconds: 0.3)
+        #expect(!silentBit(chip, 0))
+        #expect(!silentBit(chip, 3))
+    }
+    do {
+        let chip = cymf262_new(14_318_180)!
+        defer { cymf262_free(chip) }
+        cymf262_reset(chip)
+        cymf262_write(chip, 0x105, 0x01)
+        cymf262_write(chip, 0x104, 0x01)
+        cymf262_write(chip, 0xBD, 0x00)
+        writeVoice(chip, fourOperator: true, baseOps: [0, 3, 8, 11])
+        // Loud modulators, silent carrier -> both pair bits set.
+        tuneSilentVoice(chip, ops: [0, 3, 8, 11], sustainLevels: [0, 0, 0, 15])
+        _ = renderSeconds(chip, seconds: 0.3)
+        #expect(silentBit(chip, 0))
+        #expect(silentBit(chip, 3))
+    }
+}
+
+@Test func ymf262SilentMaskRhythmExcludesOnlyChannels6To8() {
+    let chip = cymf262_new(14_318_180)!
+    defer { cymf262_free(chip) }
+    cymf262_reset(chip)
+    cymf262_write(chip, 0x105, 0x01)
+    cymf262_write(chip, 0x104, 0x00)
+    cymf262_write(chip, 0xBD, 0x00)
+    for (choffs, ops) in [
+        (UInt16(6), [UInt16(0x10), 0x13]), (UInt16(0x106), [UInt16(0x110), 0x113]),
+    ] {
+        for op in ops {
+            cymf262_write(chip, 0x20 + op, 0x21)
+            cymf262_write(chip, 0x40 + op, 0x00)
+            cymf262_write(chip, 0x60 + op, 0xF8)
+            cymf262_write(chip, 0x80 + op, 0xF0)
+            cymf262_write(chip, 0xE0 + op, 0x00)
+        }
+        cymf262_write(chip, 0xC0 + choffs, 0x30)
+        cymf262_write(chip, 0xA0 + choffs, 0x00)
+        cymf262_write(chip, 0xB0 + choffs, 0x32)
+    }
+    _ = renderSeconds(chip, seconds: 0.3)
+    #expect(silentBit(chip, 6))
+    #expect(silentBit(chip, 15))
+    cymf262_write(chip, 0xBD, 0x20)
+    #expect(!silentBit(chip, 6))
+    #expect(silentBit(chip, 15))
+    cymf262_write(chip, 0xBD, 0x00)
+    #expect(silentBit(chip, 6))
+}
 
 // MARK: - Public-backend consumer smoke
 

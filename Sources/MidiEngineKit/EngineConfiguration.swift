@@ -36,6 +36,33 @@ public enum BackendSelection: Sendable, Equatable {
     case fixed(BackendID)
 }
 
+/// OPL3 (YMF262) synthesis mode (§ FM source settings). `.original` is the
+/// single-chip ymfmidi 0.6.0 upstream model; `.professional` is the
+/// multi-chip enhanced model and the default. Stored on the engine only
+/// (like `setOplBankPath`); the caller rebuilds the backend to apply it.
+public enum OPL3Mode: String, Sendable, CaseIterable {
+    case original
+    case professional
+}
+
+/// One export's OPL3 (ymfm262) controls, snapshotted once by the caller.
+/// Passed to `renderOffline(oplSettings:)`; never written back to the
+/// engine's saved controls. A nil `bankPath` in an explicit snapshot means
+/// the bundled bank — it does not fall back to the saved user bank.
+public struct OPL3Settings: Sendable, Equatable {
+    public var mode: OPL3Mode
+    public var bankPath: String?
+
+    public init(mode: OPL3Mode, bankPath: String?) {
+        self.mode = mode
+        self.bankPath = bankPath
+    }
+
+    public static func validateBank(at url: URL) throws {
+        try validateWOPLBank(at: url)
+    }
+}
+
 // MARK: - Load options (per-load overrides; nil = saved value)
 
 public struct LoadOptions: Sendable, Equatable {

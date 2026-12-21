@@ -84,6 +84,10 @@ enum PlainText {
     static func render(_ value: Any) -> String {
         if let d = value as? [String: Any] {
             if d["hasSong"] != nil, d["state"] != nil { return status(d) }
+            if let mode = d["mode"] as? String, let bank = d["bankPath"] {
+                let name = bank is NSNull ? "DMXOPL3 (bundled)" : scalar(bank)
+                return "FM: \(safe(mode))   Active: \(scalar(d["active"]))\nBank: \(name)"
+            }
             return fields(d, separator: "\n")
         }
         if let array = value as? [Any] {

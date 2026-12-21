@@ -55,8 +55,7 @@ enum SongPreparer {
         mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil,
         mt32ExplicitROMOverride: Bool = false,
         backendFactory: any BackendFactory = LiveBackendFactory(),
-        oplChips: Int = 4,
-        oplBankPath: String? = nil,
+        oplBankPath: String? = nil, oplMode: OPL3Mode = .professional,
         budgetLimit: Int? = nil
     ) throws -> ActiveSong {
         var budget = MemoryBudget(limit: budgetLimit ?? (1 << 30))
@@ -234,8 +233,7 @@ enum SongPreparer {
                 context: BackendBuildContext(
                     stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
                     mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
-                    oplChips: oplChips,
-                    oplBankPath: oplBankPath)
+                    oplBankPath: oplBankPath, oplMode: oplMode)
             )
             backends = [built.backend]
             catalogs = built.catalogs
@@ -361,8 +359,7 @@ enum SongPreparer {
                     context: BackendBuildContext(
                         stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
                         mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
-                        oplChips: oplChips,
-                        oplBankPath: oplBankPath)
+                        oplBankPath: oplBankPath, oplMode: oplMode)
                 )
                 backends = [rebuilt.backend]
                 catalogs = rebuilt.catalogs
@@ -479,7 +476,7 @@ enum SongPreparer {
                 ? options.mt32MachineID : nil,
             mt32ExplicitROMOverride: mt32ExplicitROMOverride,
             mt32ROMSet: isMT32 ? mt32ROMSet : nil,
-            setupSysExPreloaded: setupPreloaded
+            setupSysExPreloaded: setupPreloaded, oplMode: oplMode
         )
     }
 

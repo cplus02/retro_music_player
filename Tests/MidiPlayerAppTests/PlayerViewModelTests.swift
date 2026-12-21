@@ -125,6 +125,120 @@ private func makeSnap(
                 == .fallbackMapping(requestedMachineID: "new-selection"))
     }
 
+    /// FM mode switch on a loaded fixed-FM song rebuilds the backend in
+    /// place: the song, backend selection and persisted mode all survive,
+    /// and a rapid back-and-forth toggle ends on the last choice.
+    @Test @MainActor func oplModeSwitchOnLoadedFMRebuildsInPlace() async throws {
+        let suite = "midi-player-oplmode-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settings = SettingsStore(defaults: defaults)
+        settings.backendSelection = .fixed(.ymf262)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let pump = Task.detached {
+            while !Task.isCancelled {
+                engine.testHooks.pump(frames: 4096)
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        defer { pump.cancel() }
+        let player = PlayerViewModel(
+            engine: engine, settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: directory.appendingPathComponent("lists")),
+            romLibrary: MT32ROMLibrary(directory: directory.appendingPathComponent("roms")))
+        let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0xff, 0x2f, 0]
+        let midi = Data(
+            [
+                0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+            ] + track)
+        let song = directory.appendingPathComponent("song.mid")
+        try midi.write(to: song)
+        await player.load(url: song)
+        try #require(player.hasSong, "載歌失敗：\(player.toasts.toasts.map(\.text))")
+        #expect(player.backendSelection == .fixed(.ymf262))
+        await player.setOplMode(.original)
+        #expect(settings.oplMode == .original)
+        #expect(player.hasSong)
+        #expect(player.backendSelection == .fixed(.ymf262))
+        #expect(!player.backendChanging)
+        // Rapid toggle back: last choice wins, song still loaded.
+        await player.setOplMode(.professional)
+        #expect(settings.oplMode == .professional)
+        #expect(player.hasSong)
+        #expect(player.backendSelection == .fixed(.ymf262))
+    }
+
+    /// Without a fixed FM backend, a mode switch only persists (and is
+    /// pushed stored-only): no rebuild, no session reset.
+    @Test @MainActor func oplModeSwitchWithoutFixedFMOnlyPersists() async throws {
+        let suite = "midi-player-oplmode-plain-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let player = PlayerViewModel(engine: engine, settings: settings)
+        await player.setOplMode(.original)
+        #expect(settings.oplMode == .original)
+        #expect(player.backendSelection == .automatic)
+        #expect(!player.backendChanging)
+        #expect(!player.hasSong)
+    }
+
+    /// A session-only FM choice (control surface) must survive a mode
+    /// switch: the mode path must not persist the backend selection or
+    /// clear the session override.
+    @Test @MainActor func oplModeSwitchKeepsSessionBackendSelection() async throws {
+        let suite = "midi-player-oplmode-session-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settings = SettingsStore(defaults: defaults)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let pump = Task.detached {
+            while !Task.isCancelled {
+                engine.testHooks.pump(frames: 4096)
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        defer { pump.cancel() }
+        let player = PlayerViewModel(
+            engine: engine, settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: directory.appendingPathComponent("lists")),
+            romLibrary: MT32ROMLibrary(directory: directory.appendingPathComponent("roms")))
+        let applied = try await player.setSessionBackend(.fixed(.ymf262))
+        #expect(applied)
+        #expect(player.sessionBackendSelection == .fixed(.ymf262))
+        #expect(settings.backendSelection == .automatic)
+        let track: [UInt8] = [0, 0x90, 60, 90, 0x83, 0x60, 0x80, 60, 0, 0xff, 0x2f, 0]
+        let midi = Data(
+            [
+                0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0,
+                0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, UInt8(track.count),
+            ] + track)
+        let song = directory.appendingPathComponent("song.mid")
+        try midi.write(to: song)
+        await player.load(url: song)
+        try #require(player.hasSong, "載歌失敗：\(player.toasts.toasts.map(\.text))")
+        await player.setOplMode(.original)
+        #expect(settings.oplMode == .original)
+        #expect(player.hasSong)
+        #expect(player.backendSelection == .fixed(.ymf262))
+        #expect(player.sessionBackendSelection == .fixed(.ymf262))
+        #expect(settings.backendSelection == .automatic)
+        #expect(!player.oplModeChanging)
+    }
+
     /// 播放中拉進度條（seek）之後，頻道遙測必須繼續流通，總譜燈號才會再亮。
     @Test @MainActor func seekWhilePlayingKeepsChannelTelemetryFlowing() async throws {
         let suite = "midi-player-seek-\(UUID().uuidString)"

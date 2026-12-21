@@ -148,6 +148,11 @@ public final class ExportCoordinator {
         let standard = context.standardOverride
         let trim = settings.trimLeadingSilence
         let encoding = forcedTextEncoding
+        // One FM snapshot for the whole batch (mode + bank): changing
+        // the settings mid-export must not change later songs, and the
+        // snapshot is passed explicitly instead of written to the engine.
+        let oplSettings = OPL3Settings(
+            mode: settings.oplMode, bankPath: settings.resolvedOplBankPath)
         let renderFormat: WAVFormat =
             mediaFormat.needsTranscode ? .pcm24 : quality.bitDepth.wavFormat
         let renderShare = mediaFormat.isVideo ? 0.40 : (mediaFormat.needsTranscode ? 0.75 : 1.0)
@@ -189,7 +194,8 @@ public final class ExportCoordinator {
             guard mediaFormat.needsTranscode else {
                 try await engine.renderOffline(
                     url: target.url, loadOptions: loadOptions,
-                    to: dest, exportOptions: options(overwrite, 1.0))
+                    to: dest, exportOptions: options(overwrite, 1.0),
+                    oplSettings: oplSettings)
                 return
             }
             let tempDir = FileManager.default.temporaryDirectory
@@ -199,7 +205,8 @@ public final class ExportCoordinator {
             let tempWAV = tempDir.appendingPathComponent("render.wav")
             try await engine.renderOffline(
                 url: target.url, loadOptions: loadOptions,
-                to: tempWAV, exportOptions: options(true, renderShare))
+                to: tempWAV, exportOptions: options(true, renderShare),
+                oplSettings: oplSettings)
             try Task.checkCancellation()
             report(renderShare)
             if mediaFormat.isVideo {
