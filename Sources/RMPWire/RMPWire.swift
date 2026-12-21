@@ -351,7 +351,11 @@ public enum RMPWire {
         }
         let directory = executable.deletingLastPathComponent()
         let bundle = directory.deletingLastPathComponent().deletingLastPathComponent()
-        let arguments = ["--headless"] + (acceptanceRoot.map { ["--acceptance-root", $0] } ?? [])
+        // Ignore windows saved by a previous GUI launch for this process only.
+        // Scene launch suppression alone does not prevent AppKit restoration.
+        let arguments =
+            ["--headless", "-ApplePersistenceIgnoreState", "YES"]
+            + (acceptanceRoot.map { ["--acceptance-root", $0] } ?? [])
         if bundle.pathExtension == "app" {
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = false

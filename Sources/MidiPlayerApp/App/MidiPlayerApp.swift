@@ -46,6 +46,17 @@ final class OpenBridge: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // A previous windowless session can leave no scene for macOS to
+        // restore. A foreground launch must still show a player.
+        if !Self.headless,
+            !NSApp.windows.contains(where: {
+                let id = $0.identifier?.rawValue
+                return (id == MiniPlayerMode.mainID || id == MiniPlayerMode.miniID)
+                    && ($0.isVisible || $0.isMiniaturized)
+            })
+        {
+            Self.open?(id: MiniPlayerMode.mainID)
+        }
         Self.onLaunch?()
         Self.onLaunch = nil
     }
