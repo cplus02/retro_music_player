@@ -26,7 +26,7 @@ private final class PLHarness {
     private let suite: String
     private let pump: Task<Void, Never>
 
-    init() throws {
+    init(library: LibraryStore = LibraryStore(persists: false)) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         suite = "midi-control-playlist-\(UUID().uuidString)"
@@ -44,7 +44,7 @@ private final class PLHarness {
             engine: engine, settings: settings,
             playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")),
-            library: LibraryStore(persists: false))
+            library: library)
         service = PlayerControlService(vm: player, actions: AppCommandActions())
     }
 
@@ -81,6 +81,25 @@ private func plErrorCode(_ body: () async throws -> Any) async -> String? {
 }
 
 @Suite(TraditionalChinese()) struct ControlPlaylistTests {
+    @Test @MainActor func playlistReflectsInspectionAfterCreation() async throws {
+        let library = LibraryStore(
+            inspector: { url in
+                SongMetadata(
+                    title: "Battle", url: url, formatDescription: "SMF Type 1", container: .smf,
+                    durationSeconds: 129, segmentCount: 1, trackCount: 2, standards: [.mt32])
+            }, persists: false)
+        let h = try PLHarness(library: library)
+        defer { h.tearDown() }
+        let song = try h.song("Battle.mid")
+        let created = try await h.dict(["playlist", "create", "Game", "--path", song.path])
+        let id = try #require(created["id"] as? String)
+        try #require(await library.waitForInspection())
+        let shown = try await h.dict(["playlist", "show", id])
+        let row = try #require((shown["items"] as? [[String: Any]])?.first)
+        #expect(row["category"] as? String == "mt32")
+        #expect(row["format"] as? String == "SMF Type 1")
+        #expect(row["durationSeconds"] as? Double == 129)
+    }
 
     @Test @MainActor func createShowListAndDuplicate() async throws {
         let h = try PLHarness()

@@ -50,6 +50,7 @@ enum Terminal {
         // Report cold-launch failures before taking over the screen.
         try await session.fetchFrame()
         guard initscr() != nil else { throw TerminalError.unavailable }
+        rmp_disable_byte_repeat()
         rmp_setup()
         defer { rmp_finish() }
         await session.loop()
@@ -194,10 +195,18 @@ final class Session {
             setMessage("TUI 僅供瀏覽曲庫與播放清單，不能寫入或儲存清單。", error: true)
             return
         }
+
         var args = raw
         RMP.resolvePaths(&args)
         do {
             let value = try await RMP.call(args)
+            if screen != .monitor,
+                args[0] == "play" || args.starts(with: ["queue", "play"])
+                    || args.starts(with: ["playlist", "play"])
+                    || args.starts(with: ["playlist", "play-track"])
+            {
+                showRoll()
+            }
             if ["queue", "playlist", "play", "next", "previous", "shuffle"].contains(args[0]) {
                 await loadQueue()
             }

@@ -360,22 +360,40 @@ extension PlayerControlService {
         ]
     }
 
-    private func plItemDict(_ item: PlaylistItem, index1: Int) -> [String: Any] {
+    private func plItemDict(
+        _ item: PlaylistItem, index1: Int, library: [String: LibraryEntry]
+    ) -> [String: Any] {
         let resolved = BookmarkResolver.resolve(item)
-        return [
+        let path = resolved.url?.path ?? item.fallbackPath
+        let entry =
+            library[SynthTrackCatalog.key(for: item)]
+            ?? (path == item.fallbackPath ? nil : library[SynthTrackCatalog.normalizedPath(path)])
+        let category = SynthTrackCatalog.category(
+            for: item, inspected: entry, standardOverride: vm.standardOverride(for: item))
+        var row: [String: Any] = [
             "index": index1,
             "id": item.id.uuidString,
             "title": item.title,
-            "path": resolved.url?.path ?? item.fallbackPath,
+            "path": path,
             "fallbackPath": item.fallbackPath,
             "missing": plStore.isMissing(item),
             "durationSec": plOpt(item.durationSec),
             "standard": plOpt(item.standard),
+            "category": category.rawValue,
         ]
+        if let duration = entry?.durationSeconds, duration.isFinite {
+            row["durationSeconds"] = duration
+        }
+        if let format = entry?.formatDescription { row["format"] = format }
+        if let container = entry?.container {
+            row["container"] = controlLibraryContainerName(container)
+        }
+        return row
     }
 
     private func plDocDict(_ doc: PlaylistDocument) -> [String: Any] {
         plStore.refreshMissing(for: doc.items)
+        let library = doc.items.isEmpty ? [:] : vm.library.entriesByNormalizedPath()
         let skip: Any
         if let pref = doc.shortTrackSkip {
             skip =
@@ -392,7 +410,9 @@ extension PlayerControlService {
             "modifiedAt": plDate(doc.modifiedAt),
             "schemaVersion": doc.schemaVersion,
             "shortTrackSkip": skip,
-            "items": doc.items.enumerated().map { plItemDict($0.element, index1: $0.offset + 1) },
+            "items": doc.items.enumerated().map {
+                plItemDict($0.element, index1: $0.offset + 1, library: library)
+            },
         ]
     }
 

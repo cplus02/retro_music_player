@@ -107,6 +107,7 @@ extension Session {
         case ":", "/": prompt(key)
         case "F", "f": maximized.toggle()
         case "escape" where maximized: maximized = false
+        case "escape", "esc": showRoll()
         case "tab", "backtab":
             let all = Pane.allCases
             focusPane(all[(focus.rawValue + (key == "tab" ? 0 : all.count - 2)) % all.count])
@@ -132,10 +133,6 @@ extension Session {
 
     private func playerKey(_ key: String) async {
         switch key {
-        case "escape":
-            focusPane(.monitor)
-            screen = .monitor
-            monitor = .roll
         case "up", "k", "down", "j", "pgup", "pgdn", "home", "end":
             let delta: Int
             switch key {

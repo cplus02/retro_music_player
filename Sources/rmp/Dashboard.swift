@@ -47,17 +47,9 @@ extension Session {
             put(0, 0, "RMP · 請放大至 58×15 以上 · q 離開", .yellow, width: w)
             return
         }
-        put(1, 0, "▐▌ RMP", .accent, width: 7, bold: true)
         let wide = w >= 110
-        if wide { put(10, 0, "RETRO MUSIC PLAYER", .muted, width: 19) }
-        put(
-            wide ? 31 : 10, 0, connected ? "● LIVE" : "× OFFLINE", connected ? .green : .red,
-            width: 9)
-        let header =
-            wide ? "[ / ] 搜尋   [ E ] 匯出   [ F ] 放大   [ ? ] 說明   [ q ] 離開" : "/ 搜尋  F 放大  ? 說明  q 離開"
-        put(w - (wide ? 63 : 32), 0, header, .muted, width: w)
         let footerH = h >= 25 ? 5 : 4
-        let area = Box(0, 1, w, h - footerH - 2)
+        let area = Box(0, 0, w, h - footerH - 1)
         if showHelp || controls.active {
             let inner = frame(area, showHelp ? "鍵盤與滑鼠" : "控制台", .accent)
             overlay = inner
@@ -68,12 +60,12 @@ extension Session {
             let left = wide ? min(31, max(19, w / 6)) : 0
             let right = wide ? min(48, max(26, w / 5)) : 0
             if wide {
-                drawPane(.nav, Box(0, 1, left, area.h))
-                drawPane(.queue, Box(w - right, 1, right, area.h))
+                drawPane(.nav, Box(0, area.y, left, area.h))
+                drawPane(.queue, Box(w - right, area.y, right, area.h))
             }
             let lcd = min(14, max(5, (area.h + 1) / 3))
-            drawPane(.lcd, Box(left, 1, w - left - right, lcd))
-            drawPane(.monitor, Box(left, 1 + lcd, w - left - right, area.h - lcd))
+            drawPane(.lcd, Box(left, area.y, w - left - right, lcd))
+            drawPane(.monitor, Box(left, area.y + lcd, w - left - right, area.h - lcd))
         }
         drawTransport(frame(Box(0, area.bottom, w, footerH), "", .muted))
         drawHints(w, h - 1)
@@ -152,6 +144,8 @@ extension Session {
             put(1, y, String(input.suffix(max(2, width - 4))) + "▏", .accent, width: width - 2)
         } else if pending != nil {
             put(1, y, "Enter 確認 / Esc 取消 · " + message, .yellow, width: width - 2, bold: true)
+        } else if !connected {
+            put(1, y, "OFFLINE · " + message, .red, width: width - 2)
         } else if !message.isEmpty && .now < messageUntil {
             put(1, y, message, messageIsError ? .red : .green, width: width - 2)
         } else {

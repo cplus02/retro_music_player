@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <wchar.h>
 #include <curses.h>
+#include <term.h>
 
 // Keep ncurses globals and function-like macros on the C side of the bridge.
 static inline int rmp_lines(void) { return LINES; }
@@ -14,6 +15,10 @@ static inline int rmp_cols(void) { return COLS; }
 static inline int rmp_read_key(wint_t *key) { return wget_wch(stdscr, key); }
 
 enum { RMP_MOUSE = KEY_F(63) };
+
+// macOS ncurses can send only the low byte of repeated wide glyphs through
+// terminfo's rep capability (e.g. Ghostty). Emit UTF-8 cells instead.
+static inline void rmp_disable_byte_repeat(void) { repeat_char = NULL; }
 
 static inline void rmp_setup(void) {
     raw(); noecho(); curs_set(0); keypad(stdscr, TRUE); set_escdelay(40);

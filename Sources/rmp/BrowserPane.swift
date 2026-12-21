@@ -420,9 +420,8 @@ extension Session {
     }
 
     private func browseSynthText(_ row: Row) -> String {
-        if screen == .library {
-            return browseCategoryDisplay(str(row, "category"))
-        }
+        let category = str(row, "category")
+        if !category.isEmpty { return browseCategoryDisplay(category) }
         let standard = str(row, "standard")
         return standard.isEmpty ? "--" : browseCategoryDisplay(standard)
     }
@@ -601,9 +600,7 @@ extension Session {
     private func browseActivateNavItem(_ item: NavItem) async {
         switch item.kind {
         case .nowPlaying:
-            screen = .monitor
-            openPlaylistID = nil
-            playlistItemRows = []
+            showRoll()
         case .allTracks:
             screen = .library
             category = ""
@@ -778,37 +775,17 @@ extension Session {
         return true
     }
 
-    /// Escape: cancel a pending confirmation, close the open playlist,
-    /// then (from the library) fall back to the monitor screen.
-    private func browseEscape() -> Bool {
-        if pending != nil {
-            pending = nil
-            setMessage("已取消")
-            return true
-        }
-        if screen == .playlist {
-            screen = .library
-            category = ""
-            openPlaylistID = nil
-            playlistItemRows = []
-            let items = browseNavItems()
-            if let i = items.firstIndex(where: { $0.key == "all" }) {
-                browseSelectNav(i, in: items)
-            }
-            browseRestoreTrackSelection(id: browser.librarySelectedID)
-            return true
-        }
-        if screen == .library {
-            screen = .monitor
-            focusPane(.monitor)
-            return true
-        }
-        return false
+    func showRoll() {
+        focusPane(.monitor)
+        screen = .monitor
+        monitor = .roll
+        openPlaylistID = nil
+        playlistItemRows = []
     }
 
     // MARK: - Keyboard
 
-    private enum BrowseAction { case up, down, home, end, pageUp, pageDown, enter, escape, none }
+    private enum BrowseAction { case up, down, home, end, pageUp, pageDown, enter, none }
 
     private func browseAction(_ key: String) -> BrowseAction {
         switch key {
@@ -819,7 +796,6 @@ extension Session {
         case "pgup", "pageup": return .pageUp
         case "pgdn", "pagedown": return .pageDown
         case "enter", "return", "\n", "\r": return .enter
-        case "escape", "esc": return .escape
         default: return .none
         }
     }
@@ -893,7 +869,6 @@ extension Session {
                 guard items.indices.contains(navIndex) else { return true }
                 await browseActivateNavItem(items[navIndex])
                 return true
-            case .escape: return browseEscape()
             case .none: break
             }
             switch key {
@@ -953,7 +928,6 @@ extension Session {
                 guard !id.isEmpty else { return true }
                 await execute(["queue", "play", id])
                 return true
-            case .escape: return browseEscape()
             case .none: break
             }
             switch key {
@@ -1008,7 +982,6 @@ extension Session {
             case .enter:
                 await browsePlaySelectedTrack()
                 return true
-            case .escape: return browseEscape()
             case .none: break
             }
             switch key {
