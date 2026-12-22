@@ -211,8 +211,143 @@ private func renderTail(unit: PortEffectsUnit, count: Int = block) -> (outL: [Fl
         #expect(room != hall)  // independent state + params (never identical)
     }
 
-    /// reset() kills tails immediately (Type 2 bounds / System Reset); levels
-    /// persist (a post-reset note still gets wet).
+    @Test func selectingEffectsWithoutSendsStaysDryAcrossReset() {
+        let unit = makeUnit()
+        let fx = params(reverb: .hall, reverbLevel: 1, chorusLevel: 1, delayLevel: 1, delayTimeMs: 20)
+        let left = [Float](repeating: 0.5, count: block)
+        let right = [Float](repeating: -0.125, count: block)
+        for _ in 0..<2 {
+            unit.snapParameters(fx)
+            for channel in UInt8(0)..<16 {
+                let audio = renderBlock(unit: unit, channel: channel, left: left, right: right)
+                #expect(audio.outL == left && audio.outR == right)
+            }
+            for _ in 0..<8 {
+                let tail = renderTail(unit: unit)
+                #expect(tail.outL.allSatisfy { $0 == 0 } && tail.outR.allSatisfy { $0 == 0 })
+            }
+            unit.snapChannelSend(channel: 15, reverb: 1, chorus: 1, delay: 1)
+            _ = renderBlock(unit: unit, channel: 15, left: left, right: right)
+            unit.reset()
+        }
+    }
+
+    @Test func disabledEffectsDoNotStoreEarlierNotes() {
+        let unit = makeUnit()
+        unit.snapParameters(params())
+        unit.setChannelSend(channel: 0, reverb: 1, chorus: 1, delay: 1)
+        let signal = [Float](repeating: 0.25, count: block)
+        _ = renderBlock(unit: unit, left: signal, right: signal)
+        unit.updateParameters(
+            params(reverb: .hall, reverbLevel: 1, chorusLevel: 1, delayLevel: 1, delayTimeMs: 20)
+        )
+        var peak: Float = 0
+        for _ in 0..<10 {
+            let tail = renderTail(unit: unit)
+            peak = max(peak, tail.outL.map(abs).max()!, tail.outR.map(abs).max()!)
+        }
+        #expect(peak == 0)
+    }
+
+    @Test func zeroSendImmediatelyRejectsNewNotesButKeepsOldEcho() {
+        let unit = makeUnit()
+        unit.snapParameters(params(delayLevel: 1, delayTimeMs: 20, delayFeedback: 0))
+        unit.setChannelSend(channel: 0, reverb: 0, chorus: 0, delay: 1)
+        var pulse = [Float](repeating: 0, count: block)
+        pulse[0] = 1
+        _ = renderBlock(unit: unit, left: pulse, right: pulse)
+        unit.setChannelSend(channel: 0, reverb: 0, chorus: 0, delay: 0)
+        let next = renderBlock(unit: unit, left: pulse, right: pulse)
+        #expect(next.outL[0] == 1)
+        #expect(abs(next.outL[960 - block] - 1) < 0.001)
+        let tail = renderTail(unit: unit)
+        #expect(tail.outL[960 - block] == 0)
+    }
+
+    @Test func resetThenSilenceMatchesFreshParameterRamps() {
+        let reused = makeUnit()
+        let fx = params(delayLevel: 1, delayTimeMs: 1, delayFeedback: 0)
+        reused.snapParameters(fx)
+        reused.reset()
+        func response(_ unit: PortEffectsUnit) -> [Float] {
+            _ = renderTail(unit: unit)
+            unit.updateParameters(fx)
+            unit.snapChannelSend(channel: 0, reverb: 0, chorus: 0, delay: 1)
+            var pulse = [Float](repeating: 0, count: block)
+            pulse[0] = 1
+            return renderBlock(unit: unit, left: pulse, right: pulse).outL
+        }
+        let actual = response(reused)
+        let fresh = response(makeUnit())
+        #expect(actual == fresh)
+    }
+
+    @Test func tailAdvancesReturnFadeOnlyOnce() {
+        let unit = makeUnit()
+        var fx = params(delayLevel: 1, delayTimeMs: 12, delayFeedback: 0)
+        unit.snapParameters(fx)
+        unit.snapChannelSend(channel: 0, reverb: 0, chorus: 0, delay: 1)
+        var pulse = [Float](repeating: 0, count: block)
+        pulse[0] = 1
+        _ = renderBlock(unit: unit, left: pulse, right: pulse)
+        fx.delayLevel = 0
+        unit.updateParameters(fx)
+        let tail = renderTail(unit: unit)
+        // 12 ms = 576 samples; the echo lands on step 65 of the 240-step fade.
+        #expect(abs(tail.outL[64] - (1 - Float(65) / 240)) < 0.0001)
+    }
+
+    @Test func feedbackFadeKeepsEchoWrittenDuringRamp() {
+        let unit = makeUnit()
+        var fx = params(reverb: .delay, delayLevel: 1, delayTimeMs: 20, delayFeedback: 0.8)
+        fx.reverbDelayTimeMs = 1
+        fx.reverbDelayFeedback = 0
+        unit.snapParameters(fx)
+        unit.snapChannelSend(channel: 0, reverb: 0, chorus: 0, delay: 1)
+        var pulse = [Float](repeating: 0, count: 64)
+        pulse[0] = 1
+        _ = renderBlock(unit: unit, left: pulse, right: pulse)
+        for _ in 1..<15 { _ = renderTail(unit: unit, count: 64) }
+        fx.delayFeedback = 0
+        unit.updateParameters(fx)
+        let first = renderTail(unit: unit, count: 64)
+        #expect(abs(first.outL[0] - 1) < 0.001)
+        for _ in 16..<30 { _ = renderTail(unit: unit, count: 64) }
+        let second = renderTail(unit: unit, count: 64)
+        // First ramp step: 0.3 damping × 0.8 feedback × 239/240.
+        #expect(abs(second.outL[0] - 0.239) < 0.001)
+    }
+
+    @Test func shortEchoSettingsDoNotTruncateChorus() {
+        let unit = makeUnit()
+        var fx = params(
+            reverb: .delay, chorusLevel: 1, chorusDepthMs: 0, delayTimeMs: 1, delayFeedback: 0)
+        fx.reverbDelayTimeMs = 1
+        fx.reverbDelayFeedback = 0
+        unit.snapParameters(fx)
+        unit.snapChannelSend(channel: 0, reverb: 0, chorus: 1, delay: 0)
+        var pulse = [Float](repeating: 0, count: 64)
+        pulse[0] = 1
+        _ = renderBlock(unit: unit, left: pulse, right: pulse)
+        for _ in 0..<4 { _ = renderTail(unit: unit, count: 64) }
+        let tail = renderTail(unit: unit, count: 64)
+        #expect(abs(tail.outL[336 - 320] - 1) < 0.001)
+    }
+
+    @Test func idleTailCleanupPreservesExplicitSends() {
+        let unit = makeUnit()
+        unit.updateParameters(params(reverbTime: 0, delayLevel: 1, delayTimeMs: 20, delayFeedback: 0))
+        unit.setChannelSend(channel: 0, reverb: 0, chorus: 0, delay: 1)
+        var impulse = [Float](repeating: 0, count: block)
+        impulse[0] = 1
+        _ = renderBlock(unit: unit, left: impulse, right: impulse)
+        for _ in 0..<80 { _ = renderTail(unit: unit, count: 4096) }
+        _ = renderBlock(unit: unit, left: impulse, right: impulse)
+        let echo = renderTail(unit: unit)
+        #expect(abs(echo.outL[960 - block] - 1) < 0.001)
+    }
+
+    /// A system reset ends the previous song's tails immediately.
     @Test func resetClearsTails() {
         let unit = makeUnit()
         unit.updateParameters(params(reverb: .hall, reverbLevel: 1.0))

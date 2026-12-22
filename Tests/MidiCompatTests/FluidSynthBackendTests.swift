@@ -341,11 +341,94 @@ private func minimalDLS() -> Data {
         #expect(maxDiff(plain, wet) > 0.001)
     }
 
+    @Test(arguments: [EffectParameters.ReverbType.plate, .delay])
+    func fallbackReplacesNativeReverbAndRequiresCC91(type: EffectParameters.ReverbType) throws {
+        var params = EffectParameters.fluidSynthDefault
+        params.reverbType = type
+        params.reverbDelayTimeMs = 125  // not the 280 ms default or the CC94 delay
+        params.chorusLevel = 0
+        var off = params
+        off.reverbType = .off
+
+        func note(
+            _ fx: EffectParameters, beforeReset: [TimedBackendEvent] = [],
+            before: [TimedBackendEvent] = [], after: [TimedBackendEvent] = []
+        ) throws -> (l: [Float], r: [Float]) {
+            let backend = try makeBackend()
+            let source = try backend.loadSoundFontStack([guPath]).keys.first!
+            send(backend, beforeReset)
+            backend.reset(port: 0, standard: .gs)
+            select(backend, source: source, bank: 0, program: 0)
+            send(backend, before)
+            backend.setEffectParameters(port: 0, fx)
+            send(backend, after + [timed(.noteOn(note: 60, velocity: 100))])
+            return render(backend, seconds: 0.4)
+        }
+
+        let dry = try note(off)
+        let unsent = try note(params)
+        #expect(rms(dry.l) > 0.001)
+        #expect(maxDiff(unsent.l, dry.l) == 0 && maxDiff(unsent.r, dry.r) == 0)
+        let cc91 = [timed(.controlChange(controller: 91, value: 127))]
+        // Neither a previous song's send nor the same channel on another port can feed this note.
+        let isolated = try note(
+            params, beforeReset: cc91,
+            before: [timed(.controlChange(controller: 91, value: 127), port: 1)],
+            after: [timed(.controlChange(controller: 94, value: 127))])
+        #expect(maxDiff(isolated.l, dry.l) == 0 && maxDiff(isolated.r, dry.r) == 0)
+        let early = try note(params, before: cc91)
+        let wet = try note(params, after: cc91)
+        #expect(maxDiff(early.l, wet.l) == 0 && maxDiff(early.r, wet.r) == 0)
+        #expect(maxDiff(wet.l, dry.l) > 0.001)
+        if type == .delay {
+            let onset = Int(params.reverbDelayTimeMs) * 48
+            #expect(wet.l.prefix(onset) == dry.l.prefix(onset))
+            #expect(wet.r.prefix(onset) == dry.r.prefix(onset))
+            let firstEcho = onset..<(onset + 2400)
+            #expect(maxDiff(Array(wet.l[firstEcho]), Array(dry.l[firstEcho])) > 0.001)
+        }
+
+        // The entire return must be the unit's, not a native hall layered on top.
+        let unit = PortEffectsUnit()
+        let count = dry.l.count
+        unit.configure(sampleRate: 48_000, maxBlockFrames: count)
+        unit.snapParameters(params)
+        unit.snapChannelSend(channel: 0, reverb: 1, chorus: 0, delay: 0)
+        unit.addChannelDry(channel: 0, left: dry.l, right: dry.r, count: count)
+        var left = [Float](repeating: 0, count: count)
+        var right = [Float](repeating: 0, count: count)
+        unit.mix(intoLeft: &left, intoRight: &right, count: count)
+        #expect(maxDiff(wet.l, left) < 0.000001)
+        #expect(maxDiff(wet.r, right) < 0.000001)
+
+        // CC93 still feeds exactly one native chorus, even with a fallback selected.
+        params.chorusLevel = 1
+        off.chorusLevel = 1
+        let cc93 = [timed(.controlChange(controller: 93, value: 127))]
+        let native = try note(off, after: cc93)
+        let chorus = try note(params, after: cc93)
+        #expect(maxDiff(native.l, dry.l) > 0.001)
+        #expect(maxDiff(chorus.l, native.l) == 0 && maxDiff(chorus.r, native.r) == 0)
+    }
+
     @Test func nativeResetClearsOnlyItsOwnTail() throws {
+        try checkPortReset()
+    }
+
+    @Test(arguments: [EffectParameters.ReverbType.plate, .delay])
+    func fallbackResetClearsOnlyItsOwnTail(type: EffectParameters.ReverbType) throws {
+        var params = EffectParameters.fluidSynthDefault
+        params.reverbType = type
+        params.chorusLevel = 0
+        try checkPortReset(fallback: params)
+    }
+
+    private func checkPortReset(fallback: EffectParameters? = nil) throws {
         func tail(reset: UInt8?) throws -> [Float] {
             let backend = try makeBackend()
             let source = try backend.loadSoundFontStack([guPath]).keys.first!
             backend.reset(port: 3, standard: .gs)
+            if let fallback { backend.setEffectParameters(port: 3, fallback) }
             select(backend, source: source, bank: 0, program: 0, port: 3, channel: 6)
             send(backend, [
                 timed(.controlChange(controller: 91, value: 127), port: 3, channel: 6),
@@ -355,6 +438,8 @@ private func minimalDLS() -> Data {
             backend.allSoundOff(port: 3)
             _ = render(backend, seconds: 0.051)  // partial 64-frame quantum
             if let reset { backend.reset(port: reset, standard: .gs) }
+            // Re-enter the same algorithm so bypass alone cannot hide a stale tail.
+            if reset == 3, let fallback { backend.setEffectParameters(port: 3, fallback) }
             return render(backend, seconds: 0.3).l
         }
         let untouched = try tail(reset: nil)

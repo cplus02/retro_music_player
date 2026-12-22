@@ -1044,23 +1044,28 @@ public struct CompatEngine: Sendable {
     private mutating func processEffectMacro(
         port: Int, macro: EffectMacroEvent, into output: inout CompatOutput
     ) {
-        // FluidSynth has no plate, feedback chorus, flanger or delay programs.
-        // Do not turn these into a different program through the portable macro table.
-        if configs[port].caps.contains(.nativeSynthParameters) {
+        let caps = configs[port].caps
+        let supplemental = caps.contains(.supplementalReverb)
+        if caps.contains(.nativeSynthParameters) {
             switch macro {
             case .gsReverbMacro(5...7), .gsReverbCharacter(5...7), .gm2ReverbType(8),
-                .gsChorusMacro(4...7), .gm2ChorusType(4...5), .gsReverbDelayFeedback:
+                .gsReverbDelayFeedback:
+                if supplemental { break }
+                dedupEmit(port: port, bit: Self.diagVariation, code: .unsupportedEffect, into: &output)
+                return
+            case .gsChorusMacro(4...7), .gm2ChorusType(4...5):
                 dedupEmit(port: port, bit: Self.diagVariation, code: .unsupportedEffect, into: &output)
                 return
             default: break
             }
         }
+        let echo: BackendCapabilities = supplemental ? .supplementalReverb : .variationEffect
         let required: BackendCapabilities =
             switch macro {
             case .gsReverbMacro(let m), .gsReverbCharacter(let m):
-                (m == 6 || m == 7) ? .variationEffect : .reverb
+                (m == 6 || m == 7) ? echo : .reverb
             case .gsReverbLevel:
-                ports[port].effectParams.reverbType == .delay ? .variationEffect : .reverb
+                ports[port].effectParams.reverbType == .delay ? echo : .reverb
             case .gsReverbTime, .gsReverbDelayFeedback:
                 .reverb
             case .gsChorusMacro(let m):

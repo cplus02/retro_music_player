@@ -22,7 +22,7 @@ RMP_RAW_STRICT=1 swift test -c release --scratch-path "$build" --filter RawBasel
 
 - E21 程式產生 GS reset、Hall 2、CC91、弦樂。0.55 秒放鍵、0.6 秒曲終，曲終一秒後仍有尾音。Type 2 沿用既有雙段測試，在零起算 frame 20137 靜音一格，下一格進第二段；未限幅的峰值可超過 1。兩者都不經檔案解析。
 - 舊音場會影響作品。`SoundStageSettings.resolved` 的手動倍率或自動衰減經 `applySongReverbScale` 回寫 FluidSynth 的 `PortEffectsUnit`，改變作品殘響回送，連兩次共有區間的樣本都不同。另一路是舊 `runSoundStage` 後才量 RMS，會影響尾音停止判定；本例倍率 1 時沒有量到長度差，不能推論所有曲目都不受影響。
-- 2026-12-22 起，FluidSynth 使用內建殘響與合唱，CC91 預設 0；作品的 CC、音色庫發送量和可對應的 GS/GM2 參數仍有效。不模擬 Delay、Plate、Feedback Chorus 或 Flanger。`Scripts/patches/fluidsynth-port-effects.patch` 僅處理 16 聲道一組的路由及逐埠清空，避免不同埠共用尾音。S-MU2000 不經此路徑。
+- 2026-12-22 起，FluidSynth 使用內建殘響與合唱，CC91 預設 0；作品的 CC、音色庫發送量和可對應的 GS/GM2 參數仍有效。2.0.0 正式版不模擬 Delay、Plate、Feedback Chorus 或 Flanger。自 2.0.1 起，只有在作品選用 GS Plate／Delay（含 Panning Delay 的中央回音近似）或 GM2 Plate 時，才用 `PortEffectsUnit` 取代該埠的原生殘響回送；輸入只取各聲道明確的 CC91，原生合唱保留。這些作品效果也包含於原音匯出，不啟用獨立 CC94、Feedback Chorus 或 Flanger。`Scripts/patches/fluidsynth-port-effects.patch` 僅處理 16 聲道一組的路由及逐埠清空，避免不同埠共用尾音。S-MU2000 不經此路徑。
 - 嚴格模式使用現行 GS 和未改變的 Type 2；舊 GS 僅供比較。另在 GS 開啟 EQ、殘響和串音後比對受保護路徑的輸入。舊倍率 0 只是歷史反例，不是預期值；啟動時不讀舊音場設定，也不改寫音源的作品效果。
 
 ## 接入後的輸出規則

@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // per-destination-port Reverb / Chorus / System Delay (§7.2 item 1).
 //
-// Architecture (spec-literal): FluidSynth renders 64 dry channels (built-in FX
-// off); each port owns one unit fed by its 16 channels' dry signals through
-// per-channel CC91/93/94 sends (FluidSynthBackend converts CC/127 linearly — §7.2 Phase 1
-// curve — and calls `setChannelSend`). Sends sum into shared port processors,
-// wet mixes with dry per port. Ports never share dry or effect state.
+// FluidSynth uses only the CC91 bus for explicitly selected Plate / GS delay.
+// A preset describes the returns; only explicit channel sends feed them.
+// No input is stored while the corresponding effect is disabled.
 //
 // Algorithms (clean-room, no GPL): Schroeder-Moorer reverb in the classic
 // Freeverb structure (8 parallel lowpass-feedback combs → dual 4-stage
@@ -38,7 +36,9 @@ public final class PortEffectsUnit: @unchecked Sendable {
         /// Lowpass-feedback comb (Freeverb recurrence) + denormal guard.
         mutating func sample(_ input: Float, feedback: Float, damp1: Float, damp2: Float) -> Float {
             let out = buf[idx]
-            filterStore = filterStore * damp1 + out * damp2 + 1e-18
+            // Flush tiny state instead of injecting a bias into an unused bus.
+            filterStore = filterStore * damp1 + out * damp2
+            if abs(filterStore) < Float.leastNormalMagnitude { filterStore = 0 }
             buf[idx] = input + filterStore * feedback
             idx += 1
             if idx >= len { idx = 0 }
@@ -99,7 +99,8 @@ public final class PortEffectsUnit: @unchecked Sendable {
         ) -> Float {
             let output = line.read(offset: offset)
             damped += damping * (output - damped)
-            line.write(input + damped * feedback + 1e-18)
+            if abs(damped) < Float.leastNormalMagnitude { damped = 0 }
+            line.write(input + damped * feedback)
             return output
         }
 
@@ -167,6 +168,9 @@ public final class PortEffectsUnit: @unchecked Sendable {
 
     /// 16 channels × (rev, cho, dly), preallocated pointer (RT hot path).
     private var sendSmoothers: UnsafeMutablePointer<LinearSmoothedGain>?
+    private var acceptsReverb = false
+    private var acceptsChorus = false
+    private var acceptsDelay = false
     private var wetReverb = LinearSmoothedGain(sampleRate: 48_000)
     /// global in-song reverb-return scale (sound-stage cooperation).
     /// 1.0 is an exact identity (x * 1 == x); chorus / delay are untouched.
@@ -212,8 +216,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
     /// Frames of silence after which every effect state is provably below
     /// `idleEpsilon`, recomputed from the current tail parameters.
     private var idleHoldFrames = 0
-    /// Applied target values used by the idle decay bound (smoothers may be
-    /// mid-ramp, so the target, not the current value, is the safe bound).
+    /// Target values bound the idle tail only after the delay ramps settle.
     private var boundDelayTimeMs: Float = 300
     private var boundDelayFeedback: Float = 0.35
     /// The skip threshold: state < 1e-8 of the input peak. Even with a 1.5×
@@ -300,6 +303,26 @@ public final class PortEffectsUnit: @unchecked Sendable {
             (smoothers + i).initialize(to: LinearSmoothedGain(sampleRate: sampleRate))
         }
         sendSmoothers = smoothers
+        fedMask = 0
+        accumulating = false
+        everFed = false
+        quietFrames = 0
+        tailPeak = 0
+        resetControls()
+    }
+
+    /// A reset must match a fresh unit even if silence precedes the first event.
+    private func resetControls() {
+        let sampleRate = sampleRateValue
+        hasRendered = false
+        reverbFeedback = 0.88
+        reverbDamp1 = 0.35
+        reverbDamp2 = 0.65
+        reverbDelayTimeMs = 280
+        boundReverbDelayFeedback = 0.35
+        acceptsReverb = false
+        acceptsChorus = false
+        acceptsDelay = false
         wetReverb = LinearSmoothedGain(sampleRate: sampleRate)
         reverbReturn = LinearSmoothedGain(value: 1, sampleRate: sampleRate, smoothSeconds: 0.020)
         wetChorus = LinearSmoothedGain(sampleRate: sampleRate)
@@ -311,12 +334,6 @@ public final class PortEffectsUnit: @unchecked Sendable {
         delayFeedback = LinearSmoothedGain(value: 0.35, sampleRate: sampleRate)
         lfoPhase = 0
         usesReverbEcho = false
-        fedMask = 0
-        accumulating = false
-        hasRendered = false
-        everFed = false
-        quietFrames = 0
-        tailPeak = 0
         boundDelayTimeMs = 300
         boundDelayFeedback = 0.35
         recomputeIdleHoldFrames()
@@ -393,10 +410,17 @@ public final class PortEffectsUnit: @unchecked Sendable {
 
     // MARK: - RT-safe control (may be called from the render thread)
 
-    /// Clears all delay lines, temps, and LFO/damping state (Type 2 segment
-    /// bounds, System Reset). Levels/sends persist (only lines clear).
-    /// RT-safe: memsets only, zero-alloc.
+    /// Type 2 boundary or System Reset: no routing carries into the next song.
     public func reset() {
+        clearTails()
+        if let sendSmoothers {
+            for i in 0..<48 { sendSmoothers[i].snapTo(0) }
+        }
+        resetControls()
+    }
+
+    /// Idle tail reclamation must not forget the song's parameters or sends.
+    private func clearTails() {
         for slab in slabs {
             slab.base.initialize(repeating: 0, count: slab.count)
         }
@@ -406,7 +430,6 @@ public final class PortEffectsUnit: @unchecked Sendable {
             chorusLines![i].idx = 0
             delayLines![i].reset()
         }
-        lfoPhase = 0
         fedMask = 0
         accumulating = false
         everFed = false
@@ -440,9 +463,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         setParameters(params, snap: !hasRendered)
     }
 
-    /// Instant parameter set (System Reset discontinuity — FluidSynthBackend calls this
-    /// right after `reset()`; lines are silent, so snapping is click-free and
-    /// correct, unlike a 5 ms ramp into a fresh state). RT-safe.
+    /// Restore parameters without a ramp at a discontinuity. Does not set sends.
     public func snapParameters(_ params: EffectParameters) {
         setParameters(params, snap: true)
     }
@@ -470,12 +491,18 @@ public final class PortEffectsUnit: @unchecked Sendable {
             reverbDamp1 = damp
             reverbDamp2 = 1 - damp
         }
-        apply(
-            params.reverbType == .off ? 0 : clamp01(params.reverbLevel), to: &wetReverb, snap: snap)
-        apply(clamp01(params.chorusLevel), to: &wetChorus, snap: snap)
+        let reverb = params.reverbType == .off ? 0 : clamp01(params.reverbLevel)
+        let chorus = clamp01(params.chorusLevel)
+        let delay = clamp01(params.delayLevel)
+        // Stop new input immediately, even while old returns are fading out.
+        acceptsReverb = reverb > 0
+        acceptsChorus = chorus > 0
+        acceptsDelay = delay > 0
+        apply(reverb, to: &wetReverb, snap: snap)
+        apply(chorus, to: &wetChorus, snap: snap)
         apply(min(10, max(0.05, params.chorusRateHz)), to: &chorusRate, snap: snap)
         apply(min(5, max(0, params.chorusDepthMs)), to: &chorusDepth, snap: snap)
-        apply(clamp01(params.delayLevel), to: &wetDelay, snap: snap)
+        apply(delay, to: &wetDelay, snap: snap)
         boundDelayTimeMs = min(1000, max(1, params.delayTimeMs))
         boundDelayFeedback = min(0.95, max(0, params.delayFeedback))
         apply(boundDelayTimeMs, to: &delayTimeMs, snap: snap)
@@ -489,15 +516,15 @@ public final class PortEffectsUnit: @unchecked Sendable {
         reverbReturn.setTarget(scale.isFinite ? min(max(scale, 0), 1.5) : 1)
     }
 
-    /// Per-channel send levels, 0...1 (FluidSynthBackend passes CC91/93/94 ÷ 127, linear —
-    /// §7.2). Channels ≥ 16 are ignored (defensive). RT-safe.
+    /// Explicit per-channel sends, 0...1. Channels ≥ 16 are ignored. RT-safe.
     public func setChannelSend(channel: UInt8, reverb: Float, chorus: Float, delay: Float) {
         guard channel < 16, let sendSmoothers else { return }
         let base = Int(channel) * 3
+        // Zero disconnects new input immediately; existing tails remain in the lines.
         let snap = !hasRendered
-        apply(clamp01(reverb), to: &sendSmoothers[base], snap: snap)
-        apply(clamp01(chorus), to: &sendSmoothers[base + 1], snap: snap)
-        apply(clamp01(delay), to: &sendSmoothers[base + 2], snap: snap)
+        apply(clamp01(reverb), to: &sendSmoothers[base], snap: snap || reverb <= 0)
+        apply(clamp01(chorus), to: &sendSmoothers[base + 1], snap: snap || chorus <= 0)
+        apply(clamp01(delay), to: &sendSmoothers[base + 2], snap: snap || delay <= 0)
     }
 
     public func snapChannelSend(channel: UInt8, reverb: Float, chorus: Float, delay: Float) {
@@ -548,7 +575,9 @@ public final class PortEffectsUnit: @unchecked Sendable {
         }
         let delayPeriod = Double(max(2, boundDelayTimeMs)) * sampleRateValue / 1000
         let delay = framesToDecay(boundDelayFeedback, period: delayPeriod)
-        idleHoldFrames = max(0, Int(max(reverb, delay).rounded(.up)))
+        // The chorus can outlast both short echoes. Its ring covers the full LFO sweep.
+        let chorus = chorusLines?[0].len ?? 0
+        idleHoldFrames = max(chorus, Int(max(reverb, delay).rounded(.up)))
     }
 
     /// Advances every block-smoothed control at the same rate as `mix` would
@@ -603,13 +632,19 @@ public final class PortEffectsUnit: @unchecked Sendable {
             blockPeak = max(blockPeak, abs(l), abs(r))
             dryL[i] += l
             dryR[i] += r
-            revIn[i] += (l + r) * 0.5 * sendSmoothers[base].next()
+            // Advance send ramps even when an effect is bypassed.
+            let rs = sendSmoothers[base].next()
             let cs = sendSmoothers[base + 1].next()
-            choL[i] += l * cs
-            choR[i] += r * cs
             let ds = sendSmoothers[base + 2].next()
-            dlyL[i] += l * ds
-            dlyR[i] += r * ds
+            if acceptsReverb { revIn[i] += (l + r) * 0.5 * rs }
+            if acceptsChorus {
+                choL[i] += l * cs
+                choR[i] += r * cs
+            }
+            if acceptsDelay {
+                dlyL[i] += l * ds
+                dlyR[i] += r * ds
+            }
         }
         if blockPeak > tailPeak { tailPeak = blockPeak }
     }
@@ -640,29 +675,22 @@ public final class PortEffectsUnit: @unchecked Sendable {
         fedMask = 0
         accumulating = false
         if !hadInput {
-            // Wall-time control ramps must progress exactly as the process
-            // path would advance them, or the first block after resume would
-            // see stale gains / LFO phase.
-            advanceIdleSmoothers(by: count, rate: rate)
-            if !everFed {
-                // Identically zero state (fresh unit / never fed): full skip.
+            // Feedback can still write another echo while fading to zero. Start
+            // counting the target's decay time only after the last ramp block.
+            let delayRamping = !delayFeedback.isSettled || !delayTimeMs.isSettled
+                || (usesReverbEcho && !reverbDelayFeedback.isSettled)
+            if delayRamping { quietFrames = 0 }
+            if everFed && quietFrames == 0 { recomputeIdleHoldFrames() }
+            if !everFed || quietFrames >= idleHoldFrames {
+                if everFed { clearTails() }
+                // Only the skipped path needs this: active tails advance per sample below.
+                advanceIdleSmoothers(by: count, rate: rate)
                 hasRendered = true
                 outL.initialize(repeating: 0, count: count)
                 outR.initialize(repeating: 0, count: count)
                 return
             }
-            if quietFrames == 0 { recomputeIdleHoldFrames() }
-            if quietFrames >= idleHoldFrames {
-                // The decay bound proves every recursive state is below the
-                // -156 dBFS epsilon after this much silence. Drop the
-                // inaudible residual (exact zero state) and stop processing.
-                reset()
-                hasRendered = true
-                outL.initialize(repeating: 0, count: count)
-                outR.initialize(repeating: 0, count: count)
-                return
-            }
-            quietFrames += count
+            if !delayRamping { quietFrames += count }
             dryL.initialize(repeating: 0, count: count)
             dryR.initialize(repeating: 0, count: count)
             revIn.initialize(repeating: 0, count: count)

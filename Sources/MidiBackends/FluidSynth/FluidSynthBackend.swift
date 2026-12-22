@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 主力 SoundFont 合成後端（§7.2 item 1）。
 //
-// 64 個乾聲立體聲對 + 每埠 FluidSynth 原生殘響／合唱 → MIDI Master Volume → 加總。
+// 64 個乾聲立體聲對 + 每埠殘響（原生或指定的替代效果）與原生合唱 → MIDI Master Volume → 加總。
 //
 // Threading (@unchecked Sendable)：任一時刻只有目前獨占持有者可呼叫（§7.4）。
 // 控制端：configure/loadSoundFontStack/loadMemoryDLS/setActiveArena/catalog 查詢。
@@ -59,11 +59,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public let listeningTrimDB: Float = 6.8
     public let displayName = "FluidSynth"
     public let supportedPortCount = 4
-    /// 不宣告 Variation / Delay；CC 與已轉譯的音源參數交給 FluidSynth。
+    /// 僅補 CC91 的 Plate / GS Delay，不宣告 XG Variation 或 CC94 系統延遲。
     public let capabilities: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus,
         .mtsTuning, .sampleAccurate, .masterTuning,
-        .nativeSynthParameters,
+        .nativeSynthParameters, .supplementalReverb,
     ]
 
     private var synth: OpaquePointer?
@@ -75,6 +75,10 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private var outTable: [UnsafeMutablePointer<Float>?] = []
     private var fxBufs: [UnsafeMutablePointer<Float>] = []
     private var fxTable: [UnsafeMutablePointer<Float>?] = []
+    private let supplemental = (0..<portCount).map { _ in PortEffectsUnit() }
+    private var useSupplement = [Bool](repeating: false, count: portCount)
+    // A song can send CC91 before selecting a program. Never seed this from a GS default.
+    private var reverbSends = [UInt8](repeating: 0, count: fluidChannels)
     private var masterVols: [LinearSmoothedGain] = []
     private var peaks: [(l: Float, r: Float)] = []
 
@@ -210,6 +214,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         }
         self.synth = synth
         fluidInstallMemoryCallbacks(synth)
+        for unit in supplemental {
+            unit.configure(sampleRate: sampleRate, maxBlockFrames: Self.maxBlockFrames)
+        }
+        useSupplement = [Bool](repeating: false, count: Self.portCount)
+        reverbSends = [UInt8](repeating: 0, count: Self.fluidChannels)
         // Upstream default is ONE basic-channel group of all 64 channels at channel 0,
         // so Mono/Omni CCs (124–127) on port 0 would reach every port and are
         // rejected on every other channel. Split into one 16-channel group per
@@ -456,6 +465,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         masterFine[Int(port)] = 0
         masterCoarse[Int(port)] = 0
         masterVols[Int(port)].snapTo(1.0)
+        for c in 0..<Self.channelsPerPort { reverbSends[Int(port) * Self.channelsPerPort + c] = 0 }
         setEffectParameters(port: port, .fluidSynthDefault)
         _ = fluid_synth_reset_effects_group(synth, Int32(port))
         clearTuningCache()
@@ -488,8 +498,14 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     _ = fluid_synth_set_gen(
                         synth, fchan, shaping.gen, shapingOffset[idx] + nrpnOffset[idx])
                 }
-                // 91/93/94 照常轉送（內建效果已關，無雙重套用；保 SF2
-                // modulator 與 CC 狀態一致）。
+                // Keep SF2 modulators intact. The mix selects exactly one reverb return.
+                if controller == 91 {
+                    reverbSends[Int(fchan)] = value
+                    if useSupplement[Int(timed.port)] {
+                        supplemental[Int(timed.port)].setChannelSend(
+                            channel: timed.channel, reverb: Float(value) / 127, chorus: 0, delay: 0)
+                    }
+                }
                 cc(fchan, Int32(controller), Int32(value))
             case .programChange(let program):
                 // CompatEngine 有 presetSelection 時恆發 selectPreset；此為防禦映射。
@@ -613,8 +629,27 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public func setEffectParameters(port: UInt8, _ params: EffectParameters) {
         guard let synth, port < Self.portCount else { return }
         let group = Int32(port)
-        // GS/GM2 回送量為相對值；未指定時保留音源原生電平。無 Delay 模擬。
-        let off = params.reverbType == .off || params.reverbType == .delay
+        let p = Int(port)
+        let replace = params.reverbType == .plate || params.reverbType == .delay
+        let unit = supplemental[p]
+        if replace != useSupplement[p] {
+            if replace {
+                for c in 0..<Self.channelsPerPort {
+                    let value = reverbSends[p * Self.channelsPerPort + c]
+                    unit.snapChannelSend(channel: UInt8(c), reverb: Float(value) / 127, chorus: 0, delay: 0)
+                }
+            } else {
+                unit.reset()
+            }
+            useSupplement[p] = replace
+        }
+        if replace {
+            var fx = params
+            fx.chorusLevel = 0
+            fx.delayLevel = 0
+            unit.updateParameters(fx)
+        }
+        let off = replace || params.reverbType == .off
         _ = fluid_synth_set_reverb_group_level(synth, group, off ? 0 : 0.7 * Double(params.reverbLevel))
         _ = fluid_synth_set_reverb_group_roomsize(synth, group, Double(params.reverbTime))
         _ = fluid_synth_set_chorus_group_level(synth, group, 0.6 * Double(params.chorusLevel))
@@ -771,18 +806,34 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             let pR = fxBufs[port * 4 + 1]
             let chorusL = fxBufs[port * 4 + 2]
             let chorusR = fxBufs[port * 4 + 3]
-            for i in 0..<frameCount {
-                pL[i] += chorusL[i]
-                pR[i] += chorusR[i]
+            let unit = useSupplement[port] ? supplemental[port] : nil
+            if unit == nil {
+                // Preserve the original summation order for native programs.
+                for i in 0..<frameCount {
+                    pL[i] += chorusL[i]
+                    pR[i] += chorusR[i]
+                }
             }
             for c in 0..<Self.channelsPerPort {
                 let channel = port * Self.channelsPerPort + c
                 if peaks[channel] == (0, 0) { continue }
                 let dryL = dryBufs[channel * 2]
                 let dryR = dryBufs[channel * 2 + 1]
+                if let unit {
+                    unit.addChannelDry(channel: UInt8(c), left: dryL, right: dryR, count: frameCount)
+                } else {
+                    for i in 0..<frameCount {
+                        pL[i] += dryL[i]
+                        pR[i] += dryR[i]
+                    }
+                }
+            }
+            if let unit {
+                // Overwrite the native reverb pair with dry + CC91, even for tail-only blocks.
+                unit.mix(intoLeft: pL, intoRight: pR, count: frameCount)
                 for i in 0..<frameCount {
-                    pL[i] += dryL[i]
-                    pR[i] += dryR[i]
+                    pL[i] += chorusL[i]
+                    pR[i] += chorusR[i]
                 }
             }
             for i in 0..<frameCount {

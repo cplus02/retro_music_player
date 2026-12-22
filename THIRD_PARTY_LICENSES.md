@@ -1,4 +1,4 @@
-# Retro Music Player 2.0.0 — Third-Party Licenses
+# Retro Music Player 2.0.1 — Third-Party Licenses
 
 Copyright (C) 2026 Retro Music Player contributors. The app is licensed under
 **GPL-3.0-or-later** (`LICENSE`); third-party code and assets retain their
@@ -1280,15 +1280,15 @@ Limited" (`src/opus.c`, `src/opus_decoder.c`, `celt/mathops.c`).
 
 ### GPL/LGPL corresponding source, modifications, and relinking/replacement
 
-For the 2026-12-22 v2.0.0 repack, use both parts together:
+For v2.0.1, use both parts together:
 
-1. Follow **Application source, patches and build scripts** in the **Source & License** section of the [v2.0.0 release](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.0). That link pins the full build commit. The archive
+1. Follow **Application source, patches and build scripts** in the **Source & License** section of the [v2.0.1 release](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.1). That link pins the full build commit. The archive
    includes `Sources/CMU`, the DMXOPL3 bank, `Packages/SharedMixer` with its
    patched dependencies, `Scripts/ymfm/`, build scripts and local patches.
    `bash Scripts/verify-shared-mixer.sh` checks the source export against
    `SHARED_MIXER_SHA256` in `Scripts/deps.lock`.
-2. [v2.0.0 release](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.0):
-   `retro_music_player-v2.0.0-third-party-sources.tar.gz` contains eight
+2. [v2.0.1 release](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.1):
+   `retro_music_player-v2.0.1-third-party-sources.tar.gz` contains eight
    unmodified upstream archives pinned in `Scripts/deps.lock` plus ymfm
    pinned in `Scripts/build-ymfm.sh`. See `MANIFEST.tsv` for URLs and hashes,
    `MANIFEST.sha256` for verification and `README.restore.txt` for cache and

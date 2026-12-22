@@ -14,7 +14,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 畫面
 
-**[2.0.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.0)｜切換音源時，音量更接近。** 播放與匯出使用整合專業第三方音訊元件的 SharedMixer。若曾為較小聲的音源調高主音量，建議先調回 0 dB 再試聽。
+**[2.0.1](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.1)｜效果器修正。** 使用 FluidSynth 播放或匯出時，現在能聽到曲目指定的 GS／GM2 板式殘響與 GS 延遲。
 
 | 畫面 | 看點 |
 | :---: | --- |
@@ -162,7 +162,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### スクリーンショット
 
-**[2.0.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.0)｜音源切り替え時の音量差を軽減。** 再生と書き出しに、プロ向けのサードパーティ製オーディオ技術を組み込んだ SharedMixer を使用します。音の小さい音源に合わせてマスター音量を上げていた場合は、まず 0 dB に戻してお試しください。
+**[2.0.1](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.1)｜エフェクトの修正。** FluidSynth での再生・書き出し時に、曲で指定された GS／GM2 のプレートリバーブと GS のディレイが反映されるようになりました。
 
 | 画面 | 見どころ |
 | :---: | --- |
@@ -307,7 +307,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Screenshots
 
-**[2.0.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.0) | Smaller volume jumps when switching sound sources.** Playback and export use SharedMixer with professional third-party audio components. If you raised the master volume to compensate for a quiet synth, start at 0 dB before listening.
+**[2.0.1](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.1) | Effects fix.** FluidSynth playback and export now honor GS/GM2 plate reverb and GS delay specified by the song.
 
 | Screen | Highlights |
 | :---: | --- |

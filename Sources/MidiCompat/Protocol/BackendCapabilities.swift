@@ -44,11 +44,14 @@ public struct BackendCapabilities: OptionSet, Sendable {
     /// chase bank-skip) that must not apply to this driver.
     public static let ymfmidi = BackendCapabilities(rawValue: 1 << 16)
 
+    /// Plate and GS delay on the reverb bus only, not XG Variation or CC94.
+    public static let supplementalReverb = BackendCapabilities(rawValue: 1 << 17)
+
     /// Every capability (test doubles; extend when adding flags).
     public static let all: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
         .octaveTuning, .mtsTuning, .rawSysEx, .sampleAccurate,
         .masterTuning, .drumKeyParameters, .nativeSynthParameters,
-        .nativeSustainPedal,
+        .nativeSustainPedal, .supplementalReverb,
     ]
 }

@@ -430,6 +430,17 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
             )
         }
         RTAllocHook_begin()
+        unit.reset()
+        var short = room
+        short.reverbType = .delay
+        short.reverbDelayTimeMs = 1
+        short.reverbDelayFeedback = 0
+        short.delayTimeMs = 1
+        short.delayFeedback = 0
+        unit.snapParameters(short)
+        for i in 0..<6 {
+            e21UnitBlock(unit: unit, dry: dry, outL: &outL, outR: &outR, channels: i == 0 ? 1 : 0)
+        }
         for block in 0..<1000 {
             // Live automation inside the window (every block: sends move;
             // every 100: full parameter swap — both must stay alloc-free).
@@ -668,6 +679,48 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         // VERDICT (2026-12-12): noteOn/noteOff/CC/preset traffic + renders
         // allocate ZERO — FluidSynth voices/presets come from preallocated
         // pools after warmup. Strictly asserted.
+    }
+
+    @Test func fluidFallbackReverbZeroAlloc() throws {
+        let (backend, _) = try e21Fluid()
+        let events = [
+            TimedBackendEvent(
+                sampleOffset: 0, port: 0, channel: 0,
+                event: .selectPreset(source: PresetSourceID(rawValue: 1), bank: 0, program: 0)),
+            TimedBackendEvent(
+                sampleOffset: 0, port: 0, channel: 0,
+                event: .controlChange(controller: 91, value: 127)),
+            TimedBackendEvent(
+                sampleOffset: 0, port: 0, channel: 0, event: .noteOn(note: 60, velocity: 100)),
+        ]
+        var left = [Float](repeating: 0, count: 512)
+        var right = [Float](repeating: 0, count: 512)
+        func play(_ type: EffectParameters.ReverbType) {
+            backend.reset(port: 0, standard: .gs)
+            var params = EffectParameters.fluidSynthDefault
+            params.reverbType = type
+            params.chorusLevel = 0
+            backend.setEffectParameters(port: 0, params)
+            events.withUnsafeBufferPointer { backend.send($0) }
+            for block in 0..<50 {
+                if block == 40 { backend.allSoundOff(port: 0) }
+                left.withUnsafeMutableBufferPointer { l in
+                    right.withUnsafeMutableBufferPointer { r in
+                        backend.render(left: l.baseAddress!, right: r.baseAddress!, frameCount: 512)
+                    }
+                }
+            }
+        }
+        play(.hall)  // Warm FluidSynth; include first fallback activation in the window.
+        let counted = measureRTAllocations {
+            for _ in 0..<10 {
+                play(.plate)
+                play(.delay)
+            }
+        }
+        #expect(counted == 0)
+        // Only the echo is left after ten blocks without a voice or chorus.
+        #expect(left.contains { abs($0) > 0.0001 })
     }
 
     // Native-parameter events (tuning select incl. an undefined table, SF2/AWE32 NRPN,
