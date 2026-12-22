@@ -8,6 +8,7 @@ import MidiSequencer
 
 final class MU2000Backend: SongClockBackend, PeakReportingBackend, @unchecked Sendable {
     let id = "mu2000"
+    let listeningTrimDB: Float = -0.2
     let displayName = "S-MU2000"
     let supportedPortCount = 4
     let capabilities: BackendCapabilities = []

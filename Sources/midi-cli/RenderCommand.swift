@@ -57,7 +57,7 @@ enum RenderCommand {
         if flags["max-seconds"] != nil, maxSeconds == nil { return 1 }
         var exportOptions = ExportOptions(
             format: format, maxOutputSeconds: maxSeconds, loopMode: loop,
-            overwrite: flags["overwrite"] != nil
+            overwrite: flags["overwrite"] != nil, applySoundStage: flags["raw"] == nil
         )
         exportOptions.progress = { fraction in
             print("\rrendering \(Int((fraction * 100).rounded()))%", terminator: "")

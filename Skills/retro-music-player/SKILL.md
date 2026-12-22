@@ -106,14 +106,14 @@ these are separate examples, not a sequence:
 ```sh
 rmp soundstage eq-band 1 -3 --json      # 1–10, low to high; −12 to +12 dB
 rmp soundstage stereo-width 1.25 --json # 0–2, default 1
-rmp soundstage reverb-mix 20% --json    # 0–1 or 0%–100%, default 30%
+rmp soundstage reverb-mix 20% --json    # 0–1 or 0%–100%, default 0%
 rmp soundstage crossfeed on --json      # on/off/toggle, default off
 ```
 
 Use an explicit `%` for percentages. Verify `eqBands` (ordered by `bandTitles`),
 `stereoWidth`, `reverbMix` and `headphoneCrossfeed` in status. `enabled` means
 at least one effect is active; it is not a bypass switch.
-`soundstage reset` saves all effect defaults (flat EQ, 30% reverb), not the previous values.
+`soundstage reset` saves all effect defaults (flat EQ, 0% reverb), not the previous values.
 `soundstage panel on|off|toggle` controls the GUI only. Legacy room, seat,
 EQ preset and song-reverb controls are not available in mixer v1.
 

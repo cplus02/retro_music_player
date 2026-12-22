@@ -40,6 +40,9 @@ extension MIDISinkBackend {
 
 /// 軟體 PCM 合成後端（輸出至 AudioEngine 與離線 WAV 渲染器）
 public protocol AudioSynthBackend: MIDISinkBackend {
+    /// Fixed listening compensation, not a synthesis parameter. See TestData/Licensed/README.md.
+    /// Read on adoption after configuration and arena selection; never applied to raw export.
+    var listeningTrimDB: Float { get }
     var sampleRate: Double { get }
     func configure(sampleRate: Double) throws
     /// 將 frameCount 個立體聲 Float32 樣本寫入 left / right 緩衝區
@@ -56,6 +59,7 @@ public protocol AudioSynthBackend: MIDISinkBackend {
 }
 
 extension AudioSynthBackend {
+    public var listeningTrimDB: Float { 0 }
     public var supportsSongReverbScale: Bool { false }
     public func setSongReverbScale(_ scale: Float) {}
 }

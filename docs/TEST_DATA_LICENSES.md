@@ -1,6 +1,6 @@
 # 測試資料授權清單
 
-更新日期 2026-12-14。`TestData/Licensed/` 內的檔案可隨 repo 散布；`TestData/FFVII/`（第三方版權的同人轉錄）已從 git 取消追蹤並列入 `.gitignore`，只能留在本機自用，不得提交、打包或散布。
+更新日期 2026-12-22。`TestData/Licensed/` 內的檔案可隨 repo 散布；`TestData/FFVII/`（第三方版權的同人轉錄）已從 git 取消追蹤並列入 `.gitignore`，只能留在本機自用，不得提交、打包或散布。
 
 ## 1. 自製檔案（`TestData/Licensed/generated/`）
 
@@ -10,6 +10,7 @@
 
 | 檔案 | 用途 | 預掃描判定 |
 |---|---|---|
+| `calibration/output_level.mid` | 音源電平基準（力度、持續音、鼓組、合奏） | gm1 (default) |
 | `standards/gm1_demo.mid` | GM1 System On | gm1 |
 | `standards/gm2_demo.mid` | GM2 System On、MSB 121/120 音色庫、全域殘響、微調、RPN | gm2 |
 | `standards/gs_demo.mid` | GS Reset、主音量、殘響巨集、變奏音色、TR-808 鼓組 | gs |

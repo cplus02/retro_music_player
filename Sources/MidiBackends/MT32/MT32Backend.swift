@@ -213,6 +213,7 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
     private static let maxPopSpins = 8
 
     public let id = "mt32"
+    public let listeningTrimDB: Float = -3.3
     public let displayName = "MT-32"
     public let supportedPortCount = 1
     public let capabilities: BackendCapabilities = [.masterVolume, .rawSysEx, .nativeSustainPedal]

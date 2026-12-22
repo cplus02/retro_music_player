@@ -6,3 +6,42 @@
 - `commons/`：Wikimedia Commons 上標示為 CC0 或公眾領域者。
 
 **不要**把第三方版權的 MIDI 放進此資料夾。
+
+## 音源電平基準 v1
+
+`generated/calibration/output_level.mid`：Type 0、480 PPQ、120 BPM、34 秒。開頭 1 秒設定，接著各 8 秒的力度（48／72／96／120）、持續和弦、鼓組、合奏，最後留 1 秒。使用 MIDI 第 2、3、4、10 頻道，CC7=100、CC11=127、CC10=64、CC91/93/94=0，不送 SysEx，不強制重設音源。各音源仍保留音色本身的效果。MT-32 音色表與 GM 不同，這是同事件比較，不是同音色比較。
+
+從專案根目錄執行；`--raw` 略過 SharedMixer 和限幅器，使用 float32，避免整數截波。用 FFmpeg 的 `ebur128` 比較前 34 秒的整體響度與真峰值，排除各音源額外排空時間。每次比較使用相同的音色庫與模式。
+
+```sh
+swift build -c release --product midi-cli
+mid=TestData/Licensed/generated/calibration/output_level.mid
+out=$(mktemp -d)/level.wav
+.build/release/midi-cli render "$mid" -o "$out" --backend fluidsynth --sf2 Vendor/SoundFonts/GeneralUser-GS.sf2 --format float32 --raw
+ffmpeg -hide_banner -nostats -t 34 -i "$out" -af ebur128=peak=true -f null -
+```
+
+2026-12-22 本機 48 kHz 量測（FFmpeg 9.1）。欄位為 LUFS，最後一欄為 dBTP。分段使用 `-ss 1`、`-ss 9`、`-ss 17`、`-ss 25` 搭配 `-t 8`，置於 `-i` 前。
+
+| 音源 | 整體 | 力度 | 持續 | 鼓組 | 合奏 | 真峰值 |
+|---|---:|---:|---:|---:|---:|---:|
+| FluidSynth / GeneralUser GS | -33.8 | -39.3 | -34.1 | -37.7 | -30.7 | -17.1 |
+| YMF262 專業版內建音色 | -27.4 | -28.7 | -31.8 | -32.2 | -23.6 | -8.9 |
+| S-MU2000 | -26.8 | -30.2 | -27.8 | -30.1 | -23.8 | -11.8 |
+| MT-32（`--standard mt32`） | -23.7 | -29.4 | -23.1 | -35.0 | -21.5 | -10.7 |
+| AU / Apple DLS | -22.6 | -29.0 | -22.9 | -26.8 | -19.7 | -7.1 |
+
+MT-32 需 `--mt32-rom <目錄>`；S-MU2000 需本機 ROM，若與 App 共用匯入目錄可在 `--raw` 後加 `-MU2000ROMDirectory "$(defaults read org.midiplayer.app MU2000ROMDirectory)"`。OPNA 需另用 PLAY5／DK4 音色資料，本檔無聲，不納入。單一測試檔只能提供初估，不能代表所有曲目。
+
+### 固定聆聽補償（目標 −27 LUFS）
+
+以 −27 減去表中整體 LUFS：FluidSynth +6.8 dB、專業版 YMF262 +0.4 dB、S-MU2000 −0.2 dB、MT-32 −3.3 dB、Apple DLS −4.4 dB。未量測的原版 YMF262、其他 AU 與未知後端維持 0 dB。補償不隨歌曲或力度變化，也不改寫 MIDI。改用不同音色庫可能改變結果。
+
+OPNA 另以本機原生 `.M` 曲庫測量，曲目不隨 repo 散布。先用 `midi-cli inspect` 區分 PLAY5 與 DK4.M，依檔案 SHA-256 去重，以 `midi-cli render <曲目> -o <輸出.wav> --backend opna --format float32 --max-seconds 34 --raw` 渲染。只取長度至少 34 秒的曲目計算前 34 秒的整體 LUFS 中位數，避免短音效主導；所有曲目均檢查峰值。保留晶片驅動原有比例與輸出倍率。
+
+| 格式 | 全部／滿 34 秒 | 原始中位數 | 固定補償 | 補償後中位數 | 全部最高真峰值（補償後） |
+|---|---:|---:|---:|---:|---:|
+| PLAY5 | 126／61 | −22.3 LUFS | −4.7 dB | −27.0 LUFS | −4.4 dBTP |
+| DK4 | 57／34 | −14.3 LUFS | −12.7 dB | −27.0 LUFS | −10.6 dBTP |
+
+驗證時移除 `--raw`，維持預設平坦 EQ、零殘響及原立體聲寬度。五個 MIDI 基準與 183 個 OPNA 樣本的原音 WAV 在改動前後逐位元相同；一般輸出與原音乘上對應增益後相減，最大殘差低於 −144 dBFS。上述峰值以匯出單位增益量測，不代表提高播放主音量或 EQ 後仍不會觸發限幅。

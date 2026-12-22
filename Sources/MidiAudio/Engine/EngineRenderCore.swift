@@ -250,6 +250,7 @@ public final class EngineRenderCore: @unchecked Sendable {
     private var adoptedCount = 0
     private var released: [Bool] = [false, false, false, false]
     private var releaseFades: [LinearSmoothedGain] = []
+    private var listeningGains = [Float](repeating: 1, count: maxBackends)
     private var pendingRelease: (index: Int, sequence: UInt64, generation: UInt64)?
     /// Deferred seek completion (pacing gate) + output mute/freeze (RT).
     private var pendingSeek: (sequence: UInt64, generation: UInt64)?
@@ -570,7 +571,10 @@ public final class EngineRenderCore: @unchecked Sendable {
                         fxBoundarySeen = sequencer.hardBoundaryCount
                         listening?.reset()
                     }
-                    if !sequencer.isAwaitingPacing { listening?.process(l, r, frames) }
+                    if !sequencer.isAwaitingPacing, let listening {
+                        applyListeningTrim(l, r, frames: frames)
+                        listening.process(l, r, frames)
+                    }
                     return rms
                 }
                 if let muteAt = next.muteFromFrame {
@@ -645,6 +649,7 @@ public final class EngineRenderCore: @unchecked Sendable {
                 droppedVoiceSlots[i] = nil
                 continue
             }
+            listeningGains[i] = powf(10, slot.listeningTrimDB / 20)
             parameterSlots[i] = slot as? any BackendParameterConfigurable
             failureSlots[i] = slot as? any RuntimeFailureReportingBackend
             peakSlots[i] = slot as? any PeakReportingBackend
@@ -917,6 +922,8 @@ public final class EngineRenderCore: @unchecked Sendable {
             for case let backend as ArenaConsumingBackend in payload.midiBackends {
                 backend.setActiveArena(arena)
             }
+            // OPNA chooses PLAY5 vs DK4 from the new arena, after commitSong.
+            refreshSlotCasts()
         }
     }
 
@@ -1064,8 +1071,42 @@ public final class EngineRenderCore: @unchecked Sendable {
                 if fading {
                     gain *= releaseFades[b].next()
                 }
-                outL[offset + i] += tempL[i] * gain
-                outR[offset + i] += tempR[i] * gain
+                let left = tempL[i] * gain
+                let right = tempR[i] * gain
+                outL[offset + i] += left
+                outR[offset + i] += right
+                if adoptedCount > 1 && listening != nil {
+                    // Keep each faded stem; the release ramp must only advance once.
+                    tempL[i] = left
+                    tempR[i] = right
+                }
+            }
+        }
+    }
+
+    /// Compensate only after the unmodified source probe and tail RMS. No clipping,
+    /// dynamics or feedback into the synth. SharedMixer owns final peak protection.
+    private func applyListeningTrim(
+        _ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>, frames: Int
+    ) {
+        if adoptedCount == 1 {
+            let gain = listeningGains[0]
+            guard gain != 1 else { return }
+            for i in 0..<frames {
+                left[i] *= gain
+                right[i] *= gain
+            }
+            return
+        }
+        left.update(repeating: 0, count: frames)
+        right.update(repeating: 0, count: frames)
+        for b in 0..<adoptedCount where !released[b] && slots[b] != nil {
+            let gain = listeningGains[b]
+            let l = backendTemps[b * 2]
+            let r = backendTemps[b * 2 + 1]
+            for i in 0..<frames {
+                left[i] += l[i] * gain
+                right[i] += r[i] * gain
             }
         }
     }

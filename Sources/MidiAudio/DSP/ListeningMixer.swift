@@ -6,7 +6,7 @@ import Synchronization
 public struct MixerSettings: Codable, Equatable, Sendable {
     public private(set) var version: UInt32 = SM_SETTINGS_VERSION
     public var eqDB = [Float](repeating: 0, count: 10)
-    public var reverbMix: Float = 0.3
+    public var reverbMix: Float = 0
     public var width: Float = 1
     public var crossfeed = false
 

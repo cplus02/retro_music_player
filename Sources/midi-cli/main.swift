@@ -50,7 +50,7 @@ import MidiSequencer
                 [--mt32-rom <dir>] [--mt32-machine <id>]
                 [--sequence <index>|all] [--transpose N] [--tempo X]
                 [--loop-count N] [--fade-out S]
-              midi-cli render <file.mid> -o out.wav [--format pcm16|pcm24|float32]
+              midi-cli render <file.mid> -o out.wav [--format pcm16|pcm24|float32] [--raw]
                 [--loop-count N] [--fade-out S] [--max-seconds S] [--sequence <index>|all]
                 [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|ymf262|mt32|au|mu2000|opna]
                 [--sf2 <path[|path...]>] [--au <name>] [--mt32-rom <dir>] [--mt32-machine <id>]

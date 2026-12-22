@@ -398,11 +398,48 @@ def bad_running_status():
     return b"MThd" + struct.pack(">IHHH", 6, 0, 1, PPQ) + b"MTrk" + struct.pack(">I", len(tr)) + bytes(tr)
 
 
+def output_level():
+    """One second for setup, four 8-second sections, one second for release."""
+    t = conductor("RMP Output Level Reference v1")
+    # No reset or master SysEx. Use channels 2-4 and 10 so MT-32 can receive
+    # the same notes, although its patch map differs from General MIDI.
+    for ch, program in ((1, 0), (2, 48), (3, 33), (9, None)):
+        if program is not None:
+            t.pc(0, ch, program)
+        for ctl, value in ((7, 100), (11, 127), (10, 64), (91, 0), (93, 0), (94, 0)):
+            t.cc(0, ch, ctl, value)
+
+    start = 2 * PPQ
+    roots = (60, 65, 67, 60)
+    for section, label in enumerate((b"Velocity", b"Sustain", b"Drums", b"Ensemble")):
+        base = start + section * 4 * BAR
+        t.meta(base, 0x06, label)
+        for bar, root in enumerate(roots):
+            tick = base + bar * BAR
+            if section == 0:
+                for beat, key in enumerate((60, 64, 67, 72)):
+                    t.note(tick + beat * PPQ, 1, key, 3 * PPQ // 4, (48, 72, 96, 120)[bar])
+            if section in (1, 3):
+                for interval in (0, 4, 7):
+                    t.note(tick, 2, root + interval, BAR - PPQ // 4, 80)
+            if section in (2, 3):
+                for beat in range(4):
+                    t.note(tick + beat * PPQ, 9, 36 if beat % 2 == 0 else 38, PPQ // 4, 96)
+                    t.note(tick + beat * PPQ + PPQ // 2, 9, 42, PPQ // 4, 72)
+            if section == 3:
+                for beat, interval in enumerate((0, 4, 7, 4)):
+                    t.note(tick + beat * PPQ, 1, root + interval, 3 * PPQ // 4, 96)
+                    t.note(tick + beat * PPQ, 3, root - 24, 3 * PPQ // 4, 88)
+    t.meta(start + 16 * BAR + 2 * PPQ, 0x06, b"End")
+    return smf([t], fmt=0)
+
+
 def no_reset():
     return song("No reset marker", lambda c, t: None)
 
 
 FILES = {
+    "calibration/output_level.mid": output_level,
     "standards/gm1_demo.mid": gm1,
     "standards/gm2_demo.mid": gm2,
     "standards/gs_demo.mid": gs,

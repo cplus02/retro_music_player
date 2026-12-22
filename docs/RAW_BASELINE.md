@@ -27,8 +27,10 @@ RMP_RAW_STRICT=1 swift test -c release --scratch-path "$build" --filter RawBasel
 
 ## 接入後的輸出規則
 
+- 原音觀察點與尾音判定之後，播放、一般及耳機版匯出才套用[各音源固定電平補償](../TestData/Licensed/README.md)，接著進入 SharedMixer。左右聲道乘同一倍率，並非逐曲正規化。
+
 - `Packages/SharedMixer` 是從共用庫產生的離線 SwiftPM 來源套件。不可直接改它；依 `Scripts/deps.lock` 的說明重新產生與鎖版，執行 `bash Scripts/verify-shared-mixer.sh`。每個播放、匯出實例各自持有一個處理器；初始化或執行失敗不改送 Raw。
-- 播放固定走保護路徑。`mixerSettingsV1` 存十段 EQ、殘響比例、寬度與耳機交叉混音；預設為平坦、30%、100%、關閉。主音量獨立，由共用庫在限幅前處理。重設聆聽效果不會關閉限幅、清除作品本身的 GS / XG 效果或改變播放音量。
-- 匯出畫面預設「一般」，套用當下的 EQ、殘響與寬度；只有「耳機版」套用交叉混音。「原音」略過整個後期鏈，包括限幅。三者均不套用播放器音量，整批沿用開始時的快照。原音可能超過 ±1，要保留峰值請選 32 位元浮點 WAV，整數或轉碼格式仍受編碼限制。
+- 播放固定走保護路徑。`mixerSettingsV1` 存十段 EQ、殘響比例、寬度與耳機交叉混音；預設為平坦、0%、100%、關閉。主音量獨立，由共用庫在限幅前處理。重設聆聽效果不會關閉限幅、清除作品本身的 GS / XG 效果或改變播放音量。
+- 匯出畫面預設「一般」，套用當下的 EQ、殘響與寬度；只有「耳機版」套用交叉混音。「原音」略過音源電平補償及整個後期鏈，包括限幅。三者均不套用播放器音量，整批沿用開始時的快照。原音可能超過 ±1，要保留峰值請選 32 位元浮點 WAV，整數或轉碼格式仍受編碼限制。
 - 先以未處理訊號判斷作品釋音，之後才排空共用庫。兩者共用庫回報的 4 秒尾音上限，另排完固定延遲；作品釋音仍依 Sequencer 子區塊判定。匯出略過開頭延遲，僅寫有效前綴，時間上限以實際寫入幀數計。暫停凍結排空；跳播、換歌與段落硬切清空舊狀態。排空中 v1 不接受新設定，保留最後目標供重設時套用。
 - 進一步驗證：`RMP_RAW_STRICT=1 swift test -c release --no-parallel --filter 'RawBaselineTests|SoundStageChainTests|SoundStageZeroAllocTests|OfflineExporterTests|MixerPersistenceTests|listeningMixExportModes'`。

@@ -56,6 +56,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public static let memoryDLSSource = PresetSourceID(rawValue: 1000)
 
     public let id = "fluidsynth"
+    public let listeningTrimDB: Float = 6.8
     public let displayName = "FluidSynth"
     public let supportedPortCount = 4
     /// 不宣告 Variation / Delay；CC 與已轉譯的音源參數交給 FluidSynth。

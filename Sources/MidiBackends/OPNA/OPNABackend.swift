@@ -47,6 +47,13 @@ public final class OPNABackend: PeakReportingBackend, ArenaConsumingBackend, @un
     private var currentSampleRate: Double = 48_000
     private var nativeRate: Double = 0
     private var mode: Mode = .none
+    public var listeningTrimDB: Float {
+        switch mode {
+        case .none: 0
+        case .play5: -4.7
+        case .dk4: -12.7
+        }
+    }
     private var driver = Play5ChipDriver()
     private var dk4Driver = DK4ChipDriver()
     private var dk4Calibration: DK4.Calibration = .default

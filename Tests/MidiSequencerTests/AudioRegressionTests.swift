@@ -162,7 +162,7 @@ func e21Fluid() throws -> (backend: FluidSynthBackend, catalog: PresetCatalog) {
 }
 
 /// Renders a payload to float32 WAV and decodes the stereo frames.
-private func e21Render(_ payload: CommitSongPayload) throws -> (l: [Float], r: [Float]) {
+private func e21Render(_ payload: CommitSongPayload, raw: Bool = false) throws -> (l: [Float], r: [Float]) {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
         "e21-\(UUID().uuidString)", isDirectory: true
     )
@@ -170,7 +170,7 @@ private func e21Render(_ payload: CommitSongPayload) throws -> (l: [Float], r: [
     defer { try? FileManager.default.removeItem(at: dir) }
     let url = dir.appendingPathComponent("out.wav")
     try OfflineAudioExporter.export(
-        payload: payload, to: url, options: ExportOptions(format: .float32)
+        payload: payload, to: url, options: ExportOptions(format: .float32, applySoundStage: !raw)
     )
     return try e21DecodeFloat32WAV(url)
 }
@@ -502,7 +502,8 @@ private func e21Centroid(_ s: [Float], start: Double) -> Double {
                 endTick: e21Tick(4.5), sourceStandards: [.gs, .gs], backend: backend,
                 catalog: catalog
             )
-            return try e21Render(payload).l
+            // This absolute tail threshold measures native sends, not listening gain.
+            return try e21Render(payload, raw: true).l
         }
 
         // A: port0 Hall 2 vs port1 Room 1 — tails must differ.

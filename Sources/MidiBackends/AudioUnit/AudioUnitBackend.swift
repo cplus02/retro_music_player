@@ -38,6 +38,7 @@ public final class AudioUnitBackend: PeakReportingBackend, RuntimeFailureReporti
     private static let channelCount = 16
 
     public let id = "audiounit"
+    public var listeningTrimDB: Float { supportsGSRhythmPart ? -4.4 : 0 }
     public let displayName = "Audio Unit"
     public let supportedPortCount = 1
     /// Native MIDI stream (no presetSelection) + sample-accurate offsets.

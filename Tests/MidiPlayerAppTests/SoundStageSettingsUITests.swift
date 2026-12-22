@@ -187,8 +187,8 @@ struct MixerPersistenceTests {
         defaults.set(legacy, forKey: "soundStageSettingsV1")
         defaults.set(-9.0, forKey: "masterGainDB")
         let (first, firstEngine) = makePlayer()
-        #expect(first.mixerEffectsActive)
-        #expect(first.mixerSettings.reverbMix == 0.3)
+        #expect(!first.mixerEffectsActive)
+        #expect(first.mixerSettings.reverbMix == 0)
         #expect(first.mixerSettings == MixerSettings())
         #expect(await firstEngine.mixerSettings == MixerSettings())
         first.updateMixerSettings { _ in }
@@ -213,18 +213,18 @@ struct MixerPersistenceTests {
         #expect(await secondEngine.mixerSettings == expected)
 
         second.updateMixerSettings { $0 = MixerSettings() }
-        #expect(second.mixerEffectsActive)
+        #expect(!second.mixerEffectsActive)
         #expect(SettingsStore(defaults: defaults).mixerSettings == MixerSettings())
         await second.mixerSettingsTask?.value
         #expect(await secondEngine.mixerSettings == MixerSettings())
         #expect(defaults.data(forKey: "soundStageSettingsV1") == legacy)
         #expect(second.settings.masterGainDB == -9)
 
-        second.updateMixerSettings { $0.reverbMix = 0 }
-        let (dry, dryEngine) = makePlayer()
-        await dry.mixerSettingsTask?.value
-        #expect(!dry.mixerEffectsActive)
-        #expect(await dryEngine.mixerSettings.reverbMix == 0)
+        second.updateMixerSettings { $0.reverbMix = 0.3 }
+        let (wet, wetEngine) = makePlayer()
+        await wet.mixerSettingsTask?.value
+        #expect(wet.mixerEffectsActive)
+        #expect(await wetEngine.mixerSettings.reverbMix == 0.3)
     }
 }
 

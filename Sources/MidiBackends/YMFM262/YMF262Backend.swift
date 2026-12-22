@@ -28,6 +28,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
     static let nativeRate = 49_716  // upstream rounding of 14_318_180 / 288
 
     public let id = "ymf262"
+    public var listeningTrimDB: Float { isOriginal ? 0 : 0.4 }
     public let displayName = "OPL3 (ymfm)"
     public let supportedPortCount = 1
     /// Professional mode keeps the legacy capability set. Original

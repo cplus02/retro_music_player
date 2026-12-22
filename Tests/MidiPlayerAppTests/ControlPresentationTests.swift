@@ -130,8 +130,8 @@ struct ControlPresentationTests {
 
         let reset = try #require(
             try await service.execute(["soundstage", "reset"]) as? [String: Any])
-        #expect(reset["enabled"] as? Bool == true)
-        #expect(reset["reverbMix"] as? Double == Double(Float(0.3)))
+        #expect(reset["enabled"] as? Bool == false)
+        #expect(reset["reverbMix"] as? Double == 0)
         #expect(vm.mixerSettings == MixerSettings())
         #expect(settings.mixerSettings == MixerSettings())
     }
@@ -169,7 +169,7 @@ struct ControlPresentationTests {
         #expect(view["soundStagePanelVisible"] as? Bool == false)
         let nested = try #require(view["soundStage"] as? [String: Any])
         #expect(nested["panelVisible"] as? Bool == false)
-        #expect(vm.mixerEffectsActive)
-        #expect(vm.mixerSettings.reverbMix == 0.3)
+        #expect(!vm.mixerEffectsActive)
+        #expect(vm.mixerSettings.reverbMix == 0)
     }
 }

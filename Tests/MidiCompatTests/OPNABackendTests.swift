@@ -341,6 +341,7 @@ private func voiceArena(fm: [UInt8] = fmVoice, ssg: [UInt8] = ssgVoice) -> Paylo
         try backend.configure(sampleRate: 48_000)
         backend.reset(port: 0, standard: .gm1)
         backend.setActiveArena(file.arena)
+        #expect(backend.listeningTrimDB == -4.7)
         #expect(backend.hasVoices)
         #expect(backend.id == "opna" && backend.displayName == "OPNA (PLAY5)")
         var first: [TimedBackendEvent] = []

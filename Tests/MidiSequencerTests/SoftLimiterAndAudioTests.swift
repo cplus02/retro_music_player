@@ -75,7 +75,12 @@ func scanTracker(_ raws: [RawMIDIEvent], routing: PortRouting) throws
 }
 
 /// Deterministic sine backend (440 Hz @0.5 while sounding; instant on/off).
-final class TestToneBackend: AudioSynthBackend, @unchecked Sendable {
+final class TestToneBackend: AudioSynthBackend, ArenaConsumingBackend, @unchecked Sendable {
+    var listeningTrimDB: Float = 0
+    var arenaTrimDB: Float?
+    func setActiveArena(_ arena: PayloadArena?) {
+        if let arenaTrimDB, arena != nil { listeningTrimDB = arenaTrimDB }
+    }
     let id = "tone"
     let displayName = "Tone"
     let supportedPortCount = 1

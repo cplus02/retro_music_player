@@ -196,6 +196,7 @@ private func dk4VoiceArena(voices: [UInt8] = dk4FMVoice, tempo: UInt8 = 212) -> 
         let backend = OPNABackend()
         try backend.configure(sampleRate: 48_000)
         backend.setActiveArena(dk4VoiceArena())
+        #expect(backend.listeningTrimDB == -12.7)
         #expect(backend.hasVoices)
 
         send(

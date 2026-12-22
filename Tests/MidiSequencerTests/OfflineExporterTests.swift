@@ -155,9 +155,7 @@ private func tempFiles(in dir: URL) -> [String] {
     func processedMatchesRawAfterDelayCompensation(sampleRate: Double) throws {
         // This tone stays below the limiter threshold. A shifted prefix, a repeated
         // skip at a block boundary, or counting delay toward the cap changes the PCM.
-        var dry = MixerSettings()
-        dry.reverbMix = 0
-        let options = ExportOptions(maxOutputSeconds: 0.125, mixerSettings: dry)
+        let options = ExportOptions(maxOutputSeconds: 0.125)
         var rawOptions = options
         rawOptions.applySoundStage = false
         let raw = try floatExport(rawOptions, sampleRate: sampleRate)
@@ -186,8 +184,9 @@ private func tempFiles(in dir: URL) -> [String] {
 
     @Test func reverbDrainsBeyondRawEndAndRespectsCap() throws {
         // End just after note-off, while the listening room is still ringing.
-        // No explicit settings: the default 30% must produce an audible tail.
-        var options = ExportOptions(applySoundStage: false)
+        var settings = MixerSettings()
+        settings.reverbMix = 0.3
+        var options = ExportOptions(applySoundStage: false, mixerSettings: settings)
         let raw = try floatExport(options, endTick: 24_001)
         #expect(raw.count == 2 * 32_768)  // EOT + source release, no mixer tail
         options.applySoundStage = true

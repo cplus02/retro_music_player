@@ -334,7 +334,7 @@ struct ControlTransportTests {
         #expect(dict["scoreSeconds"] as? Double == 0)
         #expect(dict["bpm"] as? Double == 0)
         #expect(dict["voices"] as? Int == 0)
-        #expect(dict["soundStageEnabled"] as? Bool == true)
+        #expect(dict["soundStageEnabled"] as? Bool == false)
         #expect(dict["customTimbre"] as? Bool == false)
         #expect(dict["shuffleEnabled"] as? Bool == false)
         #expect(dict["repeatMode"] as? String == "off")

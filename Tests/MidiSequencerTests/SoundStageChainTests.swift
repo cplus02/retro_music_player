@@ -233,11 +233,57 @@ struct SoundStageSettingsTests {
 
 @Suite("P2-06b SoundStageChain", .serialized)
 struct SoundStageChainTests {
+    @Test(arguments: [Float(6.8), 0.4, -0.2, -3.3, -4.4, -4.7, -12.7])
+    func listeningTrimOnlyChangesLevel(db: Float) throws {
+        let tone = TestToneBackend()
+        tone.amplitude = 0.125
+        tone.arenaTrimDB = db
+        let (payload, _) = try notePayload(offTick: 24_000, tone: tone)
+        let core = EngineRenderCore()
+        try core.commitPausedSong(payload, arena: PayloadArena())
+        _ = core.commands.post(.play, generation: 0, timeout: 5)
+        var source: [Float] = []
+        var left = [Float](repeating: 0, count: 4096)
+        var right = left
+        _ = core.render(intoLeft: &left, intoRight: &right, frameCount: left.count) { l, _, n in
+            source.append(contentsOf: UnsafeBufferPointer(start: l, count: n))
+        }
+        try #require(source.count == left.count)
+        let signal = left.dropFirst(core.limiterLatencyFrames)
+        #expect(peak(source[...]) > 0.12)
+        #expect(left == right)
+        let gain = powf(10, db / 20)
+        #expect(zip(signal, source).allSatisfy { abs($0 - $1 * gain) < 1e-7 })
+    }
+
+    @Test func mixedBackendsUseIndependentTrims() throws {
+        let a = TestToneBackend()
+        let b = TestToneBackend()
+        a.amplitude = 0.1
+        b.amplitude = 0.1
+        a.listeningTrimDB = 6.8
+        b.listeningTrimDB = -12.7
+        let (payload, routing) = try notePayload(offTick: 24_000, tone: a)
+        let core = EngineRenderCore()
+        core.loadSongStopped(
+            payload.song, backends: [a, b], engines: [makeEngine(), makeEngine()],
+            tracker: payload.tracker, router: routing)
+        #expect(run(core, .play) == .done)
+        // Route the song to A; manually start the same in-phase tone on B.
+        b.sounding = true
+        _ = renderBlock(core)
+        let both = renderBlock(core)
+        let expected = a.amplitude * (powf(10, 6.8 / 20) + powf(10, -12.7 / 20))
+        #expect(abs(peak(both.l[...]) - expected) < 0.0001)
+        #expect(both.l == both.r)
+    }
+
     @Test("Raw ignores listening settings, processed protects peaks and uses reported delay")
     func bypassBitExact() throws {
         func play(_ output: EngineRenderCore.Output, _ settings: MixerSettings) throws -> [Float] {
             let tone = TestToneBackend()
             tone.amplitude = 1.5
+            tone.listeningTrimDB = 6.8
             let (payload, routing) = try notePayload(offTick: 24_000, tone: tone)
             let core = EngineRenderCore(output: output)
             core.loadSongStopped(payload.song, backends: [tone], engines: payload.engines,
