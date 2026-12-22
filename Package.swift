@@ -22,6 +22,7 @@ let package = Package(
         .executable(name: "rmp", targets: ["rmp"]),
         .executable(name: "MidiPlayerApp", targets: ["MidiPlayerApp"]),
     ],
+    dependencies: [.package(path: "Packages/SharedMixer")],
     targets: [
         .target(name: "RMPWire"),
         .systemLibrary(name: "CRMPConsole"),
@@ -86,6 +87,7 @@ let package = Package(
         .target(
             name: "MidiAudio",
             dependencies: [
+                .product(name: "SharedMixer", package: "SharedMixer"),
                 "MidiEngineCore", "MidiCompat", "MidiSequencer",
             ],
             swiftSettings: releaseExclusivity

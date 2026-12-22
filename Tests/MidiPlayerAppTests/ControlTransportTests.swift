@@ -176,8 +176,11 @@ struct ControlTransportTests {
         #expect(dict["active"] as? Bool == false)
         let capabilities = try #require(
             try await service.execute(["capabilities"]) as? [String: Any])
-        #expect(
-            capabilities["persistentSettings"] as? [String] == ["synth fm mode", "synth fm bank"])
+        let persistent = try #require(capabilities["persistentSettings"] as? [String])
+        #expect(persistent.contains("synth fm mode"))
+        #expect(persistent.contains("synth fm bank"))
+        #expect(persistent.contains("soundstage eq-band"))
+        #expect(!persistent.contains("soundstage panel"))
         let help = try #require(
             try await service.execute(["help", "synth", "fm"]) as? [String])
         #expect(help.contains("synth fm status"))
@@ -331,7 +334,7 @@ struct ControlTransportTests {
         #expect(dict["scoreSeconds"] as? Double == 0)
         #expect(dict["bpm"] as? Double == 0)
         #expect(dict["voices"] as? Int == 0)
-        #expect(dict["soundStageEnabled"] as? Bool == false)
+        #expect(dict["soundStageEnabled"] as? Bool == true)
         #expect(dict["customTimbre"] as? Bool == false)
         #expect(dict["shuffleEnabled"] as? Bool == false)
         #expect(dict["repeatMode"] as? String == "off")

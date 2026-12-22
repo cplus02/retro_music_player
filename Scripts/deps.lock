@@ -4,6 +4,11 @@
 # GitHub tag tarballs carry no upstream hash; they are additionally commit-anchored
 # (verify with: git ls-remote <repo> refs/tags/<tag>).
 
+# SharedMixer C API v1 — checked-in SwiftPM source export, including patched deps.
+# Refresh into a new directory with `sh ../shared_mixer/swiftpm/generate.sh NEW_DIR`;
+# review, replace Packages/SharedMixer, then run `bash Scripts/verify-shared-mixer.sh`.
+SHARED_MIXER_SHA256="40980d119c688313a99fd62473402e5f067023ffed5562d21ceb4632a9b6371b"
+
 # --- FluidSynth (LGPL-2.1-or-later): main SoundFont synth ---
 FLUIDSYNTH_VERSION="2.6.4"
 FLUIDSYNTH_GIT_TAG="v2.6.4"

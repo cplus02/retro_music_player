@@ -320,43 +320,51 @@ private func minimalDLS() -> Data {
         #expect(direct > 0.0005)  // hall tail genuinely rings (contrast)
     }
 
-    /// §9.2: CC94 delay is per-port — port 0's 100 ms window carries the echo
-    /// on top of the dry tail, port 1 (send 0) carries dry tail only. Same
-    /// note/config/fresh backend (deterministic), so the echo dominates the
-    /// ratio iff the send gate works.
-    @Test func cc94DelayIsolation() throws {
-        func echoAt100ms(port: UInt8, sendLevel: UInt8) throws -> Float {
+    @Test func nativeSendsAndUnsupportedDelay() throws {
+        func note(_ events: [TimedBackendEvent]) throws -> [Float] {
             let backend = try makeBackend()
-            _ = try backend.loadSoundFontStack([guPath])
-            backend.reset(port: 0, standard: .gm1)
-            backend.reset(port: 1, standard: .gm1)
-            for p in [UInt8(0), UInt8(1)] {
-                backend.setEffectParameters(
-                    port: p,
-                    EffectParameters(
-                        reverbType: .off, reverbLevel: 0, reverbTime: 0.7,
-                        chorusLevel: 0, chorusRateHz: 0.9, chorusDepthMs: 1.8,
-                        delayLevel: 1.0, delayTimeMs: 100, delayFeedback: 0
-                    ))
-            }
-            send(
-                backend,
-                [timed(.controlChange(controller: 94, value: sendLevel), port: port)]
-            )
-            let src = PresetSourceID(rawValue: 1)
-            select(backend, source: src, bank: 0, program: 0, port: port)
-            send(backend, [timed(.noteOn(note: 60, velocity: 100), port: port)])
-            _ = render(backend, seconds: 0.01)
-            send(backend, [timed(.noteOff(note: 60, velocity: 64), port: port)])
-            let out = render(backend, seconds: 0.3)
-            // Echo lands at 0.01 s + 100 ms ≈ sample 5280; measure ±5 ms.
-            return rms(Array(out.l[5040..<5520]))
+            #expect(!backend.capabilities.contains(.variationEffect))
+            let source = try backend.loadSoundFontStack([guPath]).keys.first!
+            backend.reset(port: 0, standard: .gs)
+            select(backend, source: source, bank: 0, program: 0)
+            send(backend, events)
+            send(backend, [timed(.noteOn(note: 60, velocity: 100))])
+            return render(backend, seconds: 0.5).l
         }
-        let withEcho = try echoAt100ms(port: 0, sendLevel: 127)
-        let dryOnly = try echoAt100ms(port: 1, sendLevel: 0)
-        #expect(withEcho > dryOnly * 3)  // echo dominates; a dead gate ≈ 1.0×
-        #expect(withEcho > 0.003)  // echo genuinely present
+        let plain = try note([])
+        #expect(rms(plain) > 0.001)
+        let zero = try note([timed(.controlChange(controller: 91, value: 0))])
+        #expect(maxDiff(plain, zero) == 0)
+        let delay = try note([timed(.controlChange(controller: 94, value: 127))])
+        #expect(maxDiff(plain, delay) == 0)
+        let wet = try note([timed(.controlChange(controller: 91, value: 127))])
+        #expect(maxDiff(plain, wet) > 0.001)
     }
+
+    @Test func nativeResetClearsOnlyItsOwnTail() throws {
+        func tail(reset: UInt8?) throws -> [Float] {
+            let backend = try makeBackend()
+            let source = try backend.loadSoundFontStack([guPath]).keys.first!
+            backend.reset(port: 3, standard: .gs)
+            select(backend, source: source, bank: 0, program: 0, port: 3, channel: 6)
+            send(backend, [
+                timed(.controlChange(controller: 91, value: 127), port: 3, channel: 6),
+                timed(.noteOn(note: 60, velocity: 100), port: 3, channel: 6),
+            ])
+            _ = render(backend, seconds: 0.5)
+            backend.allSoundOff(port: 3)
+            _ = render(backend, seconds: 0.051)  // partial 64-frame quantum
+            if let reset { backend.reset(port: reset, standard: .gs) }
+            return render(backend, seconds: 0.3).l
+        }
+        let untouched = try tail(reset: nil)
+        let other = try tail(reset: 2)
+        let own = try tail(reset: 3)
+        #expect(rms(untouched) > 0.0001)
+        #expect(maxDiff(other, untouched) == 0)
+        #expect(maxAbs(own) < 0.000001)
+    }
+
     /// §9.2: RMI-embedded DLS loads from memory (no temp files), sounds, and
     /// unloads back to silence.
     @Test func memoryDLSLoadUnload() throws {
@@ -631,8 +639,12 @@ private func minimalDLS() -> Data {
         _ backend: FluidSynthBackend, gu: PresetSourceID
     ) -> (db: Double, left: Float, right: Float) {
         select(backend, source: gu, bank: 0, program: 0)
-        // Dry signal only: the port reverb folds both channels into a stereo
-        // tail, which would mask the right-channel loss.
+        // SF2 presets can send to native effects even at CC91/93 = 0. Isolate
+        // dry channel balance by silencing both returns in this fixture only.
+        var dry = EffectParameters.fluidSynthDefault
+        dry.reverbLevel = 0
+        dry.chorusLevel = 0
+        backend.setEffectParameters(port: 0, dry)
         send(
             backend,
             [

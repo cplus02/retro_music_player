@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 主力 SoundFont 合成後端（§7.2 item 1）。
 //
-// 64 fluid channels（4 ports × 16）→ 64 獨立乾聲 stereo pairs（built-in
-// reverb/chorus off）→ 每埠 PortEffectsUnit（CC91/93/94 線性發送）→ 埠 Master
-// Volume（5 ms）→ 加總。Preset/drum/RPN/MTS 語義見各方法。
+// 64 個乾聲立體聲對 + 每埠 FluidSynth 原生殘響／合唱 → MIDI Master Volume → 加總。
 //
 // Threading (@unchecked Sendable)：任一時刻只有目前獨占持有者可呼叫（§7.4）。
 // 控制端：configure/loadSoundFontStack/loadMemoryDLS/setActiveArena/catalog 查詢。
@@ -60,10 +58,9 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public let id = "fluidsynth"
     public let displayName = "FluidSynth"
     public let supportedPortCount = 4
-    /// 全宣告，唯獨 `.octaveTuning`（MTS program 管理不成比例，CompatEngine 降級+診斷）
-    /// 與 `.rawSysEx`（只收轉譯後事件+MTS 透傳）。
+    /// 不宣告 Variation / Delay；CC 與已轉譯的音源參數交給 FluidSynth。
     public let capabilities: BackendCapabilities = [
-        .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
+        .presetSelection, .masterVolume, .reverb, .chorus,
         .mtsTuning, .sampleAccurate, .masterTuning,
         .nativeSynthParameters,
     ]
@@ -72,11 +69,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private var settings: OpaquePointer?
     private var currentSampleRate: Double = 48_000
 
-    // 64 stereo 乾聲（128 mono）+ process 指標表 + 4 埠暫存 + 效果器 + 音量。
+    // 每埠原生效果輸出依序為 Reverb L/R、Chorus L/R。
     private var dryBufs: [UnsafeMutablePointer<Float>] = []
     private var outTable: [UnsafeMutablePointer<Float>?] = []
-    private var portBufs: [UnsafeMutablePointer<Float>] = []  // 4 × (L, R)
-    private var units: [PortEffectsUnit] = []
+    private var fxBufs: [UnsafeMutablePointer<Float>] = []
+    private var fxTable: [UnsafeMutablePointer<Float>?] = []
     private var masterVols: [LinearSmoothedGain] = []
     private var peaks: [(l: Float, r: Float)] = []
 
@@ -95,8 +92,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private var shapingOffset: [Float] = []
     private var nrpnOffset: [Float] = []
     private static let shapedGenCount = 5
-    // 發送影子（setChannelSend 需三元組；FluidSynthBackend 追蹤現值）。
-    private var sendShadows: [(r: Float, c: Float, d: Float)] = []
 
     private var stackIDs: [(path: String, sfid: Int32, source: PresetSourceID)] = []
     private var stackPaths: [String] = []
@@ -119,23 +114,19 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     /// program_select 實際呼叫次數（測試用；證明 RT 未命中時沒碰磁碟）。
     private let programSelectCalls = Atomic<Int>(0)
 
-    private var dryXG = [Bool](repeating: false, count: 4)
-    private let dryXGFallback: Bool
-
-    public init(dryXGFallback: Bool = false) {
-        self.dryXGFallback = dryXGFallback
+    public init() {
         dryBufs = (0..<128).map { _ in
             let p = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxBlockFrames)
             p.initialize(repeating: 0, count: Self.maxBlockFrames)
             return p
         }
         outTable = dryBufs.map { Optional($0) }
-        portBufs = (0..<8).map { _ in
+        fxBufs = (0..<(Self.portCount * 4)).map { _ in
             let p = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxBlockFrames)
             p.initialize(repeating: 0, count: Self.maxBlockFrames)
             return p
         }
-        units = (0..<Self.portCount).map { _ in PortEffectsUnit() }
+        fxTable = fxBufs.map { Optional($0) }
         masterVols = (0..<Self.portCount).map { _ in
             LinearSmoothedGain(value: 1.0, sampleRate: 48_000)
         }
@@ -145,9 +136,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         nativeParameterTouched = [Bool](repeating: false, count: Self.fluidChannels)
         shapingOffset = [Float](repeating: 0, count: Self.fluidChannels * Self.shapedGenCount)
         nrpnOffset = [Float](repeating: 0, count: Self.fluidChannels * Self.shapedGenCount)
-        sendShadows = [(r: Float, c: Float, d: Float)](
-            repeating: (0, 0, 0), count: Self.fluidChannels
-        )
         pendingSlots = UnsafeMutablePointer<FluidPendingPreset>.allocate(
             capacity: Self.pendingCapacity)
     }
@@ -161,7 +149,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             p.deinitialize(count: Self.maxBlockFrames)
             p.deallocate()
         }
-        for p in portBufs {
+        for p in fxBufs {
             p.deinitialize(count: Self.maxBlockFrames)
             p.deallocate()
         }
@@ -210,8 +198,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         fluid_settings_setint(settings, "synth.midi-channels", Int32(Self.fluidChannels))
         fluid_settings_setint(settings, "synth.audio-groups", Int32(Self.fluidChannels))
         fluid_settings_setint(settings, "synth.audio-channels", Int32(Self.fluidChannels))
-        fluid_settings_setint(settings, "synth.reverb.active", 0)
-        fluid_settings_setint(settings, "synth.chorus.active", 0)
+        fluid_settings_setint(settings, "synth.effects-groups", Int32(Self.portCount))
+        fluid_settings_setint(settings, "synth.effects-group-size", Int32(Self.channelsPerPort))
         fluid_settings_setint(settings, "synth.threadsafe-api", 0)
         fluid_settings_setint(settings, "synth.polyphony", Int32(Self.polyphony))
         fluid_settings_setint(
@@ -232,10 +220,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                 Int32(bitPattern: FLUID_CHANNEL_MODE_OMNION_POLY.rawValue),
                 Int32(Self.channelsPerPort))
         }
-        for unit in units {
-            unit.configure(sampleRate: sampleRate, maxBlockFrames: Self.maxBlockFrames)
-            unit.snapParameters(.powerOnDefault)
-        }
         masterVols = (0..<Self.portCount).map { _ in
             LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
         }
@@ -246,9 +230,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         nativeParameterTouched = [Bool](repeating: false, count: Self.fluidChannels)
         shapingOffset = [Float](repeating: 0, count: Self.fluidChannels * Self.shapedGenCount)
         nrpnOffset = [Float](repeating: 0, count: Self.fluidChannels * Self.shapedGenCount)
-        sendShadows = [(r: Float, c: Float, d: Float)](
-            repeating: (0, 0, 0), count: Self.fluidChannels
-        )
         peaks = [(l: Float, r: Float)](repeating: (0, 0), count: Self.fluidChannels)
         // 重載音色棧（含記憶體 DLS；路徑/位元組皆保留）。
         let paths = stackPaths
@@ -429,7 +410,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     /// Program/Bank 保留（CompatEngine 不重送，§5.5 表未列）。
     public func reset(port: UInt8, standard: MIDIStandard) {
         guard let synth, port < Self.portCount else { return }
-        dryXG[Int(port)] = dryXGFallback && standard == .xg
         let pbs: Int32 = standard == .mt32 ? 12 : 2
         // Back to Omni On / Poly for this port's group only (the group stays
         // 16 channels wide; never fluid_synth_system_reset, which re-merges all 64).
@@ -459,13 +439,9 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             cc(fchan, 68, 0)
             for sc: Int32 in 70...79 { cc(fchan, sc, 64) }
             cc(fchan, 65, 0)
-            cc(fchan, 91, 40)
+            cc(fchan, 91, 0)  // FluidSynth 原生值；只有作品送 CC91 才改變。
             cc(fchan, 93, 0)
             cc(fchan, 94, 0)
-            units[Int(port)].snapChannelSend(
-                channel: UInt8(c), reverb: 40 / 127, chorus: 0, delay: 0
-            )
-            sendShadows[Int(fchan)] = (40 / 127, 0, 0)
             sendRPN(fchan, paramMSB: 0, paramLSB: 0, dataMSB: pbs, dataLSB: 0)
             // Mod Depth Range 預設 50 音分＝0 半音＋64/128 半音（上游 fluid_chan.c:196）。
             sendRPN(fchan, paramMSB: 0, paramLSB: 5, dataMSB: 0, dataLSB: 64)
@@ -479,8 +455,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         masterFine[Int(port)] = 0
         masterCoarse[Int(port)] = 0
         masterVols[Int(port)].snapTo(1.0)
-        units[Int(port)].reset()
-        units[Int(port)].snapParameters(.powerOnDefault)
+        setEffectParameters(port: port, .fluidSynthDefault)
+        _ = fluid_synth_reset_effects_group(synth, Int32(port))
         clearTuningCache()
     }
 
@@ -502,22 +478,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             case .noteOff(let note, _):
                 _ = fluid_synth_noteoff(synth, fchan, Int32(note))
             case .controlChange(let controller, let value):
-                if controller == 91 || controller == 93 || controller == 94 {
-                    var shadow = sendShadows[Int(fchan)]
-                    let level = Float(value) / 127
-                    if controller == 91 {
-                        shadow.r = level
-                    } else if controller == 93 {
-                        shadow.c = level
-                    } else {
-                        shadow.d = level
-                    }
-                    sendShadows[Int(fchan)] = shadow
-                    units[Int(timed.port)].setChannelSend(
-                        channel: timed.channel, reverb: shadow.r, chorus: shadow.c,
-                        delay: shadow.d
-                    )
-                }
                 // CC71–75（共鳴／放音／起音／亮度／衰減）：FluidSynth 預設調變器不使用，
                 // 但 GS／XG／GM2 原機會改變音色（短音的起音尤其明顯），故換成 generator 偏移。
                 if let shaping = Self.shapingGen(controller: controller) {
@@ -635,11 +595,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
 
     public var supportsSongReverbScale: Bool { true }
 
-    /// Scales every port's reverb return (chorus / delay untouched).
-    public func setSongReverbScale(_ scale: Float) {
-        for unit in units { unit.setReverbReturnScale(scale) }
-    }
-
     public func setMasterVolume(port: UInt8, _ linearGain: Float) {
         guard port < Self.portCount else { return }
         masterVols[Int(port)].setTarget(linearGain)
@@ -654,10 +609,16 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         }
     }
 
-
     public func setEffectParameters(port: UInt8, _ params: EffectParameters) {
-        guard port < Self.portCount else { return }
-        units[Int(port)].updateParameters(params)
+        guard let synth, port < Self.portCount else { return }
+        let group = Int32(port)
+        // GS/GM2 回送量為相對值；未指定時保留音源原生電平。無 Delay 模擬。
+        let off = params.reverbType == .off || params.reverbType == .delay
+        _ = fluid_synth_set_reverb_group_level(synth, group, off ? 0 : 0.7 * Double(params.reverbLevel))
+        _ = fluid_synth_set_reverb_group_roomsize(synth, group, Double(params.reverbTime))
+        _ = fluid_synth_set_chorus_group_level(synth, group, 0.6 * Double(params.chorusLevel))
+        _ = fluid_synth_set_chorus_group_speed(synth, group, min(5, max(0.1, Double(params.chorusRateHz))))
+        _ = fluid_synth_set_chorus_group_depth(synth, group, Double(params.chorusDepthMs))
     }
 
     public func setOctaveTuning(port: UInt8, channel: UInt8, _ tuning: OctaveTuning) {
@@ -765,7 +726,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         }
     }
 
-    /// 渲染一塊：乾聲 process → 逐頻道 peak → 逐埠效果+音量 → 加總輸出。
+    /// 一次取得乾聲與原生效果；聲道電平只看乾聲。
     /// 未 configure 時靜默零填（防禦；MIDIPlayerEngine 恆先 configure）。
     public func render(
         left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
@@ -783,8 +744,13 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         for buf in dryBufs {
             buf.initialize(repeating: 0, count: frameCount)
         }
+        for buf in fxBufs { buf.update(repeating: 0, count: frameCount) }
         outTable.withUnsafeMutableBufferPointer { table in
-            _ = fluid_synth_process(synth, Int32(frameCount), 0, nil, 128, table.baseAddress)
+            fxTable.withUnsafeMutableBufferPointer { fx in
+                _ = fluid_synth_process(
+                    synth, Int32(frameCount), Int32(fx.count), fx.baseAddress,
+                    Int32(table.count), table.baseAddress)
+            }
         }
         for fchan in 0..<Self.fluidChannels {
             let l = dryBufs[fchan * 2]
@@ -800,34 +766,24 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         left.initialize(repeating: 0, count: frameCount)
         right.initialize(repeating: 0, count: frameCount)
         for port in 0..<Self.portCount {
-            // XG without the emulator: keep the dry mix and master ramp only.
-            if dryXG[port] {
-                for i in 0..<frameCount {
-                    let gain = masterVols[port].next()
-                    for c in 0..<Self.channelsPerPort {
-                        let k = (port * 16 + c) * 2
-                        left[i] += dryBufs[k][i] * gain
-                        right[i] += dryBufs[k + 1][i] * gain
-                    }
-                }
-                continue
+            let pL = fxBufs[port * 4]
+            let pR = fxBufs[port * 4 + 1]
+            let chorusL = fxBufs[port * 4 + 2]
+            let chorusR = fxBufs[port * 4 + 3]
+            for i in 0..<frameCount {
+                pL[i] += chorusL[i]
+                pR[i] += chorusR[i]
             }
             for c in 0..<Self.channelsPerPort {
-                let fchan = port * 16 + c
-                // Fully silent channels add nothing to the dry sum or sends;
-                // `mix` still advances their send ramps by the whole block
-                // (exact chunk advance), so skipping keeps the output and the
-                // smoother state bit-identical.
-                let p = peaks[fchan]
-                if p.l == 0 && p.r == 0 { continue }
-                units[port].addChannelDry(
-                    channel: UInt8(c), left: dryBufs[fchan * 2], right: dryBufs[fchan * 2 + 1],
-                    count: frameCount
-                )
+                let channel = port * Self.channelsPerPort + c
+                if peaks[channel] == (0, 0) { continue }
+                let dryL = dryBufs[channel * 2]
+                let dryR = dryBufs[channel * 2 + 1]
+                for i in 0..<frameCount {
+                    pL[i] += dryL[i]
+                    pR[i] += dryR[i]
+                }
             }
-            let pL = portBufs[port * 2]
-            let pR = portBufs[port * 2 + 1]
-            units[port].mix(intoLeft: pL, intoRight: pR, count: frameCount)
             for i in 0..<frameCount {
                 let gain = masterVols[port].next()
                 left[i] += pL[i] * gain

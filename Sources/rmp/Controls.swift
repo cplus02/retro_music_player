@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Overlay panels for the TUI: synth (backend) switching, session-only
-// SoundStage controls, and audio export configuration / job watching.
-// Every action goes through the same `rmp` CLI surface as one-shot mode
-// (RMP.call); SoundStage and backend changes are session-only overrides
-// and never touch persisted settings. Destructive actions (SoundStage
+// Overlay panels for the TUI: synth switching, persistent mixer controls,
+// and audio export configuration / job watching. Every action goes through
+// the same `rmp` CLI surface as one-shot mode. Destructive actions (mixer
 // reset, export cancel) hand off to Session.confirm, which needs a
 // second Enter from the main loop — so the overlay closes first.
 import Foundation
@@ -103,20 +101,6 @@ final class Controls {
     private static let applyLabels = ["伺服器預設", "開啟", "關閉"]
 
     private static let textFields = ["output", "rounds", "fade", "limit"]
-
-    private static let spaceTokens = [
-        "off", "studio", "jazz-club", "chamber", "concert-hall", "cathedral", "custom",
-    ]
-    private static let seatTokens = ["front", "middle", "back"]
-    private static let eqPresetTokens = [
-        "flat", "classical", "jazz", "vintage-warm", "bass-boost", "vocal-clarity",
-        "night-quiet", "custom",
-    ]
-    private static let songReverbTokens = ["untouched", "auto", "manual"]
-    private static let fallbackBandTitles = [
-        "31.5 Hz", "63 Hz", "125 Hz", "250 Hz", "500 Hz",
-        "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz",
-    ]
 
     // MARK: - Open / close
 
@@ -513,13 +497,19 @@ final class Controls {
     private func refreshStage(session: Session, announce: Bool) async {
         do {
             stage = try await callDict(["soundstage", "status"])
+            guard stage["reverbMix"] != nil else {
+                stage = [:]
+                setNotice("目前的播放器不支援新版音場，請更新播放器", error: true, session: session)
+                return
+            }
             if announce {
                 setNotice("已重新整理 SoundStage 狀態", session: session)
             }
         } catch {
+            stage = [:]
             if announce {
                 setNotice(
-                    "SoundStage 狀態：\(error.localizedDescription)", error: true, session: session)
+                    "音場狀態：\(error.localizedDescription)", error: true, session: session)
             }
         }
     }
@@ -678,12 +668,6 @@ final class Controls {
         }
     }
 
-    private func cycleToken(_ tokens: [String], current: String, by direction: Int) -> String {
-        guard let index = tokens.firstIndex(of: current) else { return tokens.first ?? current }
-        let next = ((index + direction) % tokens.count + tokens.count) % tokens.count
-        return tokens[next]
-    }
-
     private func clampedGain(_ value: Double) -> Double {
         min(12, max(-12, value == 0 ? 0 : value))
     }
@@ -701,62 +685,18 @@ final class Controls {
         switch id {
         case "reset":
             if direction > 0 { await confirmStageReset(session: session) }
-        case "enable":
-            await applyStage(["soundstage", "toggle"], "SoundStage 已切換", session: session)
-        case "space":
-            let next = cycleToken(Self.spaceTokens, current: str(stage, "space"), by: direction)
+        case "reverbMix":
+            let value = min(1, max(0, num(stage, "reverbMix") + step * 0.05))
             await applyStage(
-                ["soundstage", "space", next], "空間已切換為\(spaceLabel(next))", session: session)
-        case "spaceAmount":
-            let value = min(1, max(0, num(stage, "spaceAmount") + step * 0.05))
-            await applyStage(
-                ["soundstage", "space-amount", fmt(value, 2)],
-                "空間量已調整為 \(Int((value * 100).rounded()))%", session: session)
-        case "seat":
-            let next = cycleToken(Self.seatTokens, current: str(stage, "seat"), by: direction)
-            await applyStage(
-                ["soundstage", "seat", next], "聆聽位置已切換為\(seatLabel(next))", session: session)
-        case "eqPreset":
-            let next = cycleToken(
-                Self.eqPresetTokens, current: str(stage, "eqPreset"), by: direction)
-            await applyStage(
-                ["soundstage", "eq-preset", next], "EQ 預設已切換為\(eqPresetLabel(next))",
-                session: session)
-        case "eqLow", "eqMid", "eqHigh":
-            let band = id == "eqLow" ? "low" : (id == "eqMid" ? "mid" : "high")
-            let current = doubleValue(simpleEQValue(band))
-            let value = clampedGain(current + step * 0.5)
-            let label = band == "low" ? "低頻" : (band == "mid" ? "中頻" : "高頻")
-            await applyStage(
-                ["soundstage", "eq", band, fmt(value, 1)],
-                "\(label) EQ 已調整為 \(fmt(value, 1)) dB", session: session)
-        case "autoHeadroom":
-            await applyStage(
-                ["soundstage", "auto-headroom", "toggle"], "自動餘裕已切換", session: session)
+                ["soundstage", "reverb-mix", fmt(value, 2)],
+                "殘響混合比例已調整為 \(fmt(value * 100, 0))%", session: session)
         case "stereoWidth":
-            let value = min(1.5, max(0, num(stage, "stereoWidth") + step * 0.05))
+            let value = min(2, max(0, num(stage, "stereoWidth") + step * 0.05))
             await applyStage(
                 ["soundstage", "stereo-width", fmt(value, 2)],
                 "立體聲寬度已調整為 \(fmt(value, 2))", session: session)
         case "crossfeed":
             await applyStage(["soundstage", "crossfeed", "toggle"], "耳機交叉饋送已切換", session: session)
-        case "loudness":
-            await applyStage(["soundstage", "loudness", "toggle"], "響度匹配已切換", session: session)
-        case "songReverbMode":
-            let next = cycleToken(
-                Self.songReverbTokens, current: str(stage, "songReverbMode"), by: direction)
-            await applyStage(
-                ["soundstage", "song-reverb", next], "歌曲混響已切換為\(songReverbLabel(next))",
-                session: session)
-        case "songReverbPercent":
-            guard str(stage, "songReverbMode") == "manual" else {
-                setNotice("請先把歌曲混響切換為手動模式", error: true, session: session)
-                return
-            }
-            let value = min(150, max(0, num(stage, "songReverbPercent") + step * 5))
-            await applyStage(
-                ["soundstage", "song-reverb", "manual", fmt(value, 0)],
-                "歌曲混響量已調整為 \(fmt(value, 0))%", session: session)
         default:
             if id.hasPrefix("band"), let band = Int(id.dropFirst(4)) {
                 let gains = doubleArray(stage, "eqBands")
@@ -771,7 +711,7 @@ final class Controls {
 
     private func confirmStageReset(session: Session) async {
         close()
-        await session.confirm(["soundstage", "reset"], "重置 SoundStage 為設定值")
+        await session.confirm(["soundstage", "reset"], "將音場恢復為預設值並儲存")
     }
 
     // MARK: Export
@@ -1046,11 +986,6 @@ final class Controls {
         }
     }
 
-    private func simpleEQValue(_ band: String) -> Any {
-        if let dict = stage["simpleEQ"] as? Row { return dict[band] ?? 0 }
-        return 0
-    }
-
     private func doubleValue(_ value: Any) -> Double {
         if let number = value as? NSNumber { return number.doubleValue }
         if let double = value as? Double { return double }
@@ -1065,39 +1000,26 @@ final class Controls {
     }
 
     private func bandTitles() -> [String] {
-        if let array = stage["bandTitles"] as? [Any] {
-            let titles = array.map { "\($0)" }
-            if titles.count == 10 { return titles }
-        }
-        return Self.fallbackBandTitles
+        if let titles = stage["bandTitles"] as? [String], titles.count == 10 { return titles }
+        return (1...10).map { "#\($0)" }
     }
 
     private func onOff(_ on: Bool) -> String { on ? "開啟" : "關閉" }
 
     private func soundStageItems() -> [OverlayItem] {
+        guard !stage.isEmpty else { return [] }
         let gains = doubleArray(stage, "eqBands")
         let titles = bandTitles()
         var items: [OverlayItem] = [
-            OverlayItem(id: "enable", label: "啟用 SoundStage", value: onOff(flag(stage, "enabled"))),
             OverlayItem(
-                id: "space", label: "空間", value: spaceLabel(str(stage, "space"))),
+                id: "reverbMix", label: "殘響混合比例",
+                value: "\(fmt(num(stage, "reverbMix") * 100, 0))%"),
             OverlayItem(
-                id: "spaceAmount", label: "空間量",
-                value: "\(Int((num(stage, "spaceAmount") * 100).rounded()))%"),
+                id: "stereoWidth", label: "立體聲寬度",
+                value: fmt(num(stage, "stereoWidth"), 2)),
             OverlayItem(
-                id: "seat", label: "聆聽位置", value: seatLabel(str(stage, "seat"))),
-            OverlayItem(
-                id: "eqPreset", label: "EQ 預設",
-                value: eqPresetLabel(str(stage, "eqPreset"))),
-            OverlayItem(
-                id: "eqLow", label: "EQ 低頻",
-                value: "\(fmt(doubleValue(simpleEQValue("low")), 1)) dB"),
-            OverlayItem(
-                id: "eqMid", label: "EQ 中頻",
-                value: "\(fmt(doubleValue(simpleEQValue("mid")), 1)) dB"),
-            OverlayItem(
-                id: "eqHigh", label: "EQ 高頻",
-                value: "\(fmt(doubleValue(simpleEQValue("high")), 1)) dB"),
+                id: "crossfeed", label: "耳機交叉饋送",
+                value: onOff(flag(stage, "headphoneCrossfeed"))),
         ]
         for band in 0..<10 {
             let gain = band < gains.count ? gains[band] : 0
@@ -1106,28 +1028,7 @@ final class Controls {
                     id: "band\(band)", label: "EQ \(titles[band])",
                     value: "\(fmt(gain, 1)) dB"))
         }
-        let reverbMode = str(stage, "songReverbMode")
-        items += [
-            OverlayItem(
-                id: "autoHeadroom", label: "自動餘裕",
-                value: onOff(flag(stage, "autoHeadroom"))),
-            OverlayItem(
-                id: "stereoWidth", label: "立體聲寬度",
-                value: fmt(num(stage, "stereoWidth"), 2)),
-            OverlayItem(
-                id: "crossfeed", label: "耳機交叉饋送",
-                value: onOff(flag(stage, "headphoneCrossfeed"))),
-            OverlayItem(
-                id: "loudness", label: "響度匹配", value: onOff(flag(stage, "loudnessMatch"))),
-            OverlayItem(
-                id: "songReverbMode", label: "歌曲混響",
-                value: songReverbLabel(reverbMode)),
-            OverlayItem(
-                id: "songReverbPercent", label: "歌曲混響量",
-                value: "\(fmt(num(stage, "songReverbPercent"), 0))%"
-                    + (reverbMode == "manual" ? "" : "（需手動模式）")),
-            OverlayItem(id: "reset", label: "重置為設定值", value: "還原成原本設定"),
-        ]
+        items.append(OverlayItem(id: "reset", label: "恢復預設值", value: "重設並儲存音場設定"))
         return items
     }
 
@@ -1232,14 +1133,11 @@ final class Controls {
                 + " · 實際發聲：\(activeBackend.isEmpty ? "—" : activeBackend)"
                 + (fm.isEmpty ? " · 僅本次工作階段" : " · 音源僅限本次，FM 模式與音色庫會儲存")
         case .soundstage:
-            title = "SoundStage"
+            title = "音場"
             info =
                 stage.isEmpty
                 ? "尚未載入，按 r 重新整理"
-                : "狀態：\(onOff(flag(stage, "enabled")))"
-                    + " · 空間：\(spaceLabel(str(stage, "space")))"
-                    + " · EQ 預設：\(eqPresetLabel(str(stage, "eqPreset")))"
-                    + " · 僅本次工作階段"
+                : "效果：\(onOff(flag(stage, "enabled"))) · 調整會自動儲存"
         case .export:
             title = "匯出"
             let running = jobs.filter {
@@ -1360,50 +1258,6 @@ final class Controls {
         let missing = width - displayWidth(text)
         guard missing > 0 else { return text }
         return text + String(repeating: " ", count: missing)
-    }
-
-    private func spaceLabel(_ token: String) -> String {
-        switch token {
-        case "studio": "錄音室"
-        case "jazz-club": "爵士俱樂部"
-        case "chamber": "室內樂廳"
-        case "concert-hall": "音樂廳"
-        case "cathedral": "大教堂"
-        case "custom": "自訂"
-        default: "關閉"
-        }
-    }
-
-    private func seatLabel(_ token: String) -> String {
-        switch token {
-        case "front": "前方"
-        case "middle": "中間"
-        case "back": "後方"
-        default: token.isEmpty ? "—" : token
-        }
-    }
-
-    private func eqPresetLabel(_ token: String) -> String {
-        switch token {
-        case "flat": "平坦"
-        case "classical": "古典"
-        case "jazz": "爵士"
-        case "vintage-warm": "溫暖復古"
-        case "bass-boost": "低音增強"
-        case "vocal-clarity": "人聲清晰"
-        case "night-quiet": "夜間安靜"
-        case "custom": "自訂"
-        default: token.isEmpty ? "—" : token
-        }
-    }
-
-    private func songReverbLabel(_ token: String) -> String {
-        switch token {
-        case "untouched": "不調整"
-        case "auto": "自動"
-        case "manual": "手動"
-        default: token.isEmpty ? "—" : token
-        }
     }
 
     private func jobStateLabel(_ state: String) -> String {

@@ -134,11 +134,8 @@ public actor MIDIPlayerEngine {
     /// Master gain set while the render shell was not running (applied by
     /// `ensureAudio` once it starts; see `setMasterGainDB`).
     private var pendingMasterGain: Float?
-    /// latest committed sound-stage settings (song loads and exports
-    /// use these) and the RT snapshot waiting for the render shell to start.
-    private var latestSoundStage = SoundStageSettings()
-    private var pendingSoundStage: SoundStageRT?
-    private var soundStageGeneration: UInt32 = 0
+    public private(set) var mixerSettings = MixerSettings()
+    private var pendingMixer: MixerSnapshot?
     /// Orphan completions skipped by `awaitCompletion` (test visibility).
     private var staleCompletionsDiscarded = 0
     /// Channel mute/solo state (value on the actor; see `Mixer.swift`).
@@ -428,8 +425,8 @@ public actor MIDIPlayerEngine {
         exportOptions optionsIn: ExportOptions, oplSettings: OPL3Settings? = nil
     ) async throws {
         var stagedOptions = optionsIn
-        if stagedOptions.applySoundStage, stagedOptions.soundStage == nil {
-            stagedOptions.soundStage = latestSoundStage  // snapshot at export start
+        if stagedOptions.applySoundStage, stagedOptions.mixerSettings == nil {
+            stagedOptions.mixerSettings = mixerSettings  // snapshot at export start
         }
         let exportOptions = stagedOptions
         let selection = loadOptions.backend ?? savedSelection
@@ -505,9 +502,9 @@ public actor MIDIPlayerEngine {
             try runCommand(.resumeFromPacing)
             pacedSeek = nil
         }
-        if let stage = pendingSoundStage {
-            try runCommand(.setSoundStage(stage))
-            pendingSoundStage = nil
+        if let snapshot = pendingMixer {
+            try runCommand(.setMixer(snapshot))
+            pendingMixer = nil
         }
         do {
             try audio.core.commitPausedSong(song.makeCommitPayload(), arena: song.arena)
@@ -706,9 +703,9 @@ public actor MIDIPlayerEngine {
             pendingMasterGain = nil
             _ = try? runCommand(.setMasterGain(gain), timeout: 2)
         }
-        if let stage = pendingSoundStage {
-            pendingSoundStage = nil
-            _ = try? runCommand(.setSoundStage(stage), timeout: 2)
+        if let snapshot = pendingMixer {
+            try runCommand(.setMixer(snapshot), timeout: 2)
+            pendingMixer = nil
         }
     }
 
@@ -1537,7 +1534,7 @@ public actor MIDIPlayerEngine {
     }
 
     public func setMasterGainDB(_ db: Float) throws {
-        // dB → linear; AudioEngine applies it as a 5 ms smoothed gain (no zipper).
+        // dB → linear. SharedMixer owns the gain ramp and the single output limiter.
         let linear = AudioMath.linearGain(fromDB: db)
         if startAudio, !audio.isRunning {
             // No render callback yet (launch: the volume slider restores its
@@ -1601,27 +1598,17 @@ public actor MIDIPlayerEngine {
         }
     }
 
-    /// Latest committed sound-stage settings (as given; not re-validated).
-    public var soundStageSettings: SoundStageSettings { latestSoundStage }
-
-    /// EQ / space / width. Valid in idle / playing / paused and
-    /// independent of `load()` (parameters only). Everything is validated
-    /// here (finite, in range) before the fixed-size snapshot reaches RT.
-    public func setSoundStage(_ settings: SoundStageSettings) async throws {
-        soundStageGeneration &+= 1
-        let rt = settings.resolved(
-            sampleRate: audio.core.sampleRate, generation: soundStageGeneration)
-        latestSoundStage = settings
-        if !audio.isRunning {
-            // No render callback yet (launch restore) or a headless engine:
-            // posting would wait the full timeout for a completion nobody
-            // renders. `ensureAudio` applies it on start; offline export reads
-            // `latestSoundStage` directly.
-            pendingSoundStage = rt
-            return
+    /// Snapshot the v1 controls on the actor; the render command contains no collections.
+    public func setMixerSettings(_ settings: MixerSettings) throws {
+        let clean = settings.sanitized()
+        let snapshot = MixerSnapshot(clean)
+        if audio.isRunning {
+            try runCommand(.setMixer(snapshot))
+            pendingMixer = nil
+        } else {
+            pendingMixer = snapshot
         }
-        pendingSoundStage = nil
-        try runCommand(.setSoundStage(rt))
+        mixerSettings = clean
     }
 
     /// MT-32 ROM directory for future loads (BYOR; saved only — the current
@@ -2027,6 +2014,10 @@ public actor MIDIPlayerEngine {
         // seek/replay/load (sticky ended + fresh read = race-free; those
         // commands clear the snapshot synchronously before completing).
         let latest = audio.core.currentTransportUpdate()
+        if state == .playing, audio.core.mixerFailed {
+            transition(to: .failed(.backendInitFailed("SharedMixer output failed")))
+            return
+        }
         if state == .playing, latest.reachedEnd {
             transition(to: .ended)
         }

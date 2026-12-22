@@ -59,7 +59,7 @@ public final class SettingsStore {
         static let scoreZoom = "scoreZoom"
         static let queueAutoSort = "queueAutoSort"
         static let queueColumnVisible = "queueColumnVisible"
-        static let soundStage = "soundStageSettingsV1"
+        static let mixerSettings = "mixerSettingsV1"
         static let updateAutoCheck = "updateAutoCheckEnabled"
         static let updateLastSuccessAt = "updateLastSuccessAt"
         static let updateSnoozedUntil = "updateSnoozedUntil"
@@ -512,22 +512,19 @@ public final class SettingsStore {
         }
     }
 
-    /// whole 「音色與音場」 state as one JSON blob (tolerant decoding:
-    /// a missing / damaged / newer value falls back to the default, which is
-    /// the bit-exact 原音 bypass). Write-through like every other setting.
-    public var soundStage: SoundStageSettings {
+    /// New mixer snapshots never read or replace the legacy SoundStage data.
+    public var mixerSettings: MixerSettings {
         get {
-            access(keyPath: \.soundStage)
-            guard let data = defaults.data(forKey: Key.soundStage),
-                let value = try? JSONDecoder().decode(SoundStageSettings.self, from: data)
-            else { return SoundStageSettings() }
-            return value
+            access(keyPath: \.mixerSettings)
+            guard let data = defaults.data(forKey: Key.mixerSettings),
+                let value = try? JSONDecoder().decode(MixerSettings.self, from: data)
+            else { return MixerSettings() }
+            return value.sanitized()
         }
         set {
-            if let data = try? JSONEncoder().encode(newValue) {
-                withMutation(keyPath: \.soundStage) {
-                    defaults.set(data, forKey: Key.soundStage)
-                }
+            guard let data = try? JSONEncoder().encode(newValue.sanitized()) else { return }
+            withMutation(keyPath: \.mixerSettings) {
+                defaults.set(data, forKey: Key.mixerSettings)
             }
         }
     }

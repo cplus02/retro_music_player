@@ -76,11 +76,17 @@ fi
 mkdir -p "$SOURCES" "$SRCROOT" "$BUILD" "$PREFIX" "$FRAMEWORKS" "$SOUNDFONTS" "$STAMPS"
 
 # --- stamps -----------------------------------------------------------------
-lock_hash() { shasum -a 256 "$LOCK" | cut -d' ' -f1; }
-is_done() {
-  [ "$FORCE" = 0 ] && [ -f "$STAMPS/$1" ] && [ "$(cat "$STAMPS/$1")" = "$(lock_hash)" ]
+lock_hash() {
+  if [ "$1" = fluidsynth ]; then
+    (cd "$SCRIPT_DIR" && shasum -a 256 deps.lock patches/fluidsynth-*.patch) | shasum -a 256 | cut -d' ' -f1
+  else
+    shasum -a 256 "$LOCK" | cut -d' ' -f1
+  fi
 }
-mark_done() { lock_hash > "$STAMPS/$1"; }
+is_done() {
+  [ "$FORCE" = 0 ] && [ -f "$STAMPS/$1" ] && [ "$(cat "$STAMPS/$1")" = "$(lock_hash "$1")" ]
+}
+mark_done() { lock_hash "$1" > "$STAMPS/$1"; }
 
 # --- fetch + verify ----------------------------------------------------------
 fetch() { # name url sha256 filename
@@ -225,12 +231,13 @@ build_fluidsynth() {
   is_done fluidsynth && { info "[fluidsynth] up to date"; return 0; }
   fetch fluidsynth "$FLUIDSYNTH_URL" "$FLUIDSYNTH_SHA256" "fluidsynth-$FLUIDSYNTH_VERSION.tar.gz"
   extract "$SOURCES/fluidsynth-$FLUIDSYNTH_VERSION.tar.gz" "$SRCROOT/fluidsynth"
-  # E16: sfloader accessor for memory-DLS callbacks (inline path on purpose:
-  # deps.lock is content-hashed per whole file, and this leaf-only change must
-  # not force a full rebuild; bump the fluidsynth stamp manually when editing).
+  # Both local patches participate in the FluidSynth-only build stamp.
   info "[fluidsynth] applying patches/fluidsynth-sfloader-accessor.patch"
   (cd "$SRCROOT/fluidsynth" && patch -p1 --forward < "$SCRIPT_DIR/patches/fluidsynth-sfloader-accessor.patch") \
     || die "[fluidsynth] sfloader-accessor patch failed to apply"
+  info "[fluidsynth] applying patches/fluidsynth-port-effects.patch"
+  (cd "$SRCROOT/fluidsynth" && patch -p1 --forward < "$SCRIPT_DIR/patches/fluidsynth-port-effects.patch") \
+    || die "[fluidsynth] port-effects patch failed to apply"
   local stage="$BUILD/stage-fluidsynth"
   rm -rf "$stage"; mkdir -p "$stage"
   # Pure synth library: every audio/MIDI driver OFF (2.6.x uses enable-sdl3).

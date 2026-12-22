@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // real-time render core — commands, SequencerEngine driver, backend mix,
-// master gain, limiter, PCM tap, telemetry (§7.3, §7.4, design p.8).
+// master gain, PCM tap, telemetry (§7.3, §7.4, design p.8).
 //
 // Architecture: AudioEngine OWNS the RT side (this core runs on the render callback:
-// SequencerEngine + backends + mix + gain + limiter + tap + telemetry snapshots). MIDIPlayerEngine is
+// SequencerEngine + backends + mix + gain + tap + telemetry snapshots). MIDIPlayerEngine is
 // the control-side facade: it prepares everything (songs, engines, trackers,
 // backends) and drives this core exclusively through `AudioCommand`s; results
 // return via completions (§7.4: control waits, RT never waits, never locks).
@@ -113,9 +113,8 @@ public enum AudioCommand: Sendable {
     /// §7.4 handoff step 3: MIDIPlayerEngine returns the backend; AudioEngine resumes immediately.
     case acquireBackend(Int, backend: any MIDISinkBackend)
     case commitSong(CommitSongPayload)
-    /// sound-stage (EQ / space / width) snapshot, already validated
-    /// control-side (`SoundStageSettings.resolved`). Fixed-size POD.
-    case setSoundStage(SoundStageRT)
+    /// Validated, fixed-size SharedMixer snapshot.
+    case setMixer(MixerSnapshot)
     /// Retirement barrier: completes when reached (FIFO ⟹ every prior command
     /// executed — MIDIPlayerEngine recycles the generation's payloads on receipt).
     case retireGeneration(UInt64)
@@ -215,13 +214,13 @@ public final class EngineRenderCore: @unchecked Sendable {
 
     private let sequencer: SequencerEngine
     private let clock: AudioRenderClock
-    private let limiter: SoftLimiter
-    /// sound stage chain master effect chain (EQ → space → width), RT-owned.
-    private let fx: MasterFXChain
+    private let listening: ListeningMixer?
+    private var pendingEnd: TransportUpdate?
+    /// Valid prefix of the last render. Only read by the owner of an offline core.
+    public private(set) var renderedFrames = 0
+    public var mixerFailed: Bool { listening?.failed ?? false }
     private var fxBoundarySeen: UInt64 = 0
-    private var songReverbScale: Float = 1
     private let tap: RealtimePCMTap
-    private var masterGain = LinearSmoothedGain(value: 1.0, sampleRate: 48_000)
 
     private let telemetry: AtomicSnapshot<ChannelTelemetry>
     private let peaks: AtomicSnapshot<PeakEntry>
@@ -280,7 +279,9 @@ public final class EngineRenderCore: @unchecked Sendable {
     /// MIDIPlayerEngine's command channel (MIDIPlayerEngine posts, RT drains; completions flow back).
     public let commands: CommandQueue<AudioCommand, AudioCompletion>
 
-    public init(sampleRate: Double = 48_000) {
+    public enum Output: Sendable { case processed, raw }
+
+    public init(sampleRate: Double = 48_000, output: Output = .processed) {
         let tap = RealtimePCMTap()
         let telemetry = AtomicSnapshot<ChannelTelemetry>(
             count: Self.bucketChannels,
@@ -306,9 +307,8 @@ public final class EngineRenderCore: @unchecked Sendable {
         self.diagnostics = diagnostics
         self.displays = displays
         self.clock = AudioRenderClock(sampleRate: sampleRate)
-        self.limiter = SoftLimiter(sampleRate: sampleRate)
-        self.fx = MasterFXChain(sampleRate: sampleRate, maxBlockFrames: Self.maxBlockFrames)
-        self.masterGain = LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
+        self.listening = output == .processed
+            ? ListeningMixer(sampleRate: sampleRate, capacity: Self.maxBlockFrames) : nil
         self.commands = CommandQueue<AudioCommand, AudioCompletion>(
             commandCapacity: 64, completionCapacity: 64
         )
@@ -365,7 +365,13 @@ public final class EngineRenderCore: @unchecked Sendable {
 
     public var sampleRate: Double { clock.sampleRate }
     public var realtimePCMTap: RealtimePCMTap { tap }
-    public var limiterLatencyFrames: Int { limiter.latencyFrames }
+    public var limiterLatencyFrames: Int { listening?.delay ?? 0 }
+
+    /// Configure a stopped export instance before its first frame.
+    public func setMixerStopped(_ settings: MixerSettings) {
+        listening?.set(MixerSnapshot(settings))
+        listening?.reset()
+    }
 
     /// Output latency (device + limiter; AudioEngine's AudioEngine sets from hardware).
     public func setOutputLatency(seconds: Double) {
@@ -430,7 +436,6 @@ public final class EngineRenderCore: @unchecked Sendable {
                 tracker: tracker
             )
             adoptSlots(backends)
-            applySongReverbScale(songReverbScale)
             self.router = router
             songLoaded = true
             playing = false
@@ -489,13 +494,24 @@ public final class EngineRenderCore: @unchecked Sendable {
 
     /// Renders one block into caller buffers (callback or test owned).
     /// Commands drain first (block-start applies), then SequencerEngine advances (or tails
-    /// ring when paused/idle), then mix → master gain → limiter → tap.
+    /// ring when paused/idle), then mix → master gain → tap.
     /// Returns the transport update when advanced (nil when paused/idle).
     @discardableResult
     public func render(
         intoLeft outL: UnsafeMutablePointer<Float>,
         intoRight outR: UnsafeMutablePointer<Float>,
         frameCount: Int
+    ) -> TransportUpdate? {
+        render(intoLeft: outL, intoRight: outR, frameCount: frameCount) { _, _, _ in }
+    }
+
+    /// Offline test probe. Borrowed active sub-blocks only, after transport fades,
+    /// before listening DSP. Not an export API (e.g. pacing can later mute frames).
+    package func render(
+        intoLeft outL: UnsafeMutablePointer<Float>,
+        intoRight outR: UnsafeMutablePointer<Float>,
+        frameCount: Int,
+        observeMix: (UnsafePointer<Float>, UnsafePointer<Float>, Int) -> Void
     ) -> TransportUpdate? {
         precondition(frameCount <= Self.maxBlockFrames, "block exceeds 4096 (E17 contract)")
         guard frameCount > 0 else { return nil }
@@ -527,84 +543,73 @@ public final class EngineRenderCore: @unchecked Sendable {
         settleRelease()
         outL.initialize(repeating: 0, count: frameCount)
         outR.initialize(repeating: 0, count: frameCount)
+        renderedFrames = frameCount
         var update: TransportUpdate?
-        if playing, songLoaded, !seekMuted {
-            var subOffset = 0
-            update = sequencer.advance(
-                frameCount: frameCount, clock: clock, router: router
-            ) { [self] frames, fadeStart, fadeEnd in
-                renderBackends(
-                    frames: frames, at: subOffset, outL: outL, outR: outR,
-                    fadeStart: fadeStart, fadeEnd: fadeEnd
-                )
-                lastFadeGain = fadeEnd
-                runSoundStage(
-                    outL + subOffset, outR + subOffset, frames: frames,
-                    tailElapsed: sequencer.tailElapsedFrames)
-                let rms = measureRMS(outL + subOffset, outR + subOffset, frames: frames)
-                subOffset += frames
-                return rms
-            }
-            if let update {
-                // Fold pacing freeze (§6.4): the sequencer rings backends
-                // through (digest progresses) but frozen frames stay muted
-                // until MIDIPlayerEngine resumes — frames before the freeze offset hold
-                // valid pre-fold audio and are kept.
-                if let muteAt = update.muteFromFrame {
-                    let muted = max(0, frameCount - muteAt)
-                    (outL + muteAt).initialize(repeating: 0, count: muted)
-                    (outR + muteAt).initialize(repeating: 0, count: muted)
+        if playing, songLoaded, !seekMuted, !mixerFailed {
+            if let end = pendingEnd {
+                update = drainListening(end, outL, outR, offset: 0, capacity: frameCount)
+            } else {
+                var offset = 0
+                var sourceFrames = 0
+                var next = sequencer.advance(frameCount: frameCount, clock: clock, router: router) {
+                    [self] frames, fadeStart, fadeEnd in
+                    let l = outL + offset
+                    let r = outR + offset
+                    renderBackends(
+                        frames: frames, at: offset, outL: outL, outR: outR,
+                        fadeStart: fadeStart, fadeEnd: fadeEnd)
+                    observeMix(l, r, frames)
+                    lastFadeGain = fadeEnd
+                    offset += frames
+                    // The sequencer still asks backends for padding at the end of a window.
+                    // It is not source material and cannot enter the listening chain.
+                    if sequencer.isEndPadding { return -Float.infinity }
+                    let rms = measureRMS(l, r, frames: frames)
+                    sourceFrames = offset
+                    if fxBoundarySeen != sequencer.hardBoundaryCount {
+                        fxBoundarySeen = sequencer.hardBoundaryCount
+                        listening?.reset()
+                    }
+                    if !sequencer.isAwaitingPacing { listening?.process(l, r, frames) }
+                    return rms
                 }
-                writeUpdate(update)
-                if update.reachedEnd {
-                    // Sticky end (P0): halt here — later blocks take the
-                    // paused/idle path (tails ring, tap holds), so the
-                    // snapshot keeps reachedEnd until an explicit state
-                    // change clears it. Halting BEFORE the tap gate below
-                    // also keeps clearTap() from being overwritten by this
-                    // block's tail write (p.8 baseline flatline holds).
-                    playing = false
-                    clearTap()
-                    // The tail already decayed through the sequencer's
-                    // wait; anything still sounding is stuck or has a
-                    // release longer than the cap. Silence the backends
-                    // so idle renders stay silent instead of ringing the
-                    // last note into the next song (sequencer design:
-                    // "MIDIPlayerEngine silences backends on ended").
-                    for b in 0..<adoptedCount {
-                        slots[b]?.allSoundOff(port: nil)
+                if let muteAt = next.muteFromFrame {
+                    (outL + muteAt).initialize(repeating: 0, count: frameCount - muteAt)
+                    (outR + muteAt).initialize(repeating: 0, count: frameCount - muteAt)
+                }
+                if next.reachedEnd {
+                    for b in 0..<adoptedCount { slots[b]?.allSoundOff(port: nil) }
+                    renderedFrames = sourceFrames
+                    if let listening {
+                        listening.beginDrain(sourceTail: sequencer.tailElapsedFrames)
+                        next = drainListening(
+                            next, outL, outR, offset: sourceFrames, capacity: frameCount)
                     }
                 }
+                update = next
+                publishTelemetryIfDirty()
             }
-            publishTelemetryIfDirty()
-        } else if seekMuted {
-            // Pacing gate (§6.3): backends keep rendering (command channel digests on
-            // rendered samples — stopping would deadlock the gate), cursor
-            // frozen, mix zeroed (silent output, flatlined tap via post).
+            if let update, !mixerFailed {
+                writeUpdate(update)
+                if update.reachedEnd {
+                    playing = false
+                    clearTap()
+                }
+            }
+        } else if seekMuted || !playing || !songLoaded {
+            // Backends may need to advance a command digest even during silence. Never
+            // advance the listening mixer while paused, waiting for pacing, or idle.
             renderBackendsDirect(
-                frames: frameCount, outL: outL, outR: outR, frozenGain: lastFadeGain
-            )
+                frames: frameCount, outL: outL, outR: outR, frozenGain: lastFadeGain)
             outL.initialize(repeating: 0, count: frameCount)
             outR.initialize(repeating: 0, count: frameCount)
-        } else {
-            // Paused/idle: tails ring at the frozen fade gain; the tap holds
-            // (p.8: pause freezes the last frame — it must NOT track tails).
-            renderBackendsDirect(
-                frames: frameCount, outL: outL, outR: outR, frozenGain: lastFadeGain
-            )
-            // Natural end can leave the DSP running here while the engine
-            // waits for the next command. Never undo the wet fade at the cap.
-            let tailElapsed = sequencer.tailElapsedFrames
-            let reachedTailCap = Double(tailElapsed) >= MasterFXChain.tailCapSeconds * sampleRate
-            runSoundStage(
-                outL, outR, frames: frameCount, tailElapsed: reachedTailCap ? tailElapsed : -1)
         }
-        for i in 0..<frameCount {
-            let gain = masterGain.next()
-            outL[i] *= gain
-            outR[i] *= gain
+        if mixerFailed {
+            outL.initialize(repeating: 0, count: frameCount)
+            outR.initialize(repeating: 0, count: frameCount)
+            renderedFrames = 0
+            update = nil
         }
-        limiter.process(left: outL, right: outR, count: frameCount)
         if playing, songLoaded {
             tap.writeMono(left: outL, right: outR, count: frameCount)
         }
@@ -715,7 +720,6 @@ public final class EngineRenderCore: @unchecked Sendable {
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .unload:
                 supersedePacedSeek()
-                fx.hardClear(fadeOldTail: true)
                 sequencer.pausePlayback()
                 playing = false
                 songLoaded = false
@@ -727,7 +731,6 @@ public final class EngineRenderCore: @unchecked Sendable {
                 supersedePacedSeek()
                 // The destination may play in this same block. Drop the old
                 // tail before it, including on seeks without a pacing gate.
-                fx.hardClear(fadeOldTail: false)
                 sequencer.applySeek(package)
                 // Clear BEFORE the completion posts (the completion is MIDIPlayerEngine's
                 // barrier: once it lands, no stale ended can surface).
@@ -782,8 +785,11 @@ public final class EngineRenderCore: @unchecked Sendable {
             case .loopMode(let mode):
                 sequencer.applyLoopMode(mode)
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
+            case .setMixer(let snapshot):
+                listening?.set(snapshot)
+                complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .setMasterGain(let gain):
-                masterGain.setTarget(gain)
+                listening?.setGain(gain)
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .setBackendParameter(let key, let value):
                 applyBackendParameter(key: key, value: value)
@@ -805,14 +811,9 @@ public final class EngineRenderCore: @unchecked Sendable {
             case .acquireBackend(let index, let backend):
                 finishAcquire(
                     index: index, backend: backend, seq: cmd.sequence, gen: cmd.generation)
-            case .setSoundStage(let rt):
-                fx.apply(rt)
-                applySongReverbScale(rt.songReverbScale)
-                complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .commitSong(let payload):
                 supersedePacedSeek()
                 // Commit can continue rendering inside the current block.
-                fx.hardClear(fadeOldTail: false)
                 commitSong(payload)
                 complete(.songCommitted, seq: cmd.sequence, gen: cmd.generation)
             case .retireGeneration(let generation):
@@ -821,39 +822,22 @@ public final class EngineRenderCore: @unchecked Sendable {
         }
     }
 
-    /// Chain insert (sub-block callback / paused path): content boundaries
-    /// seen by the sequencer (Type 2 switch, fade end) cut the old tails
-    /// first, then the chain processes in place.
-    @inline(__always)
-    private func runSoundStage(
-        _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, frames: Int,
-        tailElapsed: Int64
-    ) {
-        let boundary = sequencer.hardBoundaryCount
-        if boundary != fxBoundarySeen {
-            fxBoundarySeen = boundary
-            fx.hardClear(fadeOldTail: false)
+    private func drainListening(
+        _ end: TransportUpdate, _ left: UnsafeMutablePointer<Float>,
+        _ right: UnsafeMutablePointer<Float>, offset: Int, capacity: Int
+    ) -> TransportUpdate {
+        guard let listening else { return end }
+        let result = listening.drain(left + offset, right + offset, capacity - offset)
+        renderedFrames = offset + result.written
+        if renderedFrames < capacity {
+            (left + renderedFrames).initialize(repeating: 0, count: capacity - renderedFrames)
+            (right + renderedFrames).initialize(repeating: 0, count: capacity - renderedFrames)
         }
-        if sequencer.isAwaitingPacing { return }
-        fx.process(left: l, right: r, frames: frames, tailElapsedFrames: tailElapsed)
+        var next = end
+        next.reachedEnd = result.done
+        pendingEnd = result.done ? nil : end
+        return next
     }
-
-    private func applySongReverbScale(_ scale: Float) {
-        songReverbScale = scale
-        for i in 0..<adoptedCount { slots[i]?.setSongReverbScale(scale) }
-    }
-
-    /// Control side, BEFORE the first render only (export / tests / launch):
-    /// installs the snapshot with no engage fade and applies the in-song
-    /// reverb scale to the adopted backends.
-    public func setSoundStageStopped(_ rt: SoundStageRT) {
-        fx.apply(rt)
-        fx.snapEngage()
-        applySongReverbScale(rt.songReverbScale)
-    }
-
-    /// True while the effect chain leaves the audio untouched.
-    public var soundStageBypassed: Bool { fx.isBypassed }
 
     private func complete(_ completion: AudioCompletion, seq: UInt64, gen: UInt64) {
         commands.postCompletion(completion, sequence: seq, generation: gen)
@@ -904,7 +888,6 @@ public final class EngineRenderCore: @unchecked Sendable {
             preconditionFailure("E17 renders AudioSynthBackends (E19 guarantees)")
         }
         released[index] = false
-        slots[index]?.setSongReverbScale(songReverbScale)
         releaseFades[index].snapTo(1.0)  // fresh start (no fade-in — new attacks)
         refreshSlotCasts()
         complete(.backendAcquired(index), seq: seq, gen: gen)
@@ -930,7 +913,6 @@ public final class EngineRenderCore: @unchecked Sendable {
                 throw ExclusiveRenderError.busy
             }
             if !songLoaded { primeUnderGate(payload) }
-            fx.hardClear(fadeOldTail: false)
             commitSong(payload)
             for case let backend as ArenaConsumingBackend in payload.midiBackends {
                 backend.setActiveArena(arena)
@@ -944,7 +926,6 @@ public final class EngineRenderCore: @unchecked Sendable {
             tracker: payload.tracker
         )
         adoptSlotsForPrime(payload.midiBackends)
-        applySongReverbScale(songReverbScale)
         rebuildMirror(from: payload.midiBackends)
         router = payload.router
         songLoaded = true
@@ -961,7 +942,6 @@ public final class EngineRenderCore: @unchecked Sendable {
             let retained = slots.compactMap { $0 }
             if songLoaded {
                 sequencer.pausePlayback()
-                fx.hardClear(fadeOldTail: false)
                 clearTap()
                 resetTransport(position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
             }
@@ -1020,7 +1000,6 @@ public final class EngineRenderCore: @unchecked Sendable {
         for i in adoptedCount..<Self.maxBackends {
             slots[i] = nil
         }
-        applySongReverbScale(songReverbScale)
         rebuildMirror(from: payload.midiBackends)
         refreshSlotCasts()
         router = payload.router
@@ -1160,6 +1139,9 @@ public final class EngineRenderCore: @unchecked Sendable {
     /// from command handlers; the stopped entry points below call it with
     /// exclusive ownership (no render in flight — same single-writer rule).
     private func resetTransport(position: SongPosition) {
+        pendingEnd = nil
+        listening?.reset()
+        fxBoundarySeen = sequencer.hardBoundaryCount
         writeUpdate(
             TransportUpdate(
                 position: position, reachedEnd: false, didLoop: false,

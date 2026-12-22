@@ -32,6 +32,7 @@ struct ExportView: View {
     @State private var rounds = 1
     @State private var fadeText = "0"
     @State private var limitText = "0"
+    @State private var mix: ExportCoordinator.Mix = .standard
     @State private var applyPerformance: Bool
     @State private var video = VideoExportSettings()
     /// The title last typed by the app itself (not the user), so a scope
@@ -178,6 +179,12 @@ struct ExportView: View {
                     )
                     .labelsHidden()
                 }
+                Picker(L10n.tr("ExportView.mix"), selection: $mix) {
+                    Text(L10n.tr("ExportView.mix.standard")).tag(ExportCoordinator.Mix.standard)
+                    Text(L10n.tr("ExportView.mix.headphones")).tag(ExportCoordinator.Mix.headphones)
+                    Text(L10n.tr("ExportView.mix.raw")).tag(ExportCoordinator.Mix.raw)
+                }
+                .pickerStyle(.menu)
                 Toggle(L10n.tr("ui.9e32ecf735"), isOn: $applyPerformance)
                     .font(.body)
                 if isBatch {
@@ -376,7 +383,7 @@ struct ExportView: View {
             player.exports.exportMedia(
                 targets: targets, to: dir, mediaFormat: mediaFormat, quality: q,
                 rounds: rounds, fade: fade, limit: limit > 0 ? limit : nil,
-                applyCurrentPerformance: applyPerformance, videoSettings: video)
+                applyCurrentPerformance: applyPerformance, mix: mix, videoSettings: video)
         } else if let target = targets.first {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [mediaFormat.contentType]
@@ -386,7 +393,7 @@ struct ExportView: View {
             player.exports.exportMedia(
                 targets: [target], to: url, mediaFormat: mediaFormat, quality: q,
                 rounds: rounds, fade: fade, limit: limit > 0 ? limit : nil,
-                applyCurrentPerformance: applyPerformance, videoSettings: video)
+                applyCurrentPerformance: applyPerformance, mix: mix, videoSettings: video)
         }
     }
 }

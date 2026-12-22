@@ -129,6 +129,14 @@ public struct EffectParameters: Sendable, Equatable {
 }
 
 extension EffectParameters {
+    /// FluidSynth 2.6.4 native defaults (fluid_synth.h); levels are relative to native returns.
+    public static var fluidSynthDefault: EffectParameters {
+        EffectParameters(
+            reverbType: .hall, reverbLevel: 1, reverbTime: 0.5,
+            chorusLevel: 1, chorusRateHz: 0.2, chorusDepthMs: 4.25,
+            delayLevel: 0, delayTimeMs: 0, delayFeedback: 0)
+    }
+
     /// Hall reverb and Chorus use unity return; System Delay return is off.
     /// Channels still need a nonzero send to feed each effect.
     public static var powerOnDefault: EffectParameters {

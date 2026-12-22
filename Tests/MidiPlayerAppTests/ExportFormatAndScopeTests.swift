@@ -253,6 +253,32 @@ private final class Harness {
 }
 
 @Suite(TraditionalChinese()) struct ExportMediaIntegrationTests {
+    @Test @MainActor func listeningMixExportModes() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let song = try h.song("mix.mid")
+        let (targets, _) = ExportTarget.resolve(items: [h.item(song)])
+        func export(_ mix: ExportCoordinator.Mix) async throws -> Data {
+            let out = h.root.appendingPathComponent(UUID().uuidString + ".wav")
+            h.player.exports.exportMedia(
+                targets: targets, to: out, mediaFormat: .wav,
+                quality: ExportQuality(bitDepth: .float32), rounds: 1, fade: 0, limit: 0.4,
+                mix: mix)
+            await h.waitForExportIdle()
+            return try Data(contentsOf: out)
+        }
+        let source = try await export(.raw)
+        h.player.updateMixerSettings { $0.reverbMix = 0.5 }
+        let standard = try await export(.standard)
+        h.player.updateMixerSettings { $0.crossfeed = true }
+        let standardWithHeadphones = try await export(.standard)
+        let headphones = try await export(.headphones)
+        let raw = try await export(.raw)
+        #expect(source.count > 44 && source == raw)
+        #expect(standard == standardWithHeadphones)
+        #expect(standard != source && headphones != standard)
+    }
+
     @Test @MainActor func singleExportWritesEachFormat() async throws {
         let h = try Harness()
         defer { h.tearDown() }

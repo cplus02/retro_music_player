@@ -75,6 +75,7 @@ public final class AudioEngine: @unchecked Sendable {
     /// `.audioDeviceUnavailable` with no usable output (MIDIPlayerEngine → failed state).
     /// Boots paused (MIDIPlayerEngine loads, then sends `.play` — never auto-sounds).
     public func start() throws {
+        guard !core.mixerFailed else { throw EngineError.backendInitFailed("SharedMixer") }
         startLock.lock()
         defer { startLock.unlock() }
         // Output devices can be briefly unavailable right after launch or a

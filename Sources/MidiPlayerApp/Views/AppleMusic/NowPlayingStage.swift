@@ -248,9 +248,9 @@ struct NowPlayingStage: View {
         .fixedSize()
     }
 
-    /// 音場／EQ 快速面板（點開 popover；完整設定在設定視窗）。啟用時圖示與文字用琥珀色。
+    /// 快速面板和設定視窗共用混音控制。效果不是預設值時，以琥珀色標示。
     private var soundStageButton: some View {
-        let on = shell.soundStage.enabled
+        let on = shell.mixerEffectsActive
         return Button {
             showSoundStage.toggle()
         } label: {

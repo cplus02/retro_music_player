@@ -163,9 +163,7 @@ public struct CompatEngine: Sendable {
         PresetTables.warm()
         ports = profiles.map { PortState(standard: $0.standard) }
         configs = profiles.map { PortConfig(caps: $0.caps, catalogs: $0.catalogs) }
-        for port in ports.indices where configs[port].caps.contains(.ymfmidi) {
-            applyYmfmidiDriverDefaults(port: port)
-        }
+        for port in ports.indices { applyBackendDefaults(port: port) }
     }
 
     /// RT-safe §7.4 handoff primitive: exchanges full state with another
@@ -296,6 +294,17 @@ public struct CompatEngine: Sendable {
     }
 
     // MARK: - Controllers
+
+    /// Keep seek snapshots consistent with the synth, without changing other backends.
+    private mutating func applyBackendDefaults(port: Int) {
+        if configs[port].caps.contains(.nativeSynthParameters) {
+            ports[port].effectParams = .fluidSynthDefault
+            for channel in 0..<16 { ports[port].channels[channel].controllers[91] = 0 }
+        }
+        if configs[port].caps.contains(.ymfmidi) {
+            applyYmfmidiDriverDefaults(port: port)
+        }
+    }
 
     /// ymfmidi-profile reset defaults: the upstream driver's channels power
     /// on with volume 127 (the §5.5 table's 100 is the professional/other
@@ -1035,6 +1044,17 @@ public struct CompatEngine: Sendable {
     private mutating func processEffectMacro(
         port: Int, macro: EffectMacroEvent, into output: inout CompatOutput
     ) {
+        // FluidSynth has no plate, feedback chorus, flanger or delay programs.
+        // Do not turn these into a different program through the portable macro table.
+        if configs[port].caps.contains(.nativeSynthParameters) {
+            switch macro {
+            case .gsReverbMacro(5...7), .gsReverbCharacter(5...7), .gm2ReverbType(8),
+                .gsChorusMacro(4...7), .gm2ChorusType(4...5), .gsReverbDelayFeedback:
+                dedupEmit(port: port, bit: Self.diagVariation, code: .unsupportedEffect, into: &output)
+                return
+            default: break
+            }
+        }
         let required: BackendCapabilities =
             switch macro {
             case .gsReverbMacro(let m), .gsReverbCharacter(let m):
@@ -1087,9 +1107,7 @@ public struct CompatEngine: Sendable {
         port: Int, standard: MIDIStandard, into output: inout CompatOutput
     ) {
         ports[port].systemReset(standard: standard)
-        if configs[port].caps.contains(.ymfmidi) {
-            applyYmfmidiDriverDefaults(port: port)
-        }
+        applyBackendDefaults(port: port)
         output.appendCall(.reset(port: UInt8(port), standard: standard))
         for c in 0..<16 {
             output.appendEvent(

@@ -60,7 +60,10 @@ public final class PlayerControlService {
             guard args.count == 1 else { throw ControlError.invalid("Usage: rmp capabilities") }
             return [
                 "protocolVersion": 1, "commands": Self.commands, "settings": true,
-                "persistentSettings": ["synth fm mode", "synth fm bank"],
+                "persistentSettings": [
+                    "synth fm mode", "synth fm bank", "soundstage eq-band", "soundstage stereo-width",
+                    "soundstage reverb-mix", "soundstage crossfeed", "soundstage reset",
+                ],
             ] as [String: Any]
         case "quit":
             guard args.count == 1 else { throw ControlError.invalid("Usage: rmp quit") }

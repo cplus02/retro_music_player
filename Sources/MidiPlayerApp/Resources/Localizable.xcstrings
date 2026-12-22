@@ -1,6 +1,98 @@
 {
   "sourceLanguage": "zh-Hant",
   "strings": {
+    "ExportView.mix": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "後期混音"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listening Mix"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出力ミックス"
+          }
+        }
+      }
+    },
+    "ExportView.mix.standard": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一般（不含耳機交叉混音）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard (No Crossfeed)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "標準（クロスフィードなし）"
+          }
+        }
+      }
+    },
+    "ExportView.mix.headphones": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "耳機版（含交叉混音）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Headphones (With Crossfeed)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヘッドホン用（クロスフィードあり）"
+          }
+        }
+      }
+    },
+    "ExportView.mix.raw": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原音（不套用後期效果或限幅）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Raw (No Effects or Limiter)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原音（後処理・リミッターなし）"
+          }
+        }
+      }
+    },
     "shortSkip.button": {
       "extractionState": "manual",
       "localizations": {

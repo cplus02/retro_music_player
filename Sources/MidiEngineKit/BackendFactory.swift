@@ -69,7 +69,7 @@ struct LiveBackendFactory: BackendFactory {
     func build(_ target: BackendID, context: BackendBuildContext) throws -> BuiltBackend {
         switch target {
         case .fluidsynth:
-            let backend = FluidSynthBackend(dryXGFallback: true)
+            let backend = FluidSynthBackend()
             // §5：App 一律走動態取樣載入（載歌時先 pin 歌用到的 preset）。
             // 環境變數僅供離線位元比對／診斷強制回靜態，預設為動態。
             let dynamic =

@@ -11,6 +11,8 @@ import MidiEngineKit
 @MainActor
 @Observable
 public final class ExportCoordinator {
+    public enum Mix: Hashable, Sendable { case standard, headphones, raw }
+
     public struct Context {
         public var tempoScale: Double = 1.0
         public var transpose: Int = 0
@@ -130,7 +132,7 @@ public final class ExportCoordinator {
     public func exportMedia(
         targets: [ExportTarget], to destination: URL, mediaFormat: ExportMediaFormat,
         quality: ExportQuality, rounds: Int, fade: Double, limit: Double?,
-        applyCurrentPerformance: Bool = false,
+        applyCurrentPerformance: Bool = false, mix: Mix = .standard,
         videoSettings: VideoExportSettings = VideoExportSettings()
     ) {
         guard exportTask == nil, !targets.isEmpty else { return }
@@ -149,6 +151,8 @@ public final class ExportCoordinator {
         let liveTranspose = Int8(context.transpose)
         let liveMuted = context.mutedSources
         let liveSoloed = context.soloedSources
+        // Freeze the entire batch, including a slider change still waiting on the audio actor.
+        let listening = settings.mixerSettings
         let backend = context.backendSelection
         let standard = context.standardOverride
         let trim = settings.trimLeadingSilence
@@ -194,6 +198,8 @@ public final class ExportCoordinator {
                     transpose: applyCurrentPerformance ? liveTranspose : 0,
                     mutedSources: applyCurrentPerformance ? liveMuted : [],
                     soloedSources: applyCurrentPerformance ? liveSoloed : [],
+                    applySoundStage: mix != .raw, mixerSettings: listening,
+                    exportHeadphones: mix == .headphones,
                     progress: { report($0 * share) })
             }
             guard mediaFormat.needsTranscode else {

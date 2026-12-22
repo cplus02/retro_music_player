@@ -15,6 +15,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify shared mixer source snapshot
+        run: bash Scripts/verify-shared-mixer.sh
+
       - name: Architecture guard
         run: bash Scripts/check-architecture.sh
 

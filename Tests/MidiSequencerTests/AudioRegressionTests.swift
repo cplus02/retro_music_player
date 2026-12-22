@@ -2,8 +2,8 @@
 // E21: audio regression suite (§7.4, §9.2).
 //
 // Renders programmatic songs through the full production pipeline
-// (SequencerEngine + CompatEngine + FluidSynthBackend + PortEffectsUnit +
-// SoftLimiter via OfflineAudioExporter, GeneralUser-GS.sf2) and asserts
+// (SequencerEngine + CompatEngine + FluidSynth native effects via
+// OfflineAudioExporter, GeneralUser-GS.sf2) and asserts
 // RMS / peak / spectral-centroid TOLERANCES — never bit-exact compares, so
 // FluidSynth upgrades and DSP retunes don't break the suite.
 //

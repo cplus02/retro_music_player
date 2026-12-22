@@ -1,0 +1,121 @@
+Subject: [PATCH] Opt-in contiguous MIDI channels per native FX group and group reset
+
+RMP renders four independent 16-channel ports through one serialized synth.
+Keep upstream routing by default. Do not change either effect algorithm.
+
+--- a/include/fluidsynth/synth.h
++++ b/include/fluidsynth/synth.h
+@@ -248,7 +248,9 @@
+ FLUIDSYNTH_API int fluid_synth_count_audio_channels(fluid_synth_t *synth);
+ FLUIDSYNTH_API int fluid_synth_count_audio_groups(fluid_synth_t *synth);
+ FLUIDSYNTH_API int fluid_synth_count_effects_channels(fluid_synth_t *synth);
+ FLUIDSYNTH_API int fluid_synth_count_effects_groups(fluid_synth_t *synth);
++/* RMP: caller serializes with fluid_synth_process(). */
++FLUIDSYNTH_API int fluid_synth_reset_effects_group(fluid_synth_t *synth, int group);
+ 
+ FLUID_DEPRECATED FLUIDSYNTH_API void fluid_synth_set_sample_rate(fluid_synth_t *synth, float sample_rate);
+ FLUIDSYNTH_API void fluid_synth_set_gain(fluid_synth_t *synth, float gain);
+--- a/src/synth/fluid_synth.h
++++ b/src/synth/fluid_synth.h
+@@ -139,7 +139,8 @@
+     int audio_channels;                /**< the number of audio channels (1 channel=left+right) */
+     int audio_groups;                  /**< the number of (stereo) 'sub'groups from the synth. Typically equal to audio_channels. */
+     int effects_channels;              /**< the number of effects channels (>= 2) */
+     int effects_groups;                /**< the number of effects units (>= 1) */
++    int effects_group_size;            /* consecutive MIDI channels per effects group */
+     int state;                         /**< the synthesizer state */
+     fluid_atomic_uint_t ticks_since_start;    /**< the number of audio samples since the start */
+     unsigned int start;                /**< the start in msec, as returned by system clock */
+--- a/src/synth/fluid_voice.c
++++ b/src/synth/fluid_voice.c
+@@ -359,7 +359,8 @@
+ 
+     /* Set up buffer mapping, should be done more flexible in the future. */
+     i = 2 * channel->synth->audio_groups;
+-    i += (voice->chan % channel->synth->effects_groups) * channel->synth->effects_channels;
++    i += ((voice->chan / channel->synth->effects_group_size) % channel->synth->effects_groups)
++         * channel->synth->effects_channels;
+     UPDATE_RVOICE_GENERIC_I2(fluid_rvoice_buffers_set_mapping, &voice->rvoice->buffers, 2, i + SYNTH_REVERB_CHANNEL);
+     UPDATE_RVOICE_GENERIC_I2(fluid_rvoice_buffers_set_mapping, &voice->rvoice->buffers, 3, i + SYNTH_CHORUS_CHANNEL);
+ 
+--- a/src/synth/fluid_synth.c
++++ b/src/synth/fluid_synth.c
+@@ -254,7 +254,8 @@
+     fluid_settings_register_int(settings, "synth.audio-channels", 1, 1, 128, 0);
+     fluid_settings_register_int(settings, "synth.audio-groups", 1, 1, 128, 0);
+     fluid_settings_register_int(settings, "synth.effects-channels", 2, 2, 2, 0);
+     fluid_settings_register_int(settings, "synth.effects-groups", 1, 1, 128, 0);
++    fluid_settings_register_int(settings, "synth.effects-group-size", 1, 1, 256, 0);
+     fluid_settings_register_num(settings, "synth.sample-rate", 44100.0, 8000.0, 96000.0, 0);
+     fluid_settings_register_int(settings, "synth.device-id", 16, 0, 127, 0);
+ #ifdef ENABLE_MIXER_THREADS
+@@ -797,7 +798,8 @@
+     fluid_settings_getint(settings, "synth.audio-channels", &synth->audio_channels);
+     fluid_settings_getint(settings, "synth.audio-groups", &synth->audio_groups);
+     fluid_settings_getint(settings, "synth.effects-channels", &synth->effects_channels);
+     fluid_settings_getint(settings, "synth.effects-groups", &synth->effects_groups);
++    fluid_settings_getint(settings, "synth.effects-group-size", &synth->effects_group_size);
+     fluid_settings_getnum_float(settings, "synth.gain", &synth->gain);
+     fluid_settings_getint(settings, "synth.device-id", &synth->device_id);
+     fluid_settings_getint(settings, "synth.cpu-cores", &synth->cores);
+@@ -2959,8 +2961,31 @@
+ 
+     return FLUID_OK;
+ }
+ 
++int fluid_synth_reset_effects_group(fluid_synth_t *synth, int group)
++{
++    int i, remaining;
++    fluid_real_t *left, *right;
++    fluid_return_val_if_fail(synth != NULL && group >= 0 && group < synth->effects_groups, FLUID_FAILED);
++    fluid_synth_api_enter(synth);
++    /* Discard the unconsumed wet suffix of a partial render quantum as well. */
++    remaining = (FLUID_BUFSIZE - synth->cur % FLUID_BUFSIZE) % FLUID_BUFSIZE;
++    if(remaining)
++    {
++        fluid_rvoice_mixer_get_fx_bufs(synth->eventhandler->mixer, &left, &right);
++        for(i = 0; i < synth->effects_channels; ++i)
++        {
++            int offset = (group * synth->effects_channels + i) * FLUID_BUFSIZE
++                         * FLUID_MIXER_MAX_BUFFERS_DEFAULT + synth->cur;
++            FLUID_MEMSET(left + offset, 0, remaining * sizeof(*left));
++            FLUID_MEMSET(right + offset, 0, remaining * sizeof(*right));
++        }
++    }
++    fluid_synth_update_mixer(synth, fluid_rvoice_mixer_reset_fx_group, group, 0.0f);
++    FLUID_API_RETURN(FLUID_OK);
++}
++
+ /**
+  * Reset reverb engine
+  * @param synth FluidSynth instance
+  * @return #FLUID_OK on success, #FLUID_FAILED otherwise
+--- a/src/rvoice/fluid_rvoice_mixer.h
++++ b/src/rvoice/fluid_rvoice_mixer.h
+@@ -78,7 +78,8 @@
+ DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_set_reverb_params);
+ 
+ DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_reset_reverb);
+ DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_reset_chorus);
++DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_reset_fx_group);
+ 
+ 
+ 
+--- a/src/rvoice/fluid_rvoice_mixer.cpp
++++ b/src/rvoice/fluid_rvoice_mixer.cpp
+@@ -1304,7 +1304,15 @@
+     }
+ }
+ 
++DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_reset_fx_group)
++{
++    fluid_rvoice_mixer_t *mixer = static_cast<fluid_rvoice_mixer_t *>(obj);
++    const int group = param[0].i;
++    fluid_revmodel_reset(mixer->fx[group].reverb);
++    fluid_chorus_reset(mixer->fx[group].chorus);
++}
++
+ DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_reset_reverb)
+ {
+     fluid_rvoice_mixer_t *mixer = static_cast<fluid_rvoice_mixer_t *>(obj);
+     int i;

@@ -380,6 +380,9 @@ public final class SequencerEngine: @unchecked Sendable {
     private var tailLowFrames: Int64 = 0
     private var tailTotalFrames: Int64 = 0
     private var songEnded = false
+    /// During advance's render callback only: the song already ended and these frames
+    /// merely fill the device window. The host may drain its own effects here instead.
+    package var isEndPadding: Bool { songEnded }
     private var awaitingPacing = false
     private var pendingFold = false
     /// Strictly monotonic fold-freeze counter (never reset across songs/seeks).

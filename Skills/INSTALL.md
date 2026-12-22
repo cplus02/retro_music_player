@@ -8,6 +8,8 @@ TUI：`1` 瀏覽、`2` LCD、`3` 聲道／曲目、`4` 待播佇列。`Tab` 切�
 
 `rmp synth fm status` 可查詢 FM 模式與音色檔。按 `y` 開啟音源面板後，`m` 切換原版／專業版，`b` 輸入 WOPL 絕對路徑，`x` 恢復內建音色。模式與音色檔會保留到下次啟動；`rmp synth use ymf262` 則只在本次工作階段切換音源。
 
+`rmp soundstage status` 可查詢音場。預設開啟殘響 30%。按 `g` 調整十段 EQ、殘響比例、立體聲寬度或耳機串音，變更會自動儲存。指令範例：`rmp soundstage reverb-mix 20%`、`rmp soundstage stereo-width 1.25`。百分比需加 `%`；`rmp soundstage reset` 會儲存預設值，不能用來復原上次調整。
+
 ## 給安裝代理：先檢查，再決定
 
 以下範例都在解壓後含本檔的資料夾執行。只在使用者要求安裝時操作。不要使用 sudo、修改系統設定、移除隔離屬性、繞過 Gatekeeper 或關閉已開啟的播放器。不要輸出完整環境變數或讀取 AI 憑證。

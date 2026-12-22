@@ -165,6 +165,29 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     #expect(engine.portState(port: 0)!.masterVolume == 1.0)
 }
 
+@Test func fluidNativeDefaultsAndUnsupportedGSDelay() {
+    let caps: BackendCapabilities = [.nativeSynthParameters, .reverb, .chorus]
+    var engine = makeEngine(standard: .gs, caps: caps)
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: caps)
+    var output = CompatOutput()
+    #expect(engine.channelState(port: 0, channel: 0)!.controllers[91] == 0)
+    run(&engine, cc(0, 91, 40), backend: backend, output: &output)
+    #expect(engine.channelState(port: 0, channel: 0)!.controllers[91] == 40)
+    let unsupported: [EffectMacroEvent] = [
+        .gsReverbMacro(6), .gsChorusMacro(7), .gsChorusMacro(4), .gm2ChorusType(5),
+        .gsReverbMacro(5), .gm2ReverbType(8),
+    ]
+    for macro in unsupported {
+        run(&engine, sysEx(.effect(macro), arena: &arena), backend: backend, output: &output)
+        #expect(output.callCount == 0)
+    }
+    #expect(engine.portState(port: 0)!.effectParams == .fluidSynthDefault)
+    run(&engine, sysEx(.reset(.gs), arena: &arena), backend: backend, output: &output)
+    #expect(engine.channelState(port: 0, channel: 0)!.controllers[91] == 0)
+    #expect(engine.portState(port: 0)!.effectParams == .fluidSynthDefault)
+}
+
 @Test func resetEmitsCallAndDrums() {
     var engine = makeEngine()
     var arena = PayloadArena()

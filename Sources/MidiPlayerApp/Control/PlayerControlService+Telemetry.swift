@@ -110,7 +110,7 @@ extension PlayerControlService {
         dict["scoreSeconds"] = score
         dict["bpm"] = bpm.isFinite ? bpm : 0
         dict["voices"] = voices
-        dict["soundStageEnabled"] = vm.soundStage.enabled
+        dict["soundStageEnabled"] = vm.mixerEffectsActive
         dict["customTimbre"] =
             (vm.songMetadata?.mt32CustomTimbres ?? false) && vm.activeBackendID == .mt32
         dict["mt32CustomTimbres"] = vm.songMetadata?.mt32CustomTimbres ?? false

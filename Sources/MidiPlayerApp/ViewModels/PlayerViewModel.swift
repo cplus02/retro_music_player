@@ -81,9 +81,12 @@ public final class PlayerViewModel {
     public var lcdDisplaySource: DisplaySource?
     /// Backend that currently owns the live channels (nil until resolved).
     public private(set) var activeBackendID: BackendID?
-    /// 「音色與音場」 state shown by the Inspector (persisted write-through
-    /// by `updateSoundStage`; engine gets the latest value, debounced).
-    public internal(set) var soundStage = SoundStageSettings()
+    /// Shared by the settings pane, quick controls and effect indicators.
+    public internal(set) var mixerSettings: MixerSettings
+    public var mixerEffectsActive: Bool {
+        mixerSettings.reverbMix > 0 || mixerSettings.width != 1 || mixerSettings.crossfeed
+            || mixerSettings.eqDB.contains { $0 != 0 }
+    }
     /// Master mute (⌥⌘↓ / speaker button). While muted the engine gets
     /// `DesignTokens.muteGainDB`; `settings.masterGainDB` is untouched.
     public private(set) var isMasterMuted = false
@@ -100,7 +103,7 @@ public final class PlayerViewModel {
     public var effectiveMasterGainDB: Double {
         isMasterMuted ? DesignTokens.muteGainDB : sliderGainDB
     }
-    var soundStageTask: Task<Void, Never>?
+    @ObservationIgnored var mixerSettingsTask: Task<Void, Never>?
     public var channels: [DestinationKey: ChannelTelemetrySnapshot] = [:] {
         didSet {
             // Meter changes shouldn't invalidate the whole LCD.
@@ -264,7 +267,7 @@ public final class PlayerViewModel {
         self.recentFiles = settings.recentFilePaths.map { URL(fileURLWithPath: $0) }
         self.backendSelection = settings.backendSelection
         self.analyzer = SpectrumAnalyzer()
-        self.soundStage = settings.soundStage
+        self.mixerSettings = settings.mixerSettings
         self.transport = TransportController(
             engine: self.engine, settings: settings, toasts: toasts,
             analyzer: self.analyzer, persistenceHealth: persistenceHealth,
@@ -498,7 +501,7 @@ public final class PlayerViewModel {
             let tap = await self.engine.realtimePCMTap()
             self.analyzer.attach(tap: tap)
         }
-        restoreSoundStage()
+        if mixerSettings != MixerSettings() { pushMixerSettings() }
         observePersistenceHealth()
     }
 

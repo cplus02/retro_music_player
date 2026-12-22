@@ -220,7 +220,7 @@ private struct EphemeralDefaults {
         }
         fired("soundFontEntries", \.soundFontEntries) { $0.soundFontEntries = [] }
         fired("perStandardEntries", \.perStandardEntries) { $0.perStandardEntries = [:] }
-        fired("soundStage", \.soundStage) { $0.soundStage = SoundStageSettings() }
+        fired("mixerSettings", \.mixerSettings) { $0.mixerSettings = MixerSettings() }
         fired("automaticallyChecksForUpdates", \.automaticallyChecksForUpdates) {
             $0.automaticallyChecksForUpdates = true
         }

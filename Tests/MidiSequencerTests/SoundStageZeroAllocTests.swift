@@ -46,19 +46,18 @@ struct SoundStageZeroAllocTests {
         let core = try makeCore(tone: tone)
         var l = [Float](repeating: 0, count: 512)
         var r = l
-        let presets = SpacePreset.allCases
-        var settings: [SoundStageRT] = []
+        var settings: [MixerSnapshot] = []
         for i in 0..<64 {
-            var s = SoundStageSettings(
-                enabled: i % 13 != 0, space: .preset(presets[i % presets.count]),
-                spaceAmount: Float(i % 9) / 8, seat: ListeningSeat.allCases[i % 3])
-            s.stereoWidth = Float(i % 5) / 3
-            s.eq.gainsDB = (0..<10).map { Float(((i + $0) % 7) - 3) * 3 }
-            settings.append(s.resolved(sampleRate: 48_000, generation: UInt32(i)))
+            var s = MixerSettings()
+            s.reverbMix = Float(i % 9) / 8
+            s.width = Float(i % 5) / 3
+            s.crossfeed = i % 2 == 0
+            s.eqDB = (0..<10).map { Float(((i + $0) % 7) - 3) * 3 }
+            settings.append(MixerSnapshot(s))
         }
         // Warm up off-hook (first-use snaps, lazy state).
         for i in 0..<64 {
-            _ = core.commands.post(.setSoundStage(settings[i]), generation: 0, timeout: 5)
+            _ = core.commands.post(.setMixer(settings[i]), generation: 0, timeout: 5)
             _ = hooked(core, &l, &r, frames: 512)
             while core.commands.receiveCompletion(timeout: 0) != nil {}
         }
@@ -66,7 +65,7 @@ struct SoundStageZeroAllocTests {
         for i in 0..<400 {
             // The command (post) is control-thread work: keep it outside the window.
             _ = core.commands.post(
-                .setSoundStage(settings[i % settings.count]), generation: 0, timeout: 5)
+                .setMixer(settings[i % settings.count]), generation: 0, timeout: 5)
             counted += hooked(core, &l, &r, frames: i % 3 == 0 ? 512 : 333)
             while core.commands.receiveCompletion(timeout: 0) != nil {}
         }
@@ -76,17 +75,16 @@ struct SoundStageZeroAllocTests {
 
     @Test("seek hard boundaries allocate nothing in the chain")
     func boundaryZeroAlloc() throws {
-        let stage = SoundStageSettings(
-            enabled: true, space: .preset(.concertHall), spaceAmount: 0.8
-        )
-        .resolved(sampleRate: 48_000)
+        var settings = MixerSettings()
+        settings.reverbMix = 0.8
+        let stage = MixerSnapshot(settings)
         func boundaryAllocs(withStage: Bool) throws -> UInt64 {
             let tone = TestToneBackend()
             let core = try makeCore(tone: tone)
             var l = [Float](repeating: 0, count: 512)
             var r = l
             if withStage {
-                _ = core.commands.post(.setSoundStage(stage), generation: 0, timeout: 5)
+                _ = core.commands.post(.setMixer(stage), generation: 0, timeout: 5)
             }
             for _ in 0..<40 { _ = hooked(core, &l, &r, frames: 512) }
             while core.commands.receiveCompletion(timeout: 0) != nil {}

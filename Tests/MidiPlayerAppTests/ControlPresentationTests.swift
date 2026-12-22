@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Presentation control surface: GUI navigation state lives on the
-// shared AppCommandActions bridge, and SoundStage changes through the
-// CLI are immediate/session-only — they must never write settings.
+// shared AppCommandActions bridge; mixer changes persist across sessions.
 import Foundation
 import MidiAudio
 import MidiEngineKit
@@ -101,52 +100,76 @@ struct ControlPresentationTests {
         #expect(service.actions.instrumentChannel == nil)
     }
 
-    @Test @MainActor func soundStageChangesAreImmediateOnly() async throws {
+    @Test @MainActor func soundStagePersistsAndReportsMixerSettings() async throws {
         let (service, vm, settings) = try makeService()
-        let savedBefore = settings.soundStage
-        _ = try await service.presentation(["soundstage", "enable"])
-        _ = try await service.presentation(["soundstage", "space", "concert-hall"])
-        _ = try await service.presentation(["soundstage", "eq", "low", "3"])
-        _ = try await service.presentation(["soundstage", "seat", "back"])
-        #expect(vm.soundStage.enabled)
-        #expect(vm.soundStage.currentSpace == .concertHall)
-        #expect(vm.soundStage.simpleEQ.low == 3)
-        #expect(vm.soundStage.seat == .back)
-        // Nothing reached the persisted settings (the getter re-reads
-        // the defaults blob on every access).
-        #expect(settings.soundStage == savedBefore)
-        // Reset returns to the persisted values.
-        _ = try await service.presentation(["soundstage", "reset"])
-        #expect(vm.soundStage == savedBefore)
+        _ = try await service.execute(["soundstage", "eq-band", "1", "-12"])
+        _ = try await service.execute(["soundstage", "eq-band", "10", "12"])
+        _ = try await service.execute(["soundstage", "stereo-width", "2"])
+        _ = try await service.execute(["soundstage", "reverb-mix", "25%"])
+        _ = try await service.execute(["soundstage", "crossfeed", "toggle"])
+        var expected = MixerSettings()
+        expected.eqDB[0] = -12
+        expected.eqDB[9] = 12
+        expected.width = 2
+        expected.reverbMix = 0.25
+        expected.crossfeed = true
+        #expect(vm.mixerSettings == expected)
+        #expect(settings.mixerSettings == expected)
+        let stage = try #require(
+            try await service.execute(["soundstage", "status"]) as? [String: Any])
+        #expect(stage["enabled"] as? Bool == true)
+        #expect(stage["persisted"] as? Bool == true)
+        #expect(stage["eqBands"] as? [Double] == expected.eqDB.map { Double($0) })
+        #expect(stage["bandTitles"] as? [String] == MixerSettings.bandTitles)
+        #expect(stage["stereoWidth"] as? Double == 2)
+        #expect(stage["reverbMix"] as? Double == 0.25)
+        #expect(stage["headphoneCrossfeed"] as? Bool == true)
+        #expect(stage["space"] == nil && stage["eqPreset"] == nil)
+        let telemetry = await service.telemetryDict()
+        #expect(telemetry["soundStageEnabled"] as? Bool == true)
+
+        let reset = try #require(
+            try await service.execute(["soundstage", "reset"]) as? [String: Any])
+        #expect(reset["enabled"] as? Bool == true)
+        #expect(reset["reverbMix"] as? Double == Double(Float(0.3)))
+        #expect(vm.mixerSettings == MixerSettings())
+        #expect(settings.mixerSettings == MixerSettings())
     }
 
     @Test @MainActor func soundStageValidation() async throws {
-        let (service, vm, _) = try makeService()
-        await #expect(throws: ControlError.self) {
-            _ = try await service.presentation(["soundstage", "eq", "low", "99"])
+        let (service, vm, settings) = try makeService()
+        _ = try await service.execute(["soundstage", "stereo-width", "175%"])
+        let before = vm.mixerSettings
+        #expect(before.width == 1.75)
+        for args in [
+            ["eq-band", "0", "1"], ["eq-band", "11", "1"], ["eq-band", "2", "12.1"],
+            ["eq-band", "1", "nan"], ["stereo-width", "2.1"], ["stereo-width", "-0.1"],
+            ["reverb-mix", "1.1"], ["reverb-mix", "101%"], ["reverb-mix", "inf"],
+            ["crossfeed", "bad"], ["reset", "extra"], ["enable"], ["eq-preset", "jazz"],
+            ["space", "studio"], ["seat", "back"], ["song-reverb", "auto"],
+        ] {
+            await #expect(throws: ControlError.self) {
+                _ = try await service.execute(["soundstage"] + args)
+            }
         }
-        await #expect(throws: ControlError.self) {
-            _ = try await service.presentation(["soundstage", "space", "moon"])
-        }
-        await #expect(throws: ControlError.self) {
-            _ = try await service.presentation(["soundstage", "song-reverb", "auto", "50"])
-        }
+        #expect(vm.mixerSettings == before)
+        #expect(settings.mixerSettings == before)
         await #expect(throws: ControlError.self) {
             _ = try await service.presentation(["view", "instruments", "17"])
         }
-        #expect(vm.soundStage == SoundStageSettings())
     }
 
-    @Test @MainActor func soundStagePercentForms() async throws {
+    @Test @MainActor func soundStagePanelSharesViewStateWithoutChangingEffects() async throws {
         let (service, vm, _) = try makeService()
-        _ = try await service.presentation(["soundstage", "space-amount", "50"])
-        #expect(vm.soundStage.spaceAmount == 0.5)
-        _ = try await service.presentation(["soundstage", "stereo-width", "1.25"])
-        #expect(vm.soundStage.stereoWidth == 1.25)
-        _ = try await service.presentation(["soundstage", "song-reverb", "manual", "80"])
-        #expect(vm.soundStage.songReverbMode == .manual)
-        #expect(vm.soundStage.songReverbScale == 0.8)
-
+        let stage = try #require(
+            try await service.execute(["soundstage", "panel", "on"]) as? [String: Any])
+        #expect(stage["panelVisible"] as? Bool == true)
+        let view = try #require(
+            try await service.execute(["view", "soundstage-panel", "toggle"]) as? [String: Any])
+        #expect(view["soundStagePanelVisible"] as? Bool == false)
+        let nested = try #require(view["soundStage"] as? [String: Any])
+        #expect(nested["panelVisible"] as? Bool == false)
+        #expect(vm.mixerEffectsActive)
+        #expect(vm.mixerSettings.reverbMix == 0.3)
     }
-
 }

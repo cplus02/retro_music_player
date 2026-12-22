@@ -25,15 +25,10 @@ private func strongStage() -> SoundStageSettings {
 /// boundary start past (5 ms chain fade + look-ahead).
 private let settleFrames = 600
 
-/// Custom space whose wet signal starts ≥ 40 ms after the dry (pre-delay 30
-/// ms + earliest ER 10 ms), long RT60 so a surviving tail is unmistakable.
-private func lateWetStage() -> SoundStageSettings {
-    var custom = CustomSpace()
-    custom.preDelayMs = 30
-    custom.rt60 = 4
-    // Moderate amount: keeps the sum below the limiter so stage-on vs
-    // stage-off comparisons are not confounded by limiter gain reduction.
-    return SoundStageSettings(enabled: true, space: .custom(custom), spaceAmount: 0.35)
+private func lateWetStage() -> MixerSettings {
+    var s = MixerSettings()
+    s.reverbMix = 0.35
+    return s
 }
 
 private func peak(_ x: ArraySlice<Float>) -> Float { x.reduce(0) { max($0, abs($1)) } }
@@ -53,7 +48,7 @@ private func segment(index: Int, endTick: UInt32) -> PreparedSegment {
 
 /// Type 2 style song: seg0 (note on at 0, unclosed → EOT releases it) then
 /// seg1 (note on at its tick 0, ends at 100000).
-private func type2Payload(firstEnd: UInt32, tone: TestToneBackend) throws
+func type2Payload(firstEnd: UInt32, tone: TestToneBackend, silentFirst: Bool = false) throws
     -> (CommitSongPayload, PortRouting)
 {
     var segs = [segment(index: 0, endTick: firstEnd), segment(index: 5, endTick: 100_000)]
@@ -64,7 +59,7 @@ private func type2Payload(firstEnd: UInt32, tone: TestToneBackend) throws
     }
     let song = PreparedSong(segments: segs, mode: .concatenate, totalSeconds: offset)
     let routing = makeRouting()
-    let raws0 = [voice(.noteOn, tick: 0, channel: 0, data1: 60, data2: 100)]
+    let raws0 = silentFirst ? [] : [voice(.noteOn, tick: 0, channel: 0, data1: 60, data2: 100)]
     let raws1 = [
         voice(.noteOn, tick: 0, channel: 1, data1: 64, data2: 100),
         voice(.noteOff, tick: 24_000, channel: 1, data1: 64),
@@ -112,7 +107,7 @@ private func notePayload(offTick: UInt32, tone: TestToneBackend) throws
 
 private func loadedCore(
     _ built: (CommitSongPayload, PortRouting), tone: TestToneBackend,
-    stage: SoundStageSettings? = nil, play: Bool = true
+    stage: MixerSettings? = nil, play: Bool = true
 ) -> EngineRenderCore {
     let core = EngineRenderCore()
     let (payload, routing) = built
@@ -121,7 +116,7 @@ private func loadedCore(
         tracker: payload.tracker, router: routing
     )
     if let stage {
-        core.setSoundStageStopped(stage.resolved(sampleRate: core.sampleRate))
+        core.setMixerStopped(stage)
     }
     if play { _ = core.commands.post(.play, generation: 0, timeout: 5) }
     return core
@@ -238,56 +233,34 @@ struct SoundStageSettingsTests {
 
 @Suite("P2-06b SoundStageChain", .serialized)
 struct SoundStageChainTests {
-    @Test("bypass is bit-exact: default settings, enabled-but-identity, and after disengaging")
+    @Test("Raw ignores listening settings, processed protects peaks and uses reported delay")
     func bypassBitExact() throws {
-        let blocks = uniform(512, count: 80)  // 0.85 s: note on, note off, silence
-        let refTone = TestToneBackend()
-        let ref = render(
-            loadedCore(try notePayload(offTick: 24_000, tone: refTone), tone: refTone),
-            blocks: blocks)
-        #expect(peak(ref.l[0...]) > 0.1)
-
-        for (label, stage) in [
-            ("default", SoundStageSettings()),
-            ("enabled+identity", SoundStageSettings(enabled: true)),
-            (
-                "disabled with a strong space",
-                {
-                    var s = strongStage()
-                    s.enabled = false
-                    return s
-                }()
-            ),
-        ] {
+        func play(_ output: EngineRenderCore.Output, _ settings: MixerSettings) throws -> [Float] {
             let tone = TestToneBackend()
-            let core = loadedCore(
-                try notePayload(offTick: 24_000, tone: tone), tone: tone, stage: stage)
-            #expect(core.soundStageBypassed, "\(label)")
-            let out = render(core, blocks: blocks)
-            #expect(out.l == ref.l && out.r == ref.r, "\(label)")
+            tone.amplitude = 1.5
+            let (payload, routing) = try notePayload(offTick: 24_000, tone: tone)
+            let core = EngineRenderCore(output: output)
+            core.loadSongStopped(payload.song, backends: [tone], engines: payload.engines,
+                tracker: payload.tracker, router: routing)
+            core.setMixerStopped(settings)
+            _ = core.commands.post(.play, generation: 0, timeout: 5)
+            let out = render(core, blocks: uniform(512, count: 30)).l
+            #expect(!core.mixerFailed)
+            #expect(out.prefix(core.limiterLatencyFrames).allSatisfy { $0 == 0 })
+            return out
         }
-
-        // Engage mid-song, disengage again; once the 50 ms fade and the
-        // cleanup are over the output is the untouched reference again.
-        let tone = TestToneBackend()
-        let core = loadedCore(try notePayload(offTick: 24_000, tone: tone), tone: tone)
-        var out = render(core, blocks: uniform(512, count: 4))
-        let on = strongStage().resolved(sampleRate: sr)
-        _ = core.commands.post(.setSoundStage(on), generation: 0, timeout: 5)
-        out.l += render(core, blocks: uniform(512, count: 20)).l
-        #expect(!core.soundStageBypassed)
-        _ = core.commands.post(
-            .setSoundStage(SoundStageSettings().resolved(sampleRate: sr)), generation: 0, timeout: 5
-        )
-        out.l += render(core, blocks: uniform(512, count: 56)).l
-        #expect(core.soundStageBypassed)
-        let from = 80 * 512 - 20 * 512  // well after disengage + 50 ms
-        #expect(Array(out.l[from...]) == Array(ref.l[from...]))
+        let raw = try play(.raw, MixerSettings())
+        #expect(peak(raw[...]) > 1)
+        #expect(try play(.raw, lateWetStage()) == raw)
+        let protected = try play(.processed, MixerSettings())
+        #expect(peak(protected[...]) <= 1 && peak(protected[...]) > 0.5)
     }
 
     @Test("same settings: real-time render equals offline export (block size independent)")
     func realtimeEqualsOffline() throws {
-        let stage = strongStage()
+        var stage = MixerSettings()
+        stage.reverbMix = 0.35
+        stage.eqDB[4] = 3
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
             "p206b-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -297,7 +270,7 @@ struct SoundStageChainTests {
         let (payload, _) = try notePayload(offTick: 24_000, tone: tone)
         try OfflineAudioExporter.export(
             payload: payload, to: url,
-            options: ExportOptions(format: .float32, maxOutputSeconds: 1.0, soundStage: stage))
+            options: ExportOptions(format: .float32, maxOutputSeconds: 1.0, mixerSettings: stage))
         let data = try Data(contentsOf: url)
         let frames = (data.count - 44) / 8
         #expect(frames == 48_000)
@@ -307,14 +280,14 @@ struct SoundStageChainTests {
             for i in 0..<frames { wavL[i] = f[2 * i] }
         }
 
-        // Offline with the stage disabled must differ (the stage really ran).
+        // Raw export must remain independent of the listening snapshot.
         let tone2 = TestToneBackend()
         let url2 = dir.appendingPathComponent("o2.wav")
         let (p2, _) = try notePayload(offTick: 24_000, tone: tone2)
         try OfflineAudioExporter.export(
             payload: p2, to: url2,
             options: ExportOptions(
-                format: .float32, maxOutputSeconds: 1.0, applySoundStage: false, soundStage: stage))
+                format: .float32, maxOutputSeconds: 1.0, applySoundStage: false, mixerSettings: stage))
         let plain = try Data(contentsOf: url2)
         var plainL = [Float](repeating: 0, count: frames)
         plain.withUnsafeBytes { raw in
@@ -322,15 +295,20 @@ struct SoundStageChainTests {
             for i in 0..<frames { plainL[i] = f[2 * i] }
         }
         #expect(maxAbsDiff(wavL, plainL) > 0.01)
+        #expect(peak(wavL[...]) > 0.01)
 
         for size in [512, 1000, 4096] {
             let t = TestToneBackend()
-            let core = loadedCore(try notePayload(offTick: 24_000, tone: t), tone: t, stage: stage)
-            let total = 48_000
+            let core = loadedCore(
+                try notePayload(offTick: 24_000, tone: t), tone: t)
+            core.setMixerStopped(stage)
+            let delay = core.limiterLatencyFrames
+            #expect(delay > 0)
+            let total = 48_000 + delay
             var blocks = uniform(size, count: total / size)
             if total % size != 0 { blocks.append(total % size) }
             let rt = render(core, blocks: blocks)
-            let diff = maxAbsDiff(Array(rt.l.prefix(frames)), wavL)
+            let diff = maxAbsDiff(Array(rt.l.dropFirst(delay).prefix(frames)), wavL)
             print("[P2-06b] realtime vs offline (block \(size)): max |diff| = \(diff)")
             #expect(diff <= 1e-6)
         }
@@ -349,7 +327,9 @@ struct SoundStageChainTests {
                 try type2Payload(firstEnd: firstEnd, tone: toneA), tone: toneA, stage: stage),
             blocks: blocks)
         let plain = render(
-            loadedCore(try type2Payload(firstEnd: firstEnd, tone: toneRef), tone: toneRef),
+            loadedCore(
+                try type2Payload(firstEnd: firstEnd, tone: toneRef, silentFirst: true),
+                tone: toneRef, stage: stage),
             blocks: blocks)
         // Control: same wet, same note-off instant, but no segment switch.
         let control = render(
@@ -362,20 +342,9 @@ struct SoundStageChainTests {
         let ctlAfter = peak(control.l[(eot + 3_000)..<(eot + 6_000)])
         #expect(ctlAfter > 1e-3, "control tail must still ring (\(ctlAfter))")
 
-        // Before the boundary frame nothing differs from the dry path except
-        // the wet that already started (≥ 40 ms after note on).
-        #expect(maxAbsDiff(Array(withStage.l[0..<1_800]), Array(plain.l[0..<1_800])) <= 1e-6)
-
-        // Past the limiter look-ahead, seg1 is the stage-off reference as long
-        // as its own wet (≥ 40 ms after its note-on) has not started: any old
-        // tail that survived the switch would show up here.
-        let from = eot + settleFrames
-        let to = eot + 2_000
-        let span = maxAbsDiff(Array(withStage.l[from..<to]), Array(plain.l[from..<to]))
-        print(
-            "[P2-06b] Type 2 mid-block: seg1 vs stage-off over \(to - from) frames, max diff \(span)"
-        )
-        #expect(span <= 1e-6)
+        // A silent first segment gives the same second segment, including its new wet sound.
+        #expect(withStage.l[eot...] == plain.l[eot...])
+        #expect(peak(withStage.l[(eot + settleFrames)...]) > 0.01)
         // …and the stage did sit on the old segment (tail existed pre-switch).
         #expect(
             maxAbsDiff(
@@ -430,7 +399,7 @@ struct SoundStageChainTests {
         }
 
         let loopEndTick: UInt32 = 20_000 + 137  // mid-block fold point
-        func makePacingLoopCore(stage: SoundStageSettings?) throws -> EngineRenderCore {
+        func makePacingLoopCore(stage: MixerSettings?) throws -> EngineRenderCore {
             let tone = PacingToneBackend()
             let tempoMap = TempoMap(events: [], division: .ppq(24000), endTick: 40_000)
             let routing = makeRouting()
@@ -458,7 +427,7 @@ struct SoundStageChainTests {
             core.loadSongStopped(
                 payload, backends: [tone], engines: [makeEngine()], tracker: tracker,
                 router: routing)
-            if let stage { core.setSoundStageStopped(stage.resolved(sampleRate: core.sampleRate)) }
+            if let stage { core.setMixerStopped(stage) }
             _ = core.commands.post(.loopMode(.infinite), generation: 0, timeout: 5)
             _ = core.commands.post(.play, generation: 0, timeout: 5)
             return core
@@ -479,15 +448,11 @@ struct SoundStageChainTests {
         // While frozen on pacing, output is muted (after limiter lookahead settles).
         #expect(peak(preStaged.l[(Int(loopEndTick) + settleFrames)...]) < 1e-6)
 
-        // Resume from pacing: folded round starts clean (matches stage-off before new wet starts).
+        // The committed prefix survives. The freeze resets the delay and remains silent.
         _ = stagedCore.commands.post(.resumeFromPacing, generation: 0, timeout: 5)
-        _ = plainCore.commands.post(.resumeFromPacing, generation: 0, timeout: 5)
         let postStaged = render(stagedCore, blocks: uniform(512, count: 6))
-        let postPlain = render(plainCore, blocks: uniform(512, count: 6))
-        let diff = maxAbsDiff(
-            Array(postStaged.l[settleFrames..<1_800]), Array(postPlain.l[settleFrames..<1_800]))
-        print("[P2-06b] pacing mute cut: post-resume vs stage-off (600...1800) max diff \(diff)")
-        #expect(diff <= 1e-6)
+        #expect(postStaged.l.prefix(stagedCore.limiterLatencyFrames).allSatisfy { $0 == 0 })
+        #expect(peak(postStaged.l[settleFrames...]) > 0.01)
     }
 
     @Test("Stop / Seek / song change: no old tail, new content clean")
@@ -499,8 +464,10 @@ struct SoundStageChainTests {
             let tone = TestToneBackend()
             let core = loadedCore(
                 try notePayload(offTick: 80_000, tone: tone), tone: tone,
-                stage: staged ? stage : nil)
+                stage: stage)
+            if !staged { tone.amplitude = 0 }
             _ = render(core, blocks: uniform(512, count: 24))  // 0.25 s of sound
+            tone.amplitude = 0.5
             switch kind {
             case .unload:
                 tone.sounding = false
@@ -539,8 +506,7 @@ struct SoundStageChainTests {
             #expect(out.allSatisfy { $0.isFinite })
         }
 
-        // Song change: the new song's dry path is the stage-off reference
-        // while its own wet has not started (pre-delay 30 ms + ER ≥ 10 ms).
+        // Same new content, with either wet or silent history before the commit.
         let stagedCommit = try scenario(.commit, staged: true)
         let plainCommit = try scenario(.commit, staged: false)
         #expect(stagedCommit.allSatisfy { $0.isFinite })
@@ -552,26 +518,21 @@ struct SoundStageChainTests {
     }
 
     @Test(
-        "continuous preset / seat / amount / EQ / width / enable changes stay finite and click-free"
+        "continuous reverb / EQ / width / crossfeed changes stay finite and click-free"
     )
     func continuousChanges() throws {
         let tone = TestToneBackend()
         let core = loadedCore(try notePayload(offTick: 90_000, tone: tone), tone: tone)
-        let presets = SpacePreset.allCases
         var prev: Float = 0
         var worstStep: Float = 0
         var n = 0
         for i in 0..<120 {
-            var s = SoundStageSettings(
-                enabled: i % 17 != 0, space: .preset(presets[i % presets.count]),
-                spaceAmount: Float(i % 11) / 10, seat: ListeningSeat.allCases[i % 3])
-            s.stereoWidth = Float(i % 7) / 4
-            s.eq = EQSettings(
-                gainsDB: (0..<10).map { Float(((i + $0) % 9) - 4) * 2.5 }, autoHeadroom: i % 2 == 0,
-                preset: .custom)
-            _ = core.commands.post(
-                .setSoundStage(s.resolved(sampleRate: sr, generation: UInt32(i))),
-                generation: 0, timeout: 5)
+            var s = MixerSettings()
+            s.reverbMix = Float(i % 11) / 10
+            s.width = Float(i % 7) / 4
+            s.crossfeed = i % 2 == 0
+            s.eqDB = (0..<10).map { Float(((i + $0) % 9) - 4) * 2.5 }
+            _ = core.commands.post(.setMixer(MixerSnapshot(s)), generation: 0, timeout: 5)
             let out = renderBlock(core, frames: 977).l
             while core.commands.receiveCompletion(timeout: 0) != nil {}
             #expect(out.allSatisfy { $0.isFinite && abs($0) <= 1.0 })
@@ -587,29 +548,60 @@ struct SoundStageChainTests {
         #expect(worstStep < 0.5)
     }
 
-    @Test("natural end: tail is capped at 4 s and the wet fades to zero before the cap")
+    @Test("Pause freezes a draining mixer; a new song cancels it and accepts the latest settings")
+    func interruptDrain() throws {
+        let tone = TestToneBackend()
+        let core = loadedCore(
+            try notePayload(offTick: 100_000, tone: tone), tone: tone, stage: lateWetStage())
+        // Beyond EOT and the source's 150 ms silence window, but still in the room tail.
+        _ = render(core, blocks: uniform(512, count: 214))
+        let renders = tone.renderCount
+        let tail = renderBlock(core).l
+        #expect(tone.renderCount == renders)
+        #expect(tail.contains { abs($0) > 0.00001 })
+        #expect(!core.currentTransportUpdate().reachedEnd)
+        #expect(run(core, .pause) == .done)
+        #expect(renderBlock(core).l.allSatisfy { $0 == 0 })
+        #expect(run(core, .setMixer(MixerSnapshot(MixerSettings()))) == .done)
+        #expect(run(core, .play) == .done)
+        #expect(renderBlock(core).l.contains { abs($0) > 0.00001 })
+        let freshTone = TestToneBackend()
+        let (fresh, _) = try notePayload(offTick: 24_000, tone: freshTone)
+        _ = core.commands.post(.commitSong(fresh), generation: 0, timeout: 5)
+        let next = render(core, blocks: uniform(512, count: 12))
+        let refTone = TestToneBackend()
+        let reference = loadedCore(try notePayload(offTick: 24_000, tone: refTone), tone: refTone)
+        let clean = render(reference, blocks: uniform(512, count: 12))
+        #expect(!core.mixerFailed && !core.currentTransportUpdate().reachedEnd)
+        #expect(next.l == clean.l && next.r == clean.r)
+    }
+
+    @Test("natural end: source release and effect tail share the 4 s budget plus delay")
     func naturalEndTailCap() throws {
         let tone = TestToneBackend()
-        let space = CustomSpace(rt60: 8, hfRatio: 1, lateLevelDB: 0)
-        let stage = SoundStageSettings(enabled: true, space: .custom(space), spaceAmount: 1)
+        var stage = MixerSettings()
+        stage.reverbMix = 0.8
         let core = loadedCore(
             try notePayload(offTick: 100_000, tone: tone), tone: tone, stage: stage)
         var all: [Float] = []
         var endAt = -1
         for i in 0..<(48_000 * 9 / 512) {
             all += renderBlock(core, frames: 512).l
-            if endAt < 0, core.currentTransportUpdate().reachedEnd { endAt = all.count }
+            if endAt < 0, core.currentTransportUpdate().reachedEnd {
+                endAt = all.count - 512 + core.renderedFrames
+            }
             _ = i
         }
         let eot = 100_000
         #expect(endAt > 0, "song must report reachedEnd")
         let tailSeconds = Double(endAt - eot) / sr
         print("[P2-06b] natural end: reachedEnd \(tailSeconds) s after EOT")
-        #expect((3.95...4.02).contains(tailSeconds))
+        #expect(tailSeconds > 0.15)
+        #expect(endAt <= eot + 4 * 48_000 + core.limiterLatencyFrames + 1)
         #expect(all.allSatisfy { $0.isFinite })
-        // The last 20 ms before the end is faded out; the tail was audible.
+        // Tail was audible and the suffix after the last valid frame is zero.
         #expect(peak(all[(eot + 24_000)..<(eot + 48_000)]) > 1e-3)
-        #expect(peak(all[(endAt + core.limiterLatencyFrames)...]) < 1e-6)
+        #expect(peak(all[endAt...]) == 0)
         let endPeak = peak(all[(endAt - 960)..<endAt])
         print("[P2-06b] natural end: last 20 ms peak \(endPeak)")
         #expect(endPeak < 1e-3)

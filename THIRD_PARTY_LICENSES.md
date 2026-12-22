@@ -58,12 +58,14 @@ comes from each component's own headers, not from the licence text alone.
   License, or (at your option) any later version.
 - Special terms for this build: it is built with `-Denable-libsndfile=ON`,
   so the statically built libsndfile (and its static Ogg/Vorbis/FLAC/Opus
-  dependencies, below) is linked into `libfluidsynth`. One **local
-  modification** is applied by
+  dependencies, below) is linked into `libfluidsynth`. Two **local
+  modifications** are applied by
   `Scripts/fetch-deps.sh` (`build_fluidsynth()`):
   `Scripts/patches/fluidsynth-sfloader-accessor.patch` adds
-  `fluid_synth_get_sfloader()` for memory-DLS loading; otherwise the library
-  is unmodified upstream 2.6.4. This patch is part of the corresponding
+  `fluid_synth_get_sfloader()` for memory-DLS loading;
+  `Scripts/patches/fluidsynth-port-effects.patch` adds optional contiguous
+  MIDI channel grouping and per-group reset for native effects.
+  Both patches are part of the corresponding
   source for the shipped dylib (see "GPL/LGPL corresponding source" below).
 
 #### libsndfile 1.2.2 (LGPL-2.1-or-later, static, PIC)
@@ -1299,8 +1301,9 @@ The corresponding source for a distributed build comprises:
   libmt32emu (munt), libsoxr and the static Xiph libraries (URLs and
   SHA-256 checksums in `Scripts/deps.lock`), **as modified by this
   project** — namely with `Scripts/patches/fluidsynth-sfloader-accessor.patch`
-  applied to FluidSynth and `Scripts/patches/soxr-arm64.patch` (the
-  `SOXR_PATCH` entry in `Scripts/deps.lock`) applied to libsoxr, both
+  and `Scripts/patches/fluidsynth-port-effects.patch` applied to FluidSynth
+  and `Scripts/patches/soxr-arm64.patch` (the
+  `SOXR_PATCH` entry in `Scripts/deps.lock`) applied to libsoxr, all
   applied by `Scripts/fetch-deps.sh` — together with `Scripts/fetch-deps.sh`
   and `Scripts/deps.lock` themselves, so the libraries can be rebuilt from
   that source exactly as shipped;
@@ -2106,3 +2109,127 @@ The ASIO SDK offers GPLv3 or a separately agreed proprietary license.
 ASIO-enabled standalone binaries without that agreement are distributed under
 GPLv3: https://www.gnu.org/licenses/gpl-3.0.html. This does not change the BSD
 license of the original S-MU2000 source or the licenses of non-ASIO builds.
+
+## SharedMixer (C API v1) — playback and offline audio processing
+
+The SwiftPM source export in `Packages/SharedMixer` includes the following
+components and notices. Signalsmith Basics is patched to reset the fourth
+reverb delay; libbs2b is patched to preserve floating-point peaks before limiting.
+The STFX header carries a separate Boost license, not the Basics MIT license.
+
+### shared_mixer (MIT)
+
+```text
+MIT License
+
+Copyright (c) 2026 shared_mixer contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### Signalsmith Basics (MIT, 369e906e03760ec219d07b06fa06dc4fd099f377)
+
+```text
+Copyright 2022-2025 Signalsmith Audio / Geraint Luff
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### Signalsmith DSP (MIT, ca390d28c41ea5108a528e2e81faa4088f2f8ac8)
+
+```text
+MIT License
+
+Copyright (c) 2021 Geraint Luff / Signalsmith Audio Ltd.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### libbs2b 3.1.0 (MIT)
+
+```text
+Copyright (c) 2005 Boris Mikhaylov
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### STFX (Copyright 2021–2022 Geraint Luff / Signalsmith Audio Ltd)
+
+```text
+Boost Software License - Version 1.0 - August 17th, 2003
+
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of the software and accompanying documentation covered by
+this license (the "Software") to use, reproduce, display, distribute,
+execute, and transmit the Software, and to prepare derivative works of the
+Software, and to permit third-parties to whom the Software is furnished to
+do so, all subject to the following:
+
+The copyright notices in the Software and this entire statement, including
+the above license grant, this restriction and the following disclaimer,
+must be included in all copies of the Software, in whole or in part, and
+all derivative works of the Software, unless such copies or derivative
+works are solely in the form of machine-executable object code generated by
+a source language processor.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
+SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
+FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```

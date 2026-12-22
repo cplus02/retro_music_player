@@ -707,7 +707,7 @@ struct InstrumentInspectorView: View {
                 rows: [
                     InspectorRowData(
                         label: L10n.tr("insp.row.globalField"),
-                        value: vm.soundStage.enabled
+                        value: vm.mixerEffectsActive
                             ? L10n.tr("insp.value.globalOn")
                             : L10n.tr("insp.value.globalOff"),
                         status: nil, note: nil)

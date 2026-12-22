@@ -84,6 +84,7 @@ final class TestToneBackend: AudioSynthBackend, @unchecked Sendable {
     var sounding = false
     var renderCount = 0
     var phase = 0.0
+    var amplitude: Float = 0.5
 
     func configure(sampleRate: Double) throws { self.sampleRate = sampleRate }
     func reset(port: UInt8, standard: MIDIStandard) { sounding = false }
@@ -113,7 +114,7 @@ final class TestToneBackend: AudioSynthBackend, @unchecked Sendable {
         renderCount += 1
         for i in 0..<frameCount {
             let sample: Float =
-                sounding ? 0.5 * sin(Float(phase) * 2 * Float.pi * 440 / Float(sampleRate)) : 0
+                sounding ? amplitude * sin(Float(phase) * 2 * Float.pi * 440 / Float(sampleRate)) : 0
             phase += 1
             left[i] = sample
             right[i] = sample
@@ -286,6 +287,10 @@ func tapLatest(_ core: EngineRenderCore, count: Int = 2048) -> [Float] {
     /// master 0 → flatline (tap sits post-gain, post-limiter).
     @Test func tapFollowsAudibleMix() throws {
         let core = EngineRenderCore()
+        // Isolate the source from stereo reflections and delayed reverb tails.
+        var dry = MixerSettings()
+        dry.reverbMix = 0
+        core.setMixerStopped(dry)
         let tone = TestToneBackend()
         var (payload, routing) = try commitPayload(noteKey: 60)
         payload.midiBackends = [tone]
@@ -380,6 +385,10 @@ func tapLatest(_ core: EngineRenderCore, count: Int = 2048) -> [Float] {
     /// (render count frozen, output silent) → acquire resumes calling it.
     @Test func releaseBackendFadesAndHandsOff() throws {
         let core = EngineRenderCore()
+        // Isolate the source from stereo reflections and delayed reverb tails.
+        var dry = MixerSettings()
+        dry.reverbMix = 0
+        core.setMixerStopped(dry)
         let tone = TestToneBackend()
         var (payload, routing) = try commitPayload(noteKey: 60)
         payload.midiBackends = [tone]

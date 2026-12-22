@@ -82,11 +82,31 @@ private func decodedRMS(_ data: Data, info: WAVInfo) -> Float {
     return (sum / Float(max(1, count))).squareRoot()
 }
 
-private func exportPayload() throws -> CommitSongPayload {
+private func exportPayload(sampleRate: Double = 48_000) throws -> CommitSongPayload {
     let tone = TestToneBackend()
+    try tone.configure(sampleRate: sampleRate)
     var (payload, _) = try commitPayload(noteKey: 60)
     payload.midiBackends = [tone]
     return payload
+}
+
+/// Interleaved stereo, excluding the WAV header. Use a fresh synth for each comparison.
+private func floatExport(
+    _ options: ExportOptions, sampleRate: Double = 48_000, endTick: UInt32? = nil
+) throws -> [Float] {
+    let dir = try freshTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("out.wav")
+    var payload = try exportPayload(sampleRate: sampleRate)
+    if let endTick { payload.song.prepared = makeSong(endTick: endTick) }
+    var options = options
+    options.format = .float32
+    try OfflineAudioExporter.export(
+        payload: payload, to: url, options: options, sampleRate: sampleRate)
+    let (_, data) = try parseWAV(url)
+    return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+        Array(UnsafeRawBufferPointer(rebasing: raw[44...]).bindMemory(to: Float.self))
+    }
 }
 
 private func freshTempDir() throws -> URL {
@@ -129,6 +149,73 @@ private func tempFiles(in dir: URL) -> [String] {
             #expect(decodedRMS(data, info: info) > 0.01)  // tone content, not silence
             #expect(tempFiles(in: dir) == ["out.wav"])  // temp renamed away, none left
         }
+    }
+
+    @Test(arguments: [44_100.0, 48_000, 96_000])
+    func processedMatchesRawAfterDelayCompensation(sampleRate: Double) throws {
+        // This tone stays below the limiter threshold. A shifted prefix, a repeated
+        // skip at a block boundary, or counting delay toward the cap changes the PCM.
+        var dry = MixerSettings()
+        dry.reverbMix = 0
+        let options = ExportOptions(maxOutputSeconds: 0.125, mixerSettings: dry)
+        var rawOptions = options
+        rawOptions.applySoundStage = false
+        let raw = try floatExport(rawOptions, sampleRate: sampleRate)
+        let processed = try floatExport(options, sampleRate: sampleRate)
+        #expect(raw.count == 2 * Int(sampleRate * 0.125))
+        #expect(raw.contains { abs($0) > 0.1 })
+        #expect(processed.elementsEqual(raw))
+    }
+
+    @Test func headphonesAreAnExplicitExportChoice() throws {
+        var options = ExportOptions(maxOutputSeconds: 0.025)
+        let plain = try floatExport(options)
+        var settings = MixerSettings()
+        settings.crossfeed = true
+        options.mixerSettings = settings
+        let speakers = try floatExport(options)
+        #expect(speakers.elementsEqual(plain))
+
+        settings.crossfeed = false
+        options.mixerSettings = settings
+        options.exportHeadphones = true
+        let headphones = try floatExport(options)
+        #expect(headphones.count == plain.count)
+        #expect(!headphones.elementsEqual(plain))
+    }
+
+    @Test func reverbDrainsBeyondRawEndAndRespectsCap() throws {
+        // End just after note-off, while the listening room is still ringing.
+        // No explicit settings: the default 30% must produce an audible tail.
+        var options = ExportOptions(applySoundStage: false)
+        let raw = try floatExport(options, endTick: 24_001)
+        #expect(raw.count == 2 * 32_768)  // EOT + source release, no mixer tail
+        options.applySoundStage = true
+        let wet = try floatExport(options, endTick: 24_001)
+        #expect(wet.dropFirst(raw.count).contains { abs($0) > 0.00001 })
+        options.maxOutputSeconds = 0.75
+        let capped = try floatExport(options, endTick: 24_001)
+        #expect(capped.count == 2 * 36_000)
+        #expect(capped.elementsEqual(wet.prefix(capped.count)))
+    }
+
+    @Test func mixerSetupFailurePreservesTarget() throws {
+        let dir = try freshTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("out.wav")
+        let original = Data("ORIGINAL".utf8)
+        try original.write(to: url)
+        do {
+            // 32 kHz fits WAV but is unsupported by the processed mixer.
+            try OfflineAudioExporter.export(
+                payload: exportPayload(sampleRate: 32_000), to: url,
+                options: ExportOptions(overwrite: true), sampleRate: 32_000)
+            Issue.record("mixer failure must not publish silence or fall back to raw")
+        } catch EngineError.exportFailed(let message) {
+            #expect(message.contains("mixer"))
+        }
+        #expect(try Data(contentsOf: url) == original)
+        #expect(tempFiles(in: dir) == ["out.wav"])
     }
 
     @Test func infiniteLoopWithoutBoundsRefuses() throws {
@@ -216,34 +303,31 @@ private func tempFiles(in dir: URL) -> [String] {
         let dir = try freshTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("out.wav")
-        // No cap, finite song: runs to E13's natural end (EOT + 150 ms tail).
+        // Isolate the source release and limiter delay from the mixer tail.
+        var dry = MixerSettings()
+        dry.reverbMix = 0
         try OfflineAudioExporter.export(
-            payload: exportPayload(), to: url, options: ExportOptions(format: .pcm16)
+            payload: exportPayload(), to: url, options: ExportOptions(format: .pcm16, mixerSettings: dry)
         )
         let (info, data) = try parseWAV(url)
-        // EOT lands in 4096-block 24; the tail trips during block 26, so the
-        // export holds 27 full blocks exactly (deterministic: same input,
-        // same blocks, same E13 tail logic).
-        #expect(info.frames == 110592)
+        // The source releases after 27 full blocks. The short final drain
+        // replaces exactly the initial delay, without padding to a 28th block.
+        #expect(info.frames == 110_592)
         #expect(decodedRMS(data, info: info) > 0.001)
     }
 
     @Test func capInsideNaturalEndBlockTruncatesExactly() throws {
-        // Reviewer repro mechanism: cap and natural end in the SAME 4096
-        // block. Natural end = 110592 (27 blocks, EOT+tail in block 26 =
-        // frames 106496..<110592). 2.25 s = exactly 108000 frames (2.25 is
-        // binary-exact, no float wobble), landing mid-final-block. The old
-        // code wrote the reachedEnd block whole (110592, overshooting the
-        // cap); total output must never exceed maxFrames.
+        // This binary-exact time floors to frame 110437, inside the final
+        // delay drain. Even the reachedEnd block must obey the output cap.
         let dir = try freshTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("out.wav")
         try OfflineAudioExporter.export(
             payload: exportPayload(), to: url,
-            options: ExportOptions(format: .pcm16, maxOutputSeconds: 2.25)
+            options: ExportOptions(format: .pcm16, maxOutputSeconds: 2.30078125)
         )
         let (info, data) = try parseWAV(url)
-        #expect(info.frames == 108000)
+        #expect(info.frames == 110_437)
         #expect(decodedRMS(data, info: info) > 0.001)
     }
 

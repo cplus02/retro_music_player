@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// offline WAV exporter — same SequencerEngine + backends + limiter as
+// offline WAV exporter — same SequencerEngine + backends + mixer as
 // real-time play, driven by fixed windows on a background task (§7.3).
 //
 // Stateless namespace (one fresh `EngineRenderCore` per export — never the
@@ -32,12 +32,12 @@ public struct ExportOptions: Sendable {
     public var mutedSources: Set<UInt16>
     /// Soloed source channels, same packing (any entry solos its channel).
     public var soloedSources: Set<UInt16>
-    /// run the EQ / space / width chain on the export (default on).
-    /// Takes effect only with a `soundStage` snapshot that is `enabled`.
+    /// False exports raw song audio without the listening mixer or its latency.
     public var applySoundStage: Bool
-    /// Settings snapshot taken at export start (nil = Phase 1 output).
-    /// A/B loudness match is real-time only and ignored here.
-    public var soundStage: SoundStageSettings?
+    /// Override the engine snapshot. Standalone exports use mixer defaults when nil.
+    public var mixerSettings: MixerSettings?
+    /// Processed exports use unity master gain and include crossfeed only on request.
+    public var exportHeadphones: Bool
     /// Progress 0...1 on the export thread (exact fraction when capped,
     /// song-time fraction otherwise; MIDIPlayerEngine hops to Main).
     public var progress: (@Sendable (Double) -> Void)?
@@ -52,7 +52,8 @@ public struct ExportOptions: Sendable {
         mutedSources: Set<UInt16> = [],
         soloedSources: Set<UInt16> = [],
         applySoundStage: Bool = true,
-        soundStage: SoundStageSettings? = nil,
+        mixerSettings: MixerSettings? = nil,
+        exportHeadphones: Bool = false,
         progress: (@Sendable (Double) -> Void)? = nil
     ) {
         self.format = format
@@ -64,7 +65,8 @@ public struct ExportOptions: Sendable {
         self.mutedSources = mutedSources
         self.soloedSources = soloedSources
         self.applySoundStage = applySoundStage
-        self.soundStage = soundStage
+        self.mixerSettings = mixerSettings
+        self.exportHeadphones = exportHeadphones
         self.progress = progress
     }
 }
@@ -92,7 +94,7 @@ public enum OfflineAudioExporter {
 
     /// Renders `payload` to `url` (WAV). Blocking sync loop — MIDIPlayerEngine calls from
     /// a background Task. Throws `CancellationError` (cancelled),
-    /// `EngineError.exportFailed` (refused/write/4 GiB/overwrite).
+    /// `EngineError.exportFailed` (refused/mixer/write/4 GiB/overwrite).
     public static func export(
         payload: CommitSongPayload,
         to url: URL,
@@ -103,8 +105,11 @@ public enum OfflineAudioExporter {
         if case .infinite = options.loopMode, options.maxOutputSeconds == nil {
             throw EngineError.exportFailed("unbounded infinite loop (set rounds or max seconds)")
         }
-        guard sampleRate > 0, sampleRate.isFinite else {
-            throw EngineError.exportFailed("sample rate must be positive and finite")
+        // The WAV header stores both the rounded rate and byte rate as UInt32.
+        guard sampleRate.rounded() >= 1,
+            sampleRate.rounded() * Double(options.format.bytesPerFrame) <= Double(UInt32.max)
+        else {
+            throw EngineError.exportFailed("invalid WAV sample rate")
         }
         let maxFrames: Int?
         if let maxSeconds = options.maxOutputSeconds {
@@ -122,7 +127,17 @@ public enum OfflineAudioExporter {
         }
         let totalSeconds = payload.song.prepared.totalSeconds
 
-        let core = EngineRenderCore(sampleRate: sampleRate)
+        let core = EngineRenderCore(
+            sampleRate: sampleRate, output: options.applySoundStage ? .processed : .raw
+        )
+        if options.applySoundStage {
+            var settings = options.mixerSettings ?? .init()
+            settings.crossfeed = options.exportHeadphones
+            core.setMixerStopped(settings)
+        }
+        guard !core.mixerFailed else {
+            throw EngineError.exportFailed("mixer setup failed")
+        }
         let audioBackends: [any AudioSynthBackend] = try payload.midiBackends.map { backend in
             guard let audio = backend as? any AudioSynthBackend else {
                 throw EngineError.exportFailed("non-synth backend in export payload")
@@ -133,11 +148,6 @@ public enum OfflineAudioExporter {
             payload.song, backends: audioBackends, engines: payload.engines,
             tracker: payload.tracker, router: payload.router
         )
-        if options.applySoundStage, var stage = options.soundStage, stage.enabled {
-            // Independent chain on the export core, engaged from frame 0.
-            stage.loudnessMatch = false
-            core.setSoundStageStopped(stage.resolved(sampleRate: sampleRate))
-        }
         _ = core.commands.post(.loopMode(options.loopMode), generation: 0, timeout: 5)
         // OfflineExporter live-state application (independent core, same command
         // vocabulary as the live path; everything drains at the first render
@@ -180,7 +190,8 @@ public enum OfflineAudioExporter {
         )
         var left = [Float](repeating: 0, count: blockFrames)
         var right = [Float](repeating: 0, count: blockFrames)
-        var framesOut: Int64 = 0
+        var latencyRemaining = core.limiterLatencyFrames
+        var framesOut = 0
         do {
             exportLoop: while true {
                 try Task.checkCancellation()
@@ -192,7 +203,13 @@ public enum OfflineAudioExporter {
                         )
                     }
                 }
-                var frames = blockFrames
+                guard !core.mixerFailed else {
+                    throw EngineError.exportFailed("mixer render or drain failed")
+                }
+                let valid = core.renderedFrames
+                guard (0...blockFrames).contains(valid), valid > 0 || update?.reachedEnd == true else {
+                    throw EngineError.exportFailed("invalid render frame count")
+                }
                 if let update, update.awaitingPacing {
                     // Frozen pacing fold: muted zeros are the honest output
                     // (realtime matches). Resume once drained.
@@ -207,29 +224,29 @@ public enum OfflineAudioExporter {
                 } else {
                     resumePosted = false
                 }
-                // The cap truncates EVERYTHING written — including a natural
-                // end landing mid-block (the old code wrote such blocks whole
-                // and overshot). Total output frames never exceed maxFrames.
-                if let maxFrames {
-                    frames = min(frames, Int(max(Int64(0), Int64(maxFrames) - framesOut)))
-                }
+                // The core includes its drain in the valid prefix, even on reachedEnd.
+                // Discard only the initial delay; the cap counts actual WAV frames.
+                let skip = min(latencyRemaining, valid)
+                latencyRemaining -= skip
+                var frames = valid - skip
+                if let maxFrames { frames = min(frames, maxFrames - framesOut) }
                 if frames > 0 {
                     try left.withUnsafeBufferPointer { lp in
                         try right.withUnsafeBufferPointer { rp in
                             try writer.writeFrames(
-                                left: lp.baseAddress!, right: rp.baseAddress!, count: frames
+                                left: lp.baseAddress! + skip, right: rp.baseAddress! + skip,
+                                count: frames
                             )
                         }
                     }
-                    framesOut += Int64(frames)
+                    framesOut += frames
                 }
                 reportProgress(
                     options.progress, framesOut: framesOut, maxFrames: maxFrames,
                     totalSeconds: totalSeconds, core: core
                 )
                 if let update, update.reachedEnd { break exportLoop }
-                if let maxFrames, framesOut >= Int64(maxFrames) { break exportLoop }
-                if frames == 0 { break exportLoop }  // exact-cap edge (no empty write)
+                if let maxFrames, framesOut >= maxFrames { break exportLoop }
             }
             _ = try writer.finalize()
         } catch {
@@ -256,7 +273,7 @@ public enum OfflineAudioExporter {
 
     private static func reportProgress(
         _ callback: (@Sendable (Double) -> Void)?,
-        framesOut: Int64, maxFrames: Int?, totalSeconds: Double,
+        framesOut: Int, maxFrames: Int?, totalSeconds: Double,
         core: EngineRenderCore
     ) {
         guard let callback else { return }

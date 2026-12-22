@@ -4,8 +4,9 @@
 import AppKit
 import MidiAudio
 import MidiEngineKit
-@testable import MidiPlayerAppKit
 import Testing
+
+@testable import MidiPlayerAppKit
 
 private func ephemeralDefaults() throws -> (UserDefaults, String) {
     let name = "midi-player-stage-\(UUID().uuidString)"
@@ -131,50 +132,37 @@ struct SoundStageUIModelTests {
     }
 }
 
-@Suite("P2-06c SoundStagePersistence")
-struct SoundStagePersistenceTests {
-    @MainActor @Test("default is the bit-exact 原音; round trip survives a restart")
-    func settingsStoreRoundTrip() throws {
-        let (defaults, name) = try ephemeralDefaults()
-        defer { defaults.removePersistentDomain(forName: name) }
-        let store = SettingsStore(defaults: defaults)
-        #expect(store.soundStage == SoundStageSettings())
-        #expect(!store.soundStage.enabled)
-
-        var value = SoundStageSettings(
-            enabled: true, space: .preset(.concertHall), spaceAmount: 0.55)
-        value.seat = .back
-        value.setSimpleEQ(low: 2, mid: -1.5, high: 3)
-        value.stereoWidth = 1.25
-        value.setSongReverbMode(.manual)
-        value.setSongReverbPercent(80)
-        value.loudnessMatch = true
-        value.headphoneCrossfeed = true
-        store.soundStage = value
-        #expect(SettingsStore(defaults: defaults).soundStage.headphoneCrossfeed)
-        #expect(SettingsStore(defaults: defaults).soundStage == value)  // "restart"
-
-        var custom = SoundStageSettings(enabled: true)
-        custom.selectSpace(.custom)
-        custom.customSpace.rt60 = 2.2
-        store.soundStage = custom
-        #expect(SettingsStore(defaults: defaults).soundStage == custom)
-    }
-
-    @MainActor
-    @Test("damaged or foreign data falls back to 原音; unknown / missing keys are tolerated")
+@Suite("Shared mixer persistence")
+struct MixerPersistenceTests {
+    @MainActor @Test("Sanitize on read and write; ignore damaged or unknown versions")
     func tolerantLoad() throws {
         let (defaults, name) = try ephemeralDefaults()
         defer { defaults.removePersistentDomain(forName: name) }
-        defaults.set(Data("not json".utf8), forKey: "soundStageSettingsV1")
-        #expect(SettingsStore(defaults: defaults).soundStage == SoundStageSettings())
+        let store = SettingsStore(defaults: defaults)
+        let key = "mixerSettingsV1"
+        defaults.set(Data("not json".utf8), forKey: key)
+        #expect(store.mixerSettings == MixerSettings())
+
+        var value = MixerSettings()
+        value.width = 3
+        value.reverbMix = -1
+        value.eqDB = [15, -20]
+        defaults.set(try JSONEncoder().encode(value), forKey: key)
+        #expect(store.mixerSettings == value.sanitized())
+        #expect(store.mixerSettings.eqDB.count == MixerSettings.bandTitles.count)
         defaults.set(
-            Data(#"{"enabled":true,"newerField":[1,2]}"#.utf8), forKey: "soundStageSettingsV1")
-        let loaded = SettingsStore(defaults: defaults).soundStage
-        #expect(loaded.enabled && loaded.spaceAmount == 1.0)
+            Data(#"{"version":99,"width":2,"eqDB":[],"reverbMix":1,"crossfeed":true}"#.utf8),
+            forKey: key)
+        #expect(store.mixerSettings == MixerSettings())
+
+        value.width = .nan
+        store.mixerSettings = value
+        let stored = try #require(defaults.data(forKey: key))
+        let decoded = try JSONDecoder().decode(MixerSettings.self, from: stored)
+        #expect(decoded == value.sanitized())
     }
 
-    @MainActor @Test("restart restores the state into the view model and the engine")
+    @MainActor @Test("Restore only the shared mixer; never migrate or overwrite legacy settings")
     func restartRestoresIntoEngine() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -194,92 +182,61 @@ struct SoundStagePersistenceTests {
             return (player, engine)
         }
 
-        // First run: default → engine never touched.
+        let legacy = try JSONEncoder().encode(
+            SoundStageSettings(enabled: true, space: .preset(.cathedral), spaceAmount: 0.9))
+        defaults.set(legacy, forKey: "soundStageSettingsV1")
+        defaults.set(-9.0, forKey: "masterGainDB")
         let (first, firstEngine) = makePlayer()
-        #expect(first.soundStage == SoundStageSettings())
-        #expect(await firstEngine.soundStageSettings == SoundStageSettings())
+        #expect(first.mixerEffectsActive)
+        #expect(first.mixerSettings.reverbMix == 0.3)
+        #expect(first.mixerSettings == MixerSettings())
+        #expect(await firstEngine.mixerSettings == MixerSettings())
+        first.updateMixerSettings { _ in }
+        #expect(defaults.data(forKey: "mixerSettingsV1") == nil)
 
-        // The user changes things; persisted at once, engine gets the latest value.
-        first.updateSoundStage {
-            $0.enabled = true
-            $0.selectSpace(.cathedral)
-            $0.spaceAmount = 0.9
-            $0.headphoneCrossfeed = true
+        first.updateMixerSettings {
+            $0.eqDB[0] = -12
+            $0.eqDB[9] = 12
+            $0.reverbMix = 0.45
         }
-        first.updateSoundStage { $0.seat = .front }
-        first.updateSoundStage { $0.setSimpleEQ(low: 3, mid: 0, high: -2) }
-        let expected = first.soundStage
-        #expect(expected.headphoneCrossfeed)
-        #expect(SettingsStore(defaults: defaults).soundStage == expected)
-        try await waitFor("first engine applies the coalesced soundStage push") {
-            await firstEngine.soundStageSettings == expected
-        }
+        first.updateMixerSettings { $0.width = 2 }
+        first.updateMixerSettings { $0.crossfeed = true }
+        let expected = first.mixerSettings
+        #expect(first.mixerEffectsActive)
+        #expect(SettingsStore(defaults: defaults).mixerSettings == expected)
+        await first.mixerSettingsTask?.value
+        #expect(await firstEngine.mixerSettings == expected)
 
-        // "Restart": a new view model + engine on the same defaults.
         let (second, secondEngine) = makePlayer()
-        #expect(second.soundStage == expected)
-        try await waitFor("restarted engine restores persisted soundStage") {
-            await secondEngine.soundStageSettings == expected
-        }
+        #expect(second.mixerSettings == expected)
+        await second.mixerSettingsTask?.value
+        #expect(await secondEngine.mixerSettings == expected)
 
-        // 原音 switch keeps every setting.
-        second.updateSoundStage { $0.enabled = false }
-        let off = second.soundStage
-        #expect(!off.enabled && off.space == expected.space && off.eq == expected.eq)
-        #expect(SettingsStore(defaults: defaults).soundStage == off)
-    }
+        second.updateMixerSettings { $0 = MixerSettings() }
+        #expect(second.mixerEffectsActive)
+        #expect(SettingsStore(defaults: defaults).mixerSettings == MixerSettings())
+        await second.mixerSettingsTask?.value
+        #expect(await secondEngine.mixerSettings == MixerSettings())
+        #expect(defaults.data(forKey: "soundStageSettingsV1") == legacy)
+        #expect(second.settings.masterGainDB == -9)
 
-    @MainActor @Test("no change → no write; backend notice follows the active backend")
-    func noOpAndNotice() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let (defaults, name) = try ephemeralDefaults()
-        defer { defaults.removePersistentDomain(forName: name) }
-        let settings = SettingsStore(defaults: defaults)
-        let engine = MIDIPlayerEngine(
-            soundFontProfile: settings.soundFontProfile(), startAudio: false)
-        let player = PlayerViewModel(
-            engine: engine, settings: settings,
-            playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("playlists")),
-            romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
-        player.updateSoundStage { _ in }
-        #expect(defaults.data(forKey: "soundStageSettingsV1") == nil)
-        #expect(player.songReverbAdjustable)  // no song yet → no false notice
+        second.updateMixerSettings { $0.reverbMix = 0 }
+        let (dry, dryEngine) = makePlayer()
+        await dry.mixerSettingsTask?.value
+        #expect(!dry.mixerEffectsActive)
+        #expect(await dryEngine.mixerSettings.reverbMix == 0)
     }
-}
-
-@MainActor
-/// Polls an async condition until it holds. The timeout is a generous
-/// failure bound for loaded machines, not the synchronization mechanism:
-/// the condition itself (engine state reached) is the event being awaited.
-private func waitFor(
-    _ what: String, timeout: Double = 30, _ condition: @escaping () async -> Bool
-) async throws {
-    let deadline = Date().addingTimeInterval(timeout)
-    while Date() < deadline {
-        if await condition() { return }
-        try await Task.sleep(for: .milliseconds(20))
-    }
-    #expect(await condition(), "timed out after \(timeout) s waiting for: \(what)")
 }
 
 @Test @MainActor func localizedSoundStageControlsFit() throws {
     let resources = try #require(Bundle.module.resourceURL)
     for language in ["zh-Hant", "en", "ja"] {
-        let bundle = try #require(Bundle(url: resources.appendingPathComponent(language + ".lproj")))
+        let bundle = try #require(
+            Bundle(url: resources.appendingPathComponent(language + ".lproj")))
         L10n.$bundle.withValue(bundle) {
-            let seats = ListeningSeat.allCases.map { SoundStageVocab.name(of: $0) }
-            let modes = SongReverbMode.allCases.map(\.title)
-            for labels in [seats, modes] {
-                let control = NSSegmentedControl(
-                    labels: labels, trackingMode: .selectOne, target: nil, action: nil)
-                control.segmentStyle = .rounded
-                let width = control.fittingSize.width
-                #expect(width > 0 && width <= StageLayout.segmented, "\(language) \(labels)")
-            }
-            let font = NSFont.systemFont(ofSize: DesignTokens.auxSize)
-            for label in [L10n.tr("ui.fdb8d0f772"), L10n.tr("ui.1ab2d78962"), L10n.tr("ui.b40aee5bbb")] {
+            let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+            let titles = [L10n.tr("insp.row.reverbLevel"), L10n.tr("ui.ebde8c3a05")]
+            for label in titles + MixerSettings.bandTitles {
                 let width = (label as NSString).size(withAttributes: [.font: font]).width
                 #expect(width <= StageLayout.title, "\(language) \(label)")
             }
@@ -291,7 +248,8 @@ private func waitFor(
     let resources = try #require(Bundle.module.resourceURL)
     var titles = Set<String>()
     for language in ["zh-Hant", "en", "ja"] {
-        let bundle = try #require(Bundle(url: resources.appendingPathComponent(language + ".lproj")))
+        let bundle = try #require(
+            Bundle(url: resources.appendingPathComponent(language + ".lproj")))
         L10n.$bundle.withValue(bundle) {
             let title = L10n.tr("ui.efc43fb86b")
             let note = L10n.tr("ui.b7dea87a97")

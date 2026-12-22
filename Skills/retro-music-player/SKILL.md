@@ -1,6 +1,6 @@
 ---
 name: retro-music-player
-description: Control Retro Music Player on macOS through the `rmp` CLI. Use for music search, playback, queue control, status, FM/OPL3 modes and WOPL sound banks, and managing saved playlists (播放清單), including creating, editing, reordering, playing, importing and exporting M3U lists.
+description: Control Retro Music Player on macOS through the `rmp` CLI. Use for music search, playback, queue control, status, listening effects (soundstage), FM/OPL3 modes and WOPL sound banks, and managing saved playlists (播放清單), including creating, editing, reordering, playing, importing and exporting M3U lists.
 ---
 
 # Retro Music Player (`rmp`)
@@ -96,6 +96,26 @@ it over another synth. Use them only for an explicit settings request.
 `synth fm status --json`; check `synth list --json` for session selection.
 If FM commands are absent from capabilities, report that the running app
 needs updating; never edit preferences directly.
+
+## Listening effects (音場)
+
+Check `rmp soundstage status --json` and `rmp soundstage --help` first.
+Mixer changes **persist** across sessions. Only change requested settings;
+these are separate examples, not a sequence:
+
+```sh
+rmp soundstage eq-band 1 -3 --json      # 1–10, low to high; −12 to +12 dB
+rmp soundstage stereo-width 1.25 --json # 0–2, default 1
+rmp soundstage reverb-mix 20% --json    # 0–1 or 0%–100%, default 30%
+rmp soundstage crossfeed on --json      # on/off/toggle, default off
+```
+
+Use an explicit `%` for percentages. Verify `eqBands` (ordered by `bandTitles`),
+`stereoWidth`, `reverbMix` and `headphoneCrossfeed` in status. `enabled` means
+at least one effect is active; it is not a bypass switch.
+`soundstage reset` saves all effect defaults (flat EQ, 30% reverb), not the previous values.
+`soundstage panel on|off|toggle` controls the GUI only. Legacy room, seat,
+EQ preset and song-reverb controls are not available in mixer v1.
 
 ## Saved playlists (播放清單)
 

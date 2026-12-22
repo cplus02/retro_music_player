@@ -653,13 +653,11 @@ import Testing
         #expect(row(.effects, L10n.tr("insp.row.mtReverbMode"))?.status == .unreported)
         #expect(row(.effects, L10n.tr("insp.row.mtReverbTime"))?.status == .unreported)
         #expect(row(.effects, L10n.tr("insp.row.mtReverbLevel"))?.status == .unreported)
-        let expectedGlobal: String
-        if vm.soundStage.enabled {
-            expectedGlobal = L10n.tr("insp.value.globalOn")
-        } else {
-            expectedGlobal = L10n.tr("insp.value.globalOff")
-        }
-        #expect(row(.effects, L10n.tr("insp.row.globalField"))?.value == expectedGlobal)
+        let globalField = L10n.tr("insp.row.globalField")
+        vm.updateMixerSettings { $0.reverbMix = 0 }
+        #expect(row(.effects, globalField)?.value == L10n.tr("insp.value.globalOff"))
+        vm.updateMixerSettings { $0.crossfeed = true }
+        #expect(row(.effects, globalField)?.value == L10n.tr("insp.value.globalOn"))
 
         // Song-level cases stay separate from the voice row: no custom
         // timbres reads 無 at song level (never "applied" for the voice),
@@ -775,13 +773,11 @@ import Testing
         #expect(row(.effects, L10n.tr("insp.row.chorusSend")) == nil)
         #expect(row(.effects, L10n.tr("insp.row.delaySend")) == nil)
         #expect(row(.effects, L10n.tr("insp.row.reverbType")) == nil)
-        let expectedGlobal: String
-        if vm.soundStage.enabled {
-            expectedGlobal = L10n.tr("insp.value.globalOn")
-        } else {
-            expectedGlobal = L10n.tr("insp.value.globalOff")
-        }
-        #expect(row(.effects, L10n.tr("insp.row.globalField"))?.value == expectedGlobal)
+        let globalField = L10n.tr("insp.row.globalField")
+        vm.updateMixerSettings { $0.reverbMix = 0 }
+        #expect(row(.effects, globalField)?.value == L10n.tr("insp.value.globalOff"))
+        vm.updateMixerSettings { $0.crossfeed = true }
+        #expect(row(.effects, globalField)?.value == L10n.tr("insp.value.globalOn"))
 
         // Percussion switch: the base rhythm-part row flips, the FM
         // section stays, and the voice name remains honestly unreported.
@@ -963,13 +959,11 @@ import Testing
         #expect(row(.effects, L10n.tr("insp.row.reverbSend")) == nil)
         #expect(row(.effects, L10n.tr("insp.row.chorusSend")) == nil)
         #expect(row(.effects, L10n.tr("insp.row.delaySend")) == nil)
-        let expectedGlobal: String
-        if vm.soundStage.enabled {
-            expectedGlobal = L10n.tr("insp.value.globalOn")
-        } else {
-            expectedGlobal = L10n.tr("insp.value.globalOff")
-        }
-        #expect(row(.effects, L10n.tr("insp.row.globalField"))?.value == expectedGlobal)
+        let globalField = L10n.tr("insp.row.globalField")
+        vm.updateMixerSettings { $0.reverbMix = 0 }
+        #expect(row(.effects, globalField)?.value == L10n.tr("insp.value.globalOff"))
+        vm.updateMixerSettings { $0.crossfeed = true }
+        #expect(row(.effects, globalField)?.value == L10n.tr("insp.value.globalOn"))
         #expect(section(L10n.tr("insp.section.fm")) == nil)
         #expect(section(L10n.tr("insp.section.mt32")) == nil)
 
