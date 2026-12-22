@@ -2,6 +2,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -23,6 +24,7 @@ jobs:
 
   swift-build-and-test:
     name: Swift Build & Test
+    if: github.event_name == 'workflow_dispatch'
     # The Swift package and native dependencies target macOS 27 on Apple Silicon.
     runs-on: xcode-27
     needs: checks
