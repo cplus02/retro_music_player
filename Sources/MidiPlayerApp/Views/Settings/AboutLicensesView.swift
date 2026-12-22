@@ -29,6 +29,21 @@ public enum LicenseTextLoader {
             name: "FluidSynth", version: "2.6.4", license: "LGPL-2.1-or-later",
             note: L10n.tr("ui.7d358b2ae3")),
         LicenseComponent(
+            name: "SharedMixer", version: "C API v1", license: "MIT",
+            note: "© 2026 shared_mixer contributors"),
+        LicenseComponent(
+            name: "Signalsmith Basics", license: "MIT",
+            note: "© 2022–2025 Signalsmith Audio / Geraint Luff"),
+        LicenseComponent(
+            name: "Signalsmith DSP", license: "MIT",
+            note: "© 2021 Geraint Luff / Signalsmith Audio Ltd."),
+        LicenseComponent(
+            name: "STFX", license: "BSL-1.0",
+            note: "© 2021–2022 Geraint Luff / Signalsmith Audio Ltd."),
+        LicenseComponent(
+            name: "libbs2b", version: "3.1.0", license: "MIT",
+            note: "© 2005 Boris Mikhaylov"),
+        LicenseComponent(
             name: "ymfm", license: "BSD-3-Clause",
             note: L10n.tr("ui.4ff0202b37")),
         LicenseComponent(

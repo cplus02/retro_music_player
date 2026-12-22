@@ -14,14 +14,15 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 畫面
 
-**1.8.0 新功能：** 在「設定 → FM 音源」切換原版／專業版或選擇 WOPL 音色檔。終端播放器按 `y` 也能調整。
+**[2.0.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.0)｜切換音源時，音量更接近。** 播放與匯出使用整合專業第三方音訊元件的 SharedMixer。若曾為較小聲的音源調高主音量，建議先調回 0 dB 再試聽。
 
 | 畫面 | 看點 |
 | :---: | --- |
+| ![音色與音場：殘響 0%、立體寬度 100%、耳機交叉混音關閉](Assets/Screenshots/settings-soundstage.png) | **設定 → 音色與音場。** 展開「十段細調」調整 EQ，或調整殘響、立體寬度與耳機交叉混音。終端播放器按 `g` 開啟音場面板。 |
 | ![播放清單與待播佇列](Assets/Screenshots/playlist-queue.png) | **播放清單與待播佇列。** 左側依合成器種類分類，右側是這次的待播順序；每首曲子都標出使用的音源與長度，可以直接雙擊切換。 |
 | ![MT-32 自訂音色播放中的琥珀色 LCD 與總譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 自訂音色播放中。** 套用同資料夾的 `.syx` 或曲目內嵌的自訂音色時，LCD 與總譜會標示「自訂音色」，琥珀色主題呈現另一種年代的質感。 |
-| ![設定（一般）](Assets/Screenshots/settings-general.png) | **設定。** 主音量、跳過曲首空白、文字編碼與空聲部顯示都在「一般」。在「設定 → FM 音源」可選 WOPL 音色檔，並切換原版或專業版。 |
-| ![設定（軟體更新）](Assets/Screenshots/settings-update.png) | **自動更新。** 可手動檢查 GitHub 正式版，也能開啟每天自動檢查；播放或匯出時只標示新版，閒置後才顯示提醒。 |
+| ![一般設定與軟體更新](Assets/Screenshots/settings-general.png) | **一般。** 調整主音量、略過曲首空白、文字編碼與空聲部顯示，也能手動或每天自動檢查 GitHub 正式版。 |
+| ![2.0.0 關於與授權](Assets/Screenshots/settings-about.png) | **關於與授權。** 查看版本、原始碼連結及第三方授權全文。2.0.0 重包版的清單已列出 SharedMixer 與相關元件。 |
 | ![跳過短曲](Assets/Screenshots/short-skip.png) | **跳過短曲。** 播放列可設定跳過 N 秒以下的曲目，支援播放清單記憶與系統預設；短曲在待播清單中會輕微淡化。 |
 
 ### 設計取向
@@ -42,6 +43,14 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 8. **原生、乾淨、單一檔案。** 以 Swift 6 與 SwiftUI 寫成，不依賴 Homebrew，一個 DMG 就能安裝。
 9. **樂器浮窗。** 播放時可追蹤單一聲部的音色、控制與效果，只讀，不改聲音。
 10. **跳過短曲。** 播放列可設定跳過 N 秒以下的曲目，支援播放清單記憶與系統預設；短曲在待播清單中會輕微淡化。
+
+### 音量校準與匯出
+
+- **音源電平。** [量測方法與各音源補償值](TestData/Licensed/README.md)以 −27 LUFS 為參考。FluidSynth、專業版 YMF262、S-MU2000、MT-32、Apple DLS、OPNA 的 PLAY5 和 DK4 各用固定增益，不逐曲調整。不同曲目與音色庫仍會有音量差異。
+
+- **播放。** 首次使用及重設時，EQ 平坦、殘響 0%、立體寬度 100%、耳機交叉混音關閉。升級保留已儲存的設定。音場關閉時仍保留音源支援的作品效果、電平補償與限幅保護。
+
+- **後期混音。**「一般」不含交叉混音，「耳機版」包含交叉混音；「原音」略過電平補償、SharedMixer 與限幅。三種匯出都不套用播放器主音量。要保留超過 0 dBFS 的原音峰值，請用 32 位元浮點 WAV。
 
 ### 音源一覽
 
@@ -123,6 +132,7 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 ### 從原始碼建置
 
 ```sh
+bash Scripts/verify-shared-mixer.sh
 swift run MidiPlayerApp
 # 或打包 App、DMG 與 CLI + Skill 安裝包
 sh Scripts/bundle-app.sh
@@ -132,11 +142,13 @@ sh Scripts/bundle-app.sh
 
 ### 授權
 
-GPL-3.0-or-later。第三方元件與授權見 `THIRD_PARTY_LICENSES.md`，App 內的「關於與授權」也能直接查看。上方比較影片是他人作品的節錄，不在 GPL 授權範圍內，詳見上方的版權聲明。
+Retro Music Player 採 [GPL-3.0-or-later](LICENSE)。[第三方授權與修改聲明](THIRD_PARTY_LICENSES.md)也收錄於「設定 → 關於與授權」。[SharedMixer](Packages/SharedMixer)、Signalsmith Basics、Signalsmith DSP 與 libbs2b 採 MIT，STFX 採 Boost Software License 1.0。GeneralUser GS 依獨立授權隨 App 提供。[校準 MIDI](TestData/Licensed/generated/calibration/output_level.mid) 採 [CC0-1.0](docs/TEST_DATA_LICENSES.md)。
+
+[各版發布頁](https://github.com/cplus02/retro_music_player/releases)提供對應的應用程式原始碼（含 SharedMixer）、第三方原始碼包及還原說明。畫面中的曲名、商標及上方比較影片不因本專案的 GPL 而取得授權。
 
 本專案不隨附 Roland／Yamaha 的 ROM。MT-32 與 S-MU2000 需自行提供 ROM；沒有 ROM 仍可使用其他音源。S-MU2000 為 BSD-3-Clause 的第三方模擬核心，來源與 MAME 元件聲明見 `THIRD_PARTY_LICENSES.md`。
 
-**非官方聲明**：本專案是獨立的開源專案，與 Roland、Yamaha、Apple、elf、Sierra On-Line、Activision 及文中提到的任何遊戲或硬體廠商都沒有隸屬、贊助或背書關係。文中的產品與公司名稱僅用於說明相容性，商標與著作權屬各自所有人。
+**非官方聲明**：本專案是獨立的開源專案，與 Signalsmith Audio、Roland、Yamaha、Apple、elf、Sierra On-Line、Activision 及文中提到的任何遊戲或硬體廠商都沒有隸屬、贊助或背書關係。文中的產品與公司名稱僅用於說明相容性，商標與著作權屬各自所有人。
 
 Copyright © 2026 Retro Music Player contributors. 原始碼：https://github.com/cplus02/retro_music_player
 
@@ -150,13 +162,15 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### スクリーンショット
 
-**1.8.0 の新機能：** 「設定 → FM 音源」でオリジナルとプロフェッショナルの切り替えや WOPL 音色ファイルの選択ができます。ターミナルでは `y` を押します。
+**[2.0.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.0)｜音源切り替え時の音量差を軽減。** 再生と書き出しに、プロ向けのサードパーティ製オーディオ技術を組み込んだ SharedMixer を使用します。音の小さい音源に合わせてマスター音量を上げていた場合は、まず 0 dB に戻してお試しください。
 
 | 画面 | 見どころ |
 | :---: | --- |
+| ![EQと音場：リバーブ 0%、ステレオ幅 100%、クロスフィードオフ](Assets/Screenshots/settings-soundstage.png) | **設定 → EQと音場。** 10 バンド EQ、リバーブ、ステレオ幅、ヘッドホン用クロスフィードを調整できます。ターミナルでは `g` で音場パネルを開きます。 |
 | ![プレイリストと再生キュー](Assets/Screenshots/playlist-queue.png) | **プレイリストと再生キュー。** 左側はシンセサイザーの種類ごとに分類し、右側は今回の再生順です。各曲には使用する音源と長さが表示され、ダブルクリックで切り替えられます。 |
 | ![MT-32 カスタム音色の再生中の琥珀色 LCD と楽譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 カスタム音色の再生中。** 同じフォルダーの `.syx` や曲に埋め込まれたカスタム音色を適用すると、LCD と楽譜に「カスタム音色」と表示されます。琥珀色のテーマは別の時代の質感を演出します。 |
-| ![設定（軟體更新）](Assets/Screenshots/settings-update.png) | **自動更新。** GitHub 正式版を手動で確認でき、毎日の自動チェックも有効化できます。再生中や書き出し中は通知を控え、アイドル時にのみ表示します。 |
+| ![一般設定とソフトウェアアップデート](Assets/Screenshots/settings-general.png) | **一般。** マスター音量、曲頭の無音スキップ、文字コード、空パートの表示を設定し、GitHub の正式版を手動または毎日自動で確認できます。 |
+| ![2.0.0 の情報とライセンス](Assets/Screenshots/settings-about.png) | **情報。** バージョン、ソースへのリンク、第三者ライセンスの全文を確認できます。2.0.0 の再配布版では SharedMixer と関連コンポーネントも一覧に表示されます。 |
 | ![短い曲のスキップ](Assets/Screenshots/short-skip.png) | **短い曲のスキップ。** 再生バーで N 秒以下の曲をスキップできます。プレイリスト単位またはシステム既定で記憶し、待機リストでは短い曲が薄く表示されます。 |
 
 ### 設計方針
@@ -176,6 +190,14 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 7. **Apple Music のように軽快。** 充実したキーボードショートカット、再生キュー、検索、ドラッグ＆ドロップ、プレイリスト管理。
 9. **楽器インスペクター。** 再生中に単一パートの音色・コントロール・エフェクトを追跡します。読み取り専用で、音は変わりません。
 10. **短い曲のスキップ。** 再生バーで N 秒以下の曲をスキップできます。プレイリスト単位またはシステム既定で記憶し、待機リストでは短い曲が薄く表示されます。
+
+### 出力レベルと書き出し
+
+- **音源別の補正。** [測定方法と補正値](TestData/Licensed/README.md)の基準は −27 LUFS です。FluidSynth、プロフェッショナル版 YMF262、S-MU2000、MT-32、Apple DLS、OPNA の PLAY5 と DK4 に個別の固定ゲインを適用します。曲ごとの正規化は行わないため、曲や音色バンクによって音量は異なります。
+
+- **再生。** 初回とリセット時は EQ がフラット、リバーブ 0%、ステレオ幅 100%、クロスフィードはオフです。更新時は保存済みの設定を維持します。音場オフでも音源が対応する曲指定のエフェクト、レベル補正、リミッターは有効です。
+
+- **出力ミックス。** 「標準」はクロスフィードなし、「ヘッドホン用」はあり、「原音」はレベル補正・SharedMixer・リミッターを通しません。いずれもマスター音量は反映されません。0 dBFS を超える原音のピークを保持するには 32 ビット浮動小数点 WAV を選択してください。
 
 ### 音源一覧
 
@@ -255,6 +277,7 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 ### ソースからビルド
 
 ```sh
+bash Scripts/verify-shared-mixer.sh
 swift run MidiPlayerApp
 # または App、DMG、CLI + Skill のインストール用 ZIP を作成
 sh Scripts/bundle-app.sh
@@ -264,11 +287,13 @@ Xcode と Swift 6 が必要です。ネイティブ依存の xcframework は `Sc
 
 ### ライセンス
 
-GPL-3.0-or-later。サードパーティ製コンポーネントとライセンスは `THIRD_PARTY_LICENSES.md` を参照してください。App 内の「情報」画面でも確認できます。上の比較動画は他者の作品の抜粋で、GPL の対象外です。詳しくは上の著作権表示をご覧ください。
+Retro Music Player は [GPL-3.0-or-later](LICENSE) です。[第三者ライセンスと変更点](THIRD_PARTY_LICENSES.md)は「設定 → 情報」でも確認できます。[SharedMixer](Packages/SharedMixer)、Signalsmith Basics、Signalsmith DSP、libbs2b は MIT、STFX は Boost Software License 1.0 です。GeneralUser GS は独自ライセンスでアプリに同梱されます。[校正用 MIDI](TestData/Licensed/generated/calibration/output_level.mid) は [CC0-1.0](docs/TEST_DATA_LICENSES.md) です。
+
+[各リリース](https://github.com/cplus02/retro_music_player/releases)から対応するアプリのソース（SharedMixer を含む）、第三者ソースのアーカイブ、復元手順を入手できます。画面内の曲名・商標や上の比較動画に対する権利は、本プロジェクトの GPL では許諾されません。
 
 本プロジェクトは Roland／Yamaha の ROM を同梱しません。MT-32 と S-MU2000 は ROM を自分で用意してください。ROM がなくても他の音源で聴けます。S-MU2000 は BSD-3-Clause のサードパーティ製コアで、出典は `THIRD_PARTY_LICENSES.md` を参照してください。
 
-**非公式の声明**：本プロジェクトは独立したオープンソースプロジェクトであり、Roland、Yamaha、Apple、elf、Sierra On-Line、Activision、および本文中のゲームやハードウェアメーカーとは提携・スポンサー・推奨関係にありません。製品名と会社名は互換性の説明にのみ使用しており、商標と著作権はそれぞれの所有者に帰属します。
+**非公式の声明**：本プロジェクトは独立したオープンソースプロジェクトであり、Signalsmith Audio、Roland、Yamaha、Apple、elf、Sierra On-Line、Activision、および本文中のゲームやハードウェアメーカーとは提携・スポンサー・推奨関係にありません。製品名と会社名は互換性の説明にのみ使用しており、商標と著作権はそれぞれの所有者に帰属します。
 
 Copyright © 2026 Retro Music Player contributors. ソースコード：https://github.com/cplus02/retro_music_player
 
@@ -282,12 +307,14 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Screenshots
 
-**New in 1.8.0:** Choose Original or Professional mode and a WOPL bank in Settings → FM, or press `y` in the terminal player.
+**[2.0.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.0) | Smaller volume jumps when switching sound sources.** Playback and export use SharedMixer with professional third-party audio components. If you raised the master volume to compensate for a quiet synth, start at 0 dB before listening.
 
 | Screen | Highlights |
 | :---: | --- |
+| ![EQ and Stage with 0% reverb, 100% width and crossfeed off](Assets/Screenshots/settings-soundstage.png) | **Settings → EQ & Stage.** Adjust the ten-band EQ, reverb, stereo width and headphone crossfeed. Press `g` in the terminal player to open the soundstage panel. |
 | ![Playlist and queue](Assets/Screenshots/playlist-queue.png) | **Playlist and Up Next queue.** The left side groups songs by synthesizer type; the right side is this session's play order. Each song shows its sound source and length, and you can double-click to switch. |
-| ![Settings (Software Update)](Assets/Screenshots/settings-update.png) | **Software update.** Manually check GitHub releases or enable daily checks; during playback or export, only a menu hint is shown, and the reminder appears when idle. |
+| ![General settings and software updates](Assets/Screenshots/settings-general.png) | **General.** Set master volume, leading silence, text encoding and empty-part visibility. Check GitHub releases manually or automatically each day. |
+| ![About and licenses in 2.0.0](Assets/Screenshots/settings-about.png) | **About.** View the version, source link and third-party notices. The 2.0.0 repack lists SharedMixer and its components in the summary. |
 | ![Skip short tracks](Assets/Screenshots/short-skip.png) | **Skip short tracks.** The playback bar can skip tracks shorter than N seconds, with playlist or system memory; short tracks are lightly dimmed in the queue. |
 
 ### Design Priorities
@@ -307,6 +334,14 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 7. **As smooth as Apple Music.** Full keyboard shortcuts, Up Next queue, search, drag and drop, and playlist management.
 9. **Instrument inspector.** While playing, track a single part's timbre, controls and effects; read-only, never changes sound.
 10. **Skip short tracks.** The playback bar can skip tracks shorter than N seconds, with playlist or system memory; short tracks are lightly dimmed in the queue.
+
+### Output levels and export
+
+- **Calibration.** The [measurements and offsets](TestData/Licensed/README.md) use −27 LUFS as a reference. FluidSynth, YMF262 Professional, S-MU2000, MT-32, Apple DLS and the PLAY5 and DK4 drivers for OPNA each get a fixed gain adjustment. Tracks are not individually normalized, so levels still vary with the music and sound bank.
+
+- **Playback.** First launch and reset use flat EQ, 0% reverb, 100% stereo width and no crossfeed. Upgrades retain saved settings. Turning off soundstage effects leaves supported song-authored effects, level compensation and peak limiting intact.
+
+- **Listening Mix.** Standard excludes crossfeed, Headphones includes it, and Raw bypasses level compensation, SharedMixer and the limiter. All three ignore playback volume. Use 32-bit float WAV to retain raw peaks above 0 dBFS.
 
 ### Sound Sources
 
@@ -386,6 +421,7 @@ Press `y` for the synth panel. `rmp synth use ymf262` selects FM for this sessio
 ### Building from Source
 
 ```sh
+bash Scripts/verify-shared-mixer.sh
 swift run MidiPlayerApp
 # or build the app, DMG and CLI + Skill installer ZIP
 sh Scripts/bundle-app.sh
@@ -395,10 +431,12 @@ Requires Xcode and Swift 6. Native dependency xcframeworks come from `Scripts/fe
 
 ### License
 
-GPL-3.0-or-later. Third-party components and licenses are in `THIRD_PARTY_LICENSES.md`, also viewable in the app under "About & Licenses". The comparison videos above are excerpts of others' work and are outside the GPL; see the copyright notice above.
+Retro Music Player is licensed under [GPL-3.0-or-later](LICENSE). [Third-party notices and modifications](THIRD_PARTY_LICENSES.md) are also available in Settings → About. [SharedMixer](Packages/SharedMixer), Signalsmith Basics, Signalsmith DSP and libbs2b use the MIT license; STFX uses the Boost Software License 1.0. GeneralUser GS ships with the app under its own license. The [calibration MIDI](TestData/Licensed/generated/calibration/output_level.mid) is [CC0-1.0](docs/TEST_DATA_LICENSES.md).
+
+[Release pages](https://github.com/cplus02/retro_music_player/releases) provide the corresponding application source (including SharedMixer), third-party source archive and restore instructions. The project’s GPL does not grant rights to track titles or trademarks shown in screenshots or to the comparison videos above.
 
 This project does not bundle Roland or Yamaha ROMs. MT-32 and S-MU2000 require user-provided ROMs; other sound sources remain available without them. The S-MU2000 core is BSD-3-Clause licensed; see `THIRD_PARTY_LICENSES.md` for its source and MAME components.
 
-**Unofficial statement**: This is an independent open-source project with no affiliation, sponsorship or endorsement by Roland, Yamaha, Apple, elf, Sierra On-Line, Activision, or any game or hardware vendor mentioned. Product and company names are used only to describe compatibility; trademarks and copyrights belong to their owners.
+**Unofficial statement**: This is an independent open-source project with no affiliation, sponsorship or endorsement by Signalsmith Audio, Roland, Yamaha, Apple, elf, Sierra On-Line, Activision, or any game or hardware vendor mentioned. Product and company names are used only to describe compatibility; trademarks and copyrights belong to their owners.
 
 Copyright © 2026 Retro Music Player contributors. Source: https://github.com/cplus02/retro_music_player

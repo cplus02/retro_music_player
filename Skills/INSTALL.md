@@ -39,6 +39,12 @@ SKILLS="$HOME/.agents/skills"
 
 6. **驗證**：`readlink "$BIN/rmp"` 應指向選定 App 的 `Contents/MacOS/rmp`；`cmp retro-music-player/SKILL.md "$SKILLS/retro-music-player/SKILL.md"` 應成功。`"$BIN/rmp" capabilities --json` 和 `"$BIN/rmp" status --json` 會按需在背景啟動 App；確認結束碼為 0、`ok: true`，並核對 `command -v rmp`。不要測播、清空佇列或變更曲庫。回報 App、CLI、Skill 三個位置與驗證結果；必要時提示重新載入 Skill 或開新 AI 工作階段。若尚未載入，不能宣稱 AI 已辨識 Skill。
 
+## 授權與原始碼
+
+Retro Music Player 採 GPL-3.0-or-later。請至「設定 → 關於與授權」或隨附 App 的 `Contents/Resources/` 查看 `LICENSE.txt` 與 `THIRD_PARTY_LICENSES.md`。SharedMixer、Signalsmith Basics、Signalsmith DSP 與 libbs2b 採 MIT；STFX 採 Boost Software License 1.0。GeneralUser GS 依其音色庫授權隨 App 提供，不含 Roland 或 Yamaha ROM。
+
+請從[對應版本的發布頁](https://github.com/cplus02/retro_music_player/releases)取得應用程式原始碼（含 SharedMixer）、第三方原始碼包與 `README.restore.txt`。安裝包的 `SHA256SUMS` 可用 `shasum -a 256 -c SHA256SUMS` 驗證。
+
 ## 更新與移除
 
 同位置更新播放器後，連結會沿用新版 CLI；Skill 需重新安裝。搬動 App 後要重新指向新位置。移除時先確認 `rmp` 仍是自己建立的連結、Skill 未被自訂，經同意後只移除該連結和該 Skill 檔，不刪除播放器、音樂資料、其他 Skill 或整個上層目錄。

@@ -1,17 +1,12 @@
-# Third-Party Licenses (S01)
+# Retro Music Player 2.0.0 — Third-Party Licenses
 
->  Native dependency inventory for MIDI Player. Versions + checksums are pinned in
-> `Scripts/fetch-deps.sh` (no Homebrew binaries). **The app itself is
-> GPL-3.0-or-later** (user decision 2026-12-12, see `/LICENSE`). That license
-> is unchanged by the FM engine consolidation below: the app's own code
-> remains GPL, and the third-party components it links keep their own
-> licenses (including the upstream algorithm sources credited below).
-> Copyright (C) 2026 Retro Music Player contributors. Source code:
-> https://github.com/cplus02/retro_music_player
-> The U12 bundle step copies the applicable license texts into `MIDIPlayer.app`
-> and must include the GPL source-availability notice.
+Copyright (C) 2026 Retro Music Player contributors. The app is licensed under
+**GPL-3.0-or-later** (`LICENSE`); third-party code and assets retain their
+own terms. `Scripts/bundle-app.sh` copies this file and `LICENSE.txt` into
+`Retro Music Player.app/Contents/Resources/` for display in About & Licenses.
+See **GPL/LGPL corresponding source** below for source downloads and rebuild steps.
 
-## Pinned components
+## Components and provenance
 
 | Component | Version | License | Role |
 | :--- | :--- | :--- | :--- |
@@ -28,12 +23,22 @@
 | DMXOPL3 timbre bank (`dmxopl.wopl`) | DMXOPL master e83c144; byte-identical to ymfmidi 0.6.0 `GENMIDI.wopl` | MIT (see below) | Bundled default OPL3 timbre bank for the ymfm engine |
 | libADLMIDI (algorithm provenance only) | upstream master (reference, 2026-12-20) | MIT for `src/models/model_ail.c` & `src/wopl/wopl_file.h`; GPL-3.0-or-later for `src/adlmidi_opl3.cpp` (`do_ops`, rhythm map) | AIL volume model, scale flags & rhythm assignment followed by the Swift driver for user WOPL banks; no libADLMIDI code linked (see below) |
 | GeneralUser GS | 2.0.3 rev.6 | Custom permissive (see below) | Default bundled SoundFont |
+| S-MU2000 (including MAME device code) | `Sources/CMU` | BSD-3-Clause | XG emulation; no Yamaha ROMs included |
+| SharedMixer | C API v1, `Packages/SharedMixer` | MIT | Playback and offline audio processing |
+| Signalsmith Basics / Signalsmith DSP | Revisions below | MIT | Reverb and limiter, with DSP headers |
+| STFX | Header included with Basics | BSL-1.0 (Boost Software License) | Effect framework |
+| libbs2b | 3.1.0 | MIT | Headphone crossfeed |
+
+The app uses macOS libarchive and the `rmp` CLI uses macOS ncurses; neither
+system library is bundled. The Fat Man bank (`Tests/Fixtures/fatman.wopl`,
+MIT, notice below) and `TestData/Licensed/` (see `docs/TEST_DATA_LICENSES.md`
+for individual credits and terms) are test inputs, not app resources.
 
 ## License notes
 
 ### LGPL-2.1 components (FluidSynth, libsndfile, libmt32emu, libsoxr)
 
-Versions, source URLs and SHA-256 checksums for every component below are
+Versions, source URLs and SHA-256 checksums for these four libraries are
 pinned in `Scripts/deps.lock` (the single source of truth, sourced by
 `Scripts/fetch-deps.sh`); the extracted pinned sources live under
 `Vendor/src/`. The complete, unmodified GNU Lesser General Public License
@@ -428,6 +433,7 @@ Carsten Bormann
   (`build_soxr()`): `patches/soxr-arm64.patch` as named by `SOXR_PATCH` in
   `Scripts/deps.lock` (vendored file: `Scripts/patches/soxr-arm64.patch`),
   adding `__arm64__` SIMD guards because soxr 0.1.3 predates Apple Silicon.
+  Credit: Misty De Meo, Homebrew `arm64_defines.patch` (2020-09-15).
   This patch is part of the corresponding source for the shipped code.
 
 ```text
@@ -1274,29 +1280,30 @@ Limited" (`src/opus.c`, `src/opus_decoder.c`, `celt/mathops.c`).
 
 ### GPL/LGPL corresponding source, modifications, and relinking/replacement
 
-**Correction of earlier wording.** An earlier version of this section
-stated that the transitive static libraries are rebuilt by
-`Scripts/fetch-deps.sh` and that "the script + `Scripts/deps.lock` serve as
-the relink/source-availability mechanism". That was misleading and is
-corrected here: `Scripts/fetch-deps.sh` and `Scripts/deps.lock` are a
-pinned **build recipe**, not by themselves source-availability compliance.
-Whoever distributes the app binary (or either `.dylib`) must actually
-furnish the corresponding source for the exact versions distributed —
-accompanying the binary, or by an equivalent prominently offered download
-or written offer valid for as long as the applicable licence (GPL-3.0 for
-the app itself; LGPL-2.1 for the libraries above) requires — including the
-build scripts and patches needed to rebuild and relink modified library
-versions. **This document does not claim that a separate source package has
-been uploaded.** The project source URL stated at the top of this file is
-this project's stated source location; a distributor must verify that it
-actually serves the corresponding source for the distributed build before
-distributing, and must not rely on this notice alone.
+For the 2026-12-22 v2.0.0 repack, use both parts together:
+
+1. Follow **Application source, patches and build scripts** in the **Source & License** section of the [v2.0.0 release](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.0). That link pins the full build commit. The archive
+   includes `Sources/CMU`, the DMXOPL3 bank, `Packages/SharedMixer` with its
+   patched dependencies, `Scripts/ymfm/`, build scripts and local patches.
+   `bash Scripts/verify-shared-mixer.sh` checks the source export against
+   `SHARED_MIXER_SHA256` in `Scripts/deps.lock`.
+2. [v2.0.0 release](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.0):
+   `retro_music_player-v2.0.0-third-party-sources.tar.gz` contains eight
+   unmodified upstream archives pinned in `Scripts/deps.lock` plus ymfm
+   pinned in `Scripts/build-ymfm.sh`. See `MANIFEST.tsv` for URLs and hashes,
+   `MANIFEST.sha256` for verification and `README.restore.txt` for cache and
+   `YMFM_TARBALL` instructions. SharedMixer and CMU are in part 1, not part 2.
+
+GeneralUser GS is bundled in the app but fetched separately when building
+(`Scripts/fetch-deps.sh`, version and hashes in `Scripts/deps.lock`). Neither
+Roland nor Yamaha ROMs are supplied. Build recipes alone are not source:
+redistributors must make the corresponding source for their exact binaries
+available under the applicable licenses and verify access before distribution.
 
 The corresponding source for a distributed build comprises:
 
 - this app's own GPL-3.0-or-later source at the version/commit
-  corresponding to the distributed binary (see `/LICENSE` and the source
-  URL at the top of this file);
+  corresponding to the distributed binary (see `LICENSE` and part 1 above);
 - the complete pinned upstream sources of FluidSynth, libsndfile,
   libmt32emu (munt), libsoxr and the static Xiph libraries (URLs and
   SHA-256 checksums in `Scripts/deps.lock`), **as modified by this
@@ -1340,13 +1347,13 @@ and adds that `@executable_path/../Frameworks` rpath to the executable.
    **Warning — `--force`/`--clean` wipe local edits under `Vendor/src/`.**
    Whenever a dependency is (re)built, `fetch-deps.sh` re-extracts its
    pinned tarball over `Vendor/src/<dep>` (`rm -rf` first) and only then
-   applies the patches it knows about (the two in `Scripts/patches/`
+   applies the patches it knows about (the three in `Scripts/patches/`
    named above); any hand edits made inside `Vendor/src/` are destroyed,
    and `--clean` additionally deletes `Vendor/src/`, `Vendor/build/`,
    `Vendor/prefix/` and `Vendor/Frameworks/`. The per-dependency stamps
-   in `Vendor/build/.stamps` track only the hash of `Scripts/deps.lock`,
-   so editing files under `Vendor/src/` alone may conversely be silently
-   skipped on a plain re-run. Therefore, to relink a **modified** LGPL
+   in `Vendor/build/.stamps` track `Scripts/deps.lock` (and, for FluidSynth,
+   its patch files). Edits under `Vendor/src/` alone may therefore be skipped
+   on a plain re-run. Therefore, to relink a **modified** LGPL
    library: first save your changes outside `Vendor/src/` (as a patch
    file, or a copied source tree); a change stored as a patch under
    `Scripts/patches/` and wired into the corresponding `build_<dep>()`
@@ -1442,7 +1449,8 @@ Thank you!
   (register-level YMF262 rendering) is ymfm's.
 - The Swift driver in `Sources/MidiBackends/YMFM262/`
   (GPL-3.0-or-later, like the rest of the app) is **not wholly original**:
-  its voice-level algorithm tables and formulas follow upstream sources:
+  its voice-level algorithm tables and formulas follow upstream sources,
+  including [libADLMIDI](https://github.com/Wohlstand/libADLMIDI):
   - The `do_ops` table (which operators of a 2-op/4-op voice pair get the
     channel-volume/expression scaling, per FM/AM connection) follows
     `OPL3::touchNote` in libADLMIDI's `src/adlmidi_opl3.cpp`. That file is
@@ -1634,8 +1642,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 - Tone libraries for OPL2 and OPL3 chips produced by The Fat Man, developed
   by K. Weston Phelan and George Alistair Sanger. Upstream timbres:
-  https://github.com/Wohlstand/TheFatManOPL (MIT; verified against the
-  vendored `fm_banks/LICENSE-TheFatMan.txt` and reachable 2026-12-20).
+  https://github.com/Wohlstand/TheFatManOPL (MIT; notice below).
 - The former bundled `fatman.wopl` (SHA-256
   `ef3bc6e8f7c7aa7d22233c7596293456703196fafe2d996cae89f028d7760f92`) now lives
   at `Tests/Fixtures/fatman.wopl` as test-fixture input only and is not
@@ -1742,7 +1749,21 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## S-MU2000 core (BSD-3-Clause)
 
-https://github.com/tarboh/S-MU2000 · Sources/CMU · ROMs excluded.
+Retro Music Player builds the [S-MU2000](https://github.com/tarboh/S-MU2000)
+core from `Sources/CMU`, including modified BSD-3-Clause MAME devices under
+`src/mame/`. No Yamaha ROMs are supplied. The complete upstream `LICENSE` and
+`NOTICE.txt` follow unchanged. Their references to plug-ins, Windows audio
+adapters, editors, artwork and tools describe upstream distributions, not
+additional components shipped in this macOS app.
+
+**SH-2 attribution correction for this build:** The per-file BSD-3-Clause
+headers take precedence over the upstream notice's `sh2.*` summary:
+
+- `Sources/CMU/src/mame/cpu/sh2.cpp` — Copyright (c) Juergen Buchmueller, R. Belmont
+- `Sources/CMU/src/mame/cpu/sh2.h` — Copyright (c) Juergen Buchmueller
+- `Sources/CMU/src/mame/cpu/sh.cpp` and `sh.h` — Copyright (c) David Haywood
+
+The MAME redistribution conditions and disclaimer below apply to these files.
 
 BSD 3-Clause License
 

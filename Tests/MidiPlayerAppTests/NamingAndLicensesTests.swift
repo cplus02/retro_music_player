@@ -146,6 +146,10 @@ import Testing
         #expect(!names.contains("libADLMIDI"))
         let byName = Dictionary(
             uniqueKeysWithValues: LicenseTextLoader.components.map { ($0.name, $0.license) })
+        for component in ["SharedMixer", "Signalsmith Basics", "Signalsmith DSP", "libbs2b"] {
+            #expect(byName[component] == "MIT")
+        }
+        #expect(byName["STFX"] == "BSL-1.0")
         #expect(byName["ymfm"] == "BSD-3-Clause")
         #expect(byName["ymfmidi"] == "BSD-3-Clause")
         #expect(byName["DMXOPL3 (dmxopl.wopl)"] == "MIT")
