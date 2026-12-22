@@ -21,44 +21,7 @@ struct RebuiltEngines: Sendable {
 
 /// Stateless song-preparation namespace (see file header).
 enum SongPreparer {
-    /// Automatic XG route (policy B): every actual port verdict is XG,
-    /// no port's last pre-first-note reset is non-XG (any earlier resets
-    /// are inert — GM/GS→XG before playback routes, XG→GM does not), and
-    /// no port switches to a non-XG standard after its first note.
-    /// Ports without a pre-note reset follow their verdict (score or
-    /// inherited); blank ports have no verdict and never block.
-    /// Empty segments are neutral.
-    static func openingSelectsXG(
-        selectedVerdicts: [[UInt8: PreScanResult.PortVerdict]]
-    ) -> Bool {
-        var sawXG = false
-        for verdicts in selectedVerdicts where !verdicts.isEmpty {
-            for verdict in verdicts.values {
-                if verdict.standard != .xg || verdict.hasPostNoteNonXGReset { return false }
-                if let last = verdict.lastPreNoteReset, last != .xg { return false }
-            }
-            sawXG = true
-        }
-        return sawXG
-    }
-
-    /// Synchronous preparation pipeline behind the engine's async
-    /// `prepare` wrapper (the gate await stays with the wrapper): intake,
-    /// prescan, target/stack resolution, timeline + stream building and
-    /// song assembly. Pure control-side work — no awaits, no actor state.
-    static func prepareSong(
-        url: URL, options: LoadOptions, selection: BackendSelection,
-        lockedStandard: MIDIStandard?, generation: UInt64, profile: SoundFontProfile,
-        liveBackends: [any AudioSynthBackend]?, liveIDs: [BackendID]?,
-        liveStacks: [String]?, liveCatalogs: [PresetSourceID: PresetCatalog]?,
-        liveDLS: Data?,
-        mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil,
-        mt32ExplicitROMOverride: Bool = false,
-        backendFactory: any BackendFactory = LiveBackendFactory(),
-        oplBankPath: String? = nil, oplMode: OPL3Mode = .professional,
-        budgetLimit: Int? = nil
-    ) throws -> ActiveSong {
-        var budget = MemoryBudget(limit: budgetLimit ?? (1 << 30))
+    private static func readSong(at url: URL, budget: inout MemoryBudget) throws -> Data {
         // Entry pre-check: reserve the input BEFORE reading it, so an
         // over-budget file is refused without touching its bytes at all.
         // (Unstattable paths fall through — the read below reports those.)
@@ -75,33 +38,12 @@ enum SongPreparer {
         }
         // The file may have grown between stat and read; cover the delta.
         try budget.reserve(max(0, data.count - (statedSize ?? 0)), context: "song input growth")
-        try Task.checkCancellation()
-        let intake = try SongIntake.parse(
-            data, budget: &budget, useEmbeddedDLS: options.useEmbeddedDLS)
-        var diagnostics: [Diagnostic] = intake.diagnostics
-        let file = intake.file
-        let riffInfo = intake.riffInfo
-        let embeddedDLS = intake.embeddedDLS
-        // PC-98 `.M` sequences (PLAY5 / DK4) are not General MIDI: the shared
-        // OPNA engine reproduces the YM2203 output, so automatic follows the
-        // container. An explicit backend still wins and plays the converted notes.
-        let isPlay5 = intake.container.isOPNA
-        try Task.checkCancellation()
-        let prescan = try PreScanner().scan(
-            file, fileName: url.lastPathComponent, budget: &budget
-        )
-        diagnostics += prescan.diagnostics
-        // Selected segments' verdicts (mode-aware; OOB single falls through —
-        // ActiveNoteTracker throws invalidSequenceIndex below, which is the honest error).
-        let selectedVerdicts: [[UInt8: PreScanResult.PortVerdict]]
-        switch options.sequenceMode {
-        case .single(let index):
-            selectedVerdicts =
-                (file.format == .type2 && index >= 0 && index < prescan.segments.count)
-                ? [prescan.segments[index]] : prescan.segments
-        case .concatenate:
-            selectedVerdicts = prescan.segments
-        }
+        return data
+    }
+
+    private static func sourceStandards(for selectedVerdicts: [[UInt8: PreScanResult.PortVerdict]])
+        -> (segments: [[MIDIStandard]], opening: [MIDIStandard])
+    {
         var maxPort = 0
         for verdicts in selectedVerdicts {
             for port in verdicts.keys {
@@ -126,33 +68,16 @@ enum SongPreparer {
         let standards =
             perSegmentSource.first
             ?? [MIDIStandard](repeating: .gm1, count: sourcePortCount)
-        // Standards that can actually sound during this load: initial
-        // verdicts, a manual lock, and every reset marker in selected tracks.
-        var usedStandards = Set(perSegmentSource.flatMap { $0 })
-        if let locked = lockedStandard { usedStandards.insert(locked) }
-        let selectedTracks: [Int] =
-            switch (file.format, options.sequenceMode) {
-            case (.type2, .single(let index)): [index]
-            default: Array(file.tracks.indices)
-            }
-        for trackIndex in selectedTracks where file.tracks.indices.contains(trackIndex) {
-            for event in file.tracks[trackIndex].events
-            where event.kind == .sysEx {
-                guard let slice = event.payloadSlice,
-                    let marker = ResetMarker.classify(file.arena[slice])
-                else { continue }
-                usedStandards.insert(marker.standard)
-            }
-        }
-        if usedStandards.isEmpty { usedStandards.insert(.gm1) }
-        let hasFakeMT32 = backendFactory.hasInjectedMT32Emulator
-        let detectedMT32 =
-            !perSegmentSource.isEmpty
-            && perSegmentSource.allSatisfy({ $0.allSatisfy({ $0 == .mt32 }) })
-        let romsAvailable =
-            hasFakeMT32
-            || MT32ROMCoordinator.mt32ROMsAvailable(
-                directory: mt32ROMDirectory, machineID: mt32MachineID)
+        return (perSegmentSource, standards)
+    }
+
+    /// Initial selection considers the order of opening resets. A live backend
+    /// switch has only the adopted tables, not the original scan verdicts.
+    private static func initialBackend(
+        _ selection: BackendSelection, lockedStandard: MIDIStandard?, isPlay5: Bool,
+        selectedVerdicts: [[UInt8: PreScanResult.PortVerdict]], detectedMT32: Bool,
+        romsAvailable: Bool, diagnostics: inout [Diagnostic]
+    ) -> BackendID {
         // Manual standards (song override, then global lock) decide the
         // automatic engine too; only an explicit MT-32 choice asks for the
         // emulator. Without one, the detector decides as before.
@@ -194,6 +119,108 @@ enum SongPreparer {
                     engineMessage: .missingROM
                 ))
         }
+        return target
+    }
+
+    /// Automatic XG route (policy B): every actual port verdict is XG,
+    /// no port's last pre-first-note reset is non-XG (any earlier resets
+    /// are inert — GM/GS→XG before playback routes, XG→GM does not), and
+    /// no port switches to a non-XG standard after its first note.
+    /// Ports without a pre-note reset follow their verdict (score or
+    /// inherited); blank ports have no verdict and never block.
+    /// Empty segments are neutral.
+    static func openingSelectsXG(
+        selectedVerdicts: [[UInt8: PreScanResult.PortVerdict]]
+    ) -> Bool {
+        var sawXG = false
+        for verdicts in selectedVerdicts where !verdicts.isEmpty {
+            for verdict in verdicts.values {
+                if verdict.standard != .xg || verdict.hasPostNoteNonXGReset { return false }
+                if let last = verdict.lastPreNoteReset, last != .xg { return false }
+            }
+            sawXG = true
+        }
+        return sawXG
+    }
+
+    /// Synchronous preparation pipeline behind the engine's async
+    /// `prepare` wrapper (the gate await stays with the wrapper): intake,
+    /// prescan, target/stack resolution, timeline + stream building and
+    /// song assembly. Pure control-side work — no awaits, no actor state.
+    static func prepareSong(
+        url: URL, options: LoadOptions, selection: BackendSelection,
+        lockedStandard: MIDIStandard?, generation: UInt64, profile: SoundFontProfile,
+        liveBackends: [any AudioSynthBackend]?, liveIDs: [BackendID]?,
+        liveStacks: [String]?, liveCatalogs: [PresetSourceID: PresetCatalog]?,
+        liveDLS: Data?,
+        mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil,
+        mt32ExplicitROMOverride: Bool = false,
+        backendFactory: any BackendFactory = LiveBackendFactory(),
+        oplBankPath: String? = nil, oplMode: OPL3Mode = .professional,
+        budgetLimit: Int? = nil
+    ) throws -> ActiveSong {
+        var budget = MemoryBudget(limit: budgetLimit ?? (1 << 30))
+        let data = try readSong(at: url, budget: &budget)
+        try Task.checkCancellation()
+        let intake = try SongIntake.parse(
+            data, budget: &budget, useEmbeddedDLS: options.useEmbeddedDLS)
+        var diagnostics: [Diagnostic] = intake.diagnostics
+        let file = intake.file
+        let riffInfo = intake.riffInfo
+        let embeddedDLS = intake.embeddedDLS
+        // PC-98 `.M` sequences (PLAY5 / DK4) are not General MIDI: the shared
+        // OPNA engine reproduces the YM2203 output, so automatic follows the
+        // container. An explicit backend still wins and plays the converted notes.
+        let isPlay5 = intake.container.isOPNA
+        try Task.checkCancellation()
+        let prescan = try PreScanner().scan(
+            file, fileName: url.lastPathComponent, budget: &budget
+        )
+        diagnostics += prescan.diagnostics
+        // Selected segments' verdicts (mode-aware; OOB single falls through —
+        // ActiveNoteTracker throws invalidSequenceIndex below, which is the honest error).
+        let selectedVerdicts: [[UInt8: PreScanResult.PortVerdict]]
+        switch options.sequenceMode {
+        case .single(let index):
+            selectedVerdicts =
+                (file.format == .type2 && index >= 0 && index < prescan.segments.count)
+                ? [prescan.segments[index]] : prescan.segments
+        case .concatenate:
+            selectedVerdicts = prescan.segments
+        }
+        let (perSegmentSource, standards) = sourceStandards(for: selectedVerdicts)
+        let sourcePortCount = standards.count
+        // Standards that can actually sound during this load: initial
+        // verdicts, a manual lock, and every reset marker in selected tracks.
+        var usedStandards = Set(perSegmentSource.flatMap { $0 })
+        if let locked = lockedStandard { usedStandards.insert(locked) }
+        let selectedTracks: [Int] =
+            switch (file.format, options.sequenceMode) {
+            case (.type2, .single(let index)): [index]
+            default: Array(file.tracks.indices)
+            }
+        for trackIndex in selectedTracks where file.tracks.indices.contains(trackIndex) {
+            for event in file.tracks[trackIndex].events
+            where event.kind == .sysEx {
+                guard let slice = event.payloadSlice,
+                    let marker = ResetMarker.classify(file.arena[slice])
+                else { continue }
+                usedStandards.insert(marker.standard)
+            }
+        }
+        if usedStandards.isEmpty { usedStandards.insert(.gm1) }
+        let hasFakeMT32 = backendFactory.hasInjectedMT32Emulator
+        let detectedMT32 =
+            !perSegmentSource.isEmpty
+            && perSegmentSource.allSatisfy({ $0.allSatisfy({ $0 == .mt32 }) })
+        let romsAvailable =
+            hasFakeMT32
+            || MT32ROMCoordinator.mt32ROMsAvailable(
+                directory: mt32ROMDirectory, machineID: mt32MachineID)
+        let target = initialBackend(
+            selection, lockedStandard: lockedStandard, isPlay5: isPlay5,
+            selectedVerdicts: selectedVerdicts, detectedMT32: detectedMT32,
+            romsAvailable: romsAvailable, diagnostics: &diagnostics)
         // Effective stacks per standard: resolve once, reuse for the
         // backend load, per-standard catalogs and the UI report.
         let resolved: ResolvedSoundFontStacks
@@ -441,8 +468,7 @@ enum SongPreparer {
             container: intake.container, durationSeconds: prepared.totalSeconds,
             segmentCount: prepared.segments.count, trackCount: file.tracks.count,
             standards: standards,
-            allSegmentsMT32: !perSegmentSource.isEmpty
-                && perSegmentSource.allSatisfy { $0.allSatisfy { $0 == .mt32 } },
+            allSegmentsMT32: detectedMT32,
             encodingName: EncodingDetector.encodingName(detection.detection.encoding),
             mt32CustomTimbres: appliedSyxBankName != nil || embeddedDT1,
             mt32SyxBankName: appliedSyxBankName
@@ -732,338 +758,12 @@ enum SongPreparer {
         return keys
     }
 
-    /// Loop-start applications + pacing flags, one entry per segment position
-    /// (keyframes carry their segment's base engines; shared by load,
-    /// setBackend, and setStandardOverride so folds always chase with
-    /// current state).
-    static func buildLoopData(
-        prepared: PreparedSong, keyframes: [[KeyframeIndex]], baseEngines: [[CompatEngine]],
-        backends: [any AudioSynthBackend], isMT32: Bool
-    ) -> (applies: [[LoopApply]], needsPacing: [Bool]) {
-        var loopApplies: [[LoopApply]] = []
-        var loopNeedsPacing: [Bool] = []
-        for (position, segment) in prepared.segments.enumerated() {
-            var perEngine: [LoopApply] = []
-            for backendIndex in backends.indices {
-                if segment.loop.enabled,
-                    let startState = keyframes[position][backendIndex].loopStartState
-                {
-                    let backend = backends[backendIndex]
-                    let applied = StateChaser.applyEvents(
-                        target: startState,
-                        caps: [BackendCapabilities](
-                            repeating: backend.capabilities,
-                            count: startState.ports.count
-                        ),
-                        defaultSelection: { port, isDrum in
-                            baseEngines[position][backendIndex].defaultCatalogSelection(
-                                port: UInt8(port), isDrum: isDrum)
-                        }
-                    )
-                    var foldWrites: [MT32TargetWrite] = []
-                    var foldChase: [MT32ChaseShort] = []
-                    var foldEvents = applied.events
-                    var foldCalls = applied.calls
-                    if !keyframes[position][backendIndex].mtsInLoopBody {
-                        // Loop 內沒有 MTS：折回前後調律表相同，略過（寫表會配置記憶體）。
-                        foldCalls.removeAll {
-                            if case .setTuningTable = $0 { return true }
-                            return false
-                        }
-                    }
-                    var cleanPlan: (needsPreload: Bool, events: [CompatEvent])? = nil
-                    if isMT32 {
-                        cleanPlan = MT32ROMCoordinator.mt32CleanFoldPlan(
-                            entry: keyframes[position][backendIndex].loopEntryState,
-                            end: keyframes[position][backendIndex].loopEndState,
-                            segment: segment, segmentPosition: position,
-                            pacingLog: keyframes[position][backendIndex].pacingLog
-                        )
-                        // Setup union (folds reset toward loop-start: without
-                        // setup the device would lose its timbres for good).
-                        let foldSetup = MT32ROMCoordinator.mt32SetupWrites(
-                            keyframes: keyframes[position],
-                            segments: prepared.segments, segmentIndex: position,
-                            backendCount: backends.count
-                        )
-                        foldWrites =
-                            foldSetup[backendIndex]
-                            + startState.pacingWrites.map {
-                                MT32TargetWrite(
-                                    device: $0.device, address: $0.address, data: $0.data)
-                            }
-                        let split = MT32ROMCoordinator.splitMT32Chase(
-                            applied.events,
-                            explicitLevels: MT32ROMCoordinator.explicitMT32LevelControllers(
-                                events: segment.events, beforeTick: segment.loop.startTick
-                            )
-                        )
-                        foldEvents = split.immediate
-                        foldChase = split.chase
-                    }
-                    perEngine.append(
-                        LoopApply(
-                            events: foldEvents, calls: foldCalls,
-                            pacingRestore: isMT32
-                                ? PacingRestorePlan(
-                                    writes: foldWrites, chaseShorts: foldChase,
-                                    isCleanFold: cleanPlan != nil,
-                                    cleanNeedsPreload: cleanPlan?.needsPreload ?? false,
-                                    cleanEvents: cleanPlan?.events ?? [])
-                                : nil))
-                } else {
-                    perEngine.append(LoopApply(events: [], calls: []))
-                }
-            }
-            loopApplies.append(perEngine)
-            let carriesDT1 = keyframes[position].contains { !$0.pacingLog.isEmpty }
-            loopNeedsPacing.append(segment.loop.enabled && isMT32 && carriesDT1)
-        }
-        return (loopApplies, loopNeedsPacing)
-    }
-
-    /// Scheduled streams: merged events → CompatInputs, with per-source-port
-    /// synthetic reset inputs prepended unless the file sets up within 480
-    /// ticks (establishes FluidSynthBackend drums + defaults; cleans reused backends),
-    /// except MT32 dests (fresh backends + load-setup: resets redundant).
-    /// Internal (not fileprivate) for the @testable rewrite unit test.
-    static func buildStreams(
-        prepared: PreparedSong, routing: PortRouting, arena: inout PayloadArena,
-        budget: inout MemoryBudget, backendIDs: [BackendID] = [],
-        segmentStandards: [[DestPortStandard]] = []
-    ) throws -> [[ScheduledEvent]] {
-        var scratch = PayloadArena()
-        let dummyHandle = SysExHandle(slice: scratch.append([0xF0, 0xF7] as [UInt8]))
-        let decoder = SysExDecoder()
-        return try prepared.segments.enumerated().map { position, segment in
-            // Synthetic resets use the SEGMENT's own initial standards;
-            // callers without per-segment tables get the shared mapping.
-            let initials =
-                position < segmentStandards.count
-                ? segmentStandards[position] : routing.initialStandards
-            var maxPort = 0
-            var hasSetup = Set<UInt8>()
-            for merged in segment.events {
-                let event = merged.event
-                maxPort = max(maxPort, Int(event.port))
-                guard event.tick < 480, event.kind == .sysEx,
-                    let slice = event.payloadSlice
-                else { continue }
-                for decoded in decoder.decode(arena[slice]).events {
-                    if case .reset = decoded {
-                        hasSetup.insert(event.port)
-                    }
-                }
-            }
-            var stream: [ScheduledEvent] = []
-            stream.reserveCapacity(segment.events.count + maxPort + 1)
-            // Synthetic resets (tick 0, source-port keyed; SequencerEngine routes live).
-            // Standard per port: the routing's initial standard for the dest
-            // this source maps to (folded ports inherit port 0's — matches SequencerEngine).
-            for sourcePort in 0...maxPort {
-                let port = UInt8(sourcePort)
-                guard !hasSetup.contains(port) else { continue }
-                guard
-                    let dest = routing[port, 0],
-                    let entry = initials.first(where: {
-                        $0.backend == dest.backend && $0.port == dest.port
-                    })
-                else { continue }
-                // MT32 dests skip the synthetic reset: their backends are
-                // never reused (fresh per load) and load-setup already put
-                // known state on the device — a reset here would wipe it
-                // and burn ~0.9 s of wire on 65 restore messages.
-                if Int(dest.backend) < backendIDs.count,
-                    backendIDs[Int(dest.backend)] == .mt32
-                {
-                    continue
-                }
-                let marker: ResetMarker =
-                    switch entry.standard {
-                    case .gm1: .gm1
-                    case .gm2: .gm2
-                    case .gs: .gs
-                    case .xg: .xg
-                    case .mt32: .mt32
-                    }
-                stream.append(
-                    ScheduledEvent(
-                        tick: 0,
-                        input: .sysEx(
-                            port: port, decoded: .reset(marker), handle: dummyHandle
-                        )
-                    ))
-            }
-            // First-note tick for the segment-0 setup mark (same scan shape
-            // as mt32SetupWrites: merged streams are tick-ascending).
-            var firstNoteTick = UInt32.max
-            if position == 0 {
-                for merged in segment.events where merged.event.kind == .noteOn {
-                    firstNoteTick = merged.event.tick
-                    break
-                }
-            }
-            for merged in segment.events {
-                let event = merged.event
-                // K2TEST10_10 setup mark (segment 0 only): tick-0 non-display
-                // MT-32 DT1s ride the silent drive at load, so the live
-                // stream must not repeat them (re-send would clobber the
-                // just-applied programs). Later segments re-chase live.
-                let isSetupDT1: Bool = {
-                    guard position == 0, event.tick <= firstNoteTick,
-                        event.kind == .sysEx, let slice = event.payloadSlice
-                    else { return false }
-                    return MT32ROMCoordinator.isPreloadedSetupDT1(arena[slice])
-                }()
-                switch event.kind {
-                case .noteOn, .noteOff, .polyPressure, .controlChange,
-                    .programChange, .channelPressure, .pitchBend:
-                    stream.append(
-                        ScheduledEvent(tick: event.tick, input: .voice(event)))
-                case .sysEx:
-                    guard let slice = event.payloadSlice else { continue }
-                    let handle = SysExHandle(slice: slice)
-                    // Keep score percussion and LCD metadata. Audio parameters go to firmware.
-                    let isXG = ResetMarker.isXGSysEx(arena[slice])
-                    let decoded = decoder.decode(arena[slice]).events.filter { item in
-                        switch item {
-                        case .reset, .hardwareDisplay, .xgPartMode: return true
-                        default: return !isXG
-                        }
-                    }
-                    if decoded.isEmpty {
-                        stream.append(
-                            ScheduledEvent(
-                                tick: event.tick,
-                                input: .sysExRaw(port: event.port, handle: handle),
-                                isPreloadedSetupSysEx: isSetupDT1
-                            ))
-                    } else {
-                        for item in decoded {
-                            // MTS Device ID 正規化：解碼器已把 ID 改寫為 All Call 落在 item 資料；
-                            // 播放串流必須用改寫後的 handle，否則後端收到原始 ID（FluidSynth 只認 All Call）。
-                            // 已是 0x7F 者沿用原 handle（arena 不增生）。
-                            var itemHandle = handle
-                            if case .mtsPassthrough(let data) = item,
-                                data.count >= 3, data[2] == 0x7F,
-                                arena[slice].count >= 3,
-                                arena[slice][arena[slice].startIndex + 2] != 0x7F
-                            {
-                                try budget.reserve(data.count, context: "mts device rewrite")
-                                itemHandle = SysExHandle(slice: arena.append(data))
-                            }
-                            stream.append(
-                                ScheduledEvent(
-                                    tick: event.tick,
-                                    input: .sysEx(
-                                        port: event.port, decoded: item, handle: itemHandle
-                                    ),
-                                    isPreloadedSetupSysEx: isSetupDT1
-                                ))
-                        }
-                    }
-                case .escape, .meta:
-                    break  // lyrics/markers extracted separately; escapes are inert
-                }
-            }
-            return stream
-        }
-    }
-
-    /// Lyrics in both shapes (SequencerEngine (tick, text) cursors + UI timeline).
-    /// Type 2 maps track → segment index; other formats pool every track.
-    static func buildLyrics(
-        file: ParsedMIDIFile, prepared: PreparedSong, encoding: String.Encoding
-    ) -> (e13: [[(tick: UInt32, text: String)]], timeline: LyricsTimeline) {
-        let result = KaraokeLyricExtractor().extract(from: file)
-        let isType2 = file.format == .type2
-        var e13: [[(tick: UInt32, text: String)]] = []
-        var lines: [LyricLine] = []
-        for (position, segment) in prepared.segments.enumerated() {
-            var entries: [(tick: UInt32, text: String)] = []
-            for line in result.lines {
-                if isType2, line.track != segment.index { continue }
-                let bytes = Array(file.arena[line.slice])
-                var text = EncodingDetector.decode(bytes, as: encoding)
-                switch line.breakBefore {
-                case .none:
-                    break
-                case .newLine:
-                    text = "\n" + text
-                case .newParagraph:
-                    text = "\n\n" + text
-                }
-                entries.append((line.tick, text))
-                lines.append(
-                    LyricLine(
-                        songSeconds: segment.startSeconds
-                            + segment.tempoMap.tickToSongSeconds(line.tick),
-                        text: text
-                    ))
-            }
-            entries.sort { $0.tick < $1.tick }
-            e13.append(entries)
-            _ = position
-        }
-        lines.sort { $0.songSeconds < $1.songSeconds }
-        return (e13, LyricsTimeline(lines: lines))
-    }
-
-    /// A3 snapshot: ActiveNoteTracker timelines + measure boundaries (+ song end fencepost).
-    static func buildScore(prepared: PreparedSong) -> ScoreTimelineSnapshot {
-        let segments = prepared.segments.map { segment in
-            let total = segment.score.totalMeasures
-            var measures: [MeasureBoundary] = []
-            measures.reserveCapacity(total + 1)
-            for m in 0..<total {
-                var active = segment.tempoMap.sigSegments.first
-                for sig in segment.tempoMap.sigSegments where sig.startMeasure <= m {
-                    active = sig
-                }
-                let tick: UInt32
-                if let sig = active {
-                    let offset = Double(m - sig.startMeasure) * sig.ticksPerMeasure
-                    tick = sig.startTick + UInt32(max(0, offset.rounded()))
-                } else {
-                    tick = 0
-                }
-                measures.append(
-                    MeasureBoundary(
-                        tick: tick,
-                        seconds: segment.startSeconds
-                            + segment.tempoMap.tickToSongSeconds(tick)
-                    ))
-            }
-            measures.append(
-                MeasureBoundary(
-                    tick: segment.endTick,
-                    seconds: segment.startSeconds + segment.tempoMap.durationSeconds
-                ))
-            return ScoreTimelineSnapshot.Segment(
-                index: segment.index, timeline: segment.score, measures: measures,
-                tempoSegments: segment.tempoMap.tempoSegments
-            )
-        }
-        return ScoreTimelineSnapshot(segments: segments)
-    }
-
     /// Synchronous core of `inspectSong` (runs inside the detached task).
     static func inspectSongSync(
         url: URL, forcedEncoding: String.Encoding?
     ) throws -> SongMetadata {
         var budget = MemoryBudget(limit: 1 << 30)
-        let statedSize =
-            (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
-        if let statedSize, statedSize >= 0 {
-            try budget.reserve(statedSize, context: "song input")
-        }
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch {
-            throw EngineError.fileReadFailed(url.lastPathComponent)
-        }
-        try budget.reserve(max(0, data.count - (statedSize ?? 0)), context: "song input growth")
+        let data = try readSong(at: url, budget: &budget)
         let intake = try SongIntake.parse(data, budget: &budget, useEmbeddedDLS: false)
         let file = intake.file
         let riffInfo = intake.riffInfo
@@ -1073,23 +773,8 @@ enum SongPreparer {
         let selectedVerdicts: [[UInt8: PreScanResult.PortVerdict]] =
             (file.format == .type2 && !prescan.segments.isEmpty)
             ? [prescan.segments[0]] : prescan.segments
-        var maxPort = 0
-        for verdicts in selectedVerdicts {
-            for port in verdicts.keys {
-                maxPort = max(maxPort, Int(port))
-            }
-        }
-        let sourcePortCount = max(1, maxPort + 1)
-        let perSegmentSource: [[MIDIStandard]] = selectedVerdicts.map { verdicts in
-            var table = [MIDIStandard](repeating: .gm1, count: sourcePortCount)
-            for (port, verdict) in verdicts where Int(port) < table.count {
-                table[Int(port)] = verdict.standard
-            }
-            return table
-        }
-        let standards =
-            perSegmentSource.first
-            ?? [MIDIStandard](repeating: .gm1, count: sourcePortCount)
+        let standards = sourceStandards(for: selectedVerdicts).opening
+        let sourcePortCount = standards.count
         // Neutral single-backend routing: only the score builder reads it,
         // and the score is not part of the index (duration/segments match a
         // real load exactly — they never consult routing).

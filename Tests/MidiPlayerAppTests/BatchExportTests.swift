@@ -59,6 +59,11 @@ private final class ExportHarness {
         }
     }
 
+    func stopLivePump() async {
+        pump.cancel()
+        await pump.value
+    }
+
     func tearDown() {
         pump.cancel()
         try? FileManager.default.removeItem(at: root)
@@ -76,7 +81,10 @@ private final class ExportHarness {
         p.queueCoordinator.appendToQueue(urls: [a, b])
         await p.queueCoordinator.playQueueItem(at: 0)
         try #require(p.hasSong)
-        let playingURL = p.songMetadata?.url
+        // The accelerated 0.5 s fixture must not auto-advance during offline export.
+        await h.stopLivePump()
+        let playingURL = try #require(p.songMetadata?.url)
+        #expect(playingURL.standardizedFileURL == a.standardizedFileURL)
 
         let items = [p.queueCoordinator.queue.queue[1]]
         let (targets, skipped) = ExportTarget.resolve(items: items)
@@ -154,10 +162,8 @@ private final class ExportHarness {
         p.exports.cancelExport()
         await h.waitForExportIdle()
         #expect(p.exports.exportProgress == nil)
-        let produced =
-            (try? FileManager.default.contentsOfDirectory(atPath: outDir.path))?.filter {
-                $0.hasSuffix(".wav")
-            } ?? []
+        let produced = try FileManager.default.contentsOfDirectory(atPath: outDir.path)
+            .filter { $0.hasSuffix(".wav") }
         #expect(produced.count < targets.count)
         #expect(p.toasts.toasts.contains { $0.text == "已取消匯出" })
     }

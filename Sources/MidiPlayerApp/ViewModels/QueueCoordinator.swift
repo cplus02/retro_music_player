@@ -321,9 +321,9 @@ public final class QueueCoordinator {
 
     /// 試載後發現是短曲：卸載並重置，播放列回到無歌狀態。
     private func unloadTriedShortSong() async {
-        await engine.unload()
         resetSongStateAction()
         clearVoicesAction()
+        await engine.unload()
     }
 
     /// 未載入狀態的起播入口（Mini Player 拖放多檔／開檔、.m3u8 匯入、
@@ -449,6 +449,30 @@ public final class QueueCoordinator {
         return false
     }
 
+    func restoreSession() {
+        guard let session = playlistStore.loadSession(), !session.items.isEmpty else { return }
+        let sourceName = session.sourceListID.flatMap { playlistStore.loadDocument(id: $0)?.name }
+        queue.restore(session: session, sourceListName: sourceName)
+        syncQueueState()
+    }
+
+    /// Direct playback inserts after the current track rather than replacing the list.
+    func enqueueAndPlay(_ url: URL, load: (URL) async -> Void) async {
+        library.add(urls: [url])
+        let item = playlistStore.makeItem(for: url)
+        if queue.queue.isEmpty {
+            queue.loadSingle(item)
+            syncQueueState()
+            await load(url)
+            if hasSongProvider() { await playAction() }
+            return
+        }
+        queue.appendItems([item])
+        queue.moveToPlayNext(from: queue.queue.count - 1)
+        guard let index = queue.queue.firstIndex(where: { $0.id == item.id }) else { return }
+        _ = await playQueueItem(at: index, load: load)
+    }
+
     func syncQueueState() {
         refreshShortTrackSkipCache()
         if queue.queue.isEmpty {
@@ -500,10 +524,10 @@ public final class QueueCoordinator {
 
     public func confirmPendingList(saveFirst: Bool?) async {
         guard let doc = pendingListDoc else { return }
+        // 存檔失敗就不能用新清單蓋掉還沒寫進去的佇列：保留 pending，
+        // 使用者修正後可以再按一次儲存／不儲存。
+        if saveFirst == true, !saveQueueReportingResult() { return }
         pendingListDoc = nil
-        if saveFirst == true {
-            await saveQueue()
-        }
         queue.forceLoad(doc)
         syncQueueState()
     }
@@ -521,6 +545,10 @@ public final class QueueCoordinator {
     /// 缺檔沿用既有行為（loadQueueItem 提示並卸載）。回傳是否真的開始播放。
     @discardableResult
     public func playQueueItem(at index: Int) async -> Bool {
+        await playQueueItem(at: index, load: loadSongAction)
+    }
+
+    private func playQueueItem(at index: Int, load: (URL) async -> Void) async -> Bool {
         navigationGeneration += 1
         let generation = navigationGeneration
         guard queue.queue.indices.contains(index) else { return false }
@@ -536,7 +564,7 @@ public final class QueueCoordinator {
             guard let url = BookmarkResolver.resolve(item).url else {
                 queue.play(at: idx)
                 syncQueueState()
-                await loadQueueItem(item)
+                await loadQueueItem(item, load: load)
                 return false
             }
             let knownSegments = knownSegmentCount(of: item, url: url, lookup: segmentOf)
@@ -556,7 +584,7 @@ public final class QueueCoordinator {
             movedPlayhead = true
             syncQueueState()
             let expected = url.standardizedFileURL
-            await loadQueueItem(item)
+            await loadQueueItem(item, load: load)
             guard generation == navigationGeneration else { return false }
             if hasSongProvider(), currentSongURLProvider()?.standardizedFileURL == expected {
                 if loadedIsZeroTrack() {
@@ -844,29 +872,36 @@ public final class QueueCoordinator {
         toasts.enqueue(note)
     }
 
+    /// Writes the queue back to its source list (or into a new list when the
+    /// queue has none).
     public func saveQueue() async {
-        defer { syncPlaylistStandardsAction() }
-        if let sid = queue.sourceListID,
-            var doc = playlistStore.loadDocument(id: sid)
-        {
-            doc.items = queue.queue
-            playlistStore.save(doc)
-            queue.markSaved(sourceID: doc.id, name: doc.name)
-        } else {
-            let doc = playlistStore.createPlaylist(
-                named: queue.sourceListName ?? L10n.tr("copy.untitledList"),
-                items: queue.queue, shortTrackSkip: effectiveShortTrackSkip)
-            queue.markSaved(sourceID: doc.id, name: doc.name)
-        }
-        syncQueueState()
+        _ = saveQueueReportingResult()
     }
 
+    /// Saves the current queue as a brand-new list.
     public func saveQueueAs(name: String) async {
-        defer { syncPlaylistStandardsAction() }
-        let doc = playlistStore.createPlaylist(
-            named: name, items: queue.queue, shortTrackSkip: effectiveShortTrackSkip)
+        _ = saveQueueReportingResult(as: name)
+    }
+
+    /// Commit the source and clean flag only after this specific write succeeds.
+    func saveQueueReportingResult(as newName: String? = nil) -> Bool {
+        var doc: PlaylistDocument
+        if newName == nil, let id = queue.sourceListID,
+            let existing = playlistStore.loadDocument(id: id)
+        {
+            doc = existing
+            doc.items = queue.queue
+        } else {
+            let name = newName ?? queue.sourceListName ?? ""
+            doc = PlaylistDocument(
+                name: name.isEmpty ? L10n.tr("copy.untitledList") : name,
+                items: queue.queue, shortTrackSkip: effectiveShortTrackSkip)
+        }
+        guard playlistStore.saveReportingResult(doc) else { return false }
         queue.markSaved(sourceID: doc.id, name: doc.name)
         syncQueueState()
+        syncPlaylistStandardsAction()
+        return true
     }
 
     public func playNext(at index: Int) {
@@ -979,9 +1014,9 @@ public final class QueueCoordinator {
         }
         queue.clear()
         syncQueueState()
-        await engine.unload()
         resetSongStateAction()
         clearVoicesAction()
+        await engine.unload()
         toasts.enqueue(L10n.tr("ui.6ff730c452"), action: .undoQueue)
     }
 
@@ -1000,16 +1035,20 @@ public final class QueueCoordinator {
     }
 
     func loadQueueItem(_ item: PlaylistItem) async {
+        await loadQueueItem(item, load: loadSongAction)
+    }
+
+    private func loadQueueItem(_ item: PlaylistItem, load: (URL) async -> Void) async {
         let resolved = BookmarkResolver.resolve(item)
         guard let url = resolved.url else {
             toasts.enqueue(L10n.tr("format.label", DesignTokens.Copy.missingFile, item.title))
             // 缺檔時卸載舊歌：否則佇列已指到新歌，播放鍵卻續播舊歌。
-            await engine.unload()
             resetSongStateAction()
             clearVoicesAction()
+            await engine.unload()
             return
         }
-        await loadSongAction(url)
+        await load(url)
         // Refresh stale bookmark silently (path fallback hit).
         if resolved.isStale, let sid = queue.sourceListID {
             playlistStore.relink(item, in: sid, to: url)
@@ -1139,7 +1178,8 @@ public final class QueueCoordinator {
     public func createPlaylist(named name: String, items: [PlaylistItem] = []) -> PlaylistDocument {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = trimmed.isEmpty ? Self.untitledPlaylistName : trimmed
-        let doc = playlistStore.createPlaylist(named: finalName, items: freshItems(items))
+        let doc = PlaylistDocument(name: finalName, items: freshItems(items))
+        guard playlistStore.saveReportingResult(doc) else { return doc }
         playlistStore.refreshMissing(for: doc.items)
         finishPlaylistChange()
         toasts.enqueue(L10n.tr("ui.5792e3fabc", "\(doc.name)"))
@@ -1151,9 +1191,10 @@ public final class QueueCoordinator {
     public func saveQueueAsPlaylist(named name: String) -> PlaylistDocument {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = trimmed.isEmpty ? Self.untitledPlaylistName : trimmed
-        let doc = playlistStore.createPlaylist(
-            named: finalName, items: freshItems(queue.queue),
+        let doc = PlaylistDocument(
+            name: finalName, items: freshItems(queue.queue),
             shortTrackSkip: effectiveShortTrackSkip)
+        guard playlistStore.saveReportingResult(doc) else { return doc }
         finishPlaylistChange()
         toasts.enqueue(L10n.tr("ui.02392001d8", "\(doc.name)", Int64(doc.items.count)))
         return doc
@@ -1481,7 +1522,8 @@ public final class QueueCoordinator {
             pendingSystemOpenURLs = nil
             return nil
         }
-        if saveFirst { await saveQueue() }
+        // 存檔失敗不開檔（開檔會換掉佇列）：保留 pending 供重試。
+        if saveFirst, !saveQueueReportingResult() { return nil }
         pendingSystemOpenURLs = nil
         // Discard path: force-clear the dirty flag by resetting via loadSingle
         // / append flow below (both reset dirty through coordinator loads).

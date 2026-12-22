@@ -9,6 +9,7 @@ import MidiCompat
 import MidiEngineCore
 import MidiEngineKit
 @_spi(Testing) import MidiEngineKit
+@testable import MidiEngineKit
 import MidiSequencer
 import Testing
 
@@ -132,6 +133,36 @@ private func x29LongGMLoopURL() throws -> URL {
         X29SMF.file(format: 0, tracks: [X29SMF.track(events)]), name: "longgm")
 }
 
+
+// MARK: - P1-3 presentation characterization helpers (pure builders, no engine)
+
+private func x29LyricMeta(_ text: String) -> [UInt8] {
+    [0xFF, 0x05, UInt8(text.utf8.count)] + Array(text.utf8)
+}
+
+private func x29Prepared(
+    _ data: Data, mode: SequenceMode
+) throws -> (file: ParsedMIDIFile, prepared: PreparedSong) {
+    var budget = MemoryBudget(limit: 1 << 30)
+    let (file, _) = try SMFParser().parse(data, budget: &budget)
+    let routing = PortRouting.build(
+        sourcePortCount: 1, sourceStandards: [.gm1], backends: [16], policy: .fold)
+    let prepared = try PreparedSong.build(
+        file: file, mode: mode, routing: routing, standards: [.gm1], budget: &budget)
+    return (file, prepared)
+}
+
+/// Type 2: track 0 = 1 s with a tick-0 lyric; track 1 = 2 s with a tick-480 lyric.
+private func x29Type2LyricData() -> Data {
+    let track0: [(tick: UInt32, bytes: [UInt8])] = [
+        (0, x29LyricMeta("seg0")), (0, [0x90, 60, 90]), (960, [0x80, 60, 0]),
+    ]
+    let track1: [(tick: UInt32, bytes: [UInt8])] = [
+        (480, x29LyricMeta("seg1")), (0, [0x90, 64, 90]), (1920, [0x80, 64, 0]),
+    ]
+    return X29SMF.file(format: 2, tracks: [X29SMF.track(track0), X29SMF.track(track1)])
+}
+
 @Suite(.serialized) struct SongInspectTests {
     @Test func gmFileSummary() async throws {
         let url = try x29GMSongURL()
@@ -215,27 +246,111 @@ private func x29LongGMLoopURL() throws -> URL {
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: [x29GUPath]), startAudio: false
         )
-        let pump = X28PumpBridge(engine)
-        defer { await pump.stop() }
         let url = try x29LongGMLoopURL()
         defer { try? FileManager.default.removeItem(at: url) }
         var options = LoadOptions()
         options.backend = .automatic
-        try await engine.load(url: url, options: options)
-        try await engine.play()
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        // Command-scoped pumps only: the free-running X28PumpBridge renders
+        // 4096 frames every 1 ms (~93x), so the 20 s fixture reached .ended
+        // during the old fixed 500 ms sleeps whenever renders ran fast.
+        try await pumpUntilDone(engine) { [options] in try await engine.load(url: url, options: options) }
+        try await pumpUntilDone(engine) { try await engine.play() }
         #expect(await engine.currentState() == .playing)
         let other = try x29GMSongURL()
         defer { try? FileManager.default.removeItem(at: other) }
         let summary = try await MIDIPlayerEngine.inspectSong(url: other)
         #expect(summary.trackCount == 1)
-        // Still playing the original song, cursor still advancing.
+        // Still playing the original song.
         #expect(await engine.currentState() == .playing)
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        // Bounded render burst (not wall-clock): RT still consumes renders
+        // and advances well inside the 20 s fixture.
+        for _ in 0..<20 { engine.testHooks.pump(frames: 512) }
         #expect(await engine.currentState() == .playing)
         print("E29 non-disturbing ok")
     }
 }
+
+    // MARK: - P1-3 presentation builders (characterization, pre-extraction semantics)
+
+    @Test func lyricsPoolTracksAndSortByTickAndSeconds() throws {
+        // Non-Type 2 pools every track; e13 is tick-sorted per segment and
+        // the UI timeline is song-seconds-sorted (both must read early,late
+        // even though "late" lives in the earlier track).
+        let late: [(tick: UInt32, bytes: [UInt8])] = [
+            (960, x29LyricMeta("late")), (0, [0x90, 60, 90]), (960, [0x80, 60, 0]),
+        ]
+        let early: [(tick: UInt32, bytes: [UInt8])] = [
+            (0, x29LyricMeta("early")), (0, [0x90, 64, 90]), (960, [0x80, 64, 0]),
+        ]
+        let (file, prepared) = try x29Prepared(
+            X29SMF.file(format: 1, tracks: [X29SMF.track(late), X29SMF.track(early)]),
+            mode: .single(0))
+        let (e13, timeline) = SongPreparer.buildLyrics(
+            file: file, prepared: prepared, encoding: .utf8)
+        #expect(e13.count == 1)
+        #expect(e13.first?.map { $0.tick } == [0, 960])
+        #expect(e13.first?.map { $0.text } == ["early", "late"])
+        #expect(timeline.lines.map { $0.text } == ["early", "late"])
+        #expect(abs((timeline.lines.first?.songSeconds ?? -1) - 0) < 0.02)
+        #expect(abs((timeline.lines.last?.songSeconds ?? -1) - 1.0) < 0.02)
+    }
+
+    @Test func lyricsSelectOnlyChosenType2Segment() throws {
+        // Type 2 maps lyric track -> segment index: single(1) must expose
+        // only track 1's lyric, at its segment-local tick/seconds (start 0).
+        let (file, prepared) = try x29Prepared(x29Type2LyricData(), mode: .single(1))
+        let (e13, timeline) = SongPreparer.buildLyrics(
+            file: file, prepared: prepared, encoding: .utf8)
+        #expect(e13.count == 1)
+        #expect(e13.first?.map { $0.tick } == [480])
+        #expect(e13.first?.map { $0.text } == ["seg1"])
+        #expect(timeline.lines.map { $0.text } == ["seg1"])
+        #expect(abs((timeline.lines.first?.songSeconds ?? -1) - 0.5) < 0.02)
+    }
+
+    @Test func lyricsConcatenateOffsetsLaterSegments() throws {
+        // Concatenate keeps both segments in order; the second lyric's
+        // song-seconds include the first segment's 1 s duration.
+        let (file, prepared) = try x29Prepared(x29Type2LyricData(), mode: .concatenate)
+        let (e13, timeline) = SongPreparer.buildLyrics(
+            file: file, prepared: prepared, encoding: .utf8)
+        #expect(e13.map { $0.map { $0.text } } == [["seg0"], ["seg1"]])
+        #expect(e13.map { $0.map { $0.tick } } == [[0], [480]])
+        #expect(timeline.lines.map { $0.text } == ["seg0", "seg1"])
+        #expect(abs((timeline.lines.first?.songSeconds ?? -1) - 0) < 0.02)
+        #expect(abs((timeline.lines.last?.songSeconds ?? -1) - 1.5) < 0.02)
+        #expect(timeline.lines[0].songSeconds < timeline.lines[1].songSeconds)
+    }
+
+    @Test func scoreSingleSegmentFencepostAndMonotonicMeasures() throws {
+        // Selected segment keeps its file index; measures are monotonic,
+        // count = totalMeasures + fencepost, fencepost = segment end.
+        let (_, prepared) = try x29Prepared(x29Type2LyricData(), mode: .single(1))
+        let score = SongPreparer.buildScore(prepared: prepared)
+        #expect(score.segments.map { $0.index } == [1])
+        guard let seg = score.segments.first else { Issue.record("missing segment"); return }
+        #expect(seg.measures.count == seg.timeline.totalMeasures + 1)
+        #expect(seg.measures.first?.tick == 0)
+        #expect(zip(seg.measures, seg.measures.dropFirst()).allSatisfy { $0.0.tick <= $0.1.tick })
+        #expect(seg.measures.last?.tick == prepared.segments[0].endTick)
+        let lastSeconds = seg.measures.last?.seconds ?? -1
+        let expected = prepared.segments[0].startSeconds + prepared.segments[0].tempoMap.durationSeconds
+        #expect(abs(lastSeconds - expected) < 0.02)
+    }
+
+    @Test func scoreConcatenateSegmentsStayInOrder() throws {
+        // Concatenate: segment indices [0, 1] in file order, and segment 1's
+        // first measure does not precede segment 0's fencepost.
+        let (_, prepared) = try x29Prepared(x29Type2LyricData(), mode: .concatenate)
+        let score = SongPreparer.buildScore(prepared: prepared)
+        #expect(score.segments.map { $0.index } == [0, 1])
+        guard score.segments.count == 2 else { Issue.record("expected 2 segments"); return }
+        let fencepost = score.segments[0].measures.last?.seconds ?? -1
+        let nextStart = score.segments[1].measures.first?.seconds ?? -1
+        #expect(nextStart >= fencepost)
+        #expect(abs(fencepost - 1.0) < 0.02)
+        #expect(abs(nextStart - 1.0) < 0.02)
+    }
 
 // MARK: - Pump (local copy; MidiEngineKitTests cannot see the E28 file's one)
 

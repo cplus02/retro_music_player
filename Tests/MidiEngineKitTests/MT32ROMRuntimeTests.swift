@@ -155,8 +155,6 @@ private final class E27FakeBox: @unchecked Sendable {
     @Test func setMT32ROMIsSaveOnlyThenSetBackendReadsLatest() async throws {
         let fake = MT32FakeEmulator()
         let engine = makeE27Engine(fake: fake)
-        let pump = RuntimePump(engine)
-        defer { Task { await pump.stop() } }
         let url = try e27MT32Song()
         defer { try? FileManager.default.removeItem(at: url) }
         let firstDir = try makeRuntimeDir(name: "roms-e27a")
@@ -166,10 +164,11 @@ private final class E27FakeBox: @unchecked Sendable {
             try? FileManager.default.removeItem(at: secondDir)
         }
         await engine.setMT32ROM(directory: firstDir, machineID: "cm32l_1_02")
-        try await engine.load(url: url)
+        try await pumpUntilDone(engine) { try await engine.load(url: url) }
         #expect(await engine.activeMT32ROMReport() != .notInUse)
-        try await engine.play()
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        try await pumpUntilDone(engine) { try await engine.play() }
+        // No fixed sleep: with no renders in flight the song cannot race to
+        // its end, so .playing is stable here.
         let before = await engine.currentSongMetadata()
 
         // Pure save: never rebuilds or switches the live backend.
@@ -183,7 +182,7 @@ private final class E27FakeBox: @unchecked Sendable {
         #expect(await engine.currentSongMetadata() == before)
 
         // Bug 2: setBackend must read the latest saved ROM settings.
-        try await engine.setBackend(.fixed(.mt32))
+        try await pumpUntilDone(engine) { try await engine.setBackend(.fixed(.mt32)) }
         guard case .active(let after) = await engine.activeMT32ROMReport() else {
             Issue.record("expected active report after setBackend")
             return
@@ -197,21 +196,22 @@ private final class E27FakeBox: @unchecked Sendable {
     @Test func applyMT32ROMSelectionHotSwapsAndReportsUnchanged() async throws {
         let fake = MT32FakeEmulator()
         let engine = makeE27Engine(fake: fake)
-        let pump = RuntimePump(engine)
-        defer { Task { await pump.stop() } }
         let url = try e27MT32Song()
         defer { try? FileManager.default.removeItem(at: url) }
         let dir = try makeRuntimeDir(name: "roms-e27c")
         defer { try? FileManager.default.removeItem(at: dir) }
         await engine.setMT32ROM(directory: dir, machineID: "cm32l_1_02")
-        try await engine.load(url: url)
-        try await engine.play()
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        try await engine.pause()
+        try await pumpUntilDone(engine) { try await engine.load(url: url) }
+        try await pumpUntilDone(engine) { try await engine.play() }
+        // Command-scoped pause (no fixed sleep): the accelerated free pump
+        // used to run the song to .ended before pause was issued.
+        try await pumpUntilDone(engine) { try await engine.pause() }
         let before = await engine.currentSongMetadata()
 
         await engine.setMT32ROM(directory: dir, machineID: "mt32_1_07")
-        let result = try await engine.applyMT32ROMSelection()
+        let result = try await pumpUntilDone(engine) {
+            try await engine.applyMT32ROMSelection()
+        }
         guard case .applied(let info) = result else {
             Issue.record("expected .applied, got \(result)")
             return
@@ -220,7 +220,9 @@ private final class E27FakeBox: @unchecked Sendable {
         #expect(await engine.currentState() == .paused)
         #expect(await engine.currentSongMetadata() == before)
 
-        let again = try await engine.applyMT32ROMSelection()
+        let again = try await pumpUntilDone(engine) {
+            try await engine.applyMT32ROMSelection()
+        }
         guard case .unchanged(let same) = again else {
             Issue.record("expected .unchanged, got \(again)")
             return
@@ -257,16 +259,13 @@ private final class E27FakeBox: @unchecked Sendable {
     @Test func applyFailureRollsBackToOldMachine() async throws {
         let box = E27FakeBox()
         let engine = makeE27Engine(factory: { box.make() })
-        let pump = RuntimePump(engine)
-        defer { Task { await pump.stop() } }
         let url = try e27MT32Song()
         defer { try? FileManager.default.removeItem(at: url) }
         let dir = try makeRuntimeDir(name: "roms-e27e")
         defer { try? FileManager.default.removeItem(at: dir) }
         await engine.setMT32ROM(directory: dir, machineID: "cm32l_1_02")
-        try await engine.load(url: url)
-        try await engine.play()
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        try await pumpUntilDone(engine) { try await engine.load(url: url) }
+        try await pumpUntilDone(engine) { try await engine.play() }
         guard case .active(let before) = await engine.activeMT32ROMReport() else {
             Issue.record("expected active before failure")
             return
@@ -277,7 +276,7 @@ private final class E27FakeBox: @unchecked Sendable {
         await engine.setMT32ROM(directory: dir, machineID: "mt32_1_07")
         await engine.testHooks.setMT32HandoffFailure(true)
         await #expect(throws: EngineError.self) {
-            try await engine.applyMT32ROMSelection()
+            try await pumpUntilDone(engine) { try await engine.applyMT32ROMSelection() }
         }
         #expect(await engine.currentState() == .playing)
         guard case .active(let afterFailure) = await engine.activeMT32ROMReport() else {
@@ -287,7 +286,7 @@ private final class E27FakeBox: @unchecked Sendable {
         #expect(afterFailure.machineID == "cm32l_1_02")
 
         await engine.testHooks.setMT32HandoffFailure(false)
-        let retried = try await engine.applyMT32ROMSelection()
+        let retried = try await pumpUntilDone(engine) { try await engine.applyMT32ROMSelection() }
         guard case .applied(let applied) = retried else {
             Issue.record("expected retry .applied, got \(retried)")
             return

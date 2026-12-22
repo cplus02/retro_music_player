@@ -37,8 +37,9 @@ private final class Harness {
             soundFontProfile: settings.soundFontProfile(), startAudio: false)
         pump = Task.detached {
             while !Task.isCancelled {
-                engine.testHooks.pump(frames: 4096)
-                try? await Task.sleep(for: .milliseconds(2))
+                // A 480-tick fixture must outlive a telemetry poll even under CI load.
+                engine.testHooks.pump(frames: 512)
+                try? await Task.sleep(for: .milliseconds(10))
             }
         }
         player = PlayerViewModel(
@@ -118,6 +119,101 @@ private final class Harness {
         p.queueCoordinator.sortQueue(ascending: true)
         #expect(p.queueCoordinator.queue.queue.map(\.title) == ["a", "b"])
         #expect(!p.queueCoordinator.queue.isDirty)
+    }
+
+    /// 目錄唯讀 → 儲存失敗：佇列必須維持 dirty、來源清單不變、
+    /// 清單舊內容不被破壞；連續兩次失敗都要回報失敗
+    /// （錯誤訊息相同，看不出變化）。
+    @Test @MainActor func saveQueueFailureKeepsDirtyAndKeepsSource() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.queueCoordinator.appendToQueue(urls: try ["a.mid", "b.mid"].map { try h.song($0) })
+        let saved = p.queueCoordinator.saveQueueReportingResult(as: "Locked")
+        #expect(saved)
+        let sourceID = try #require(p.queueCoordinator.queue.sourceListID)
+        #expect(!p.queueCoordinator.queue.isDirty)
+
+        p.queueCoordinator.appendToQueue(urls: [try h.song("c.mid")])
+        #expect(p.queueCoordinator.queue.isDirty)
+
+        let lists = p.playlistStore.baseDirectory
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lists.path)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: lists.path)
+        }
+
+        // 同樣的失敗再來一次：訊息完全相同，不能靠訊息判斷。
+        let firstFailure = p.queueCoordinator.saveQueueReportingResult()
+        let repeatedFailure = p.queueCoordinator.saveQueueReportingResult()
+        #expect(!firstFailure)
+        #expect(!repeatedFailure)
+        #expect(p.queueCoordinator.queue.isDirty)
+        #expect(p.queueCoordinator.queue.sourceListID == sourceID)
+        #expect(p.playlistStore.loadDocument(id: sourceID)?.items.map(\.title) == ["a", "b"])
+        #expect(p.playlistStore.summaries.first?.count == 2)  // 摘要也不能前進
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lists.path)
+        let retry = p.queueCoordinator.saveQueueReportingResult()
+        #expect(retry)
+        #expect(!p.queueCoordinator.queue.isDirty)
+        #expect(
+            p.playlistStore.loadDocument(id: sourceID)?.items.map(\.title) == ["a", "b", "c"])
+    }
+
+    /// 換清單前的「先儲存」失敗 → 不得換掉佇列；pending 保留供重試。
+    @Test @MainActor func confirmPendingListSaveFailureKeepsQueueAndPending() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.queueCoordinator.appendToQueue(urls: try ["a.mid", "b.mid"].map { try h.song($0) })
+        let otherSong = try h.song("x.mid")
+        p.queueCoordinator.openList(
+            PlaylistDocument(
+                name: "Other",
+                items: [
+                    PlaylistItem(title: "x", bookmark: Data(), fallbackPath: otherSong.path)
+                ]))
+        #expect(p.queueCoordinator.pendingListDoc != nil)
+
+        let lists = p.playlistStore.baseDirectory
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lists.path)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: lists.path)
+        }
+
+        await p.queueCoordinator.confirmPendingList(saveFirst: true)
+        #expect(p.queueCoordinator.pendingListDoc != nil)
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["a", "b"])
+        #expect(p.queueCoordinator.queue.isDirty)
+    }
+
+    /// 系統開檔前的「先儲存」失敗 → 不開檔（不換佇列），
+    /// pending 保留供重試。
+    @Test @MainActor func confirmPendingSystemOpenSaveFailureOpensNothing() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.queueCoordinator.appendToQueue(urls: try ["a.mid", "b.mid"].map { try h.song($0) })
+        let incoming = try h.song("incoming.mid")
+        let gated = await p.queueCoordinator.handleSystemOpen(urls: [incoming])
+        #expect(gated == .needsConfirm([incoming]))
+        #expect(p.queueCoordinator.pendingSystemOpenURLs == [incoming])
+
+        let lists = p.playlistStore.baseDirectory
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lists.path)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: lists.path)
+        }
+
+        let outcome = await p.queueCoordinator.confirmPendingSystemOpen(saveFirst: true)
+        #expect(outcome == nil)
+        #expect(p.queueCoordinator.pendingSystemOpenURLs == [incoming])
+        #expect(p.queueCoordinator.queue.queue.map(\.title) == ["a", "b"])
+        #expect(p.queueCoordinator.queue.isDirty)
     }
 
     @Test @MainActor func addingFilesAutoSortsAZByDefault() throws {

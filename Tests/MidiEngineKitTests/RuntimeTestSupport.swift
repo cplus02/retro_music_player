@@ -373,6 +373,25 @@ final class RuntimeGate: @unchecked Sendable {
 
 // MARK: - Headless pump
 
+/// Drive only while a command is pending. Do not combine with a free-running pump.
+func pumpUntilDone<T: Sendable>(
+    _ engine: MIDIPlayerEngine, _ work: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    let done = Mutex(false)
+    let task = Task {
+        defer { done.withLock { $0 = true } }
+        return try await work()
+    }
+    defer { task.cancel() }
+    for _ in 0..<20_000 {
+        if done.withLock({ $0 }) { return try await task.value }
+        engine.testHooks.pump(frames: 512)
+        try await Task.sleep(nanoseconds: 500_000)
+    }
+    Issue.record("pumpUntilDone timed out")
+    throw CancellationError()
+}
+
 final class RuntimePump: Sendable {
     private final class Flag: @unchecked Sendable {
         let running = Atomic<Bool>(true)

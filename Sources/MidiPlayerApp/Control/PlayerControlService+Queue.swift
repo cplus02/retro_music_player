@@ -320,10 +320,8 @@ extension PlayerControlService {
         guard !qc.queue.queue.isEmpty else {
             throw ControlError.failed("queue is empty; nothing to save")
         }
-        let beforeError = vm.persistenceHealth.lastErrorBySource[.playlists]
-        await qc.saveQueue()
-        if let error = vm.persistenceHealth.lastErrorBySource[.playlists], error != beforeError {
-            throw ControlError.failed("saving the queue failed: \(error)")
+        guard qc.saveQueueReportingResult() else {
+            throw ControlError.failed("saving the queue failed: \(queueWriteFailureDetail)")
         }
         var out = queueState()
         out["savedListID"] = qc.queue.sourceListID?.uuidString ?? NSNull()
@@ -359,15 +357,23 @@ extension PlayerControlService {
         guard !trimmed.isEmpty else {
             throw ControlError.invalid("queue save-as expects a playlist name")
         }
-        let beforeError = vm.persistenceHealth.lastErrorBySource[.playlists]
-        await qc.saveQueueAs(name: trimmed)
-        if let error = vm.persistenceHealth.lastErrorBySource[.playlists], error != beforeError {
-            throw ControlError.failed("saving the queue failed: \(error)")
+        guard qc.saveQueueReportingResult(as: trimmed) else {
+            throw ControlError.failed("saving the queue failed: \(queueWriteFailureDetail)")
         }
         var out = queueState()
         out["savedListID"] = qc.queue.sourceListID?.uuidString ?? NSNull()
         out["savedListName"] = qc.queue.sourceListName ?? NSNull()
         return out
+    }
+
+    /// Detail line for a failed queue write. Whether the write failed comes
+    /// from the save's own result, never from comparing health snapshots:
+    /// `lastErrorBySource` holds one message per source, so a repeated failure
+    /// records the identical text, and a leftover message from an earlier
+    /// failure would fail a write that actually succeeded.
+    private var queueWriteFailureDetail: String {
+        vm.playlistStore.health.lastErrorBySource[.playlists]
+            ?? "the playlist file could not be written"
     }
 
     private func queueClear(_ args: [String]) async throws -> Any {

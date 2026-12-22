@@ -333,6 +333,49 @@ func tapLatest(_ core: EngineRenderCore, count: Int = 2048) -> [Float] {
         #expect(tapLatest(core).suffix(1024).allSatisfy { $0 == 0 })
     }
 
+    @Test func pausedCommitRefusesLiveSwapAndPreservesOldBackendUntilPause() throws {
+        let core = EngineRenderCore()
+        let first = TestToneBackend()
+        let second = TestToneBackend()
+        var (payload, _) = try commitPayload(noteKey: 60)
+        payload.midiBackends = [first]
+        try core.commitPausedSong(payload, arena: PayloadArena())
+        #expect(run(core, .play) == .done)
+        payload.midiBackends = [second]
+        #expect(throws: ExclusiveRenderError.busy) {
+            try core.commitPausedSong(payload, arena: PayloadArena())
+        }
+        let count = first.renderCount
+        _ = renderBlock(core)
+        #expect(first.renderCount > count)
+        #expect(second.renderCount == 0)
+        #expect(run(core, .pause) == .done)
+        try core.commitPausedSong(payload, arena: PayloadArena())
+        #expect(run(core, .play) == .done)
+        #expect(second.renderCount > 0)
+    }
+
+    @Test func detachAfterUnloadReleasesAudioAndMIDISlots() throws {
+        let core = EngineRenderCore()
+        for _ in 0..<3 {
+            weak var retired: TestToneBackend?
+            do {
+                let tone = TestToneBackend()
+                retired = tone
+                let (payload, routing) = try commitPayload(noteKey: 60)
+                core.loadSongStopped(
+                    payload.song, backends: [tone], engines: payload.engines,
+                    tracker: payload.tracker, router: routing)
+                #expect(run(core, .play) == .done)
+                #expect(run(core, .unload) == .done)
+            }
+            #expect(retired != nil)
+            try core.detachStoppedSong()
+            #expect(retired == nil)
+            _ = renderBlock(core)
+        }
+    }
+
     /// §7.4 handoff: release fades 5 ms → completion → backend untouched
     /// (render count frozen, output silent) → acquire resumes calling it.
     @Test func releaseBackendFadesAndHandsOff() throws {

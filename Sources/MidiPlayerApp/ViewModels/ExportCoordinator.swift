@@ -36,6 +36,11 @@ public final class ExportCoordinator {
     public internal(set) var exportFormatLabel: String?
     private var exportTask: Task<Void, Never>?
     private var exportID: UUID?
+    /// Parent of the temporary render workspaces used by transcoding
+    /// exports (rendered WAV first, then transcoded). Production keeps the
+    /// process temp directory; tests point it at their own fixture root so
+    /// parallel suites never observe each other's in-flight folders.
+    var temporaryWorkspaceRoot = FileManager.default.temporaryDirectory
 
     let engine: MIDIPlayerEngine
     let settings: SettingsStore
@@ -198,8 +203,8 @@ public final class ExportCoordinator {
                     oplSettings: oplSettings)
                 return
             }
-            let tempDir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("midiplayer-export-\(UUID().uuidString)", isDirectory: true)
+            let tempDir = temporaryWorkspaceRoot.appendingPathComponent(
+                "midiplayer-export-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: tempDir) }
             let tempWAV = tempDir.appendingPathComponent("render.wav")

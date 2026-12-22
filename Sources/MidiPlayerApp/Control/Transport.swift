@@ -227,19 +227,25 @@ extension PlayerControlService {
             if let sequence, let count = entry.segmentCount, count > 0, sequence > count {
                 throw ControlError.invalid("--sequence \(sequence) exceeds segment count \(count)")
             }
-            await vm.playNow(url: url, sequence: sequence.map { $0 - 1 })
+            if let error = await vm.playNowReportingError(url: url, sequence: sequence.map { $0 - 1 }) {
+                throw ControlError.failed(userFacingMessage(for: error))
+            }
         } else if let path {
             let url = URL(fileURLWithPath: path)
             guard FileManager.default.fileExists(atPath: url.path) else {
                 throw ControlError.notFound("no such file: \(path)")
             }
-            await vm.playNow(url: url, sequence: sequence.map { $0 - 1 })
+            if let error = await vm.playNowReportingError(url: url, sequence: sequence.map { $0 - 1 }) {
+                throw ControlError.failed(userFacingMessage(for: error))
+            }
         } else if let sequence {
             // Re-load the current file at the requested segment.
             guard vm.hasSong, let url = vm.songMetadata?.url else {
                 throw ControlError.failed("nothing loaded to play")
             }
-            await vm.load(url: url, sequence: sequence - 1)
+            if let error = await vm.loadReportingError(url: url, sequence: sequence - 1) {
+                throw ControlError.failed(userFacingMessage(for: error))
+            }
         }
         if rest.isEmpty, !vm.hasSong { try await vm.transport.playOrThrow() }
         guard vm.hasSong else {

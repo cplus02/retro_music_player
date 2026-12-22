@@ -129,7 +129,7 @@ public enum AudioCompletion: Sendable, Equatable {
     case songCommitted
     case generationRetired(UInt64)
     /// RT-side refusal (never crashes): 1 = unknown backend index,
-    /// 2 = release already pending.
+    /// 2 = release already pending, 3 = paced seek superseded.
     case failed(UInt8)
 }
 
@@ -189,6 +189,17 @@ public final class NullBackend: MIDISinkBackend, @unchecked Sendable {
     public func allSoundOff(port: UInt8?) {}
 }
 
+/// Refusal of the bounded 'withExclusiveRender(timeout:_:)' variant. The
+/// legacy non-throwing 'withExclusiveRender(_:)' cannot surface this, so
+/// it blocks instead (see its documentation); new callers that can handle
+/// refusal should prefer the bounded variant.
+public enum ExclusiveRenderError: Error, Equatable, Sendable {
+    /// Non-blocking attempt ('timeout' <= 0) found the gate taken.
+    case busy
+    /// Bounded wait expired with the gate still taken. The body was NOT run.
+    case timedOut
+}
+
 // MARK: - Render core (RT-owned; MIDIPlayerEngine drives via commands only)
 
 public final class EngineRenderCore: @unchecked Sendable {
@@ -221,8 +232,21 @@ public final class EngineRenderCore: @unchecked Sendable {
     /// Render-exclusive gate (batch-6 R1): 0 idle, 1 rendering (callback
     /// owns the core), 2 exclusive (control-side mutation in progress).
     /// Callback acquires 0→1 with a single compare-exchange (never waits);
-    /// control-side `withExclusiveRender` acquires 0→2 (bounded spin).
+    /// control-side `withExclusiveRender` acquires 0→2.
     private let renderGate = Atomic<UInt8>(0)
+    /// Control-side writers announced as waiting for the gate (a count, not
+    /// a flag: concurrent writers must not clear each other's announcement).
+    /// The render callback checks this BEFORE its compare-exchange and
+    /// stays silent while any writer waits, so a waiting writer cannot be
+    /// starved by back-to-back blocks repeatedly winning the 0→1 race; it
+    /// waits at most for the one block already in flight. This is a
+    /// starvation hint only — exclusivity itself is the `renderGate` CAS.
+    private let exclusiveWaiterCount = Atomic<Int>(0)
+    /// Bounded-wait timeout awaiting its `.renderGateTimeout` diagnostic.
+    /// Control side only SETS this atomic; the diagnostic ring is an RT
+    /// single-producer SPSC (`NotificationRing`), so only the render
+    /// thread may post into it — the next acquired block posts and clears.
+    private let pendingGateTimeoutDiagnostic = Atomic<Bool>(false)
     private var slots: [any AudioSynthBackend?] = [nil, nil, nil, nil]
     private var adoptedCount = 0
     private var released: [Bool] = [false, false, false, false]
@@ -348,29 +372,41 @@ public final class EngineRenderCore: @unchecked Sendable {
         clock.setOutputLatency(seconds: seconds)
     }
 
-    /// Runs `body` while no `render` block is in flight, so control-side
-    /// mutation of state `render` reads (stopped-side song prime, arena
-    /// swaps on adopted backends) cannot race the callback. Waits at most
-    /// ~200 ms (one block normally finishes in ~1 ms); on timeout it posts
-    /// `.renderGateTimeout` and runs `body` anyway (previous behavior —
-    /// never fails the load). Contract: `body` must not post/drain audio
-    /// commands (`runCommand`/`commands.post` would wait for a callback
-    /// that is muted while the gate is held) and must not be called from
-    /// the render thread itself.
-    public func withExclusiveRender<T>(_ body: () throws -> T) rethrows -> T {
-        var spins = 0
-        while spins < 2000 {
-            if renderGate.compareExchange(
+    /// Only control-side callers wait. Announce contention before retrying so
+    /// consecutive callbacks cannot starve a writer. Never post commands inside.
+    private func acquireExclusiveRenderGate(timeout: TimeInterval?) -> Bool {
+        func acquire() -> Bool {
+            renderGate.compareExchange(
                 expected: 0, desired: 2,
                 successOrdering: .acquiring, failureOrdering: .relaxed
-            ).exchanged {
-                defer { renderGate.store(0, ordering: .releasing) }
-                return try body()
-            }
-            Thread.sleep(forTimeInterval: 0.0001)
-            spins += 1
+            ).exchanged
         }
-        _ = diagnostics.post(DiagnosticEvent(code: .renderGateTimeout, tick: nil))
+        if acquire() { return true }
+        let start = ProcessInfo.processInfo.systemUptime
+        exclusiveWaiterCount.add(1, ordering: .relaxed)
+        defer { exclusiveWaiterCount.add(-1, ordering: .releasing) }
+        while true {
+            if let timeout, !(ProcessInfo.processInfo.systemUptime - start < timeout) { return false }
+            if acquire() { return true }
+            Thread.sleep(forTimeInterval: 0.0001)
+        }
+    }
+
+    /// Compatibility entry for stopped callers. Never enter from render or nest gates.
+    public func withExclusiveRender<T>(_ body: () throws -> T) rethrows -> T {
+        _ = acquireExclusiveRenderGate(timeout: nil)
+        defer { renderGate.store(0, ordering: .releasing) }
+        return try body()
+    }
+
+    /// Live control path: refuse mutation on timeout. Only RT writes the diagnostic ring.
+    public func withExclusiveRender<T>(timeout: TimeInterval, _ body: () throws -> T) throws -> T {
+        guard acquireExclusiveRenderGate(timeout: timeout) else {
+            guard timeout > 0 else { throw ExclusiveRenderError.busy }
+            pendingGateTimeoutDiagnostic.store(true, ordering: .releasing)
+            throw ExclusiveRenderError.timedOut
+        }
+        defer { renderGate.store(0, ordering: .releasing) }
         return try body()
     }
 
@@ -464,8 +500,10 @@ public final class EngineRenderCore: @unchecked Sendable {
         precondition(frameCount <= Self.maxBlockFrames, "block exceeds 4096 (E17 contract)")
         guard frameCount > 0 else { return nil }
         // Exclusive gate (batch-6 R1): never wait on the callback — if a
-        // control-side mutation holds the gate, this block is digital
-        guard
+        // control-side mutation holds the gate, or a writer is announced
+        // as waiting (it must win the next acquisition, so this block
+        // must not re-enter and starve it), this block is digital silence.
+        guard exclusiveWaiterCount.load(ordering: .acquiring) == 0,
             renderGate.compareExchange(
                 expected: 0, desired: 1,
                 successOrdering: .acquiring, failureOrdering: .relaxed
@@ -476,6 +514,15 @@ public final class EngineRenderCore: @unchecked Sendable {
             return nil
         }
         defer { renderGate.store(0, ordering: .releasing) }
+        // Deferred `.renderGateTimeout` (bounded-wait expiry armed it
+        // control-side): posted here, on the render thread — the
+        // diagnostic ring's sole producer — never from the waiting thread.
+        if pendingGateTimeoutDiagnostic.compareExchange(
+            expected: true, desired: false,
+            successOrdering: .acquiring, failureOrdering: .relaxed
+        ).exchanged {
+            _ = diagnostics.post(DiagnosticEvent(code: .renderGateTimeout, tick: nil))
+        }
         drainCommands()
         settleRelease()
         outL.initialize(repeating: 0, count: frameCount)
@@ -644,6 +691,15 @@ public final class EngineRenderCore: @unchecked Sendable {
 
     // MARK: - Command execution (RT, block starts)
 
+    /// Every accepted command reserves one completion, even if its seek is
+    /// superseded before the hardware drain finishes.
+    private func supersedePacedSeek() {
+        guard let pending = pendingSeek else { return }
+        pendingSeek = nil
+        seekMuted = false
+        complete(.failed(3), seq: pending.sequence, gen: pending.generation)
+    }
+
     private func drainCommands() {
         while let cmd = commands.tryReceive() {
             switch cmd.payload {
@@ -658,6 +714,7 @@ public final class EngineRenderCore: @unchecked Sendable {
                 playing = false
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .unload:
+                supersedePacedSeek()
                 fx.hardClear(fadeOldTail: true)
                 sequencer.pausePlayback()
                 playing = false
@@ -667,6 +724,7 @@ public final class EngineRenderCore: @unchecked Sendable {
                     position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .seek(let package, let expectPacing):
+                supersedePacedSeek()
                 // The destination may play in this same block. Drop the old
                 // tail before it, including on seeks without a pacing gate.
                 fx.hardClear(fadeOldTail: false)
@@ -752,6 +810,7 @@ public final class EngineRenderCore: @unchecked Sendable {
                 applySongReverbScale(rt.songReverbScale)
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .commitSong(let payload):
+                supersedePacedSeek()
                 // Commit can continue rendering inside the current block.
                 fx.hardClear(fadeOldTail: false)
                 commitSong(payload)
@@ -859,20 +918,66 @@ public final class EngineRenderCore: @unchecked Sendable {
     /// goes silent instead of racing the prime. `stoppedPrimed` is then
     /// consumed by the RT commit (queue release/acquire ordering).
     public func primeStoppedSong(_ payload: CommitSongPayload) {
-        withExclusiveRender {
-            sequencer.loadSong(
-                payload.song, backends: payload.midiBackends, engines: payload.engines,
-                tracker: payload.tracker
-            )
-            adoptSlotsForPrime(payload.midiBackends)
-            applySongReverbScale(songReverbScale)
-            rebuildMirror(from: payload.midiBackends)
-            router = payload.router
-            songLoaded = true
-            clearTap()
-            stoppedPrimed = true
-            resetTransport(position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
+        withExclusiveRender { primeUnderGate(payload) }
+    }
+
+    /// After a pause acknowledgement, install song and SysEx storage together.
+    /// Refusal leaves the previous slots and arena untouched. The caller owns
+    /// both song values until after the gate has been released.
+    package func commitPausedSong(_ payload: CommitSongPayload, arena: PayloadArena) throws {
+        try withExclusiveRender(timeout: 0.2) {
+            guard !playing, pendingSeek == nil, pendingRelease == nil else {
+                throw ExclusiveRenderError.busy
+            }
+            if !songLoaded { primeUnderGate(payload) }
+            fx.hardClear(fadeOldTail: false)
+            commitSong(payload)
+            for case let backend as ArenaConsumingBackend in payload.midiBackends {
+                backend.setActiveArena(arena)
+            }
         }
+    }
+
+    private func primeUnderGate(_ payload: CommitSongPayload) {
+        sequencer.loadSong(
+            payload.song, backends: payload.midiBackends, engines: payload.engines,
+            tracker: payload.tracker
+        )
+        adoptSlotsForPrime(payload.midiBackends)
+        applySongReverbScale(songReverbScale)
+        rebuildMirror(from: payload.midiBackends)
+        router = payload.router
+        songLoaded = true
+        clearTap()
+        stoppedPrimed = true
+        resetTransport(position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
+    }
+
+    /// After an unload acknowledgement (or device loss), relinquish ownership
+    /// off the callback. Never discard a command that still needs a completion.
+    package func detachStoppedSong() throws {
+        let retired = try withExclusiveRender(timeout: 0.2) { () -> [any AudioSynthBackend] in
+            guard pendingSeek == nil, pendingRelease == nil else { throw ExclusiveRenderError.busy }
+            let retained = slots.compactMap { $0 }
+            if songLoaded {
+                sequencer.pausePlayback()
+                fx.hardClear(fadeOldTail: false)
+                clearTap()
+                resetTransport(position: SongPosition(segment: 0, tick: 0, songSeconds: 0))
+            }
+            playing = false
+            songLoaded = false
+            stoppedPrimed = false
+            seekMuted = false
+            sequencer.detachStoppedSong()
+            for case let backend as ArenaConsumingBackend in retained {
+                backend.setActiveArena(nil)
+            }
+            adoptSlots([])
+            return retained
+        }
+        // A backend destructor may wait for its worker. Keep it outside the gate.
+        withExtendedLifetime(retired) {}
     }
 
     private func adoptSlotsForPrime(_ backends: [any MIDISinkBackend]) {

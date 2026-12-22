@@ -122,6 +122,30 @@ private func p0DriveToEnd(_ core: EngineRenderCore, maxBlocks: Int = 60) -> Tran
         print("P0 clears all ok")
     }
 
+    @Test func supersededPacingSeeksReturnEachReservationOnce() throws {
+        let core = EngineRenderCore()
+        let backend = RecordingBackend(supportedPortCount: 1, capabilities: fullCaps)
+        let (payload, routing) = try p0ShortPayload()
+        core.loadSongStopped(
+            payload.song, backends: [backend], engines: payload.engines,
+            tracker: payload.tracker, router: routing)
+        let package = SeekPackage(
+            engines: [makeEngine()], applies: [(events: [], calls: [])],
+            segment: 0, eventIndex: 0, songSeconds: 0, tick: 0)
+        let seek = AudioCommand.seek(package: package, expectPacing: true)
+        let first = try #require(core.commands.post(seek, generation: 1, timeout: 1))
+        let second = try #require(core.commands.post(seek, generation: 1, timeout: 1))
+        let unload = try #require(core.commands.post(.unload, generation: 2, timeout: 1))
+        _ = p0Render(core)
+        for sequence in [first, second, unload] {
+            let ack = try #require(core.commands.tryReceiveCompletion())
+            #expect(ack.sequence == sequence)
+            #expect(ack.payload == (sequence == unload ? .done : .failed(3)))
+        }
+        #expect(core.commands.tryReceiveCompletion() == nil)
+        try core.detachStoppedSong()
+    }
+
     @Test func pacingSeekPublishesAppliedSequenceOnlyAfterRenderApplies() throws {
         // Regression (gate race): E19's pacing gate must not trust "drained"
         // until the render thread has actually consumed the .seek. The core

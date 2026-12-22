@@ -382,30 +382,6 @@ private func makeEmptyEngine() -> MIDIPlayerEngine {
     )
 }
 
-/// Drives renders until `work` finishes (sole-renderer tests run WITHOUT
-/// PumpDriver — concurrent pumps race the single-threaded synth).
-private func pumpUntilDone(
-    _ engine: MIDIPlayerEngine, _ work: @escaping @Sendable () async throws -> Void
-) async throws {
-    let done = LockIsolated(false)
-    let task = Task {
-        defer { done.setValue(true) }
-        try await work()
-    }
-    var spins = 0
-    while !done.value {
-        engine.testHooks.pump(frames: 512)
-        try await Task.sleep(nanoseconds: 500_000)
-        spins += 1
-        if spins > 20_000 {
-            Issue.record("pumpUntilDone timed out")
-            task.cancel()
-            break
-        }
-    }
-    try await task.value
-}
-
 /// Polls for a state (bounded; slow CI just waits longer — no fixed-sleep
 /// flakiness, real hangs still fail loudly at the bound).
 private func pollState(
@@ -898,6 +874,73 @@ private final class PumpDriver: Sendable {
         #expect(await engine.currentSongMetadata() == nil)
     }
 
+    @Test func staleCandidateCleanupKeepsNewerCandidateAfterLoadAndUnload() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        let urlA = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "stale-live")
+        let urlB = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "stale-b")
+        let urlC = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "stale-c")
+        let urlD = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "stale-d")
+        let urlE = try writeTemp(SMF.file(tracks: [SMF.track()]), name: "stale-e")
+        try await engine.load(url: urlA)
+
+        let gates = (0..<4).map { _ in RuntimeGate() }
+        defer { gates.forEach { $0.open() } }
+        func begin(_ url: URL, gate: RuntimeGate) async throws -> Task<Void, Error> {
+            await engine.testHooks.setPrepareGate { await gate.wait() }
+            let task = Task { try await engine.load(url: url) }
+            for _ in 0..<2000 {
+                if gate.enteredCount == 1 { return task }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            task.cancel()
+            Issue.record("candidate did not reach the prepare gate")
+            throw CancellationError()
+        }
+
+        // B superseded by C: B's late cleanup runs while C is the candidate.
+        let taskB = try await begin(urlB, gate: gates[0])
+        let taskC = try await begin(urlC, gate: gates[1])
+        gates[0].open()
+        await #expect(throws: EngineError.cancelled) { try await taskB.value }
+
+        func presetFailures() async -> Int {
+            let summary = await engine.diagnosticsSummary()
+            return summary.diagnostics.filter { $0.code == .presetServiceFailed }.count
+        }
+        let failuresBefore = await presetFailures()
+        await engine.testHooks.setPresetServiceFailure(true)
+        // C is still the gated candidate: must no-op, not run (and fail)
+        // the preset service against the live song.
+        try await engine.applyPendingPresetRequests()
+        await engine.testHooks.setPresetServiceFailure(false)
+        #expect(await presetFailures() == failuresBefore)
+
+        gates[1].open()
+        try await taskC.value
+        #expect(await engine.currentSongMetadata()?.url == urlC)
+
+        // D cancelled by unload, then E loads: D's late cleanup must not
+        // clear E's candidate or idle the loading state E owns.
+        let taskD = try await begin(urlD, gate: gates[2])
+        await engine.unload()
+        let taskE = try await begin(urlE, gate: gates[3])
+        gates[2].open()
+        await #expect(throws: EngineError.cancelled) { try await taskD.value }
+        #expect(await engine.currentState() == .loading)
+
+        gates[3].open()
+        try await taskE.value
+        await engine.testHooks.setPrepareGate(nil)
+        #expect(await engine.currentSongMetadata()?.url == urlE)
+        #expect(await engine.currentState() == .ready)
+
+        await engine.unload()
+        #expect(await engine.currentState() == .idle)
+        #expect(await engine.currentSongMetadata() == nil)
+    }
+
     // MARK: - Candidate failure never disturbs the live song
 
     @Test func failedCandidateKeepsOldSongPlaying() async throws {
@@ -934,8 +977,6 @@ private final class PumpDriver: Sendable {
         // (R2 fallback: partial stacks degrade with a diagnostic and never
         // throw — only total failure throws noSoundFont, pinned here.)
         let engine = makeEngine()
-        let pump = PumpDriver(engine)
-        defer { await pump.stop() }
         let urlA = try writeTemp(
             SMF.file(tracks: [SMF.track(noteLength: 5760)]), name: "keepa"
         )
@@ -945,17 +986,14 @@ private final class PumpDriver: Sendable {
         func tapPeak() async throws -> Double {
             let tap = await engine.realtimePCMTap()
             let base = tap.totalWritten
-            var spins = 0
-            while tap.totalWritten - base < 40000 && spins < 150 {
-                try? await Task.sleep(nanoseconds: 100_000_000)
-                spins += 1
-            }
+            for _ in 0..<10 { engine.testHooks.pump(frames: 4096) }
+            #expect(tap.totalWritten - base == 40_960)
             var window: [Float] = []
             tap.readLatest(&window, count: 16384)
             return mtsFundamental(window, lo: 200, hi: 600)
         }
-        try await engine.load(url: urlA)
-        try await engine.play()
+        try await pumpUntilDone(engine) { try await engine.load(url: urlA) }
+        try await pumpUntilDone(engine) { try await engine.play() }
         let before = try await tapPeak()
         print("keep-output: songA=\(before)Hz")
         #expect(before / 261.63 > 0.97 && before / 261.63 < 1.03)
@@ -968,7 +1006,7 @@ private final class PumpDriver: Sendable {
         }
         #expect(await engine.currentState() == .playing)
         #expect(await engine.currentSongMetadata()?.url == urlA)
-        try await Task.sleep(nanoseconds: 300_000_000)
+        engine.testHooks.pump(frames: 512)
         #expect(tap.totalWritten > writtenBefore)  // output never stopped
         let after = try await tapPeak()
         print("keep-output: stillA=\(after)Hz")
@@ -1284,21 +1322,20 @@ private final class PumpDriver: Sendable {
     @Test func mtsRealtimePlayRetunes() async throws {
         // Realtime path (load → play → pumps → tap): a 0x10 packet retunes
         // the tap mix, proving live delivery + rewrite together.
+        // Measure a full tap buffer after the attack with no concurrent writer.
         let engine = makeEngine()
-        let pump = PumpDriver(engine)
-        defer { await pump.stop() }
         let url = try writeTemp(
             SMF.file(tracks: [SMF.sysExTrack(packet: mtsPacket(device: 0x10), noteLength: 2880)]),
             name: "mtslive")
-        try await engine.load(url: url)
-        try await engine.play()
+        try await pumpUntilDone(engine) { try await engine.load(url: url) }
         let tap = await engine.realtimePCMTap()
-        var spins = 0
-        while tap.totalWritten < 48000 && spins < 150 {
-            try? await Task.sleep(nanoseconds: 100_000_000)
-            spins += 1
-        }
-        #expect(tap.totalWritten >= 48000)
+        try await pumpUntilDone(engine) { try await engine.play() }
+        let blocks = 16  // 12 warm-up blocks + the 4 that fill the window
+        let before = tap.totalWritten
+        for _ in 0..<blocks { engine.testHooks.pump(frames: 4096) }
+        // Exact advance: the transport played every pumped block, so no
+        // end/unload flatline (clearTap) hides inside the window.
+        #expect(tap.totalWritten - before == blocks * 4096)
         var window: [Float] = []
         tap.readLatest(&window, count: 16384)
         let peak = mtsFundamental(window)
@@ -1309,17 +1346,14 @@ private final class PumpDriver: Sendable {
         // bank 0/program 0's retuned key. The new song must sound at C4.
         let plain = try writeTemp(
             SMF.file(tracks: [SMF.track(noteLength: 2880)]), name: "after-mts")
-        try await engine.load(url: plain)
-        let start = tap.totalWritten
-        try await engine.play()
-        spins = 0
-        while tap.totalWritten < start + 48000 && spins < 150 {
-            try await Task.sleep(nanoseconds: 100_000_000)
-            spins += 1
-        }
-        #expect(tap.totalWritten >= start + 48000)
+        try await pumpUntilDone(engine) { try await engine.load(url: plain) }
+        try await pumpUntilDone(engine) { try await engine.play() }
+        let afterBase = tap.totalWritten
+        for _ in 0..<blocks { engine.testHooks.pump(frames: 4096) }
+        #expect(tap.totalWritten - afterBase == blocks * 4096)
         tap.readLatest(&window, count: 16384)
         let after = mtsFundamental(window)
+        print("MTS realtime reload: tap peak=\(after)Hz")
         #expect(after / 261.63 > 0.99 && after / 261.63 < 1.01)
     }
 

@@ -495,6 +495,9 @@ extension PlayerControlService {
             let items = try plCollect(trackTokens: p.all("track"), pathTokens: p.all("path"))
             doc = plQC.createPlaylist(named: name, items: items)
         }
+        guard plStore.summaries.contains(where: { $0.id == doc.id }) else {
+            throw ControlError.failed("could not save the new playlist")
+        }
         var out = plDocDict(doc)
         out["ok"] = true
         return out

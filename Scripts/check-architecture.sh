@@ -44,6 +44,11 @@ check() {
   fi
 }
 
+# Queue restoration and insertion must go through QueueCoordinator.
+check "View model does not restore or insert queue items directly" \
+  'queueCoordinator\.queue\.(restore|loadSingle|appendItems|moveToPlayNext)[[:space:]]*\(' \
+  Sources/MidiPlayerApp/ViewModels/PlayerViewModel*.swift
+
 backend_types='MT32PacingBackend|FluidSynthBackend|MT32Backend|AudioUnitBackend|OPNABackend'
 
 check "App does not switch over BackendID" \

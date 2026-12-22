@@ -257,10 +257,10 @@ private final class Harness {
         let h = try Harness()
         defer { h.tearDown() }
         let p = h.player
-        let preexisting = Set(
-            (try? FileManager.default.contentsOfDirectory(
-                atPath: FileManager.default.temporaryDirectory.path))?
-                .filter { $0.hasPrefix("midiplayer-export-") } ?? [])
+        // Transcoded formats render into this test's own workspace, so a
+        // parallel suite's in-flight exports never look like our leftovers.
+        let workspace = h.root.appendingPathComponent("export-workspace", isDirectory: true)
+        p.exports.temporaryWorkspaceRoot = workspace
         let song = try h.song("tune.mid")
         let (targets, _) = ExportTarget.resolve(items: [h.item(song)])
         for format in ExportMediaFormat.allCases where !format.isVideo {
@@ -277,12 +277,9 @@ private final class Harness {
             #expect(file.length > 0, "\(format)")
             #expect(p.toasts.toasts.contains { $0.text == "\(format.shortName) 匯出完成" }, "\(format)")
         }
-        // Temp render directories from this run are gone (stale orphans
-        // from killed runs may still sit in the shared temp directory).
-        let leftovers =
-            (try? FileManager.default.contentsOfDirectory(
-                atPath: FileManager.default.temporaryDirectory.path))?
-            .filter { $0.hasPrefix("midiplayer-export-") && !preexisting.contains($0) } ?? []
+        // Temp render directories from this run are gone (the transcoded
+        // formats created the workspace; only this test writes into it).
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: workspace.path)
         #expect(leftovers.isEmpty)
     }
 

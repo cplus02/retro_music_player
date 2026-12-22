@@ -245,6 +245,84 @@ private func queueError(_ error: any Error) -> String {
         }
     }
 
+    /// 目錄唯讀 → save-as 必須回報失敗，而且不能清掉 dirty
+    /// 或把來源切到寫不出來的清單；連續兩次失敗也一樣
+    /// （訊息完全相同，看不出變化）。
+    @Test @MainActor func saveAsFailureKeepsQueueDirtyAndUnlinked() async throws {
+        let h = try ControlQueueHarness()
+        defer { h.tearDown() }
+        try h.seed(["a.mid", "b.mid"])
+        let lists = h.player.playlistStore.baseDirectory
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lists.path)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: lists.path)
+        }
+
+        for _ in 0..<2 {
+            do {
+                _ = try await h.service.playlist(["playlist", "create", "Locked", "--from-queue"])
+                Issue.record("expected failed playlist creation")
+            } catch {
+                #expect(queueError(error).hasPrefix("failed:"))
+            }
+            do {
+                _ = try await h.service.queue(["queue", "save-as", "Locked"])
+                Issue.record("expected failed")
+            } catch {
+                #expect(queueError(error).hasPrefix("failed:"))
+            }
+            #expect(h.player.queueCoordinator.queue.isDirty)
+            #expect(h.player.queueCoordinator.queue.sourceListID == nil)
+            #expect(h.player.playlistStore.summaries.isEmpty)
+        }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lists.path)
+        let result = try await h.service.queue(["queue", "save-as", "Locked"]) as! [String: Any]
+        #expect(result["savedListName"] as? String == "Locked")
+        #expect(result["isDirty"] as? Bool == false)
+        #expect(h.player.queueCoordinator.queue.sourceListID != nil)
+    }
+
+    /// 已有來源清單時的儲存失敗：dirty 保留、來源不變、舊檔內容完好，
+    /// 目錄恢復可寫後重試成功。
+    @Test @MainActor func saveFailureKeepsDirtyAndKeepsSource() async throws {
+        let h = try ControlQueueHarness()
+        defer { h.tearDown() }
+        try h.seed(["a.mid", "b.mid"])
+        let saved = try await h.service.queue(["queue", "save-as", "L"]) as! [String: Any]
+        let savedID = try #require(
+            (saved["savedListID"] as? String).flatMap { UUID(uuidString: $0) })
+
+        try h.seed(["c.mid"])
+        #expect(h.player.queueCoordinator.queue.isDirty)
+
+        let lists = h.player.playlistStore.baseDirectory
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lists.path)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: lists.path)
+        }
+
+        for _ in 0..<2 {
+            do {
+                _ = try await h.service.queue(["queue", "save"])
+                Issue.record("expected failed")
+            } catch {
+                #expect(queueError(error).hasPrefix("failed:"))
+            }
+            #expect(h.player.queueCoordinator.queue.isDirty)
+            #expect(h.player.queueCoordinator.queue.sourceListID == savedID)
+        }
+        #expect(h.player.playlistStore.loadDocument(id: savedID)?.items.map(\.title) == ["a", "b"])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lists.path)
+        let again = try await h.service.queue(["queue", "save"]) as! [String: Any]
+        #expect(again["isDirty"] as? Bool == false)
+        #expect(
+            h.player.playlistStore.loadDocument(id: savedID)?.items.map(\.title) == ["a", "b", "c"])
+    }
+
     @Test @MainActor func sortDescendingAndRejectsUnknownKey() async throws {
         let h = try ControlQueueHarness()
         defer { h.tearDown() }

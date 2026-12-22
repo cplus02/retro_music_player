@@ -164,6 +164,33 @@ private func mt32LoopSongURL() throws -> URL {
     return try writeTemp(E23SMF.file(tracks: [E23SMF.track(events)]), name: "mt32loop")
 }
 
+/// Long-leg variant for the live fold test: same non-empty body diff as
+/// `mt32LoopSongURL`, but the loop leg spans 19200 ticks (20 s of song).
+/// At the headless pump rate (4096 frames ≈ 93 ms of audio per ~1 ms sleep)
+/// the short 1 s leg is traversed in ~11 pumps while the paced fold freeze
+/// dominates wall time, so 33 ms telemetry samples alias onto the frozen
+/// tick=960 every cycle and never observe a post-wrap position. The long
+/// leg keeps the playing window >> the freeze, so samples land mid-leg.
+private func mt32LongLoopSongURL() throws -> URL {
+    let events: [(tick: UInt32, bytes: [UInt8])] = [
+        (
+            0,
+            E23SMF.sysEx(
+                E23SMF.dt1(device: 0x10, address: 0x030000, data: [UInt8](repeating: 3, count: 16)))
+        ),
+        (0, E23SMF.marker("LoopStart")),
+        (0, E23SMF.note(60, 90)),
+        (480, E23SMF.sysEx(E23SMF.dt1(device: 0x10, address: 0x040000, data: [9, 9]))),
+        (480, E23SMF.off(60)),
+        (480, E23SMF.note(64, 90)),
+        (19200, E23SMF.marker("LoopEnd")),
+        (19200, E23SMF.off(64)),
+        (19200, E23SMF.note(67, 90)),
+        (38400, E23SMF.off(67)),
+    ]
+    return try writeTemp(E23SMF.file(tracks: [E23SMF.track(events)]), name: "mt32longloop")
+}
+
 /// Clean looping MT-32 fixture: setup only, no body DT1 (every fold diffs
 /// empty — must fold with no freeze and no reset traffic).
 private func mt32CleanLoopSongURL() throws -> URL {
@@ -748,33 +775,40 @@ private func wavRMS16(_ url: URL) throws -> Float {
         )
         let pump = E23Pump(engine)
         defer { await pump.stop() }
-        let url = try mt32LoopSongURL()
+        // Long-leg fixture (loop end = tick 19200): the accelerated pump
+        // traverses the leg in hundreds of pumps, so telemetry samples land
+        // mid-leg instead of aliasing onto the paced fold freeze.
+        let url = try mt32LongLoopSongURL()
         defer { try? FileManager.default.removeItem(at: url) }
         var options = LoadOptions()
         options.backend = .fixed(.mt32)
         options.loopMode = .infinite
         try await engine.load(url: url, options: options)
         try await engine.play()
-        // Reach the fold (1 s of song ≈ a dozen background pumps)…
-        try? await Task.sleep(nanoseconds: 600_000_000)
-        let resetsBefore = fake.sysex.filter {
-            $0.bytes.count >= 8 && $0.bytes[5] == 0x7F && $0.bytes[6] == 0x00
-                && $0.bytes[7] == 0x00
-        }.count
-        // …then let the monitor + gate cycle folds (each needs a ≤33 ms
-        // poll round-trip plus the paced drain).
-        try? await Task.sleep(nanoseconds: 2_500_000_000)
-        // Poll for a mid-play snapshot: folds freeze at tick 960 while paced,
-        // so sample across telemetry ticks until one lands mid-loop.
+        func resets() -> Int {
+            fake.sysex.filter {
+                $0.bytes.count >= 8 && $0.bytes[5] == 0x7F && $0.bytes[6] == 0x00
+                    && $0.bytes[7] == 0x00
+            }.count
+        }
+        let resetsBefore = resets()
+        // Bounded condition waits only (no fixed sleeps): require two fold
+        // resets past the baseline (also guards any load-time reset), so the
+        // position sampled below is necessarily after a real fold.
+        let foldDeadline = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+        while resets() <= resetsBefore + 1,
+            DispatchTime.now().uptimeNanoseconds < foldDeadline
+        {
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+        #expect(resets() > resetsBefore + 1)  // fold diffs ran (empty target)
+        // Post-fold samples are post-wrap: tick < loop end while playing.
         let position = try await waitUntilPosition(engine, timeoutNS: 5_000_000_000) {
-            $0.tick < 900
+            $0.tick < 19_200
         }
         #expect(await engine.currentState() == .playing)
-        #expect(position.tick < 960)  // wrapped (infinite-loop invariant)
-        let resetsAfter = fake.sysex.filter {
-            $0.bytes.count >= 8 && $0.bytes[5] == 0x7F && $0.bytes[6] == 0x00
-                && $0.bytes[7] == 0x00
-        }.count
+        #expect(position.tick < 19_200)  // wrapped (infinite-loop invariant)
+        let resetsAfter = resets()
         #expect(resetsAfter > resetsBefore)  // fold diffs ran (empty target)
         print(
             "E23 fold tick=\(position.tick) resets=\(resetsBefore)->\(resetsAfter)"
@@ -1369,10 +1403,13 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         try await engine.setSongStandard(.mt32)
         try? await Task.sleep(for: .milliseconds(400))
         #expect(await isMT32Active(engine))  // handoff to the MT-32 emulator
+        weak var retired = await engine.testHooks.liveFirstBackend()
+        #expect(retired != nil)
 
         try await engine.setSongStandard(nil)
         try? await Task.sleep(for: .milliseconds(400))
         #expect(!(await isMT32Active(engine)))  // back to FluidSynth
+        #expect(retired == nil)
         #expect(await engine.currentState() == .ready)
     }
 }

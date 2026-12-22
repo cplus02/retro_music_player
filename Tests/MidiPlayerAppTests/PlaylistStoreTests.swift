@@ -116,6 +116,40 @@ private func makeItem(named name: String, in dir: URL, createFile: Bool = true) 
         #expect(elapsed < 0.2)
         #expect(store.summaries.first?.count == 1000)
     }
+
+    /// 寫入結果必須由 `save` 自己回報：`health` 每個來源只留最後一則訊息，
+    /// 連續兩次一模一樣的失敗看起來完全沒變，
+    /// 不能拿它判斷這次寫入是否成功。
+    @Test @MainActor func saveReportsWriteResultIncludingRepeatedFailure() throws {
+        let dir = tempDir()
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let health = PersistenceHealth()
+        let store = PlaylistStore(baseDirectory: dir, health: health)
+        var doc = store.createPlaylist(
+            named: "Keep",
+            items: [PlaylistItem(title: "a", bookmark: Data(), fallbackPath: "/tmp/a.mid")])
+        #expect(health.lastErrorBySource[.playlists] == nil)
+
+        // 目錄唯讀 → 寫入必定失敗（決定性，不靠時序）。
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        doc.name = "Lost"
+        #expect(store.saveReportingResult(doc) == false)
+        #expect(health.lastErrorBySource[.playlists] != nil)
+        // 同一種失敗仍需回報；訊息可能包含每次新產生的暫存檔 UUID。
+        #expect(store.saveReportingResult(doc) == false)
+        #expect(health.lastErrorBySource[.playlists] != nil)
+        // 舊檔仍在，重試還能覆蓋同一個清單。
+        #expect(try #require(store.loadDocument(id: doc.id)).name == "Keep")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        #expect(store.saveReportingResult(doc))
+        #expect(try #require(store.loadDocument(id: doc.id)).name == "Lost")
+        #expect(health.lastErrorBySource[.playlists] == nil)
+    }
 }
 
 @Suite struct M3UCodecTests {

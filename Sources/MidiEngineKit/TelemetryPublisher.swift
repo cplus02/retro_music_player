@@ -163,6 +163,11 @@ public actor TelemetryPublisher {
         onUpdate = handler
     }
 
+    func adoptReadySong(generation: UInt64, enrichment: [TelemetryEnrichment]) {
+        adoptSong(generation: generation, enrichment: enrichment)
+        publishState(.ready)
+    }
+
     /// MIDIPlayerEngine calls per commit (generation + enrichment for the live backends).
     public func adoptSong(generation: UInt64, enrichment: [TelemetryEnrichment]) {
         self.generation = generation

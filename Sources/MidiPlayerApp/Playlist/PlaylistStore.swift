@@ -203,6 +203,16 @@ public final class PlaylistStore {
     }
 
     public func save(_ doc: PlaylistDocument) {
+        _ = saveReportingResult(doc)
+    }
+
+    /// Writes one list and reports whether the bytes reached disk. Callers
+    /// that keep derived state (the queue's dirty flag and source list) must
+    /// branch on this result: `health` holds only the latest message per
+    /// source, so a repeated failure records the identical text and looks
+    /// unchanged.
+    @discardableResult
+    func saveReportingResult(_ doc: PlaylistDocument) -> Bool {
         var doc = doc
         doc.schemaVersion = 1
         doc.modifiedAt = Date()
@@ -223,6 +233,7 @@ public final class PlaylistStore {
         // the on-disk copy is still the old one, so the existing summary
         // stays correct untouched.
         if wrote { upsertSummary(for: doc) }
+        return wrote
     }
 
     /// Replaces (or inserts) one list's summary and re-applies the sidebar

@@ -73,6 +73,20 @@ struct ControlTransportTests {
         #expect(status["tempo"] as? Double == 1.0)
     }
 
+    @Test @MainActor func invalidSongReportsTheSameReasonAsTheGUI() async throws {
+        let (service, vm, _) = try makeService()
+        let file = vm.playlistStore.baseDirectory.appendingPathComponent("broken.mid")
+        try Data([0x4d, 0x54, 0x68, 0x64]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        do {
+            _ = try await service.transport(["play", file.path])
+            Issue.record("a truncated MIDI file must not be reported as playing")
+        } catch ControlError.failed(let message) {
+            #expect(message == userFacingMessage(for: .invalidMIDIFormat("")))
+        }
+        #expect(!vm.hasSong)
+    }
+
     @Test @MainActor func invalidArgumentsThrowInvalid() async throws {
         let (service, _, _) = try makeService()
         for args in [
@@ -370,24 +384,29 @@ struct ControlTransportTests {
         defer { harness.tearDown() }
         let (service, vm) = (harness.service, harness.player)
         await vm.load(url: try harness.song("one-part.mid"))
+        _ = try await service.transport(["channel", "mute", "1", "1"])
+        _ = try await service.transport(["channel", "solo", "1", "10"])
+        // Inject the fixture after every suspension point: the engine's 30 Hz
+        // telemetry poll replaces `channels`/`channelOrder` wholesale on the
+        // main actor, so a tick landing inside an `await` would swap the score
+        // destinations mid-test (common once suites run in parallel). For the
+        // same reason the monitor rows are read synchronously afterwards —
+        // `channelRows(forMonitor: true)` is exactly what `telemetry`
+        // serializes as `channels`.
         var used = liveSnapshot(program: 0, presetName: "Program 1")
         used.sourceChannels = [(0, 9)]
         var unused = liveSnapshot(program: 0, presetName: "Program 1", destination: 9)
         unused.sourceChannels = [(0, 0)]
         vm.channels = [used.key: used, unused.key: unused]
         vm.channelOrder = [unused.key, used.key]
-        _ = try await service.transport(["channel", "mute", "1", "1"])
-        _ = try await service.transport(["channel", "solo", "1", "10"])
         vm.settings.showEmptyChannels = false
-        let frame = await service.telemetryDict()
-        let rows = try #require(frame["channels"] as? [[String: Any]])
+        let rows = service.channelRows(forMonitor: true)
         #expect(rows.compactMap { $0["channel"] as? Int } == [10])
         #expect(rows.first?["destChannel"] as? Int == 1)
         #expect(rows.first?["soloed"] as? Bool == true)
         #expect(service.channelRows().compactMap { $0["channel"] as? Int } == [1, 10])
         vm.settings.showEmptyChannels = true
-        let expanded = await service.telemetryDict()
-        let all = try #require(expanded["channels"] as? [[String: Any]])
+        let all = service.channelRows(forMonitor: true)
         #expect(all.compactMap { $0["channel"] as? Int } == [1, 10])
         #expect(all.first?["muted"] as? Bool == true)
     }

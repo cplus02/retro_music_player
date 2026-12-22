@@ -9,202 +9,6 @@ import MidiEngineKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - Pure helpers (unit-tested without an engine)
-
-/// Fixed vocab (p.13): GM / GM2 / GS / XG / MT-32.
-public func displayName(for standard: MIDIStandard) -> String {
-    switch standard {
-    case .gm1: "GM"
-    case .gm2: "GM2"
-    case .gs: "GS"
-    case .xg: "XG"
-    case .mt32: "MT-32"
-    }
-}
-
-/// Plain-language sound-source names (GM/GS 音源、FM 音源…).
-/// The names themselves live in `BackendDescriptor` (MidiEngineKit);
-/// engine/library names never reach the UI from here.
-public func displayName(for backend: BackendID) -> String {
-    backend.descriptor.displayName
-}
-
-/// Plain-language toast text for an engine error. Payloads are dropped
-/// on purpose: they can contain internal engine/library strings that
-/// must never reach the user.
-public func userFacingMessage(for error: EngineError) -> String {
-    switch error {
-    case .fileReadFailed: L10n.tr("PlayerViewModel.fileReadFailed")
-    case .invalidMIDIFormat: L10n.tr("PlayerViewModel.invalidMIDIFormat")
-    case .limitExceeded: L10n.tr("PlayerViewModel.limitExceeded")
-    case .noSoundFont: L10n.tr("PlayerViewModel.noSoundFont")
-    case .romUnavailable: L10n.tr("PlayerViewModel.romUnavailable")
-    case .mu2000ROMUnavailable: L10n.tr("PlayerViewModel.mu2000ROMUnavailable")
-    case .cancelled: L10n.tr("PlayerViewModel.cancelled")
-    case .invalidSequenceIndex: L10n.tr("PlayerViewModel.invalidSequenceIndex")
-    case .invalidStateTransition: L10n.tr("PlayerViewModel.invalidStateTransition")
-    case .backendInitFailed: L10n.tr("PlayerViewModel.backendInitFailed")
-    case .audioDeviceUnavailable: L10n.tr("PlayerViewModel.audioDeviceUnavailable")
-    case .exportFailed: L10n.tr("PlayerViewModel.exportFailed")
-    }
-}
-
-/// Interpolated 1.0x song seconds between 30 Hz corrections.
-public func interpolatedSeconds(
-    base: Double, baseDate: Date, now: Date, tempoScale: Double, duration: Double?
-) -> Double {
-    let advanced = base + now.timeIntervalSince(baseDate) * tempoScale
-    if let duration, duration > 0 {
-        return min(max(advanced, 0), duration)
-    }
-    return max(advanced, 0)
-}
-
-/// One displayTick correction of the playhead toward a fresh engine poll.
-/// Small errors slew: only 35% of the remaining error is applied this frame
-/// (repeated per frame, the residual decays by ×0.65 and converges without
-/// a visible jump). Errors past the threshold are not poll jitter — seek,
-/// loop, segment change — and snap to the target at once.
-public func blendedPosition(predicted: Double, target: Double) -> (value: Double, blended: Bool) {
-    let error = target - predicted
-    if abs(error) <= 0.25 {
-        return (predicted + error * 0.35, true)
-    }
-    return (target, false)
-}
-
-/// Predicted playhead at `now`: interpolated from the poll base while
-/// playing (a hidden window stops the display clock, so the mirrored
-/// stale value falls behind plain linear progress), else the stale value.
-public func expectedPlayhead(
-    state: MIDIPlayerState, baseSeconds: Double, baseDate: Date, now: Date,
-    tempoScale: Double, duration: Double?, staleSeconds: Double
-) -> Double {
-    guard state == .playing else { return staleSeconds }
-    return interpolatedSeconds(
-        base: baseSeconds, baseDate: baseDate, now: now,
-        tempoScale: tempoScale, duration: duration)
-}
-
-/// True when a fresh engine poll is far from the predicted playhead —
-/// an A-B loop rewind or a segment jump, not plain linear progress.
-public func isNonLinearJump(predicted: Double, polled: Double) -> Bool {
-    abs(polled - predicted) > 0.5
-}
-
-/// Merges a telemetry table, reporting whether anything actually changed
-/// (the VM skips assignment — and thus redraws — when nothing did).
-public func mergedTelemetry(
-    current: [DestinationKey: ChannelTelemetrySnapshot],
-    incoming: [ChannelTelemetrySnapshot]
-) -> (merged: [DestinationKey: ChannelTelemetrySnapshot], changed: Bool) {
-    var merged = current
-    var changed = current.count != incoming.count
-    var seen = Set<DestinationKey>()
-    for snap in incoming {
-        seen.insert(snap.key)
-        if merged[snap.key] != snap {
-            merged[snap.key] = snap
-            changed = true
-        }
-    }
-    for key in merged.keys where !seen.contains(key) {
-        merged.removeValue(forKey: key)
-        changed = true
-    }
-    return (merged, changed)
-}
-
-/// Bar number + meter at a tick from the score snapshot (nil without one).
-public func barAndMeter(
-    tick: Int64, snapshot: ScoreTimelineSnapshot?, segment: Int
-) -> (bar: Int?, meter: String?) {
-    guard let seg = snapshot?.segments.first(where: { $0.index == segment }) else {
-        return (nil, nil)
-    }
-    let measures = seg.measures
-    guard !measures.isEmpty else { return (nil, nil) }
-    // Binary searches keep the 30 Hz transport poll independent of song length.
-    func upperBound(_ count: Int, includes: (Int) -> Bool) -> Int {
-        var lo = 0
-        var hi = count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if includes(mid) { lo = mid + 1 } else { hi = mid }
-        }
-        return lo
-    }
-    let bar = max(1, upperBound(measures.count) { Int64(measures[$0].tick) <= tick })
-    let changes = seg.timeline.timeSigChanges
-    let end = upperBound(changes.count) { changes[$0].measure <= bar }
-    guard end > 0 else { return (bar, nil) }
-    let change = changes[end - 1]
-    let meter = "\(change.numerator)/\(change.denominator)"
-    return (bar, meter)
-}
-
-/// Song-tempo BPM (1.0x) at a segment-local tick from the score snapshot
-/// (nil without a snapshot / segment / tempo map). O(log N) like
-/// `barAndMeter`, so the 30 Hz transport poll is independent of song length.
-public func bpmAt(tick: Int64, snapshot: ScoreTimelineSnapshot?, segment: Int) -> Double? {
-    guard let seg = snapshot?.segments.first(where: { $0.index == segment }) else { return nil }
-    let tempos = seg.tempoSegments
-    guard !tempos.isEmpty else { return nil }
-    var lo = 0
-    var hi = tempos.count
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if Int64(tempos[mid].startTick) <= tick { lo = mid + 1 } else { hi = mid }
-    }
-    let active = tempos[max(0, lo - 1)]
-    guard active.microsPerQuarter > 0 else { return nil }
-    return 60_000_000.0 / Double(active.microsPerQuarter)
-}
-
-// MARK: - Export targets (single / batch WAV)
-
-/// One exportable song (already resolved to a readable file URL).
-public struct ExportTarget: Identifiable, Sendable, Equatable {
-    public var id: UUID
-    public var title: String
-    public var url: URL
-
-    public init(id: UUID = UUID(), title: String, url: URL) {
-        self.id = id
-        self.title = title
-        self.url = url
-    }
-
-    /// Resolves playlist items to file-backed targets. Missing files are
-    /// counted in `skipped` and left out — the rest still export.
-    public static func resolve(items: [PlaylistItem]) -> (targets: [ExportTarget], skipped: Int) {
-        var targets: [ExportTarget] = []
-        var skipped = 0
-        for item in items {
-            let resolved = BookmarkResolver.resolve(item)
-            if let url = resolved.url {
-                targets.append(ExportTarget(id: item.id, title: item.title, url: url))
-            } else {
-                skipped += 1
-            }
-        }
-        return (targets, skipped)
-    }
-}
-
-/// Strips characters macOS won't take in a file name (`/`, `:`, …).
-public func sanitizedExportBaseName(_ raw: String) -> String {
-    var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    if name.isEmpty { return L10n.tr("ui.35563060dc") }
-    let illegal = CharacterSet(charactersIn: "/:\\?%*|\"<>").union(.controlCharacters)
-    name = name.components(separatedBy: illegal).joined(separator: "_")
-    name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    while name.hasSuffix(".") { name.removeLast() }
-    if name.isEmpty { return L10n.tr("ui.35563060dc") }
-    if name.count > 120 { name = String(name.prefix(120)) }
-    return name
-}
-
 // MARK: - ViewModel
 
 /// Playlist drawer tabs.
@@ -290,9 +94,6 @@ public final class PlayerViewModel {
     /// Session-only backend override (control surface): mirrors the
     /// effective `backendSelection` while set, never persisted.
     public private(set) var sessionBackendSelection: BackendSelection?
-    /// One-shot segment index consumed by the next `load` (control
-    /// surface `--sequence`); nil = the default first segment.
-    var nextLoadSequence: Int?
     var sliderGainDB: Double { sessionMasterGainDB ?? settings.masterGainDB }
     /// Gain actually sounding: mute wins, then the session override,
     /// then the persisted level.
@@ -403,6 +204,7 @@ public final class PlayerViewModel {
     /// overlap their loads, and only the last one to finish may drop the
     /// Now Playing card (an earlier finisher must not clear it).
     private var activeLoadCount = 0
+    private var loadRequest: UInt64 = 0
     /// Per-song remembered settings (tempo today).
     let songPreferences: SongPreferencesStore
     /// Debounced tempo write: the value and the song it belongs to are
@@ -641,13 +443,7 @@ public final class PlayerViewModel {
         self.nowPlaying.seekAction = { [weak self] seconds in
             await self?.transport.seek(to: seconds)
         }
-        if let session = self.playlistStore.loadSession(), !session.items.isEmpty {
-            let sourceName = session.sourceListID.flatMap {
-                self.playlistStore.loadDocument(id: $0)?.name
-            }
-            self.queueCoordinator.queue.restore(session: session, sourceListName: sourceName)
-            self.queueCoordinator.syncQueueState()
-        }
+        self.queueCoordinator.restoreSession()
         // Songs of older saved lists / the restored queueCoordinator.queue that the index has
         // never scanned get their synth category in the background.
         syncPlaylistStandardsToInspector()
@@ -783,6 +579,10 @@ public final class PlayerViewModel {
     /// Plays one file immediately (main-panel drop, recent file ▶). An empty
     /// queueCoordinator.queue adopts it as a one-song queueCoordinator.queue; otherwise the queueCoordinator.queue is untouched.
     public func playNow(url: URL, sequence: Int? = nil) async {
+        _ = await playNowReportingError(url: url, sequence: sequence)
+    }
+
+    func playNowReportingError(url: URL, sequence: Int?) async -> EngineError? {
         // 零軌檔靜默略過：不入佇列、不載入；直接跳到目前曲目之後第一首
         // 可播曲（無下一首則維持播放中歌曲原狀），不提示任何錯誤。
         if await queueCoordinator.isZeroTrackFile(url) {
@@ -790,26 +590,14 @@ public final class PlayerViewModel {
             {
                 await queueCoordinator.playQueueItem(at: next)
             }
-            return
+            return nil
         }
-        nextLoadSequence = sequence
-        defer { nextLoadSequence = nil }
-        library.add(urls: [url])
-        let item = playlistStore.makeItem(for: url)
-        if queueCoordinator.queue.queue.isEmpty {
-            queueCoordinator.queue.loadSingle(item)
-            self.queueCoordinator.syncQueueState()
-            await load(url: url)
-            if hasSong { await transport.play() }
-        } else {
-            // Keep queueCoordinator.queue and player in sync: the song joins right after the
-            // current one (queueCoordinator.queue shows ●) and plays from there.
-            queueCoordinator.queue.appendItems([item])
-            queueCoordinator.queue.moveToPlayNext(from: queueCoordinator.queue.queue.count - 1)
-            guard let idx = queueCoordinator.queue.queue.firstIndex(where: { $0.id == item.id })
-            else { return }
-            await queueCoordinator.playQueueItem(at: idx)
+        // Keep the segment and failure local to this request, even while a probe awaits.
+        var failure: EngineError?
+        await queueCoordinator.enqueueAndPlay(url) { target in
+            failure = await self.loadReportingError(url: target, sequence: sequence)
         }
+        return failure
     }
 
     /// Imports an .m3u8/.m3u as a new saved list and loads it as the queueCoordinator.queue.
@@ -827,6 +615,10 @@ public final class PlayerViewModel {
     }
 
     public func load(url: URL, sequence: Int? = nil) async {
+        _ = await loadReportingError(url: url, sequence: sequence)
+    }
+
+    func loadReportingError(url: URL, sequence: Int?) async -> EngineError? {
         await romSetupTask?.value
         await pushOplControls()
         // A tempo change still waiting for its debounce belongs to the song
@@ -842,9 +634,7 @@ public final class PlayerViewModel {
         // value rides in `songStandard`, so it does not stick to the next load.
         let rememberedStandard = songPreferences.standardOverride(for: url)
         var options = LoadOptions()
-        let loadSequence = sequence ?? nextLoadSequence
-        nextLoadSequence = nil
-        if let loadSequence { options.sequenceMode = .single(loadSequence) }
+        if let sequence { options.sequenceMode = .single(sequence) }
         options.backend = backendSelection
         options.standardOverride = transport.standardOverride
         options.songStandard = rememberedStandard
@@ -864,6 +654,7 @@ public final class PlayerViewModel {
             }
         }
         resetSongState()
+        let request = loadRequest
         transport.songStandardOverride = rememberedStandard
         do {
             try await engine.load(url: url, options: options)
@@ -875,27 +666,37 @@ public final class PlayerViewModel {
             // The load awaited seconds; any previous song's in-flight
             // telemetry landed during it (stream latency is ~ms). Release so
             // this song's pre-transport.play backend polls flow (subtitle completeness).
+            let summary = await engine.diagnosticsSummary()
+            let metadata = await engine.currentSongMetadata()
+            let lyrics = await engine.currentLyricsTimeline()
+            let score = await engine.currentScoreSnapshot()
+            let loops = await engine.currentLoopRanges()
+            let soundFont = await engine.activeSoundFontReport()
+            let rom = await engine.activeMT32ROMReport()
+            guard request == loadRequest else { return .cancelled }
             telemetrySuppressed = false
-            songMetadata = await engine.currentSongMetadata()
+            songMetadata = metadata
             recentFiles.removeAll { $0 == url }
             recentFiles.insert(url, at: 0)
             if recentFiles.count > 10 { recentFiles.removeLast() }
             settings.recentFilePaths = recentFiles.map(\.path)
-            lyricTimeline = await engine.currentLyricsTimeline() ?? LyricsTimeline()
-            scoreSnapshot = await engine.currentScoreSnapshot()
-            transport.loopRanges = await engine.currentLoopRanges()
-            soundFontEditor.soundFontReport = await engine.activeSoundFontReport()
-            activeROMReport = await engine.activeMT32ROMReport()
+            lyricTimeline = lyrics ?? LyricsTimeline()
+            scoreSnapshot = score
+            transport.loopRanges = loops
+            soundFontEditor.soundFontReport = soundFont
+            activeROMReport = rom
             songTitle = songMetadata?.title
             durationSeconds = songMetadata?.durationSeconds
             refreshEngineLine()
-            await noteLoadDiagnostics()
+            noteLoadDiagnostics(summary)
             noteBackendMismatch()
             loadSucceeded = true
             // Force: reloading a same-length song must move the card's
             // elapsed back to 0 even without a structural change.
             nowPlaying.sync(forceElapsedResync: true)
+            return nil
         } catch {
+            guard request == loadRequest else { return .cancelled }
             // The defer drops the card when this was the only load in
             // flight (nothing else keeps it alive). Zero-track files fail
             // load with invalidSequenceIndex; the queue paths already skip
@@ -907,6 +708,7 @@ public final class PlayerViewModel {
                 suppressZeroTrackError = await queueCoordinator.isZeroTrackFile(url)
             }
             if !suppressZeroTrackError { report(error) }
+            return error as? EngineError
         }
     }
 
@@ -1480,8 +1282,7 @@ public final class PlayerViewModel {
         lcdStatus = "\(standardText) · \(voices)"
     }
 
-    private func noteLoadDiagnostics() async {
-        let summary = await engine.diagnosticsSummary()
+    private func noteLoadDiagnostics(_ summary: DiagnosticsSummary) {
         for diag in summary.diagnostics where !diagnostics.contains(diag) {
             diagnostics.append(diag)
         }
@@ -1499,6 +1300,7 @@ public final class PlayerViewModel {
     }
 
     private func resetSongState() {
+        loadRequest &+= 1
         transport.songStandardOverride = nil
         songMetadata = nil
         lyricTimeline = LyricsTimeline()

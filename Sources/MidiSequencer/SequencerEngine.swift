@@ -581,6 +581,18 @@ public final class SequencerEngine: @unchecked Sendable {
         }
     }
 
+    /// Control-side only, after pause and while the render callback is excluded.
+    package func detachStoppedSong() {
+        backends.setAll([])
+        engines = []
+        tracker = nil
+        song = nil
+        heldCount = 0
+        pausedSnapshot = false
+        pendingFold = false
+        awaitingPacing = false
+    }
+
     /// Route change (MIDIPlayerEngine-RT, at a block start): drains under the old keys,
     /// then adopts the rescanned tracker MIDIPlayerEngine computed control-side.
     public func adoptTracker(_ newTracker: ActiveNoteTracker) {
