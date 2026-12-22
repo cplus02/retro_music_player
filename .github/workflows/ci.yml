@@ -23,7 +23,8 @@ jobs:
 
   swift-build-and-test:
     name: Swift Build & Test
-    runs-on: macos-15
+    # The Swift package and native dependencies target macOS 27 on Apple Silicon.
+    runs-on: xcode-27
     needs: checks
     steps:
       - uses: actions/checkout@v4
