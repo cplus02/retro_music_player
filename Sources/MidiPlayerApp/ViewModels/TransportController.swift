@@ -324,11 +324,18 @@ public final class TransportController {
         }
     }
 
-    /// Throwing loop setter (control surface); session state only —
-    /// loop mode is never persisted today.
+    /// Apply first, then remember only a successful change for the same song.
     public func setLoopMode(_ mode: LoopMode) async throws {
+        let url = currentSongURL()
         try await engine.setLoopMode(mode)
+        guard currentSongURL() == url else { return }
         loopMode = mode
+        guard let url else { return }
+        do {
+            try songPreferences.setLoopMode(mode, for: url)
+        } catch {
+            persistenceHealth.record(.songPreferences, error)
+        }
     }
 
     public func setMute(sourcePort: UInt8, sourceChannel: UInt8, muted: Bool) async {

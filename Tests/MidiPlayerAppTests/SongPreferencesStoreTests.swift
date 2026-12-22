@@ -146,6 +146,26 @@ private func tempDir() throws -> URL {
         }
     }
 
+    @Test @MainActor func songLoopCountRestoresWithoutLeakingToOtherSongs() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let vm = h.player
+        let a = try h.song("a.mid", note: 60)
+        let b = try h.song("b.mid", note: 64)
+        await vm.load(url: a)
+        try await vm.transport.setLoopMode(.count(7, fadeOutSeconds: 0))
+        await vm.load(url: b)
+        #expect(vm.transport.loopMode == .off)
+        await vm.transport.toggleLoop()
+        await vm.load(url: a)
+        #expect(vm.transport.loopMode == .count(7, fadeOutSeconds: 0))
+        try await vm.transport.setLoopMode(.off)
+        await vm.load(url: b)
+        #expect(vm.transport.loopMode == .infinite)
+        await vm.load(url: a)
+        #expect(vm.transport.loopMode == .off)
+    }
+
     @Test @MainActor func rememberedTempoAppliesOnLoadAndNewSongStartsAtOne() async throws {
         let h = try Harness()
         defer { h.tearDown() }
@@ -361,6 +381,95 @@ private func makeV1Database(
         #expect(store.standardOverride(forHash: hashA) == .mt32)
         #expect(store.standardOverride(forHash: hashB) == .gm2)
         #expect(store.rowCount() == 2)
+    }
+}
+
+// MARK: - Per-song loop mode (schema v3)
+
+@Suite(TraditionalChinese()) struct SongLoopPreferenceTests {
+    @Test func loopModesSurviveReopenAndFollowContent() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbURL = dir.appendingPathComponent("prefs.sqlite")
+        let a = dir.appendingPathComponent("a.mid")
+        let b = dir.appendingPathComponent("b.mid")
+        let moved = dir.appendingPathComponent("renamed.mid")
+        try minimalMIDI().write(to: a)
+        try minimalMIDI(note: 64).write(to: b)
+        do {
+            let store = try SongPreferencesStore(url: dbURL)
+            #expect(store.loopMode(for: a) == nil)
+            try store.setLoopMode(.infinite, for: a)
+            #expect(store.loopMode(for: b) == nil)
+            try store.setLoopMode(.count(1, fadeOutSeconds: 0), for: b)
+        }
+        try FileManager.default.moveItem(at: a, to: moved)
+        let store = try SongPreferencesStore(url: dbURL)
+        #expect(store.loopMode(for: moved) == .infinite)
+        #expect(store.loopMode(for: b) == .count(1, fadeOutSeconds: 0))
+        try store.setLoopMode(.count(3, fadeOutSeconds: 0), for: moved)
+        #expect(store.loopMode(for: moved) == .count(3, fadeOutSeconds: 0))
+        try store.setLoopMode(.off, for: moved)
+        #expect(store.loopMode(for: moved) == nil && store.rowCount() == 1)
+        #expect(store.loopMode(for: b) == .count(1, fadeOutSeconds: 0))
+    }
+
+    @Test func v2MigrationAndClearingKeepOtherPreferences() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbURL = dir.appendingPathComponent("old.sqlite")
+        let song = dir.appendingPathComponent("old.mid")
+        try minimalMIDI().write(to: song)
+        let hash = try SongPreferencesStore.sha256(of: song)
+        try makeV1Database(at: dbURL, rows: [])
+        do {
+            var db: OpaquePointer?
+            guard sqlite3_open(dbURL.path, &db) == SQLITE_OK else {
+                throw SongPreferencesStore.StoreError.sqlite("open failed")
+            }
+            defer { sqlite3_close(db) }
+            let sql = """
+                ALTER TABLE song_prefs ADD COLUMN standard_override TEXT;
+                INSERT INTO song_prefs(content_hash, tempo_scale, standard_override)
+                VALUES('\(hash)', 1.5, 'gs');
+                PRAGMA user_version=2;
+                """
+            try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        }
+        let store = try SongPreferencesStore(url: dbURL)
+        #expect(store.userVersion() == SongPreferencesStore.schemaVersion)
+        #expect(store.loopMode(for: song) == nil)
+        try store.setLoopMode(.infinite, for: song)
+        try store.setLoopMode(.off, for: song)
+        #expect(store.loopMode(for: song) == nil)
+        #expect(store.tempoScale(for: song) == 1.5)
+        #expect(store.standardOverride(for: song) == .gs)
+
+        try store.setLoopMode(.infinite, for: song)
+        try store.clearTempo(for: song)
+        try store.setStandardOverride(nil, for: song)
+        #expect(store.loopMode(for: song) == .infinite)
+        try store.setTempoScale(1.25, for: song)
+        try store.setTempoScale(1.0, for: song)
+        #expect(store.loopMode(for: song) == .infinite)
+        try store.setLoopMode(.off, for: song)
+        #expect(store.rowCount() == 0)
+    }
+
+    @Test func unsupportedCountsDoNotReplaceRememberedLoop() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let song = dir.appendingPathComponent("a.mid")
+        try minimalMIDI().write(to: song)
+        let store = try SongPreferencesStore(url: nil)
+        try store.setLoopMode(.count(2, fadeOutSeconds: 0), for: song)
+        #expect(throws: CocoaError.self) {
+            try store.setLoopMode(.count(0, fadeOutSeconds: 0), for: song)
+        }
+        #expect(throws: CocoaError.self) {
+            try store.setLoopMode(.count(3, fadeOutSeconds: 1), for: song)
+        }
+        #expect(store.loopMode(for: song) == .count(2, fadeOutSeconds: 0))
     }
 }
 

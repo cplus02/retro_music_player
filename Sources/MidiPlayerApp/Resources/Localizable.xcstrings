@@ -1584,6 +1584,98 @@
         }
       }
     },
+    "songLoop.label": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "循環：%1$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loop: %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ループ：%1$@"
+          }
+        }
+      }
+    },
+    "songLoop.infinite": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無限循環"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loop indefinitely"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無限ループ"
+          }
+        }
+      }
+    },
+    "songLoop.custom": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自訂循環輪數…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom loop count…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ループ回数を指定…"
+          }
+        }
+      }
+    },
+    "songLoop.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輪數包含第一次播放。設定會記在這首曲子上，關閉循環即可清除。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The count includes the first play. This song remembers the setting until you turn looping off."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "初回の再生を含む回数です。曲ごとに記憶され、ループをオフにすると解除されます。"
+          }
+        }
+      }
+    },
     "queue.totalDuration": {
       "comment": "Views/AppleMusic/QueueColumnView.swift",
       "extractionState": "manual",

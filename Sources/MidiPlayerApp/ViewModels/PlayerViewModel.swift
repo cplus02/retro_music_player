@@ -651,7 +651,8 @@ public final class PlayerViewModel {
         options.songStandard = rememberedStandard
         options.transpose = Int8(transport.transpose)
         options.tempoScale = transport.tempoScale
-        options.loopMode = transport.loopMode
+        let rememberedLoop = songPreferences.loopMode(for: url) ?? .off
+        options.loopMode = rememberedLoop
         options.trimLeadingSilence = settings.trimLeadingSilence
         options.forcedEncoding = forcedTextEncoding
         activeLoadCount += 1
@@ -693,6 +694,7 @@ public final class PlayerViewModel {
             settings.recentFilePaths = recentFiles.map(\.path)
             lyricTimeline = lyrics ?? LyricsTimeline()
             scoreSnapshot = score
+            transport.loopMode = rememberedLoop
             transport.loopRanges = loops
             soundFontEditor.soundFontReport = soundFont
             activeROMReport = rom
@@ -1292,6 +1294,7 @@ public final class PlayerViewModel {
         songMetadata = nil
         lyricTimeline = LyricsTimeline()
         scoreSnapshot = nil
+        transport.loopMode = .off
         transport.loopRanges = []
         silentChannels = [:]
         staffKeys = []

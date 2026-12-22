@@ -158,6 +158,13 @@ final class Controls {
             await handleEditing(key, session: session)
             return
         }
+        // synth list follows the app’s sound-source menu. Never index the FM controls below it.
+        if mode == .synth, key.count == 1, let index = Int(key),
+            (0...5).contains(index), synthRows.indices.contains(index)
+        {
+            await applySynth(str(synthRows[index], "id"), session: session)
+            return
+        }
         if mode == .skip, selected == 1 {
             if key.count == 1, let digit = key.first, digit.isASCII, digit.isNumber {
                 if skipDraft.count < 3 { skipDraft += key }
@@ -949,7 +956,7 @@ final class Controls {
     }
 
     private func synthItems() -> [OverlayItem] {
-        var items = synthRows.map { row in
+        var items = synthRows.enumerated().map { index, row in
             let id = str(row, "id")
             var value = ""
             if flag(row, "selected") { value += "已選擇" }
@@ -958,7 +965,8 @@ final class Controls {
             }
             let name = str(row, "name")
             let label = id == "automatic" ? "自動" : (name.isEmpty ? id : name)
-            return OverlayItem(id: "synth:" + id, label: label, value: value)
+            let title = index < 6 ? "[\(index)] \(label)" : label
+            return OverlayItem(id: "synth:" + id, label: title, value: value)
         }
         if !fm.isEmpty {
             let modeValue = fmModeLabel(str(fm, "mode"))
@@ -1206,8 +1214,8 @@ final class Controls {
             return "↑↓ 選擇 · ←→ 調整 · 數字輸入秒數 · Enter 套用 · Esc 返回"
         case .synth:
             return fm.isEmpty
-                ? "↑↓ 選擇 · Enter 使用 · r 重新整理 · Esc 關閉"
-                : "m 切換 FM 模式 · b 選音色庫 · x 恢復內建 · ↑↓ 選擇 · Enter 套用 · r 更新 · Esc 關閉"
+                ? "0–5 直切 · ↑↓ 選擇 · Enter 使用 · r 重新整理 · Esc 關閉"
+                : "0–5 直切 · ↑↓ 選擇 · Enter 套用 · m FM 模式 · b 音色庫 · x 重置 · r 更新 · Esc 關閉"
         case .soundstage:
             return "↑↓ 選擇 · ←→ 調整 · Enter 切換或增加 · r 重新整理 · Esc 關閉"
         case .export:

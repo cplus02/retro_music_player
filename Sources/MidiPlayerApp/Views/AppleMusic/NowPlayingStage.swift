@@ -6,11 +6,14 @@
 // viewport virtualization. This file only re-houses them in the
 // Apple Music center stage with system glass panels.
 
+import MidiEngineKit
 import SwiftUI
 
 struct NowPlayingStage: View {
     @Environment(PlayerViewModel.self) private var shell
     @State private var nav = ScoreNavigation()
+    @State private var showLoopCount = false
+    @State private var loopCountText = ""
     /// Owned by AppleMusicWindow so ⌥⌘E can toggle the same popover.
     @Binding var showSoundStage: Bool
 
@@ -100,20 +103,72 @@ struct NowPlayingStage: View {
         .padding(.horizontal, DesignTokens.space4)
     }
 
+    private var loopTitle: String {
+        switch shell.transport.loopMode {
+        case .off: L10n.tr("ui.9b814566e9")
+        case .infinite: L10n.tr("songLoop.label", "∞")
+        case .count(let count, _): L10n.tr("songLoop.label", "×\(count)")
+        }
+    }
+
+    private func selectLoop(_ mode: LoopMode) {
+        guard let url = shell.songMetadata?.url else { return }
+        Task {
+            guard shell.songMetadata?.url == url else { return }
+            do { try await shell.transport.setLoopMode(mode) }
+            catch { shell.report(error) }
+        }
+    }
+
+    private var loopMenu: some View {
+        let mode = shell.transport.loopMode
+        return Menu {
+            Button(L10n.tr("copy.repeatOff")) { selectLoop(.off) }
+            Button(L10n.tr("songLoop.infinite")) { selectLoop(.infinite) }
+            Divider()
+            ForEach([2, 3, 4, 5, 10], id: \.self) { n in
+                Button(L10n.tr("ui.11a3f3fa56", "\(n)")) {
+                    selectLoop(.count(n, fadeOutSeconds: 0))
+                }
+            }
+            Button(L10n.tr("songLoop.custom")) {
+                if case .count(let n, _) = mode { loopCountText = String(n) }
+                else { loopCountText = "2" }
+                showLoopCount = true
+            }
+        } label: {
+            HStack(spacing: DesignTokens.space8) {
+                stripIcon(mode == .off ? "repeat.circle" : "repeat.circle.fill")
+                Text(loopTitle)
+                    .font(DesignTokens.auxFont)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .frame(minWidth: 52, alignment: .leading)
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .font(DesignTokens.auxFont)
+        .foregroundStyle(mode == .off ? Color.secondary : DesignTokens.accentAmber)
+        .disabled(!shell.hasSong)
+        .help(L10n.tr("songLoop.help"))
+        .onChange(of: shell.songMetadata?.url) { showLoopCount = false }
+        .alert(L10n.tr("songLoop.custom"), isPresented: $showLoopCount) {
+            TextField("2", text: $loopCountText)
+            Button(L10n.tr("copy.done")) {
+                guard let n = Int(loopCountText), n > 0 else { return }
+                selectLoop(.count(n, fadeOutSeconds: 0))
+            }
+            .disabled((Int(loopCountText) ?? 0) < 1)
+            Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) {}
+        } message: {
+            Text(L10n.tr("songLoop.help"))
+        }
+    }
+
     private var playbackControls: some View {
         HStack(spacing: 20) {
-            Button {
-                Task { await shell.transport.toggleLoop() }
-            } label: {
-                HStack(spacing: DesignTokens.space8) {
-                    stripIcon(shell.transport.loopMode != .off ? "repeat.circle.fill" : "repeat.circle")
-                    Text(shell.transport.loopMode != .off ? L10n.tr("ui.eb396c6d73") : L10n.tr("ui.9b814566e9"))
-                        .frame(minWidth: 52, alignment: .leading)
-                }
-                .font(DesignTokens.auxFont)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(shell.transport.loopMode != .off ? DesignTokens.accentAmber : Color.secondary)
+            loopMenu
             HStack(spacing: DesignTokens.space8) {
                 stripIcon("gauge.with.dots.needle.33percent")
                 // Quick menu on the value text (same presets the icon used

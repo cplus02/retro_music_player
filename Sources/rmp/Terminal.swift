@@ -93,6 +93,7 @@ final class Session {
     var browser = BrowserState()
     let controls = Controls()
     var input: String?
+    var loopDraft: (path: String, digits: String)?
     var pending: [String]?
     var message = ""
     var messageIsError = false
@@ -124,6 +125,10 @@ final class Session {
             throw CocoaError(.fileReadCorruptFile)
         }
         status = row
+        if let draft = loopDraft, draft.path != str(row, "path") {
+            loopDraft = nil
+            setMessage("已換曲，取消循環設定")
+        }
         let nextChannels = row["channels"] as? [Row] ?? []
         if channels.count != nextChannels.count, channels.indices.contains(channelIndex) {
             let selected = channels[channelIndex]

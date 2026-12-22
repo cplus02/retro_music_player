@@ -143,8 +143,10 @@ struct ControlTransportTests {
         let (service, vm, settings) = try makeService()
         let rows = try await service.transport(["synth", "list"]) as? [[String: Any]]
         let list = try #require(rows)
-        #expect(list.first?["id"] as? String == "automatic")
-        #expect(list.contains { ($0["id"] as? String) == "ymf262" })
+        // TUI y → 0…5 uses the same row order as the app’s sound-source shortcuts.
+        #expect(list.compactMap { $0["id"] as? String } == [
+            "automatic", "fluidsynth", "ymf262", "mt32", "mu2000", "audiounit",
+        ])
         let persisted = settings.backendSelection
         _ = try await service.transport(["synth", "use", "ymf262"])
         #expect(vm.sessionBackendSelection == .fixed(.ymf262))
@@ -316,6 +318,9 @@ struct ControlTransportTests {
         #expect(vm.transport.loopMode == .infinite)
         _ = try await service.transport(["loop", "3"])
         #expect(vm.transport.loopMode == .count(3, fadeOutSeconds: 0))
+        let frame = await service.telemetryDict()
+        #expect(frame["loopMode"] as? String == "count:3")
+        #expect(frame["repeatMode"] as? String == "off")
         _ = try await service.transport(["loop", "off"])
         #expect(vm.transport.loopMode == .off)
     }

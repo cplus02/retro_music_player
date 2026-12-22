@@ -122,6 +122,34 @@ extension Session {
             if key == "enter" { await execute(args) } else { setMessage("已取消") }
             return
         }
+        if var draft = loopDraft {
+            switch key {
+            case "escape": loopDraft = nil
+            case "backspace":
+                if !draft.digits.isEmpty { draft.digits.removeLast() }
+                loopDraft = draft
+            case "enter", "i", "I":
+                let value: String
+                if key == "enter" {
+                    guard let n = Int(draft.digits) else { return }
+                    value = n == 0 ? "off" : String(n)
+                } else {
+                    value = "infinite"
+                }
+                await updateStatus()
+                guard connected, loopDraft != nil else { return }
+                loopDraft = nil
+                await execute(["loop", value])
+            default:
+                if key.count == 1, let ch = key.first, ch.isASCII, ch.isNumber,
+                    let n = Int(draft.digits + key)
+                {
+                    draft.digits = String(n)
+                    loopDraft = draft
+                }
+            }
+            return
+        }
         if let input {
             await edit(key, line: input)
             return
@@ -224,7 +252,13 @@ extension Session {
             ])
         case "S": await execute(["shuffle", "toggle"])
         case "R": await execute(["repeat", "cycle"])
-        case "L": await execute(["loop", "toggle"])
+        case "L":
+            await updateStatus()
+            guard connected, flag(status, "hasSong"), !str(status, "path").isEmpty else {
+                setMessage("請先載入曲目", error: true)
+                return
+            }
+            loopDraft = (str(status, "path"), "")
         case "u": await execute(["queue", "undo"])
         default: break
         }
@@ -235,7 +269,7 @@ extension Session {
             drag = nil
             return
         }
-        guard input == nil, pending == nil, !showHelp else { return }
+        guard input == nil, loopDraft == nil, pending == nil, !showHelp else { return }
         let wheel = button == 64 || button == 65
         if !commandRows.isEmpty {
             if wheel { selectCommand(button == 64 ? "up" : "down") }

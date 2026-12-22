@@ -127,8 +127,13 @@ extension Session {
         button(" ", flag(status, "isPlaying") ? "❚❚" : "▶", 3, .accent)
         button("N", "▶│", 3, .accent)
         let repeatText = ["one": "單曲", "all": "全部"][str(status, "repeatMode")] ?? "關"
-        if box.w >= 78 {
-            button("R", "循環 \(repeatText)", 9)
+        let loop = str(status, "loopMode")
+        let rounds = loop.hasPrefix("count:") ? "×" + loop.dropFirst(6) : (loop == "infinite" ? "∞" : "關")
+        let compact = box.w < 78
+        let loopLabel = compact ? "L \(rounds)" : "L 曲內 \(rounds)"
+        button("L", loopLabel, compact ? 7 : 12, rounds == "關" ? .normal : .yellow)
+        if !compact {
+            button("R", "R 清單 \(repeatText)", 11)
             button("S", flag(status, "shuffleEnabled") ? "隨機 開" : "隨機 關", 7)
         }
         button(">", String(format: "%.2f×", num(status, "tempo")), 6, .cyan)
@@ -159,7 +164,10 @@ extension Session {
     }
 
     private func drawHints(_ width: Int, _ y: Int) {
-        if let input {
+        if let draft = loopDraft {
+            let hint = "曲內輪數 \(draft.digits)▏ Enter 套用 · 0 關 · i 無限 · Esc 取消"
+            put(1, y, hint, .accent, width: width - 2)
+        } else if let input {
             put(1, y, String(input.suffix(max(2, width - 4))) + "▏", .accent, width: width - 2)
         } else if pending != nil {
             put(1, y, "Enter 確認 / Esc 取消 · " + message, .yellow, width: width - 2, bold: true)
@@ -197,8 +205,9 @@ extension Session {
             "1 瀏覽  2 LCD  3 中央面板  4 佇列  Tab 切換  F 放大",
             "方向鍵或 j/k 選擇  Enter 開啟 / 播放  / 即時搜尋",
             "Space 暫停 / 播放  b/N 上一首 / 下一首  x 停止",
-            "←/→ 跳轉 5 秒  +/- 音量  M 主靜音  R 循環  S 隨機",
-            "</> 速度  [/] 移調  L 曲內循環  y 音源（FM：m 模式 b 音色庫 x 重置）  g 音場  E 匯出",
+            "←/→ 跳轉 5 秒  +/- 音量  M 主靜音  R 清單重播  S 隨機",
+            "L 曲內循環：輪數 ↵ / 0 關 / i 無限  </> 速度  [/] 移調",
+            "y → 0–5 切換音源（FM：m 模式 b 音色庫 x 重置）  g 音場  E 匯出",
             "v 捲軸 / 混音器  i 樂器（★ 自訂、FX 效果）  m 靜音  s 獨奏  r 重設",
             "t 跳過短曲：開關與秒數  » 自動跳過，仍可手動播放",
             "曲庫與清單：a 加入佇列  n 排下一首  p 播放清單",

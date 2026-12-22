@@ -120,7 +120,9 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 
 在 App 的「播放 → 音源」按 `⌥⌘0` 回到自動選擇，`⌥⌘1`～`⌥⌘5` 依序切換 GM/GS、FM、MT-32、MU2000、系統內建音源。編輯文字時不啟用這組快捷鍵。
 
-按 `y` 開啟音源面板。`rmp synth use ymf262` 只在本次工作階段選用 FM。`rmp synth fm status` 顯示模式和音色檔。`rmp synth fm mode original` 或 `rmp synth fm mode professional` 切換模式；`rmp synth fm bank "/path/to/bank.wopl"` 選擇音色檔，`rmp synth fm bank reset` 恢復內建音色。模式和音色檔會儲存到「設定 → FM 音源」，不會切換目前音源。
+按 `L` 或點「曲內」輸入輪數（含第一次播放），按 Enter 套用；`0` 加 Enter 關閉，`i` 無限循環，Esc 取消。設定依曲目記憶，`R` 另管待播清單重播。
+
+按 `y` 開啟音源面板，再按 `0`～`5` 直接切換，編號與 App 相同，不必按 Enter。`rmp synth use ymf262` 只在本次工作階段選用 FM。`rmp synth fm status` 顯示模式和音色檔。`rmp synth fm mode original` 或 `rmp synth fm mode professional` 切換模式；`rmp synth fm bank "/path/to/bank.wopl"` 選擇音色檔，`rmp synth fm bank reset` 恢復內建音色。模式和音色檔會儲存到「設定 → FM 音源」，不會切換目前音源。
 
 指令會按需背景啟動播放器，透過同一使用者的 Unix socket 操作，不提供 HTTP。`rmp capabilities --json` 列出語法；`rmp watch --json` 每秒輸出狀態。結束碼：0 成功、1 操作失敗、2 參數錯誤、3 找不到、4 需確認、5 忙碌、6 無法連線。僅在確認目標後加 `--yes`。
 
@@ -272,7 +274,9 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 
 アプリの「再生 → 音源」で `⌥⌘0` は自動選択、`⌥⌘1`～`⌥⌘5` は順に GM/GS、FM、MT-32、MU2000、システム内蔵音源です。テキスト入力中は無効です。
 
-`y` で音源パネルを開きます。`rmp synth use ymf262` は今回のセッションだけ FM を選択します。`rmp synth fm status` で設定を確認し、`rmp synth fm mode original` または `rmp synth fm mode professional` でモードを切り替えます。`rmp synth fm bank "/path/to/bank.wopl"` で音色を選び、`rmp synth fm bank reset` で内蔵音色に戻します。モードと音色は現在の音源を切り替えずにアプリの FM 設定に保存されます。
+`L` または「曲內」で初回を含む再生回数を入力し、Enter で適用します。`0` と Enter でオフ、`i` で無限ループ、Esc でキャンセル。設定は曲ごとに保存され、`R` のキューリピートとは独立しています。
+
+`y` で音源パネルを開き、アプリと同じ番号 `0`～`5` で直接切り替えます。Enter は不要です。`rmp synth use ymf262` は今回のセッションだけ FM を選択します。`rmp synth fm status` で設定を確認し、`rmp synth fm mode original` または `rmp synth fm mode professional` でモードを切り替えます。`rmp synth fm bank "/path/to/bank.wopl"` で音色を選び、`rmp synth fm bank reset` で内蔵音色に戻します。モードと音色は現在の音源を切り替えずにアプリの FM 設定に保存されます。
 
 ### 動作環境とインストール
 
@@ -421,7 +425,9 @@ One-shot commands such as `rmp status` and `rmp --text queue list` use plain tex
 
 In the app’s Play → Sound Source menu, `⌥⌘0` selects Auto and `⌥⌘1` through `⌥⌘5` select GM/GS, FM, MT-32, MU2000 and the system synth, respectively. These shortcuts are inactive while editing text.
 
-Press `y` for the synth panel. `rmp synth use ymf262` selects FM for this session only. Check `rmp synth fm status`, switch with `rmp synth fm mode original` or `rmp synth fm mode professional`, and choose a bank with `rmp synth fm bank "/path/to/bank.wopl"`. `rmp synth fm bank reset` restores the bundled bank. Mode and bank changes persist in FM settings without switching the current synth.
+Press `L` or click 曲內, enter the number of rounds (including the first play), then press Enter. Use `0` and Enter to turn it off, `i` for infinite looping, or Esc to cancel. This setting is saved per song, separately from queue repeat (`R`).
+
+Press `y`, then `0` through `5` to switch synths directly using the same numbers as the app. No Enter required. `rmp synth use ymf262` selects FM for this session only. Check `rmp synth fm status`, switch with `rmp synth fm mode original` or `rmp synth fm mode professional`, and choose a bank with `rmp synth fm bank "/path/to/bank.wopl"`. `rmp synth fm bank reset` restores the bundled bank. Mode and bank changes persist in FM settings without switching the current synth.
 
 ### Requirements and Installation
 
