@@ -19,7 +19,7 @@ struct BackendPicker: View {
 /// NSToolbar and does not inherit the scene's `.environment(...)` (reading
 /// `@Environment(PlayerViewModel.self)` there crashes at launch).
 @MainActor
-enum BackendChoices {
+public enum BackendChoices {
     static func binding(_ player: PlayerViewModel) -> Binding<String> {
         Binding(
             get: {
@@ -39,18 +39,40 @@ enum BackendChoices {
             })
     }
 
+    // nil is automatic. Keep the picker and the Playback menu in the same order.
+    static var rows: [BackendID?] {
+        [nil] + BackendID.allCases.filter { $0.descriptor.menuTitle != nil }.map { Optional($0) }
+    }
+
+    private static func title(_ id: BackendID?, _ player: PlayerViewModel) -> String {
+        guard let descriptor = id?.descriptor else { return L10n.tr("SafariSettingsView.automatic") }
+        return descriptor.usesROMSetTitle
+            ? mt32Title(player) : (descriptor.menuTitle ?? descriptor.displayName)
+    }
+
     @ViewBuilder static func options(_ player: PlayerViewModel) -> some View {
-        Text(L10n.tr("SafariSettingsView.automatic")).tag("auto")
-        ForEach(
-            BackendID.allCases.filter { $0.descriptor.menuTitle != nil }, id: \.self
-        ) { id in
-            let descriptor = id.descriptor
-            Text(
-                descriptor.usesROMSetTitle
-                    ? mt32Title(player)
-                    : (descriptor.menuTitle ?? descriptor.displayName)
-            ).tag(id.rawValue)
+        ForEach(rows, id: \.self) { id in
+            Text(title(id, player)).tag(id?.rawValue ?? "auto")
         }
+    }
+
+    static func shortcut(_ id: BackendID?, editing: Bool) -> KeyboardShortcut? {
+        guard !editing, let index = rows.firstIndex(of: id), index < 10 else { return nil }
+        return KeyboardShortcut(KeyEquivalent(Character(String(index))), modifiers: [.command, .option])
+    }
+
+    public static func commandMenu(_ player: PlayerViewModel, editing: Bool) -> some View {
+        let selection = binding(player)
+        return Menu(L10n.tr("ui.32590f2e04")) {
+            ForEach(rows, id: \.self) { id in
+                let raw = id?.rawValue ?? "auto"
+                Toggle(title(id, player), isOn: Binding(
+                    get: { selection.wrappedValue == raw },
+                    set: { _ in selection.wrappedValue = raw }))
+                    .keyboardShortcut(shortcut(id, editing: editing))
+            }
+        }
+        .disabled(player.backendChanging || player.oplModeChanging)
     }
 
     static func mt32Title(_ player: PlayerViewModel) -> String {

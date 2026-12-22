@@ -349,7 +349,10 @@ private final class Harness {
         p.queueCoordinator.openList(doc)
         #expect(p.queueCoordinator.queue.queue.count == 2)
         #expect(library.entries.count == 2)
+        #expect(p.queueCoordinator.queueDuration.unknownCount == 2)
         #expect(await library.waitForInspection())
+        #expect(p.queueCoordinator.queueDuration.unknownCount == 0)
+        #expect(p.queueCoordinator.queueDuration.clock == "02:46")
         let lookup = p.library.durationLookup()
         for item in p.queueCoordinator.queue.queue {
             #expect(lookup(item) == 83)

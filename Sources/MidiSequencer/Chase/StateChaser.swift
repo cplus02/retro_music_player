@@ -415,6 +415,9 @@ public enum StateChaser {
                 // 120/123-127 would cut notes. Reset-style effects are
                 // already in the tracked values above.
                 break
+            case 91 where caps.contains(.nativeSynthParameters):
+                // Restore the effective send even before the first CC91: GS starts at 40, others at 0.
+                emit(.controlChange(controller: 91, value: state.effectiveReverbSend))
             case 84:
                 // Portamento Control is a one-shot "source note" for the next
                 // Note-On, not persistent state: replaying 0 would make

@@ -213,6 +213,8 @@ struct AppCommands: Commands {
             }
             Divider()
             shortSkipMenuToggle
+            Divider()
+            BackendChoices.commandMenu(viewModel, editing: actions.isEditingText)
         }
         CommandMenu(DesignTokens.Copy.menuView) {
             Button(L10n.tr("ui.bab50c8735")) { actions.goToNowPlaying?() }

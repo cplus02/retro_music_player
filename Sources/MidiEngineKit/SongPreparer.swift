@@ -327,8 +327,6 @@ enum SongPreparer {
         // so manually switching the sound source to MT-32 later applies
         // it through the handoff preload. Non-MT-32 backends ignore
         // MT-32 DT1 writes exactly as they ignore embedded ones.
-        let embeddedDT1 = MT32SyxBank.containsEmbeddedDT1(
-            segments: prepared.segments, arena: arena)
         let injection = injectMT32SyxBank(
             songURL: url, prepared: &prepared, arena: &arena, budget: &budget)
         diagnostics += injection.diagnostics
@@ -473,7 +471,8 @@ enum SongPreparer {
             standards: standards,
             allSegmentsMT32: detectedMT32,
             encodingName: EncodingDetector.encodingName(detection.detection.encoding),
-            mt32CustomTimbres: appliedSyxBankName != nil || embeddedDT1,
+            mt32CustomTimbres: MT32SyxBank.containsTimbreData(
+                segments: prepared.segments, arena: arena),
             mt32SyxBankName: appliedSyxBankName
         )
         return ActiveSong(

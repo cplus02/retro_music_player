@@ -430,6 +430,34 @@ private func queueError(_ error: any Error) -> String {
         #expect(h.player.queueCoordinator.effectiveShortTrackSkip.thresholdSeconds == 30)
     }
 
+    @Test @MainActor func queueDurationCountsEverySlotAndSeparatesUnknowns() async throws {
+        let h = try ControlQueueHarness()
+        defer { h.tearDown() }
+        let qc = h.player.queueCoordinator
+        func item(_ seconds: Double?) -> PlaylistItem {
+            PlaylistItem(title: "same", bookmark: Data(), fallbackPath: "/tmp/same.mid",
+                         durationSec: seconds)
+        }
+
+        #expect(qc.queueDuration.clock == "00:00")
+        #expect(qc.queueDuration.unknownCount == 0)
+        qc.queue.appendItems([item(nil), item(-1), item(.nan), item(.infinity)])
+        #expect(qc.queueDuration.unknownCount == 4)
+        qc.queue.appendItems([item(1800.75), item(0), item(1800.75)])
+        qc.queue.play(at: 6)
+        #expect(qc.queueDuration.clock == "1:00:01")
+        #expect(qc.queueDuration.unknownCount == 4)
+        let result = try await h.service.queue(["queue", "list"]) as! [String: Any]
+        #expect(result["knownDurationSeconds"] as? Double == 3601.5)
+        #expect(result["unknownDurationCount"] as? Int == 4)
+
+        qc.queue.remove(at: IndexSet(integer: 4))
+        #expect(qc.queueDuration.clock == "30:00")
+        qc.queue.clear()
+        #expect(qc.queueDuration.clock == "00:00")
+        #expect(qc.queueDuration.unknownCount == 0)
+    }
+
     @Test @MainActor func queueListReportsIsSkippedShort() async throws {
         let h = try ControlQueueHarness()
         defer { h.tearDown() }

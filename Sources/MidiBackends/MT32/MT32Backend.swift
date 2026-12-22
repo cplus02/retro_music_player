@@ -46,11 +46,16 @@ public protocol MT32Emulator: AnyObject, Sendable {
     func loadROMs(_ set: MT32ROMSet) throws
     func open(sampleRate: Double, partials: Int, dacGeneration: Int) throws
     func close()
+    func memoryByte(atLinear address: UInt32) -> UInt8?
     func playMessage(_ packed: UInt32)
     func playSysexNow(_ bytes: UnsafeBufferPointer<UInt8>)
     func renderFloat(
         interleavedInto: UnsafeMutablePointer<Float>, frameCount: Int
     )
+}
+
+extension MT32Emulator {
+    public func memoryByte(atLinear address: UInt32) -> UInt8? { nil }
 }
 
 /// Real libmt32emu engine (48 kHz Float32 stereo via the bundled resampler).
@@ -139,6 +144,14 @@ public final class LibMT32EmuEngine: MT32Emulator, @unchecked Sendable {
     /// note-on arriving during the abort — which is the "notes vanish at a
     /// regular pattern" bug on every MT-32 song. `_now` stays as the
     /// fallback for a full queue (degraded, never worse than before).
+    public func memoryByte(atLinear address: UInt32) -> UInt8? {
+        guard let context else { return nil }
+        // Munt leaves the destination untouched when closed or unmapped.
+        var byte: UInt8 = 0xFF
+        mt32emu_read_memory(context, address, 1, &byte)
+        return byte == 0xFF ? nil : byte
+    }
+
     public func playMessage(_ packed: UInt32) {
         guard let context, isOpen else { return }
         if mt32emu_play_msg(context, packed).rawValue != MT32EMU_RC_OK.rawValue {
@@ -647,6 +660,19 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
         diffActiveFlag.store(
             differ.isActive || chaseIndex < chaseShorts.count, ordering: .relaxed
         )
+    }
+
+    public func usesCustomTimbre(port: UInt8, channel: UInt8) -> Bool {
+        guard port == 0, channel < Self.channelCount else { return false }
+        // Read the applied patch, not queued SysEx or an unselected patch-bank entry.
+        // Multiple melodic parts can share a channel; rhythm chooses by key instead.
+        for part in UInt32(0)..<8 {
+            guard emulator.memoryByte(atLinear: MT32ShadowMemory.chanAssignBase + part) == channel
+            else { continue }
+            let patch = MT32ShadowMemory.patchTempBase + part * MT32ShadowMemory.patchTempStride
+            if emulator.memoryByte(atLinear: patch) == 2 { return true }  // Group M
+        }
+        return false
     }
 
     // MARK: - PeakReportingBackend

@@ -26,6 +26,17 @@ struct QueueColumnView: View {
         }
     }
 
+    private var durationLabel: String {
+        let duration = shell.queueCoordinator.queueDuration
+        if duration.unknownCount == 0 {
+            return L10n.tr("queue.totalDuration", duration.clock)
+        }
+        if duration.unknownCount == shell.queueCoordinator.queue.count {
+            return L10n.tr("queue.unknownDuration")
+        }
+        return L10n.tr("queue.partialDuration", duration.clock, Int64(duration.unknownCount))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: DesignTokens.space8) {
@@ -176,6 +187,13 @@ struct QueueColumnView: View {
                     .disabled(picked.isEmpty)
                 }
             }
+            Divider()
+            Text(durationLabel)
+                .font(DesignTokens.auxFont)
+                .monospacedDigit()
+                .foregroundStyle(Color.secondary)
+                .padding(.horizontal, DesignTokens.space12)
+                .padding(.vertical, DesignTokens.space8)
         }
         .frame(width: 270)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in

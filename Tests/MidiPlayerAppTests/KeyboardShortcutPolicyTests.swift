@@ -3,6 +3,8 @@
 // context snapshot — no GUI, no audio device.
 
 import Foundation
+import MidiEngineKit
+import SwiftUI
 import Testing
 
 @testable import MidiPlayerAppKit
@@ -104,6 +106,19 @@ import Testing
         #expect(resolve(123, modifiers: [.command, .option], in: context()) == nil)
         #expect(resolve(124, modifiers: [.option], in: context()) == nil)
         #expect(resolve(123, modifiers: [.control], in: context()) == nil)
+    }
+
+    @MainActor @Test func soundSourceShortcutsFollowVisibleMenuRowsAndYieldToTyping() {
+        let rows = BackendChoices.rows
+        #expect(rows == [nil, .fluidsynth, .ymf262, .mt32, .mu2000, .audiounit])
+        for (index, id) in rows.enumerated() {
+            let shortcut = BackendChoices.shortcut(id, editing: false)
+            #expect(shortcut?.key == KeyEquivalent(Character(String(index))))
+            #expect(shortcut?.modifiers == [.command, .option])
+            #expect(BackendChoices.shortcut(id, editing: true) == nil)
+        }
+        #expect(BackendChoices.shortcut(.opna, editing: false) == nil)
+        #expect(BackendChoices.shortcut(.coremidi, editing: false) == nil)
     }
 
     @Test func unrelatedKeysPassThrough() {

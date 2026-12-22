@@ -2160,6 +2160,25 @@ private final class LockIsolated<T: Sendable>: @unchecked Sendable {
 }
 
 @Suite struct TelemetryFinishTests {
+    @Test func customPresetFollowsAppliedSourceOnly() {
+        let custom = PresetSourceID(rawValue: 2)
+        let info = TelemetryEnrichment(backendID: .fluidsynth, ports: [0], catalog: .init(),
+                                       customFonts: [custom: "Custom.sf2"])
+        var live = ChannelTelemetry(backend: 0, port: 0, channel: 0, program: 0,
+                                    bankMSB: 1, bankLSB: 0, isDrum: false, activeMaskLo: 0, activeMaskHi: 0)
+        #expect(info.origin(for: live) == nil)
+        live.appliedSource = custom
+        #expect(info.origin(for: live) == .soundFont("Custom.sf2"))
+        live.appliedSource = .init(rawValue: 1)
+        #expect(info.origin(for: live) == nil)
+        live.appliedSource = FluidSynthBackend.memoryDLSSource
+        #expect(info.origin(for: live) == .embeddedDLS)
+        let mt = TelemetryEnrichment(backendID: .mt32, ports: [0], catalog: .init())
+        #expect(mt.origin(for: live) == nil)
+        live.customTimbre = true
+        #expect(mt.origin(for: live) == .customTimbre)
+    }
+
     /// Engine teardown finishes the telemetry streams so consumers'
     /// for-await loops terminate (previously they ran until process exit).
     @Test func streamsFinishWhenEngineDeallocates() async throws {

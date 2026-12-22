@@ -149,6 +149,7 @@ import Testing
         for component in ["SharedMixer", "Signalsmith Basics", "Signalsmith DSP", "libbs2b"] {
             #expect(byName[component] == "MIT")
         }
+        #expect(byName["SpessaSynth Core"] == "Apache-2.0")
         #expect(byName["STFX"] == "BSL-1.0")
         #expect(byName["ymfm"] == "BSD-3-Clause")
         #expect(byName["ymfmidi"] == "BSD-3-Clause")

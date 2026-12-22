@@ -14,7 +14,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 畫面
 
-**[2.0.1](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.1)｜效果器修正。** 使用 FluidSynth 播放或匯出時，現在能聽到曲目指定的 GS／GM2 板式殘響與 GS 延遲。
+**[2.0.2](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.2)｜GS 效果與聲道檢閱。** FluidSynth 新增 64 種 GS 插入效果。總譜和終端播放器可查看自訂音色與已啟用的效果，待播佇列底部也會顯示總時長。
 
 | 畫面 | 看點 |
 | :---: | --- |
@@ -103,6 +103,7 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 ![終端播放器：曲庫、即時頻譜、Piano Roll 與待播佇列](Assets/Screenshots/rmp-playing.png)
 
 按 `3` 選取聲道面板、`v` 切換 Mixer、`F` 放大。用方向鍵選聲道，`m` 靜音、`s` 獨奏、`r` 重設。
+`★` 表示自訂音色，`FX` 表示聲道目前有回報啟用的效果。按 `i` 查看選取聲道的音色來源、效果名稱與發送量。
 總譜、Mixer 和樂器資訊沿用 App 的「顯示空聲道」設定。預設只顯示目前樂段有音符的聲道，休止時仍會保留。
 
 ![全螢幕 Mixer：使用中聲道的左右電平與聲像](Assets/Screenshots/rmp-mixer.png)
@@ -116,6 +117,8 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 ![跳過短曲：本次播放自動跳過 10 秒以下的曲目](Assets/Screenshots/rmp-skip-short.png)
 
 單次指令預設輸出純文字（`rmp status`、`rmp --text queue list`），AI 或腳本請用 `rmp status --json`。以 `rmp --help` 查詢指令。
+
+在 App 的「播放 → 音源」按 `⌥⌘0` 回到自動選擇，`⌥⌘1`～`⌥⌘5` 依序切換 GM/GS、FM、MT-32、MU2000、系統內建音源。編輯文字時不啟用這組快捷鍵。
 
 按 `y` 開啟音源面板。`rmp synth use ymf262` 只在本次工作階段選用 FM。`rmp synth fm status` 顯示模式和音色檔。`rmp synth fm mode original` 或 `rmp synth fm mode professional` 切換模式；`rmp synth fm bank "/path/to/bank.wopl"` 選擇音色檔，`rmp synth fm bank reset` 恢復內建音色。模式和音色檔會儲存到「設定 → FM 音源」，不會切換目前音源。
 
@@ -134,9 +137,11 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 ```sh
 bash Scripts/verify-shared-mixer.sh
 swift run MidiPlayerApp
-# 或打包 App、DMG 與 CLI + Skill 安裝包
+# 正式打包只保留 DMG 與 CLI + Skill ZIP；另需 App 時設 MIDI_PLAYER_KEEP_APP=1
 sh Scripts/bundle-app.sh
 ```
+
+本機試聽包用 `MIDI_PLAYER_DIST="$PWD/dist/test-local" sh Scripts/bundle-app.sh`。`test-` 開頭的輸出資料夾預設不註冊 Finder「打開方式」；要測試檔案關聯時設 `MIDI_PLAYER_TEST_BUILD=0`。已安裝正式版時，執行 `Scripts/cleanup-open-with.swift` 預覽多餘登錄，加 `--apply` 解除登錄，不刪檔。
 
 需要 Xcode 與 Swift 6。原生相依的 xcframework 由 `Scripts/fetch-deps.sh` 取得（版本鎖在 `Scripts/deps.lock`）；FM（OPL3）音源只有一顆引擎——自研 Swift 驅動驅動 ymfm 的 YMF262 晶片模擬（BSD-3-Clause，歸屬見 `THIRD_PARTY_LICENSES.md`），由 `Scripts/build-ymfm.sh` 建置；內建預設音色庫為 DMXOPL3 銀行（MIT，歸屬見 `THIRD_PARTY_LICENSES.md`），其 32 階音量與聲像規則依 ymfmidi 的演算法（BSD-3-Clause），自選 WOPL 的 AIL 音量模型依 libADLMIDI（模型檔 MIT、`do_ops` 等標 GPL-3.0-or-later，見 `THIRD_PARTY_LICENSES.md`）。PLAY5／DK4 解析與驅動位於 `Sources/`，格式規格與獨立工具位於 `Tools/play5/`，YM2203 核心同樣由 `Scripts/build-ymfm.sh` 建置。
 
@@ -162,7 +167,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### スクリーンショット
 
-**[2.0.1](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.1)｜エフェクトの修正。** FluidSynth での再生・書き出し時に、曲で指定された GS／GM2 のプレートリバーブと GS のディレイが反映されるようになりました。
+**[2.0.2](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.2)｜GS エフェクトとチャンネル情報。** FluidSynth に 64 種類の GS インサーションエフェクトを追加しました。スコアと端末プレーヤーでカスタム音色と有効なエフェクトを確認でき、再生キューの下部に合計時間が表示されます。
 
 | 画面 | 見どころ |
 | :---: | --- |
@@ -250,6 +255,7 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 ![ターミナルプレイヤー：ライブラリ、スペクトラム、ピアノロール、再生キュー](Assets/Screenshots/rmp-playing.png)
 
 `3` でチャンネルパネルを選び、`v` でミキサーに切り替え、`F` で拡大します。矢印キーでチャンネルを選び、`m` でミュート、`s` でソロ、`r` でリセットします。
+`★` はカスタム音色、`FX` は有効と報告されたエフェクトです。`i` で選択チャンネルの音色の出所、エフェクト名とセンド量を確認できます。
 スコア、ミキサー、楽器情報はアプリの空チャンネル表示設定に従います。既定では現在の楽章で音符のあるチャンネルだけを表示し、休符の間も表示を維持します。
 
 ![全画面ミキサー：使用中のチャンネルの左右レベルとパン](Assets/Screenshots/rmp-mixer.png)
@@ -263,6 +269,8 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 ![今回の再生で 10 秒以下の曲を自動スキップ](Assets/Screenshots/rmp-skip-short.png)
 
 単発のコマンドはテキスト出力（`rmp status`、`rmp --text queue list`）、自動化には `rmp status --json` を使います。`rmp --help` でコマンド一覧を確認できます。必要に応じてアプリをバックグラウンドで起動し、同じユーザーの Unix ソケットで通信します。HTTP には対応しません。
+
+アプリの「再生 → 音源」で `⌥⌘0` は自動選択、`⌥⌘1`～`⌥⌘5` は順に GM/GS、FM、MT-32、MU2000、システム内蔵音源です。テキスト入力中は無効です。
 
 `y` で音源パネルを開きます。`rmp synth use ymf262` は今回のセッションだけ FM を選択します。`rmp synth fm status` で設定を確認し、`rmp synth fm mode original` または `rmp synth fm mode professional` でモードを切り替えます。`rmp synth fm bank "/path/to/bank.wopl"` で音色を選び、`rmp synth fm bank reset` で内蔵音色に戻します。モードと音色は現在の音源を切り替えずにアプリの FM 設定に保存されます。
 
@@ -279,9 +287,11 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 ```sh
 bash Scripts/verify-shared-mixer.sh
 swift run MidiPlayerApp
-# または App、DMG、CLI + Skill のインストール用 ZIP を作成
+# 通常は DMG と CLI + Skill ZIP のみ。App も残す場合は MIDI_PLAYER_KEEP_APP=1
 sh Scripts/bundle-app.sh
 ```
+
+試聴用には `MIDI_PLAYER_DIST="$PWD/dist/test-local" sh Scripts/bundle-app.sh` を使います。出力先の名前が `test-` で始まる場合、Finder の「このアプリケーションで開く」には登録しません。関連付けをテストするには `MIDI_PLAYER_TEST_BUILD=0` を指定します。正式版のインストール後、`Scripts/cleanup-open-with.swift` で重複登録を確認し、`--apply` でファイルを削除せず登録を解除できます。
 
 Xcode と Swift 6 が必要です。ネイティブ依存の xcframework は `Scripts/fetch-deps.sh` が取得します（バージョンは `Scripts/deps.lock` で固定）。FM（OPL3）音源のエンジンは1つだけです——自作 Swift ドライバーが ymfm の YMF262 チップエミュレーション（BSD-3-Clause、帰属は `THIRD_PARTY_LICENSES.md` 参照）を駆動し、`Scripts/build-ymfm.sh` がビルドします。内蔵の既定音色バンクは DMXOPL3 バンク（MIT、帰属は `THIRD_PARTY_LICENSES.md` 参照）で、その32段階の音量とパンニングの規則は ymfmidi のアルゴリズム（BSD-3-Clause）に従い、ユーザー選択 WOPL の AIL 音量モデルは libADLMIDI（モデルファイルは MIT、`do_ops` 等は GPL-3.0-or-later、`THIRD_PARTY_LICENSES.md` 参照）に従います。PLAY5／DK4 のパーサーとドライバーは `Sources/`、仕様と補助ツールは `Tools/play5/` にあり、YM2203 コアも `Scripts/build-ymfm.sh` でビルドします。
 
@@ -307,7 +317,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Screenshots
 
-**[2.0.1](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.1) | Effects fix.** FluidSynth playback and export now honor GS/GM2 plate reverb and GS delay specified by the song.
+**[2.0.2](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.2) | GS effects and channel details.** FluidSynth now supports 64 GS insertion effects. The score and terminal player show custom presets and active effects, and the queue footer shows total duration.
 
 | Screen | Highlights |
 | :---: | --- |
@@ -394,6 +404,7 @@ If the app isn't running, the CLI and TUI start it without opening a window. Ope
 ![Terminal player with library, live spectrum, piano roll and queue](Assets/Screenshots/rmp-playing.png)
 
 Press `3` to focus the channel panel, `v` to switch to the mixer, and `F` to expand it. Select a channel with the arrow keys, then press `m` to mute, `s` to solo, or `r` to reset.
+`★` marks a custom preset and `FX` marks reported active effects. Press `i` to see the selected channel’s preset source, effect names and send levels.
 The piano roll, mixer, and instrument view follow the app’s empty-channel setting. By default, channels with notes in the current segment stay visible even during rests; unused channels are hidden.
 
 ![Full-screen mixer showing stereo levels and pan for channels used in the score](Assets/Screenshots/rmp-mixer.png)
@@ -407,6 +418,8 @@ Press `t` to open short-track skipping. Press Enter to toggle it, or ↓ then ty
 ![Skip tracks of 10 seconds or less for this session](Assets/Screenshots/rmp-skip-short.png)
 
 One-shot commands such as `rmp status` and `rmp --text queue list` use plain text. Use `rmp status --json` for automation and `rmp --help` to list commands. Commands start the app in the background as needed and use a same-user Unix socket, not HTTP. Confirm targets before using `--yes`.
+
+In the app’s Play → Sound Source menu, `⌥⌘0` selects Auto and `⌥⌘1` through `⌥⌘5` select GM/GS, FM, MT-32, MU2000 and the system synth, respectively. These shortcuts are inactive while editing text.
 
 Press `y` for the synth panel. `rmp synth use ymf262` selects FM for this session only. Check `rmp synth fm status`, switch with `rmp synth fm mode original` or `rmp synth fm mode professional`, and choose a bank with `rmp synth fm bank "/path/to/bank.wopl"`. `rmp synth fm bank reset` restores the bundled bank. Mode and bank changes persist in FM settings without switching the current synth.
 
@@ -423,9 +436,11 @@ Press `y` for the synth panel. `rmp synth use ymf262` selects FM for this sessio
 ```sh
 bash Scripts/verify-shared-mixer.sh
 swift run MidiPlayerApp
-# or build the app, DMG and CLI + Skill installer ZIP
+# Release builds keep only DMG and CLI + Skill ZIP; set MIDI_PLAYER_KEEP_APP=1 to keep the app too.
 sh Scripts/bundle-app.sh
 ```
+
+For local testing, run `MIDI_PLAYER_DIST="$PWD/dist/test-local" sh Scripts/bundle-app.sh`. Output folders beginning with `test-` omit Finder’s Open With associations by default. Set `MIDI_PLAYER_TEST_BUILD=0` to test associations. With the release installed, run `Scripts/cleanup-open-with.swift` to preview duplicate registrations and add `--apply` to unregister them without deleting files.
 
 Requires Xcode and Swift 6. Native dependency xcframeworks come from `Scripts/fetch-deps.sh` (versions pinned in `Scripts/deps.lock`). The FM (OPL3) sound source has a single engine — an in-house Swift driver over ymfm's YMF262 chip emulation (BSD-3-Clause; attribution in `THIRD_PARTY_LICENSES.md`), built by `Scripts/build-ymfm.sh`, with the DMXOPL3 bank (MIT; attribution in `THIRD_PARTY_LICENSES.md`) as the bundled default timbres. The bundled bank's 32-step volume and panning rules follow ymfmidi's algorithms (BSD-3-Clause); user-selected WOPL banks use the AIL volume model following libADLMIDI (MIT for the model file, GPL-3.0-or-later for `do_ops` and the rhythm map; see `THIRD_PARTY_LICENSES.md`). PLAY5/DK4 parsers and drivers live in `Sources/`, with format specs and standalone tools in `Tools/play5/`; the YM2203 core is likewise built by `Scripts/build-ymfm.sh`.
 

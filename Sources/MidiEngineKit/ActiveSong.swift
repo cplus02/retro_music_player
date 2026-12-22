@@ -125,7 +125,13 @@ extension ActiveSong {
                 backendID: backendID, ports: ports,
                 catalog: Self.mergedCatalog(
                     catalogs, dlsOnTop: embeddedDLS != nil),
-                sources: sources
+                sources: sources,
+                // Classification uses the existing per-source content check, not a filename.
+                customFonts: Dictionary(uniqueKeysWithValues: stackPaths.enumerated().compactMap { index, path in
+                    let source = PresetSourceID(rawValue: index + 1)
+                    guard catalogs[source]?.generalUserOnly == false else { return nil }
+                    return (source, URL(fileURLWithPath: path).lastPathComponent)
+                })
             )
         }
     }

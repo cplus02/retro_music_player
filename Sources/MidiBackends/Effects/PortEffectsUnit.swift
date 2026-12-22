@@ -5,12 +5,13 @@
 // A preset describes the returns; only explicit channel sends feed them.
 // No input is stored while the corresponding effect is disabled.
 //
-// Algorithms (clean-room, no GPL): Schroeder-Moorer reverb in the classic
+// Portable algorithms: Schroeder-Moorer reverb in the classic
 // Freeverb structure (8 parallel lowpass-feedback combs → dual 4-stage
 // allpass chains; delay lengths are the standard published tunings scaled to
 // the sample rate), quadrature-LFO stereo chorus, stereo system delay with
-// feedback + damping. GS delay reverb characters use a centered damped echo
-// on the CC91 bus, independent of the CC94 system delay. Type switches land
+// feedback + damping. GS reverb Delay (6) stays centered; Panning Delay (7)
+// reads two taps of the same feedback line.
+// Both use CC91, independent of the CC94 system delay. Type switches land
 // instantly. Effect tails ring through `mix` even with no new input; `reset`
 // clears lines (Type 2 bounds, System Reset — never loop foldback, §6.4).
 //
@@ -72,6 +73,12 @@ public final class PortEffectsUnit: @unchecked Sendable {
             if idx >= len { idx = 0 }
         }
 
+        /// Whole samples before the next write (GS reads both taps first).
+        func read(frames: Int) -> Float {
+            let position = idx - frames
+            return buf[position < 0 ? position + len : position]
+        }
+
         /// Fractional interpolated read `offset` samples behind the write head.
         func read(offset: Float) -> Float {
             let pos = Float(idx) - offset
@@ -94,12 +101,17 @@ public final class PortEffectsUnit: @unchecked Sendable {
         var line = ModDelayLine()
         var damped: Float = 0
 
-        mutating func sample(
-            _ input: Float, offset: Float, feedback: Float, damping: Float
-        ) -> Float {
+        mutating func readAndDamp(offset: Float, damping: Float) -> Float {
             let output = line.read(offset: offset)
             damped += damping * (output - damped)
             if abs(damped) < Float.leastNormalMagnitude { damped = 0 }
+            return output
+        }
+
+        mutating func sample(
+            _ input: Float, offset: Float, feedback: Float, damping: Float
+        ) -> Float {
+            let output = readAndDamp(offset: offset, damping: damping)
             line.write(input + damped * feedback)
             return output
         }
@@ -110,6 +122,38 @@ public final class PortEffectsUnit: @unchecked Sendable {
             }
             line.idx = 0
             damped = 0
+        }
+    }
+
+    // Swift adaptation of spessasus/spessasynth_core (Apache-2.0),
+    // 4a6935c3fedc48eb47b378d462e4bd26529c7779: gs/implementation/reverb.ts,
+    // dsp/blocks/send_input.ts and first_order_filter.ts. Both macros use
+    // PRE-LPF and pre-delay 0. Reuse the portable echo's preallocated ring.
+    private struct GSEcho {
+        var period = 0  // zero selects the portable path
+        var leftTap = 0
+        let gain: Double
+        let pole: Double
+        private var previousInput = 0.0
+        private var previousOutput = 0.0
+
+        init(sampleRate: Double = 48_000) {
+            let t = tan(.pi * min(19.88, sampleRate * 0.49) / sampleRate)
+            gain = 1 / (1 + t)
+            pole = (1 - t) / (1 + t)
+        }
+
+        mutating func clear() {
+            previousInput = 0
+            previousOutput = 0
+        }
+
+        mutating func filter(_ input: Float) -> Float {
+            let x = Double(input)
+            let y = gain * x - gain * previousInput + pole * previousOutput
+            previousInput = x
+            previousOutput = abs(y) < 1e-30 ? 0 : y
+            return Float(previousOutput)
         }
     }
 
@@ -157,6 +201,8 @@ public final class PortEffectsUnit: @unchecked Sendable {
     private var chorusLines: UnsafeMutablePointer<ModDelayLine>?
     private var delayLines: UnsafeMutablePointer<FeedbackDelayLine>?
     private var reverbEcho = FeedbackDelayLine()
+    private var gsEcho = GSEcho()
+    private var reverbEchoRight = FeedbackDelayLine()
     private var modLineCount = 0
     private var dryL: UnsafeMutablePointer<Float>?
     private var dryR: UnsafeMutablePointer<Float>?
@@ -189,6 +235,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
     private var reverbDamp2: Float = 0.65
     private var lfoPhase: Float = 0
     private var usesReverbEcho = false
+    private var reverbDelayPanning = false
     private var reverbDelayTimeMs: Float = 280
     private var boundReverbDelayFeedback: Float = 0.35
     /// Fixed delay-loop damping (GS exposes no such knob; documented).
@@ -290,6 +337,8 @@ public final class PortEffectsUnit: @unchecked Sendable {
             })
         reverbEcho = FeedbackDelayLine(
             line: ModDelayLine(buf: alloc(count: delayLen), len: delayLen))
+        reverbEchoRight = FeedbackDelayLine(
+            line: ModDelayLine(buf: alloc(count: delayLen), len: delayLen))
         modLineCount = 2
         dryL = alloc(count: maxBlockFrames)
         dryR = alloc(count: maxBlockFrames)
@@ -319,6 +368,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         reverbDamp1 = 0.35
         reverbDamp2 = 0.65
         reverbDelayTimeMs = 280
+        gsEcho = GSEcho(sampleRate: sampleRate)
         boundReverbDelayFeedback = 0.35
         acceptsReverb = false
         acceptsChorus = false
@@ -334,6 +384,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         delayFeedback = LinearSmoothedGain(value: 0.35, sampleRate: sampleRate)
         lfoPhase = 0
         usesReverbEcho = false
+        reverbDelayPanning = false
         boundDelayTimeMs = 300
         boundDelayFeedback = 0.35
         recomputeIdleHoldFrames()
@@ -400,6 +451,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         }
         delayLines = nil
         reverbEcho = FeedbackDelayLine()
+        reverbEchoRight = FeedbackDelayLine()
         modLineCount = 0
         if let sendSmoothers {
             sendSmoothers.deinitialize(count: 48)
@@ -426,6 +478,8 @@ public final class PortEffectsUnit: @unchecked Sendable {
         }
         resetDiffuseReverb()
         reverbEcho.reset()
+        gsEcho.clear()
+        reverbEchoRight.reset()
         for i in 0..<modLineCount {
             chorusLines![i].idx = 0
             delayLines![i].reset()
@@ -470,17 +524,32 @@ public final class PortEffectsUnit: @unchecked Sendable {
 
     private func setParameters(_ params: EffectParameters, snap: Bool) {
         let useEcho = params.reverbType == .delay
-        if useEcho != usesReverbEcho {
-            // A different reverb algorithm replaces, rather than resumes, the
-            // old tail. Clear only the outgoing reverb, not chorus or CC94.
-            if useEcho {
-                resetDiffuseReverb(clearBuffers: true)
-            } else {
-                reverbEcho.reset(clearBuffer: true)
-            }
-            usesReverbEcho = useEcho
+        let panning = useEcho && params.reverbDelayPanning
+        let gsDelay = useEcho && params.gsReverbDelay
+        let wasGS = gsEcho.period > 0
+        // Only a change of algorithm discards the line and input filter.
+        if usesReverbEcho && (!useEcho || panning != reverbDelayPanning || gsDelay != wasGS) {
+            reverbEcho.reset(clearBuffer: true)
+            gsEcho.clear()
+            if reverbDelayPanning && !wasGS { reverbEchoRight.reset(clearBuffer: true) }
+        } else if useEcho && !usesReverbEcho {
+            resetDiffuseReverb(clearBuffers: true)
         }
-        if useEcho {
+        usesReverbEcho = useEcho
+        reverbDelayPanning = panning
+        if !gsDelay { gsEcho.period = 0 }
+        if gsDelay {
+            // Half the step, not half the total: both taps include the 13-sample base.
+            let step = sampleRateValue / 32_000
+            let ticks = Double(min(127, params.gsReverbTime)) * 112
+            let period = max(1, Int(((13 + ticks) * step).rounded()))
+            let feedback = min(0, max(-0.95, params.reverbDelayFeedback))
+            if gsEcho.period != period || feedback != boundReverbDelayFeedback { quietFrames = 0 }
+            gsEcho.period = period
+            gsEcho.leftTap = max(1, Int(((13 + ticks / 2) * step).rounded()))
+            boundReverbDelayFeedback = feedback
+            reverbDelayFeedback.snapTo(0.35)  // keep the portable smoother settled and nonnegative
+        } else if useEcho {
             reverbDelayTimeMs = min(1000, max(1, params.reverbDelayTimeMs))
             boundReverbDelayFeedback = min(0.95, max(0, params.reverbDelayFeedback))
             apply(boundReverbDelayFeedback, to: &reverbDelayFeedback, snap: snap)
@@ -491,7 +560,8 @@ public final class PortEffectsUnit: @unchecked Sendable {
             reverbDamp1 = damp
             reverbDamp2 = 1 - damp
         }
-        let reverb = params.reverbType == .off ? 0 : clamp01(params.reverbLevel)
+        let limit: Float = gsDelay ? 127 / 64 : 1
+        let reverb = params.reverbType == .off ? 0 : min(limit, max(0, params.reverbLevel))
         let chorus = clamp01(params.chorusLevel)
         let delay = clamp01(params.delayLevel)
         // Stop new input immediately, even while old returns are fading out.
@@ -561,7 +631,13 @@ public final class PortEffectsUnit: @unchecked Sendable {
             return max(period, n)
         }
         let reverb: Double
-        if usesReverbEcho {
+        if gsEcho.period > 0 {
+            // Inverted repeats decay by magnitude. Allow the input high-pass to
+            // settle (~31 time constants), then drain the final delayed samples.
+            let period = Double(gsEcho.period)
+            reverb = 0.25 * sampleRateValue + period
+                + framesToDecay(abs(boundReverbDelayFeedback), period: period)
+        } else if usesReverbEcho {
             let echoPeriod = Double(max(2, reverbDelayTimeMs)) * sampleRateValue / 1000
             reverb = framesToDecay(boundReverbDelayFeedback, period: echoPeriod)
         } else {
@@ -604,7 +680,8 @@ public final class PortEffectsUnit: @unchecked Sendable {
     /// (any subset per block; silent channels may be skipped). The first call
     /// after a `mix` zeroes the temps. RT-safe, zero-alloc.
     public func addChannelDry(
-        channel: UInt8, left: UnsafePointer<Float>, right: UnsafePointer<Float>, count: Int
+        channel: UInt8, left: UnsafePointer<Float>, right: UnsafePointer<Float>, count: Int,
+        sendOnly: Bool = false, reverbInputGain: Float = 1
     ) {
         guard channel < 16, let sendSmoothers else { return }
         precondition(count <= maxBlockValue, "block exceeds configure()d maxBlockFrames (E16 bug)")
@@ -630,13 +707,15 @@ public final class PortEffectsUnit: @unchecked Sendable {
             let l = left[i]
             let r = right[i]
             blockPeak = max(blockPeak, abs(l), abs(r))
-            dryL[i] += l
-            dryR[i] += r
+            if !sendOnly {
+                dryL[i] += l
+                dryR[i] += r
+            }
             // Advance send ramps even when an effect is bypassed.
             let rs = sendSmoothers[base].next()
             let cs = sendSmoothers[base + 1].next()
             let ds = sendSmoothers[base + 2].next()
-            if acceptsReverb { revIn[i] += (l + r) * 0.5 * rs }
+            if acceptsReverb { revIn[i] += (l + r) * 0.5 * rs * reverbInputGain }
             if acceptsChorus {
                 choL[i] += l * cs
                 choR[i] += r * cs
@@ -712,7 +791,20 @@ public final class PortEffectsUnit: @unchecked Sendable {
             let dFb = delayFeedback.next()
             let revL: Float
             let revR: Float
-            if usesReverbEcho {
+            if gsEcho.period > 0 {
+                revR = reverbEcho.line.read(frames: gsEcho.period)
+                revL = reverbDelayPanning ? reverbEcho.line.read(frames: gsEcho.leftTap) : revR
+                let input = gsEcho.filter(revIn[i])
+                reverbEcho.line.write(input + boundReverbDelayFeedback * revR)
+            } else if reverbDelayPanning {
+                // Ping-pong approximation: inject on the left, then cross-feed
+                // each damped tap once per echo period, even during silent tails.
+                let feedback = reverbDelayFeedback.next()
+                revL = reverbEcho.readAndDamp(offset: echoOffset, damping: delayDamping)
+                revR = reverbEchoRight.readAndDamp(offset: echoOffset, damping: delayDamping)
+                reverbEcho.line.write(revIn[i] + reverbEchoRight.damped * feedback)
+                reverbEchoRight.line.write(reverbEcho.damped * feedback)
+            } else if usesReverbEcho {
                 let echo = reverbEcho.sample(
                     revIn[i], offset: echoOffset, feedback: reverbDelayFeedback.next(),
                     damping: delayDamping)

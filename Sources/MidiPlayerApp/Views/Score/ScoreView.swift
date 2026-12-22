@@ -163,6 +163,30 @@ struct ScoreView: View {
                     .bottom, DesignTokens.transportCapsuleClearance, for: .scrollContent
                 )
                 .scrollPosition($scroll)
+                .overlayPreferenceValue(StaffHint.self) { hint in
+                    if let hint {
+                        GeometryReader { viewport in
+                            let row = viewport[hint.bounds]
+                            let height = viewport.size.height
+                            if row.maxY > 0 && row.minY < height {
+                                Text(verbatim: hint.text)
+                                    .font(.callout)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(8)
+                                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                                    .shadow(radius: 4, y: 2)
+                                    .alignmentGuide(.top) { size in
+                                        -max(4, min(row.midY - size.height / 2, height - size.height - 4))
+                                    }
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                    .padding(.leading, row.maxX + 6)
+                                    .padding(.trailing, 6)
+                            }
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                }
                 .overlay(alignment: .topLeading) {
                     PaneScreenAnchor { info in
                         if paneInfo != info { paneInfo = info }

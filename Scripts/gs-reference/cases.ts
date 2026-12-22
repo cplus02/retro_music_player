@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SC-88Pro Owner's Manual, ch. 4 and pp. 176–183. Row number = manual number,
+// not the order of GS_EFFECT_LIST. Parameter index = DT1 address LSB minus 03H.
+type Case = [type: string, processor: string, probe?: [index: number, label: string, value: number]];
+
+export const cases: Case[] = [
+    ["0000", "Thru"],
+    ["0100", "Equalizer", [1, "Low Gain", 56]],          // 34H–4CH
+    ["0101", "Spectrum", [3, "Band 4", 56]],             // 34H–4CH
+    ["0102", "Enhancer", [1, "Mix", 32]],
+    ["0103", "Humanizer", [2, "Vowel", 3]],              // 0–4
+    ["0110", "Overdrive", [0, "Drive", 96]],
+    ["0111", "Distortion", [0, "Drive", 32]],
+    ["0120", "Phaser", [1, "Rate", 68]],
+    ["0121", "AutoWah", [2, "Manual", 32]],
+    ["0122", "Rotary", [10, "Speed", 127]],             // 00H / 7FH
+    ["0123", "StereoFlanger", [3, "Rate", 68]],
+    ["0124", "StepFlanger", [5, "Step Rate", 96]],
+    ["0125", "Tremolo", [2, "Mod Depth", 32]],
+    ["0126", "AutoPan", [2, "Mod Depth", 32]],
+    ["0130", "Compressor", [1, "Sustain", 32]],
+    ["0131", "Limiter", [0, "Threshold", 24]],
+    ["0140", "HexaChorus", [1, "Rate", 68]],
+    ["0141", "TremoloChorus", [4, "Trem Rate", 96]],
+    ["0142", "StereoChorus", [3, "Rate", 68]],
+    ["0143", "SpaceD", [1, "Rate", 68]],
+    ["0144", "ThreeDChorus", [1, "Cho Rate", 68]],
+    ["0150", "StereoDelay", [15, "Balance", 96]],
+    ["0151", "ModulationDelay", [15, "Balance", 96]],
+    ["0152", "TripleTapDelay", [15, "Balance", 96]],
+    ["0153", "QuadTapDelay", [15, "Balance", 96]],
+    ["0154", "TimeControlDelay", [15, "Balance", 96]],
+    ["0155", "Reverb", [2, "Time", 32]],
+    ["0156", "GateReverb", [15, "Balance", 96]],
+    ["0157", "ThreeDDelay", [15, "Balance", 96]],
+    ["0160", "TwoVoicePitchShifter", [0, "Coarse 1", 52]], // 28H–4CH
+    ["0161", "FeedbackPitchShifter", [0, "P.Coarse", 52]], // 28H–4CH
+    ["0170", "ThreeDAuto", [1, "Speed", 68]],
+    ["0171", "ThreeDManual", [0, "Azimuth", 32]],
+    ["0172", "LoFi1", [15, "Balance", 32]],
+    ["0173", "LoFi2", [3, "R.Detune", 96]],
+    ["0200", "OverdriveChorus", [9, "Cho Bal", 96]],
+    ["0201", "OverdriveFlanger", [9, "FL Bal", 96]],
+    ["0202", "OverdriveDelay", [9, "Dly Bal", 96]],
+    ["0203", "DistortionChorus", [9, "Cho Bal", 96]],
+    ["0204", "DistortionFlanger", [9, "FL Bal", 96]],
+    ["0205", "DistortionDelay", [9, "Dly Bal", 96]],
+    ["0206", "EnhancerChorus", [9, "Cho Bal", 96]],
+    ["0207", "EnhancerFlanger", [9, "FL Bal", 96]],
+    ["0208", "EnhancerDelay", [9, "Dly Bal", 96]],
+    ["0209", "ChorusDelay", [9, "Dly Bal", 96]],
+    ["020a", "FlangerDelay", [9, "Dly Bal", 96]],
+    ["020b", "ChorusFlanger", [9, "FL Bal", 96]],
+    ["0300", "RotaryMulti", [0, "OD Drive", 96]],       // ch. 4, not appendix 02 0C
+    ["0400", "GuitarMulti1", [5, "OD Drive", 32]],
+    ["0401", "GuitarMulti2", [5, "OD Drive", 32]],
+    ["0402", "GuitarMulti3", [1, "Wah Man", 96]],
+    ["0403", "CleanGuitarMulti1", [13, "CF Mix", 32]],
+    ["0404", "CleanGuitarMulti2", [1, "AW Man", 96]],
+    ["0405", "BassMulti", [18, "CF Mix", 96]],
+    ["0406", "RhodesMulti", [17, "TP Mod Dep", 96]],
+    ["0500", "KeyboardMulti", [0, "RM Mod Freq", 96]],
+    ["1100", "ChorusParallelDelay", [4, "Cho Bal", 96]],
+    ["1101", "FlangerParallelDelay", [4, "FL Bal", 96]],
+    ["1102", "ChorusParallelFlanger", [4, "Cho Bal", 96]],
+    ["1103", "OverdriveParallelOverdrive", [1, "OD1 Drive", 96]],
+    ["1104", "OverdriveParallelRotary", [1, "OD Drive", 96]],
+    ["1105", "OverdriveParallelPhaser", [1, "OD Drive", 96]],
+    ["1106", "OverdriveParallelAutoWah", [1, "OD Drive", 96]],
+    ["1107", "PhaserParallelRotary", [1, "PH Rate", 68]],
+    ["1108", "PhaserParallelAutoWah", [1, "PH Rate", 68]],
+];

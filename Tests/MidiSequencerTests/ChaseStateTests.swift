@@ -519,6 +519,43 @@ private func buildKeyframesWithinTimeout(
 
 // MARK: - Application events
 
+@Test func gsChasePreservesAssignedInsertionAndCrossSends() throws {
+    var arena = PayloadArena()
+    func dt1(_ tick: UInt32, _ bytes: [UInt8]) -> RawMIDIEvent {
+        let checksum = SysExDecoder.rolandChecksum(of: bytes[...])
+        return sysEx([0xF0, 0x41, 0x10, 0x42, 0x12] + bytes + [checksum, 0xF7], tick: tick, arena: &arena)
+    }
+    let raw = [
+        dt1(100, [64, 3, 0, 1, 17]), dt1(110, [64, 3, 3, 55]),
+        dt1(120, [64, 65, 34, 1]), dt1(130, [64, 1, 56, 4]),
+        dt1(140, [64, 1, 63, 0, 80]), dt1(150, [64, 1, 80, 3]),
+        dt1(160, [64, 1, 90, 8]), sysEx(gsReset, tick: 960, arena: &arena),
+    ]
+    let events = mergeFixture([.init(events: raw, endTick: 1920)], arena: arena)
+    let caps = fullCaps.union([.nativeSynthParameters, .gsSystemEffects])
+    let base = makeBase(standard: .gs, caps: caps)
+    let tempoMap = TempoMap(events: events, division: .ppq(480), endTick: 1920)
+    var budget = MemoryBudget()
+    let frames = try KeyframeIndex.build(
+        events: events, tempoMap: tempoMap, routing: routing1to1(), arena: arena,
+        baseEngine: base, loop: .disabled, budget: &budget)
+    for tick: UInt32 in [480, 1200, 90, 480] {
+        let state = StateChaser.computeTargetState(atTick: tick, events: events, keyframes: frames,
+            routing: routing1to1(), arena: arena, baseEngine: base)
+        let fx = state.ports[0].effectParams
+        if tick == 480 {
+            #expect(fx.insertionType == 0x0111 && fx.insertionParts == 1 && fx.insertionValues[3] == 55)
+            #expect(fx.chorusProgram == 4 && fx.gsChorus[7] == 80)
+            #expect(fx.gsDelay[0] == 3 && fx.gsDelay[10] == 8)
+        } else {
+            #expect(fx == .fluidSynthDefault)
+        }
+        let result = StateChaser.applyEvents(target: state, caps: [caps])
+        #expect(result.calls.contains(.setEffectParameters(port: 0, params: fx)))
+        #expect(result.events.filter { $0.event == .controlChange(controller: 91, value: 40) }.count == 16)
+    }
+}
+
 @Test func applyCatalogEstablishesAll() throws {
     var arena = PayloadArena()
     let (events, _) = richSong(arena: &arena)
@@ -662,6 +699,35 @@ private func channelEvents(
     -> [BackendEvent]
 {
     applied.events.filter { $0.channel == ch }.map { $0.event }
+}
+
+@Test func fluidChaseRestoresOnlyEffectiveReverbSends() throws {
+    let raw = [
+        voice(.controlChange, tick: 10, channel: 0, data1: 91, data2: 40),
+        voice(.controlChange, tick: 20, channel: 0, data1: 121, data2: 0),
+        voice(.controlChange, tick: 30, channel: 0, data1: 91, data2: 0),
+        voice(.controlChange, tick: 40, channel: 0, data1: 91, data2: 77),
+    ]
+    let caps = fullCaps.union(.nativeSynthParameters)
+    for (tick, expected): (UInt32, UInt8) in [(41, 77), (31, 0), (21, 40), (10, 0)] {
+        let applied = try chaseApply(raw, atTick: tick, caps: caps, catalogs: true)
+        let sends = applied.events.filter {
+            if case .controlChange(91, _) = $0.event { return true }
+            return false
+        }
+        #expect(sends.count == 16)
+        for send in sends {
+            #expect(send.event == .controlChange(controller: 91, value: send.channel == 0 ? expected : 0))
+        }
+    }
+    for (tick, expected): (UInt32, UInt8) in [(41, 77), (31, 0), (21, 40), (10, 40)] {
+        let gs = try chaseApply(raw, atTick: tick, standard: .gs, caps: caps, catalogs: true)
+        #expect(channelEvents(gs, 0).contains(.controlChange(controller: 91, value: expected)))
+        #expect(channelEvents(gs, 1).contains(.controlChange(controller: 91, value: 40)))
+    }
+    // Non-FluidSynth destinations keep their previous reset table.
+    let other = try chaseApply(raw, atTick: 10, caps: fullCaps, catalogs: true)
+    #expect(channelEvents(other, 0).contains(.controlChange(controller: 91, value: 40)))
 }
 
 @Test func chaseNeverEmitsChannelModeControllers() throws {

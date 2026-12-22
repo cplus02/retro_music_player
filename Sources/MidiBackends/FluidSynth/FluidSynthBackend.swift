@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 主力 SoundFont 合成後端（§7.2 item 1）。
 //
-// 64 個乾聲立體聲對 + 每埠殘響（原生或指定的替代效果）與原生合唱 → MIDI Master Volume → 加總。
+// 64 個乾聲立體聲對 + 每埠殘響（原生或指定的替代效果）與 GS 系統效果 → MIDI Master Volume → 加總。
 //
 // Threading (@unchecked Sendable)：任一時刻只有目前獨占持有者可呼叫（§7.4）。
 // 控制端：configure/loadSoundFontStack/loadMemoryDLS/setActiveArena/catalog 查詢。
@@ -59,11 +59,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public let listeningTrimDB: Float = 6.8
     public let displayName = "FluidSynth"
     public let supportedPortCount = 4
-    /// 僅補 CC91 的 Plate / GS Delay，不宣告 XG Variation 或 CC94 系統延遲。
+    /// GS 系統效果獨立於 XG Variation。
     public let capabilities: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus,
         .mtsTuning, .sampleAccurate, .masterTuning,
-        .nativeSynthParameters, .supplementalReverb,
+        .nativeSynthParameters, .supplementalReverb, .gsSystemEffects,
     ]
 
     private var synth: OpaquePointer?
@@ -75,9 +75,10 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private var outTable: [UnsafeMutablePointer<Float>?] = []
     private var fxBufs: [UnsafeMutablePointer<Float>] = []
     private var fxTable: [UnsafeMutablePointer<Float>?] = []
+    private let systemEffects = (0..<portCount).map { _ in GSSystemEffects() }
     private let supplemental = (0..<portCount).map { _ in PortEffectsUnit() }
     private var useSupplement = [Bool](repeating: false, count: portCount)
-    // A song can send CC91 before selecting a program. Never seed this from a GS default.
+    // Effective CC91 per channel, including sends received before program selection.
     private var reverbSends = [UInt8](repeating: 0, count: fluidChannels)
     private var masterVols: [LinearSmoothedGain] = []
     private var peaks: [(l: Float, r: Float)] = []
@@ -214,6 +215,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         }
         self.synth = synth
         fluidInstallMemoryCallbacks(synth)
+        for effects in systemEffects { effects.configure(sampleRate: sampleRate) }
         for unit in supplemental {
             unit.configure(sampleRate: sampleRate, maxBlockFrames: Self.maxBlockFrames)
         }
@@ -420,6 +422,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     /// Program/Bank 保留（CompatEngine 不重送，§5.5 表未列）。
     public func reset(port: UInt8, standard: MIDIStandard) {
         guard let synth, port < Self.portCount else { return }
+        systemEffects[Int(port)].reset(standard: standard)
         let pbs: Int32 = standard == .mt32 ? 12 : 2
         // Back to Omni On / Poly for this port's group only (the group stays
         // 16 channels wide; never fluid_synth_system_reset, which re-merges all 64).
@@ -449,7 +452,9 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             cc(fchan, 68, 0)
             for sc: Int32 in 70...79 { cc(fchan, sc, 64) }
             cc(fchan, 65, 0)
-            cc(fchan, 91, 0)  // FluidSynth 原生值；只有作品送 CC91 才改變。
+            let reverb = ChannelState.initialReverbSend(for: standard)
+            reverbSends[Int(fchan)] = reverb
+            cc(fchan, 91, Int32(reverb))
             cc(fchan, 93, 0)
             cc(fchan, 94, 0)
             sendRPN(fchan, paramMSB: 0, paramLSB: 0, dataMSB: pbs, dataLSB: 0)
@@ -465,7 +470,6 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         masterFine[Int(port)] = 0
         masterCoarse[Int(port)] = 0
         masterVols[Int(port)].snapTo(1.0)
-        for c in 0..<Self.channelsPerPort { reverbSends[Int(port) * Self.channelsPerPort + c] = 0 }
         setEffectParameters(port: port, .fluidSynthDefault)
         _ = fluid_synth_reset_effects_group(synth, Int32(port))
         clearTuningCache()
@@ -498,15 +502,22 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     _ = fluid_synth_set_gen(
                         synth, fchan, shaping.gen, shapingOffset[idx] + nrpnOffset[idx])
                 }
-                // Keep SF2 modulators intact. The mix selects exactly one reverb return.
+                // Only EFX sends apply to an assigned part; keep CC state for bypass.
+                let assigned = systemEffects[Int(timed.port)].insertion.parts & (1 << timed.channel) != 0
+                // Zero closes both send inputs, not the port return: existing tails ring out.
                 if controller == 91 {
                     reverbSends[Int(fchan)] = value
                     if useSupplement[Int(timed.port)] {
                         supplemental[Int(timed.port)].setChannelSend(
-                            channel: timed.channel, reverb: Float(value) / 127, chorus: 0, delay: 0)
+                            channel: timed.channel, reverb: assigned ? 0 : Float(value) / 127, chorus: 0, delay: 0)
                     }
                 }
-                cc(fchan, Int32(controller), Int32(value))
+                if controller == 93 || controller == 94 {
+                    systemEffects[Int(timed.port)].send(
+                        channel: Int(timed.channel), controller: controller, value: value)
+                }
+                let routed = assigned && (controller == 91 || controller == 93) ? 0 : value
+                cc(fchan, Int32(controller), Int32(routed))
             case .programChange(let program):
                 // CompatEngine 有 presetSelection 時恆發 selectPreset；此為防禦映射。
                 _ = fluid_synth_program_change(synth, fchan, Int32(program))
@@ -630,12 +641,29 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         guard let synth, port < Self.portCount else { return }
         let group = Int32(port)
         let p = Int(port)
+        let effects = systemEffects[p]
+        let previous = effects.insertion.parts
+        effects.update(params)
+        let assigned = effects.insertion.parts
+        var changed = previous ^ assigned
+        while changed != 0 {
+            let c = changed.trailingZeroBitCount
+            let channel = p * Self.channelsPerPort + c
+            let bypass = assigned & (1 << c) == 0
+            let reverb = bypass ? reverbSends[channel] : 0
+            cc(Int32(channel), 91, Int32(reverb))
+            cc(Int32(channel), 93, bypass ? Int32(effects.chorusCC[c]) : 0)
+            if useSupplement[p] {
+                supplemental[p].snapChannelSend(channel: UInt8(c), reverb: Float(reverb) / 127, chorus: 0, delay: 0)
+            }
+            changed &= changed - 1
+        }
         let replace = params.reverbType == .plate || params.reverbType == .delay
         let unit = supplemental[p]
         if replace != useSupplement[p] {
             if replace {
                 for c in 0..<Self.channelsPerPort {
-                    let value = reverbSends[p * Self.channelsPerPort + c]
+                    let value = assigned & (1 << c) == 0 ? reverbSends[p * Self.channelsPerPort + c] : 0
                     unit.snapChannelSend(channel: UInt8(c), reverb: Float(value) / 127, chorus: 0, delay: 0)
                 }
             } else {
@@ -788,6 +816,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     Int32(table.count), table.baseAddress)
             }
         }
+        for port in 0..<Self.portCount {
+            systemEffects[port].process(
+                dry: dryBufs, first: port * Self.channelsPerPort,
+                left: fxBufs[port * 4 + 2], right: fxBufs[port * 4 + 3], count: frameCount)
+        }
         for fchan in 0..<Self.fluidChannels {
             let l = dryBufs[fchan * 2]
             let r = dryBufs[fchan * 2 + 1]
@@ -820,7 +853,9 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                 let dryL = dryBufs[channel * 2]
                 let dryR = dryBufs[channel * 2 + 1]
                 if let unit {
-                    unit.addChannelDry(channel: UInt8(c), left: dryL, right: dryR, count: frameCount)
+                    // GS voice sends are scaled once at the bus input, never on cross-sends.
+                    unit.addChannelDry(channel: UInt8(c), left: dryL, right: dryR, count: frameCount,
+                                       reverbInputGain: systemEffects[port].directReverbGain)
                 } else {
                     for i in 0..<frameCount {
                         pL[i] += dryL[i]

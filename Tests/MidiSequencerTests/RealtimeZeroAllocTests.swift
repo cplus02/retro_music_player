@@ -681,6 +681,50 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         // pools after warmup. Strictly asserted.
     }
 
+    @Test func fluidSystemEffectsZeroAlloc() throws {
+        let (backend, _) = try e21Fluid()
+        let events = [
+            BackendEvent.selectPreset(source: PresetSourceID(rawValue: 1), bank: 0, program: 0),
+            .controlChange(controller: 93, value: 80), .controlChange(controller: 94, value: 85),
+            .noteOn(note: 60, velocity: 100),
+        ].map { TimedBackendEvent(sampleOffset: 0, port: 0, channel: 0, event: $0) }
+        var left = [Float](repeating: 0, count: 512)
+        var right = left
+        func play(_ program: UInt8, insertion: UInt16 = 0) {
+            backend.reset(port: 0, standard: .gs)
+            var params = EffectParameters.fluidSynthDefault
+            params.chorusProgram = program
+            params.gsEQ[3] = 70
+            params.gsDelay[0] = program
+            params.gsDelay[8] = 32
+            params.gsDelay[10] = 24
+            params.gsChorus[6] = 32
+            params.gsChorus[7] = 24
+            params.insertionType = insertion
+            params.insertionParts = 1
+            params.insertionValues[0x17] = 48
+            params.insertionValues[0x18] = 40
+            params.insertionValues[0x19] = 60
+            backend.setEffectParameters(port: 0, params)
+            events.withUnsafeBufferPointer { backend.send($0) }
+            for _ in 0..<40 {
+                left.withUnsafeMutableBufferPointer { l in
+                    right.withUnsafeMutableBufferPointer { r in
+                        backend.render(left: l.baseAddress!, right: r.baseAddress!, frameCount: 512)
+                    }
+                }
+            }
+        }
+        play(0)
+        let types = GSInsertionReferenceTests.codes
+        let count = measureRTAllocations {
+            for type in types { play(4, insertion: type) }
+            for program: UInt8 in 4...7 { play(program) }
+        }
+        #expect(count == 0)
+        #expect(left.contains { abs($0) > 0.0001 })
+    }
+
     @Test func fluidFallbackReverbZeroAlloc() throws {
         let (backend, _) = try e21Fluid()
         let events = [

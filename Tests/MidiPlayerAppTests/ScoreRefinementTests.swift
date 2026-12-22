@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Wave B refinement pure-function tests (drums / octave / zoom / sharps).
+import AppKit
 import Foundation
+import SwiftUI
 import MidiEngineKit
 import MidiSequencer
 import Testing
@@ -8,6 +10,18 @@ import Testing
 @testable import MidiPlayerAppKit
 
 @Suite struct ScoreRefinementTests {
+    @MainActor @Test func scoreBadgesFit() {
+        typealias S = DesignTokens.Score
+        let available = S.nameWidth - S.voiceLampSlotWidth - DesignTokens.space4 - 6
+        for custom in [false, true] {
+            for effects in [false, true] {
+                let view = NSHostingView(rootView: StaffChannelBadges(
+                    id: StaffID(port: 15, channel: 15), custom: custom, effects: effects))
+                #expect(view.fittingSize.width <= available)
+            }
+        }
+    }
+
     private func segment(_ count: Int, bars: Int = 12) -> ScoreTimelineSnapshot.Segment {
         let parts = (0..<count).map { i -> ScorePart in
             let drum = i % 16 == 9

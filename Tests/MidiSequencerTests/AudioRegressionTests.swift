@@ -398,6 +398,8 @@ private func e21Centroid(_ s: [Float], start: Double) -> Double {
                 case .mt32: .mt32
                 }
             song.addSysEx(tick: 0, port: 0, decoded: .reset(marker))
+            // Compare presets dry: GS sends 40 at reset, unlike XG.
+            if standard == .gs { song.addCC(tick: 0, channel: 0, controller: 91, value: 0) }
             if let cc0 { song.addCC(tick: 0, channel: 0, controller: 0, value: cc0) }
             if let cc32 { song.addCC(tick: 0, channel: 0, controller: 32, value: cc32) }
             song.addPC(tick: 0, channel: 0, program: program)

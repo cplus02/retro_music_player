@@ -47,11 +47,14 @@ public struct BackendCapabilities: OptionSet, Sendable {
     /// Plate and GS delay on the reverb bus only, not XG Variation or CC94.
     public static let supplementalReverb = BackendCapabilities(rawValue: 1 << 17)
 
+    /// GS chorus replacements, system delay and part EQ; not XG Variation.
+    public static let gsSystemEffects = BackendCapabilities(rawValue: 1 << 18)
+
     /// Every capability (test doubles; extend when adding flags).
     public static let all: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
         .octaveTuning, .mtsTuning, .rawSysEx, .sampleAccurate,
         .masterTuning, .drumKeyParameters, .nativeSynthParameters,
-        .nativeSustainPedal, .supplementalReverb,
+        .nativeSustainPedal, .supplementalReverb, .gsSystemEffects,
     ]
 }

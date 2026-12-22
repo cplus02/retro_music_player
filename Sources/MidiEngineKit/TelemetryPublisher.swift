@@ -26,15 +26,24 @@ public struct TelemetryEnrichment: Sendable {
     public var catalog: PresetCatalog
     /// Destination → source fan-in, indexed [port][channel] (alternating port and channel bytes).
     public var sources: [[[UInt8]]]
+    private let customFonts: [PresetSourceID: String]
+
+    func origin(for live: ChannelTelemetry) -> ChannelTelemetrySnapshot.PresetOrigin? {
+        if backendID == .mt32 && live.customTimbre { return .customTimbre }
+        guard backendID == .fluidsynth, let source = live.appliedSource else { return nil }
+        if source == FluidSynthBackend.memoryDLSSource { return .embeddedDLS }
+        return customFonts[source].map(ChannelTelemetrySnapshot.PresetOrigin.soundFont)
+    }
 
     public init(
         backendID: BackendID, ports: [UInt8], catalog: PresetCatalog,
-        sources: [[[UInt8]]] = []
+        sources: [[[UInt8]]] = [], customFonts: [PresetSourceID: String] = [:]
     ) {
         self.backendID = backendID
         self.ports = ports
         self.catalog = catalog
         self.sources = sources
+        self.customFonts = customFonts
     }
 }
 
@@ -335,8 +344,8 @@ public actor TelemetryPublisher {
                         volume: live.volume, pan: live.pan, reverbSend: live.reverbSend,
                         chorusSend: live.chorusSend, pitchBend: live.pitchBend,
                         lastFallback: live.lastFallback, peakL: peak.peakL,
-                        peakR: peak.peakR, presetName: presetName,
-                        sourceChannels: sources
+                        peakR: peak.peakR, presetOrigin: info.origin(for: live), presetName: presetName,
+                        sourceChannels: sources, effects: live.effects
                     )
                     slot += 1
                 }

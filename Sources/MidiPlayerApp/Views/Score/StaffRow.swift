@@ -20,12 +20,24 @@ struct StaffState {
     static func displayName(
         part: ScorePart?, live: ChannelTelemetrySnapshot?, playing: Bool
     ) -> String {
-        if let live, let songName = part?.programNames[live.program] { return songName }
+        // Keep the raw ten-byte MT-32 name in the score; hide only repeated end padding.
+        func displayTimbre(_ raw: String) -> String {
+            guard raw.hasSuffix("--") else { return raw }
+            var name = raw
+            while name.last == "-" { name.removeLast() }
+            return name.isEmpty ? raw : name
+        }
+        if let live, let songName = part?.programNames[live.program] {
+            return displayTimbre(songName)
+        }
         if let live,
             !live.presetName.hasPrefix("Program ")
                 && (playing || part == nil || live.program == part?.program)
         {
             return live.presetName
+        }
+        if let part, part.programNames[part.program] == part.presetName {
+            return displayTimbre(part.presetName)
         }
         return part?.presetName ?? live?.presetName ?? DesignTokens.Copy.unknownValue
     }
@@ -100,7 +112,7 @@ struct StaffRow: View {
                     row: state.row, playing: state.playing, dim: dim,
                     muted: state.muted, solo: state.solo, quiet: state.quiet
                 )
-            }.buttonStyle(.plain).help(state.nameFallback)
+            }.buttonStyle(.plain)
             Spacer(minLength: 0)
             HStack(spacing: DesignTokens.space4) {
                 StaffMeter(row: state.row, playing: state.playing, dim: dim)
@@ -157,6 +169,7 @@ struct StaffRow: View {
 /// Per-frame identity (lamp + name + accessibility label). Only this child
 /// reads the 30 Hz channel snapshot; the rest of StaffRow stays stable.
 private struct StaffIdentity: View {
+    @State private var hovering = false
     typealias S = DesignTokens.Score
     @Environment(PlayerViewModel.self) private var vm
     @Environment(\.colorSchemeContrast) private var contrast
@@ -172,7 +185,11 @@ private struct StaffIdentity: View {
         let sounding =
             playing && (live?.activeMaskLo != 0 || live?.activeMaskHi != 0) && live != nil
         let name = StaffState.displayName(row: row, live: live, playing: playing)
-        // Fixed two-column slot layout: [lamp slot 14pt][name + channel, leading-aligned].
+        let effects = ChannelEffects.rows(live)
+        let custom = ChannelEffects.customPresetRow(live, vm: vm)
+        let details = ([custom].compactMap { $0 } + effects)
+            .map { "\($0.label): \($0.value)" }.joined(separator: "\n")
+        let help = details.isEmpty ? name : name + "\n" + details
         // Lamp X and name X never depend on the text, so program changes cannot shift them.
         HStack(spacing: DesignTokens.space4) {
             Circle()
@@ -192,19 +209,59 @@ private struct StaffIdentity: View {
                 // Item 15: 12pt medium name; Ch label in 10pt monospaced secondary.
                 Text(name).font(.system(size: 12, weight: .medium))
                     .lineLimit(1).truncationMode(.tail)
-                Text(row.id.label).font(.system(size: 10, design: .monospaced))
-                    .lineLimit(1)
-                    .foregroundStyle(contrast == .increased ? Color.primary : .secondary)
+                StaffChannelBadges(id: row.id, custom: custom != nil, effects: !effects.isEmpty)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.padding(.trailing, 6).frame(width: S.nameWidth, alignment: .leading)
             .opacity(dim)
             .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .anchorPreference(key: StaffHint.self, value: .bounds) { anchor in
+                hovering ? StaffHint(text: help, bounds: anchor) : nil
+            }
             .accessibilityElement(children: .ignore)
+            .accessibilityValue(details)
             .accessibilityLabel(
                 StaffState.voice(
                     row.id.channel, name, muted: muted, solo: solo, quiet: quiet, sounding: sounding
                 )
             )
+    }
+}
+
+/// Reserve separate slots for both markers. At 16 ports the long label
+/// plus both markers would exceed the 96 pt text column.
+struct StaffChannelBadges: View {
+    let id: StaffID
+    let custom: Bool
+    let effects: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        HStack(spacing: 4) {
+            let label = custom && effects
+                ? String(format: "Ch%02d P%d", Int(id.channel) + 1, Int(id.port) + 1) : id.label
+            Text(verbatim: label)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(contrast == .increased ? Color.primary : .secondary)
+            if custom {
+                Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.orange)
+                    .frame(width: 14)
+            }
+            if effects {
+                Text(verbatim: "FX").font(.system(size: 9, weight: .bold))
+                    .frame(width: 20).background(.tint.opacity(0.2), in: Capsule())
+            }
+        }.lineLimit(1).fixedSize()
+    }
+}
+
+/// Present at the viewport level so adjacent rows never cover the hint.
+struct StaffHint: PreferenceKey {
+    let text: String
+    let bounds: Anchor<CGRect>
+    static var defaultValue: StaffHint? { nil }
+    static func reduce(value: inout StaffHint?, nextValue: () -> StaffHint?) {
+        if let next = nextValue() { value = next }
     }
 }
 

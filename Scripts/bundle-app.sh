@@ -9,7 +9,18 @@
 set -e
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="${MIDI_PLAYER_DIST:-$REPO/dist}"
-APP="$DIST/Retro Music Player.app"
+# Keep release bundles inside the signed distribution media only. A loose
+# .app in every version directory becomes a new Finder Open With candidate.
+mkdir -p "$DIST"
+DIST="$(cd "$DIST" && pwd)"
+WORK="$(mktemp -d "$DIST/.rmp-package.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+case "$(basename "$DIST")" in test-*) TEST_DEFAULT=1 ;; *) TEST_DEFAULT=0 ;; esac
+case "${MIDI_PLAYER_KEEP_APP:-$TEST_DEFAULT}" in
+    0) APP="$WORK/Retro Music Player.app" ;;
+    1) APP="$DIST/Retro Music Player.app" ;;
+    *) echo 'MIDI_PLAYER_KEEP_APP must be 0 or 1' >&2; exit 1 ;;
+esac
 CONTENTS="$APP/Contents"
 MACOS="$CONTENTS/MacOS"
 RES="$CONTENTS/Resources"
@@ -179,6 +190,15 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 </plist>
 PLIST
 
+# Local audition builds should not compete with the installed app in Finder.
+# Override with MIDI_PLAYER_TEST_BUILD=0 to test real file associations.
+case "${MIDI_PLAYER_TEST_BUILD:-$TEST_DEFAULT}" in
+    1) plutil -remove CFBundleDocumentTypes "$CONTENTS/Info.plist"
+       plutil -remove UTImportedTypeDeclarations "$CONTENTS/Info.plist" ;;
+    0) ;;
+    *) echo 'MIDI_PLAYER_TEST_BUILD must be 0 or 1' >&2; exit 1 ;;
+esac
+
 # 4. Executable + resources + frameworks.
 cp "$BIN" "$MACOS/MIDIPlayer"
 chmod +x "$MACOS/MIDIPlayer"
@@ -284,20 +304,16 @@ codesign --verify --deep --strict "$APP"
 echo "codesign verify: ok"
 
 # 7. .dmg (drag-install layout via a temp folder).
-STAGE="$DIST/dmg-stage"
-rm -rf "$STAGE" "$DMG"
-mkdir -p "$STAGE"
+STAGE="$WORK/dmg-stage"
+rm -f "$DMG"
+mkdir "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications" || true
 hdiutil create -volname "Retro Music Player" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
-echo "==> done: $APP"
 echo "==> done: $DMG"
-echo "==> bundled rmp: $MACOS/rmp"
 
 # Keep the signed bundle intact, including executable permissions and symlinks.
 ZIP="$DIST/RMP-CLI-Skill.zip"
-WORK="$(mktemp -d "$DIST/.rmp-zip.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
 KIT="$WORK/RMP-CLI-Skill"
 ditto "$INSTALLER" "$KIT"
 cp "$REPO/Skills/INSTALL.md" "$KIT/"

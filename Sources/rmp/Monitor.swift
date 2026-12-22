@@ -154,6 +154,17 @@ extension Session {
         return "P\(p > 0 ? p : 1)‧\(c > 0 ? c : index + 1)"
     }
 
+    private func monBadges(_ row: Row) -> String {
+        let star = str(row, "customPreset").isEmpty ? "" : "★"
+        let fx = (row["effects"] as? [Row])?.isEmpty == false ? "FX" : ""
+        return star + fx
+    }
+
+    private func monMarkedLabel(_ row: Row, _ index: Int) -> String {
+        let badges = monBadges(row)
+        return monLabel(row, index) + (badges.isEmpty ? "" : " " + badges)
+    }
+
     private func monColor(_ row: Row, _ index: Int) -> Ink {
         if flag(row, "isDrum") || Int(num(row, "channel")) == 10 { return .yellow }
         let palette: [Ink] = [.cyan, .magenta, .blue, .green, .accent, .yellow]
@@ -355,8 +366,10 @@ extension Session {
                 part: parts[key])
             var name = str(row, "presetName")
             if name.isEmpty { name = drum ? "鼓組" : "—" }
-            let gtext = "\(monLabel(row, idx)) \(name)"
-            let noteWidth = lay.labelW >= 15 ? (drum ? 6 : 4) : 0
+            let label = monMarkedLabel(row, idx)
+            let gtext = "\(label) \(name)"
+            let pitchWidth = drum ? 6 : 4
+            let noteWidth = lay.labelW >= max(15, label.count + pitchWidth + 1) ? pitchWidth : 0
             let nameWidth = lay.labelW - noteWidth
             let gy = laneTop + lay.laneH / 2
             let dimmed = flag(row, "muted") || (anySolo && !flag(row, "soloed"))
@@ -423,7 +436,7 @@ extension Session {
         if meterH < 3 {
             labelRows = 1
             bottomRows = 2
-            meterH = max(1, box.h - labelRows - bottomRows)
+            meterH = max(0, box.h - labelRows - bottomRows)
         }
         return (stripW, cols, offset, labelRows, bottomRows, meterH)
     }
@@ -519,6 +532,13 @@ extension Session {
                 let text = g.stripW >= 10 ? "音量 \(volume)" : "V\(volume)"
                 put(sx + 1, bottomTop + 2, text, .muted, width: g.stripW - 2)
             }
+            // The last footer row is free even on a six-cell strip.
+            let badges = monBadges(row)
+            if !badges.isEmpty, box.h >= 3 {
+                let inset = (g.stripW - 1 - badges.count) / 2
+                put(sx + inset, box.bottom - 1, badges, dimmed ? .muted : .yellow,
+                    width: g.stripW - 1 - inset, bold: true)
+            }
             if vi + 1 < g.cols, idx + 1 < lanes.count {
                 for y in box.y..<box.bottom { put(sx + g.stripW - 1, y, "│", .muted, width: 1) }
             }
@@ -556,7 +576,7 @@ extension Session {
                 guard idx < lanes.count else { break }
                 let r = lanes[idx]
                 let y = box.y + vi
-                var txt = "\(monLabel(r, idx)) \(str(r, "presetName"))"
+                var txt = "\(monMarkedLabel(r, idx)) \(str(r, "presetName"))"
                 if flag(r, "muted") { txt += " M" }
                 if flag(r, "soloed") { txt += " S" }
                 if idx == sel {
@@ -572,14 +592,14 @@ extension Session {
         }
         guard detailW >= 10, box.h >= 3 else {
             put(
-                detailX, box.y, "\(monLabel(row, sel)) \(str(row, "presetName"))", color,
+                detailX, box.y, "\(monMarkedLabel(row, sel)) \(str(row, "presetName"))", color,
                 width: detailW, bold: true)
             return
         }
         var y = box.y
         var preset = str(row, "presetName")
         if preset.isEmpty { preset = drum ? "鼓組" : "（未命名）" }
-        put(detailX, y, "\(monLabel(row, sel)) — \(preset)", color, width: detailW, bold: true)
+        put(detailX, y, "\(monMarkedLabel(row, sel)) — \(preset)", color, width: detailW, bold: true)
         y += 1
         let now = monNow
         let allNotes = monNotes(lanes: lanes).filter { $0.lane == sel }
@@ -588,8 +608,16 @@ extension Session {
             .map {
                 "\(monNoteName($0.pitch, drum: drum)) +\((($0.start - now) * 10).rounded() / 10)"
             }
-        var lines: [(String, String, Ink)] = [
-            ("音色", preset, .normal),
+        var lines: [(String, String, Ink)] = []
+        let custom = str(row, "customPreset")
+        if !custom.isEmpty { lines.append(("★ 音色庫", custom, .yellow)) }
+        for effect in row["effects"] as? [Row] ?? [] {
+            let value = str(effect, "value")
+            guard !value.isEmpty else { continue }
+            let label = str(effect, "label").components(separatedBy: " (")[0]
+            lines.append((label, value, .cyan))
+        }
+        lines.append(contentsOf: [
             ("程式", drum ? "節奏聲部" : "\(Int(num(row, "program").rounded()))", .normal),
             (
                 "狀態",
@@ -601,7 +629,7 @@ extension Session {
                         !$0.isEmpty
                     }.joined(separator: " · "), .normal
             ),
-        ]
+        ])
         if Int(num(row, "destChannel")) > 0 {
             lines.append(
                 (

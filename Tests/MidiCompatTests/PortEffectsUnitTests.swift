@@ -172,15 +172,152 @@ private func renderTail(unit: PortEffectsUnit, count: Int = block) -> (outL: [Fl
         var out = renderBlock(unit: unit, channel: 0, left: impulse, right: impulse).outL
         impulse[0] = 0.25
         out += renderBlock(unit: unit, channel: 1, left: impulse, right: impulse).outL
-        let reverbEcho = macro == 6 ? 13_440 : 16_800  // existing preset timing, 280/350 ms
+        let reverbEcho = 5_396  // full tap of 6 and early left tap of 7 at 48 kHz
         while out.count <= block + reverbEcho {
             out += renderTail(unit: unit).outL
         }
         #expect(out[1..<block].allSatisfy { abs($0) < 1e-6 })
         #expect(abs(out[4_800]) < 1e-6)  // CC91 must not feed the System Delay
         #expect(abs(out[block + 4_800] - 0.25) < 1e-4)
-        #expect(abs(out[reverbEcho] - 0.5) < 1e-4)  // Reverb Level controls the echo
-        #expect(abs(out[block + reverbEcho]) < 1e-6)  // no CC94 in the reverb echo
+        #expect(abs(out[reverbEcho] - 0.49935028) < 1e-6)  // Level 32, after the DC blocker
+        #expect(abs(out[block + reverbEcho] + 0.00034330825) < 1e-7)  // filter tail only, no CC94
+    }
+
+    @Test(arguments: [UInt8(6), 7])
+    func gsDelayImpulseStaysCenteredOrAlternatesAcrossSilentBlocks(macro: UInt8) {
+        let unit = makeUnit()
+        let mapper = EffectMacroMapper()
+        let fx = mapper.apply(.gsReverbMacro(macro), onto: .powerOnDefault).0
+        unit.snapParameters(fx)
+        unit.snapChannelSend(channel: 0, reverb: 1, chorus: 0, delay: 0)
+        _ = renderBlock(unit: unit, left: [1], right: [1])
+        // Disconnect new input and change the return, without cutting the tail.
+        unit.setChannelSend(channel: 0, reverb: 0, chorus: 0, delay: 0)
+        unit.updateParameters(mapper.apply(.gsReverbLevel(32), onto: fx).0)
+
+        let period = macro == 6 ? 5_396 : 10_772
+        var left: [Float] = [0]
+        var right: [Float] = [0]
+        while left.count <= 3 * period {
+            let tail = renderTail(unit: unit)
+            left += tail.outL
+            right += tail.outR
+        }
+        #expect(left[..<5_396].allSatisfy { $0 == 0 })
+        #expect(right[..<period].allSatisfy { $0 == 0 })
+        if macro == 6 { #expect(left == right) }
+        // Unit-impulse peaks from DefaultGSReverb after setReverbMacro, scaled to Level 32.
+        let peaks: [Float] = macro == 6
+            ? [0.99870056, -0.30714005, 0.09445775] : [0.99870056, -0.24571204, 0.06045296]
+        for (i, peak) in peaks.enumerated() {
+            #expect(abs(left[5_396 + i * period] - peak / 2) < 1e-6)
+            #expect(abs(right[(i + 1) * period] - peak / 2) < 1e-6)
+        }
+    }
+
+    @Test func gsDelayScalesEachTapAtTheHostRate() {
+        // Offline Bun: spessasus/spessasynth_core 4a6935c3, processor.ts + reverb.ts.
+        let measured: [(Double, Int, Int, Float, Float)] = [
+            (32_000, 3_597, 7_181, 0.99805206, -0.00388824),
+            (44_100, 4_957, 9_896, 0.99858582, -0.00282442),
+            (96_000, 10_791, 21_543, 0.99934983, -0.00129945),
+        ]
+        for (sampleRate, left, right, first, second) in measured {
+            let unit = PortEffectsUnit()
+            unit.configure(sampleRate: sampleRate, maxBlockFrames: right + 2)
+            let fx = EffectMacroMapper().apply(.gsReverbMacro(7), onto: .powerOnDefault).0
+            unit.snapParameters(fx)
+            unit.snapChannelSend(channel: 0, reverb: 1, chorus: 0, delay: 0)
+            _ = renderBlock(unit: unit, left: [1], right: [1])
+            let tail = renderTail(unit: unit, count: right + 1)
+            #expect(tail.outL.firstIndex(where: { $0 != 0 }) == left - 1)
+            #expect(tail.outR.firstIndex(where: { $0 != 0 }) == right - 1)
+            #expect(abs(tail.outL[left - 1] - first) < 1e-6)
+            #expect(abs(tail.outR[right - 1] - first) < 1e-6)
+            #expect(abs(tail.outL[left] - second) < 1e-7)
+        }
+    }
+
+    @Test func gsTimeAndFeedbackRetargetTheRingingLine() {
+        let unit = makeUnit()
+        let mapper = EffectMacroMapper()
+        var fx = mapper.apply(.gsReverbMacro(7), onto: .fluidSynthDefault).0
+        unit.snapParameters(fx)
+        unit.snapChannelSend(channel: 0, reverb: 1, chorus: 0, delay: 0)
+        _ = renderBlock(unit: unit, left: [1], right: [1])
+        fx = mapper.apply(.gsReverbTime(127), onto: fx).0
+        fx = mapper.apply(.gsReverbDelayFeedback(127), onto: fx).0
+        unit.updateParameters(fx)
+        var left: [Float] = [0], right: [Float] = [0]
+        while right.count <= 3 * 21_356 {
+            let tail = renderTail(unit: unit)
+            left += tail.outL
+            right += tail.outR
+        }
+        #expect(left.firstIndex(where: { $0 != 0 }) == 10_688)
+        #expect(right.firstIndex(where: { $0 != 0 }) == 21_356)
+        #expect(abs(right[42_712] + 0.72945762) < 1e-6)
+        #expect(abs(right[64_068] - 0.53280079) < 1e-6)
+    }
+
+    @Test func gsMinimumTimeAndZeroFeedbackKeepTheInputFilterTail() {
+        let unit = makeUnit()
+        let mapper = EffectMacroMapper()
+        var fx = mapper.apply(.gsReverbMacro(6), onto: .fluidSynthDefault).0
+        fx = mapper.apply(.gsReverbTime(0), onto: fx).0
+        fx = mapper.apply(.gsReverbDelayFeedback(0), onto: fx).0
+        fx = mapper.apply(.gsReverbLevel(127), onto: fx).0
+        unit.snapParameters(fx)
+        unit.snapChannelSend(channel: 0, reverb: 1, chorus: 0, delay: 0)
+        _ = renderBlock(unit: unit, left: [1], right: [1])
+        let tail = renderTail(unit: unit)
+        #expect(tail.outL.firstIndex(where: { $0 != 0 }) == 19)
+        #expect(abs(tail.outL[19] - 1.98179638) < 1e-6)
+        #expect(abs(tail.outL[39] + 0.0024703175 * 127 / 64) < 1e-7)
+        _ = renderTail(unit: unit)
+        #expect(renderTail(unit: unit).outL[0] < -0.0001)
+    }
+
+    @Test func manualDelayKeepsIndependentPositiveDampedFeedback() {
+        let unit = makeUnit()
+        var fx = params(reverb: .delay, reverbLevel: 1)
+        fx.reverbDelayTimeMs = 2
+        fx.reverbDelayFeedback = 0.5
+        unit.snapParameters(fx)
+        unit.snapChannelSend(channel: 0, reverb: 1, chorus: 0, delay: 0)
+        _ = renderBlock(unit: unit, left: [1], right: [1])
+        let tail = renderTail(unit: unit)
+        #expect(tail.outL == tail.outR)
+        #expect(tail.outL[95] == 1 && tail.outL[96] == 0)
+        #expect(abs(tail.outL[191] - 0.15) < 1e-6)
+    }
+
+    @Test func gsPanningDelaySwitchAndResetDiscardBothPendingEchoes() {
+        let mapper = EffectMacroMapper()
+        var panning = mapper.apply(.gsReverbMacro(7), onto: .powerOnDefault).0
+        panning = mapper.apply(.gsReverbTime(1), onto: panning).0  // L 104, R 188 frames
+        let centered = mapper.apply(.gsReverbCharacter(6), onto: panning).0
+        let unit = makeUnit()
+        for reset in [false, true] {
+            unit.snapParameters(panning)
+            unit.snapChannelSend(channel: 0, reverb: 1, chorus: 0, delay: 0)
+            var pulse = [Float](repeating: 0, count: 105)
+            pulse[0] = 1
+            pulse[48] = 1
+            let first = renderBlock(unit: unit, left: pulse, right: pulse)
+            #expect(abs(first.outL[104] - 0.99870056) < 1e-6 && first.outR[104] == 0)
+            // The first pulse still has a right tap pending; the second has both.
+            if reset {
+                unit.reset()
+            } else {
+                unit.updateParameters(centered)
+            }
+            unit.updateParameters(panning)
+            let next = renderBlock(unit: unit, left: [0], right: [0])
+            #expect(next.outL == [0] && next.outR == [0])
+            let tail = renderTail(unit: unit)
+            #expect(tail.outL.allSatisfy { $0 == 0 } && tail.outR.allSatisfy { $0 == 0 })
+        }
     }
 
     /// §9.2: two units with different reverb types neither share state nor

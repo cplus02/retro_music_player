@@ -29,6 +29,9 @@ public enum LicenseTextLoader {
             name: "FluidSynth", version: "2.6.4", license: "LGPL-2.1-or-later",
             note: L10n.tr("ui.7d358b2ae3")),
         LicenseComponent(
+            name: "SpessaSynth Core", version: "4.4.16", license: "Apache-2.0",
+            note: "GS DSP · © 2026 Spessasus"),
+        LicenseComponent(
             name: "SharedMixer", version: "C API v1", license: "MIT",
             note: "© 2026 shared_mixer contributors"),
         LicenseComponent(

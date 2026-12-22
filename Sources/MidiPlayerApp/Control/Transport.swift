@@ -559,10 +559,14 @@ extension PlayerControlService {
             let part = parts[StaffID(port: destKey.destPort, channel: destKey.destChannel)]
             if hideUnused && part == nil { continue }
             let presetName = StaffState.displayName(part: part, live: snap, playing: playing)
+            let customPreset = forMonitor ? ChannelEffects.customPresetRow(snap, vm: vm)?.value : nil
+            let effects = forMonitor ? ChannelEffects.rows(snap).map {
+                ["label": $0.label, "value": $0.value]
+            } : []
             for source in snap.sourceChannels {
                 let k = key(source.port, source.channel)
                 guard seen.insert(k).inserted else { continue }
-                rows.append([
+                var row: [String: Any] = [
                     "index": rows.count + 1,
                     "port": Int(source.port) + 1,
                     "channel": Int(source.channel) + 1,
@@ -578,7 +582,10 @@ extension PlayerControlService {
                     "peakR": Double(snap.peakR),
                     "muted": vm.transport.mutedSources.contains(k),
                     "soloed": vm.transport.soloedSources.contains(k),
-                ])
+                ]
+                if let customPreset { row["customPreset"] = customPreset }
+                if !effects.isEmpty { row["effects"] = effects }
+                rows.append(row)
             }
         }
         // Retain unmapped mute/solo controls for CLI callers, not as extra score rows.

@@ -414,12 +414,69 @@ struct ControlTransportTests {
         #expect(all.first?["muted"] as? Bool == true)
     }
 
+    @Test @MainActor func monitorSharesDestinationDetailsOnlyWithMappedSources() async throws {
+        let harness = try ControlQueueHarness()
+        defer { harness.tearDown() }
+        let (service, vm) = (harness.service, harness.player)
+        await vm.load(url: try harness.song("details.mid"))
+        _ = try await service.transport(["channel", "mute", "1", "10"])
+        vm.settings.showEmptyChannels = true
+        var live = liveSnapshot(program: 0, presetName: "Piano")
+        live.sourceChannels = [(0, 0), (0, 1)]
+        live.presetOrigin = .soundFont("/private/Banks/Custom.sf2")
+        live.effects = .init(reverbType: .plate, reverbSend: 40, eqEnabled: true)
+        var plain = liveSnapshot(program: 1, presetName: "Organ", destination: 2)
+        plain.sourceChannels = [(0, 2)]
+        vm.channels = [live.key: live, plain.key: plain]
+        vm.channelOrder = [live.key, plain.key]
+
+        let data = try JSONSerialization.data(withJSONObject: service.channelRows(forMonitor: true))
+        let rows = try #require(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        #expect(rows.compactMap { $0["channel"] as? Int } == [1, 2, 3, 10])
+        let expected = ChannelEffects.rows(live).map { ["label": $0.label, "value": $0.value] }
+        #expect(expected.count == 2)
+        for row in rows.prefix(2) {
+            #expect(row["customPreset"] as? String == "Custom.sf2")
+            #expect(row["effects"] as? [[String: String]] == expected)
+        }
+        for row in rows.dropFirst(2) + service.channelRows() {
+            #expect(row["customPreset"] == nil)
+            #expect(row["effects"] == nil)
+        }
+    }
+
+    @Test @MainActor func monitorOmitsDisabledEffectsAndPresetIndependently() throws {
+        let (service, vm, _) = try makeService()
+        var live = liveSnapshot(program: 0, presetName: "Piano")
+        live.effects = .init(eqEnabled: true)
+        vm.channelOrder = [live.key]
+        vm.channels = [live.key: live]
+        let active = try #require(service.channelRows(forMonitor: true).first)
+        #expect(active["customPreset"] == nil)
+        #expect(active["effects"] as? [[String: String]] == [["label": "EQ", "value": "GS"]])
+
+        live.effects = .init()
+        live.reverbSend = 40 // A raw controller request does not mean an effect is active.
+        live.presetOrigin = .embeddedDLS
+        vm.channels = [live.key: live]
+        let disabled = try #require(service.channelRows(forMonitor: true).first)
+        #expect(disabled["customPreset"] as? String == "DLS · RMI")
+        #expect(disabled["effects"] == nil)
+    }
+
     // The shared GUI/CLI staff-name rule (StaffState.displayName).
     @Test func displayNameMT32SongNameWinsEvenPaused() {
         let part = scorePart(
             program: 12, presetName: "ROM Patch", programNames: [12: "Song Timbre"])
         let live = liveSnapshot(program: 12, presetName: "ROM Patch")
         #expect(StaffState.displayName(part: part, live: live, playing: false) == "Song Timbre")
+        for (raw, display) in [("HarpSC----", "HarpSC"), ("Timpani---", "Timpani"),
+                               ("Honky-Tonk", "Honky-Tonk"), ("Synth-Bas-", "Synth-Bas-")] {
+            let custom = scorePart(program: 12, presetName: raw, programNames: [12: raw])
+            #expect(StaffState.displayName(part: custom, live: live, playing: true) == display)
+            #expect(StaffState.displayName(part: custom, live: nil, playing: false) == display)
+            #expect(custom.programNames[12] == raw)
+        }
         // A program the song never named falls through to the part rules.
         let other = liveSnapshot(program: 13, presetName: "Other Patch")
         #expect(StaffState.displayName(part: part, live: other, playing: false) == "ROM Patch")

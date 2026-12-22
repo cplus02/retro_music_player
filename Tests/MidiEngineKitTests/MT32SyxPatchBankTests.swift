@@ -144,10 +144,49 @@ private final class SyxFakeBox: @unchecked Sendable {
         RuntimeSMF.dt1(device: 0x10, address: address, data: [fill, fill, fill, fill])
     }
 
+    @Test(arguments: [false, true])
+    func setupOnlyDoesNotBadgeCustomTimbres(embedded: Bool) async throws {
+        let dir = try makeRuntimeDir(name: "syx-setup")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // SimCity 2000: reset, channel assignment, partial reserve and reverb.
+        let setup = [
+            RuntimeSMF.dt1(device: 0x10, address: 0x7F0000, data: [1]),
+            RuntimeSMF.dt1(device: 0x10, address: 0x10000D, data: Array(1...9)),
+            RuntimeSMF.dt1(device: 0x10, address: 0x100004, data: [3,4,3,4,3,4,3,4,4]),
+            RuntimeSMF.dt1(device: 0x10, address: 0x100001, data: [0,3,2]),
+        ]
+        try Data(setup.joined()).write(to: dir.appendingPathComponent("Setup.syx"))
+        let url = try writeSong(in: dir)
+        if embedded {
+            var events: [(tick: UInt32, bytes: [UInt8])] = setup.map { (0, RuntimeSMF.sysEx($0)) }
+            events.append((480, [0x91, 60, 90]))
+            events.append((9600, [0x81, 60, 0]))
+            try RuntimeSMF.file(tracks: [RuntimeSMF.track(events)]).write(to: url)
+        }
+        let box = SyxFakeBox()
+        let engine = makeEngine(box: box)
+        let pump = RuntimePump(engine)
+        defer { Task { await pump.stop() } }
+        try await engine.load(url: url, options: LoadOptions(backend: .fixed(.mt32)))
+        let metadata = await engine.currentSongMetadata()
+        #expect(metadata?.mt32CustomTimbres == false)
+        #expect(metadata?.mt32SyxBankName == (embedded ? nil : "Setup.syx"))
+        #expect(box.allSysEx.contains(setup[3]))
+    }
+
+    @Test func onlyTimbreRegionsCount() {
+        for address: UInt32 in [0x030000, 0x050000, 0x100001, 0x200000, 0x7F0000] {
+            #expect(!MT32SyxBank.writesTimbre(dt1(address, 1)[...]))
+        }
+        let channelWrite = RuntimeSMF.dt1(device: 1, address: 0x02000A, data: [2])
+        #expect(MT32SyxBank.writesTimbre(channelWrite[...]))
+        #expect(MT32SyxBank.writesTimbre(dt1(0x087E0A, 1)[...]))
+    }
+
     @Test func siblingBankIsPreloadedForMT32Target() async throws {
         let dir = try makeRuntimeDir(name: "syx-kq5like")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let bankMsg = dt1(0x030000, 7)
+        let bankMsg = dt1(0x080000, 7)
         try Data(bankMsg).write(to: dir.appendingPathComponent("KQ5.SYX"))
         let url = try writeSong(in: dir)
 
@@ -189,7 +228,7 @@ private final class SyxFakeBox: @unchecked Sendable {
     @Test func embeddedBankWinsOverSiblingFile() async throws {
         let dir = try makeRuntimeDir(name: "syx-embedded")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let embedded = dt1(0x050000, 3)
+        let embedded = dt1(0x040000, 3)
         let sibling = dt1(0x030000, 7)
         try Data(sibling).write(to: dir.appendingPathComponent("HOF_SYX.syx"))
         let url = try writeSong(in: dir, embeddedDT1: embedded)
@@ -277,7 +316,7 @@ private final class SyxFakeBox: @unchecked Sendable {
     @Test func nonMT32TargetPreparesButNeverSendsTheBank() async throws {
         let dir = try makeRuntimeDir(name: "syx-gm")
         defer { try? FileManager.default.removeItem(at: dir) }
-        try Data(dt1(0x030000, 7)).write(to: dir.appendingPathComponent("KQ5.SYX"))
+        try Data(dt1(0x080000, 7)).write(to: dir.appendingPathComponent("KQ5.SYX"))
         let url = try writeSong(in: dir)
 
         let box = SyxFakeBox()
@@ -299,7 +338,7 @@ private final class SyxFakeBox: @unchecked Sendable {
     @Test func misidentifiedSongAppliesBankAfterBackendSwitch() async throws {
         let dir = try makeRuntimeDir(name: "syx-switch")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let bankMsg = dt1(0x030000, 7)
+        let bankMsg = dt1(0x080000, 7)
         try Data(bankMsg).write(to: dir.appendingPathComponent("KQ5.SYX"))
         // Notes-only song: prescan reads GM, automatic picks FluidSynth.
         let url = try writeSong(in: dir)

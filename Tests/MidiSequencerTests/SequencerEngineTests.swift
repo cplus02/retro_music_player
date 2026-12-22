@@ -839,6 +839,119 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
         #expect(countOffs(rig.backend.calls, pitch: 64) == 1)
     }
 
+    @Test(arguments: [MIDIStandard.gs, .gm1, .gm2, .xg, .mt32])
+    func telemetryShowsEffectiveReverbSend(standard: MIDIStandard) throws {
+        let rig = Rig(capabilities: fullCaps.union(.nativeSynthParameters))
+        try rig.load(
+            song: makeSong([makeSegment(index: 0, endTick: 4096)]),
+            streams: [scheduled([
+                voice(.controlChange, tick: 1100, channel: 0, data1: 91, data2: 80),
+                voice(.controlChange, tick: 2200, channel: 0, data1: 91, data2: 0),
+            ])], compat: makeEngine(standard: standard))
+        for _ in 0..<3 { _ = rig.advance(1024) }
+        let sends = rig.telemetry.filter { $0.channel == 0 }.map(\.reverbSend)
+        #expect(sends == [standard == .gs ? 40 : 0, 80, 0])
+    }
+
+    @Test(arguments: [MIDIStandard.gm1, .gm2, .xg])
+    func telemetryFluidEffectsOutsideGS(standard: MIDIStandard) throws {
+        let rig = Rig(capabilities: [.nativeSynthParameters, .reverb, .chorus, .gsSystemEffects])
+        try rig.load(
+            song: makeSong([makeSegment(index: 0, endTick: 4096)]),
+            streams: [scheduled([
+                voice(.controlChange, tick: 1100, channel: 0, data1: 91, data2: 80),
+                voice(.controlChange, tick: 1101, channel: 0, data1: 93, data2: 32),
+                voice(.controlChange, tick: 1102, channel: 0, data1: 94, data2: 90),
+                voice(.controlChange, tick: 2200, channel: 0, data1: 91, data2: 0),
+                voice(.controlChange, tick: 2201, channel: 0, data1: 93, data2: 0),
+            ])], compat: makeEngine(standard: standard))
+        for _ in 0..<3 { _ = rig.advance(1024) }
+        #expect(rig.telemetry.filter { $0.channel == 0 }.map(\.effects) == [
+            .init(), .init(reverbType: .hall, reverbSend: 80, chorusSend: 32), .init(),
+        ])
+        #expect(rig.telemetry.filter { $0.channel == 1 }.allSatisfy { $0.effects == .init() })
+    }
+
+    @Test func telemetryDoesNotInventNativeChipEffects() {
+        for standard in [MIDIStandard.xg, .mt32] {
+            var port = PortState(standard: standard)
+            port.channels[0].controllers[93] = 80
+            let caps: BackendCapabilities = standard == .xg ? [] : [.masterVolume, .rawSysEx, .nativeSustainPedal]
+            #expect(port.channelEffects(0, capabilities: caps) == .init())
+        }
+    }
+
+    @Test func telemetryEffectsFollowDestinationPortAndReset() throws {
+        var gs = PortState(standard: .gs)
+        gs.effectParams.reverbType = .delay
+        gs.effectParams.reverbDelayPanning = true
+        gs.effectParams.chorusProgram = 6
+        gs.channels[2].controllers[93] = 31
+        gs.channels[2].controllers[94] = 55
+        var xg = PortState(standard: .xg)
+        xg.channels[2].controllers[94] = 99
+        var engine = CompatEngine(profiles: [(.gs, .all, [:]), (.xg, .all, [:])])
+        engine.adoptPorts([gs, xg])
+        var arena = PayloadArena()
+        let handle = SysExHandle(slice: arena.append([0xF0, 0xF7] as [UInt8]))
+        let reset = ScheduledEvent(tick: 1100, input: .sysEx(port: 0, decoded: .reset(.gs), handle: handle))
+        let rig = Rig(capabilities: .all)
+        try rig.load(
+            song: makeSong([makeSegment(index: 0, endTick: 4096)]), streams: [[reset]], compat: engine)
+        rig.advance(1024)
+        rig.advance(1024)
+        let snapshots = rig.telemetry.filter { $0.channel == 2 }.map(\.effects)
+        #expect(snapshots == [
+            .init(reverbType: .panning, chorusProgram: 6, reverbSend: 40, chorusSend: 31, delaySend: 55),
+            .init(), .init(reverbType: .hall, reverbSend: 40), .init(),
+        ])
+        #expect(MemoryLayout<ChannelEffectsSnapshot>.stride <= 12)
+    }
+
+    @Test func telemetryEffectsReplacePartSendsOnlyForSupportedInsertion() {
+        var port = PortState(standard: .gs)
+        port.channels[2].controllers[91] = 91
+        port.channels[2].controllers[93] = 93
+        port.channels[2].controllers[94] = 94
+        port.effectParams.insertionParts = 1 << 2
+        port.effectParams.insertionType = 0x0110
+        port.effectParams.gsEQParts = 0
+        port.effectParams.gsEQ[1] = 65
+        #expect(port.channelEffects(2, capabilities: .all) == .init(
+            reverbType: .hall, reverbSend: 40, eqEnabled: true, insertionType: 0x0110))
+        #expect(port.channelEffects(1, capabilities: .all) == .init(reverbType: .hall, reverbSend: 40))
+        port.effectParams.insertionValues[0x17] = 0
+        port.effectParams.insertionValues[0x18] = 22
+        port.effectParams.insertionValues[0x19] = 33
+        port.effectParams.insertionValues[0x1F] = 0
+        #expect(port.channelEffects(2, capabilities: .all) == .init(
+            chorusSend: 22, delaySend: 33, insertionType: 0x0110))
+        port.effectParams.insertionType = 0x7F7F
+        port.effectParams.gsEQParts = 1 << 2
+        #expect(port.channelEffects(2, capabilities: .all) == .init(
+            reverbType: .hall, reverbSend: 91, chorusSend: 93, delaySend: 94, eqEnabled: true))
+        #expect(port.channelEffects(2, capabilities: [.rawSysEx]) == .init())
+    }
+
+    @Test func telemetryEffectsUsePreFaderCrossSendsButRequireAnOpenReturn() {
+        var port = PortState(standard: .gs)
+        port.channels[0].controllers[91] = 0
+        port.channels[0].controllers[93] = 64
+        port.effectParams.chorusLevel = 0
+        port.effectParams.gsChorus[7] = 36
+        port.effectParams.gsDelay[8] = 0
+        port.effectParams.gsDelay[10] = 27
+        #expect(port.channelEffects(0, capabilities: .all) == .init(reverbType: .hall, reverbSend: 27))
+        port.effectParams.reverbLevel = 0
+        #expect(port.channelEffects(0, capabilities: .all) == .init())
+        port.effectParams.reverbLevel = 1
+        port.effectParams.gsChorus[6] = 71
+        port.effectParams.gsChorus[7] = 0
+        #expect(port.channelEffects(0, capabilities: .all).reverbSend == 71)
+        port.channels[0].controllers[93] = 0
+        #expect(port.channelEffects(0, capabilities: .all) == .init())
+    }
+
     /// Telemetry sweeps every 1024 output frames with un-transposed masks.
     @Test func telemetrySweepsAtFrameCadence() throws {
         let rig = Rig()

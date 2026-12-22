@@ -839,6 +839,28 @@ private func mt32DriveIdle(
         #expect(backend.sampleRate == 48_000)
     }
 
+    @Test func customTimbreFollowsAssignedPartsAndDeliveredPrograms() throws {
+        let fake = MT32OrderingFakeEmulator()
+        let backend = MT32Backend(emulator: fake)
+        try backend.configure(sampleRate: 48_000)
+        let sink: any MIDISinkBackend = backend
+        // Two parts on channel 0, only the second uses a memory patch.
+        fake.assignments = [0, 0, 16, 4, 5, 6, 7, 8, 9]
+        fake.memoryPart = 1
+        mt32Send(backend, [.programChange(62)], channel: 0)
+        #expect(sink.usesCustomTimbre(port: 0, channel: 0))
+        #expect(!sink.usesCustomTimbre(port: 0, channel: 2))
+        #expect(!sink.usesCustomTimbre(port: 1, channel: 0))
+        #expect(!sink.usesCustomTimbre(port: 0, channel: 16))
+        mt32Send(backend, [.programChange(1)], channel: 0)
+        #expect(!sink.usesCustomTimbre(port: 0, channel: 0))
+        mt32Send(backend, [.programChange(62)], channel: 0)
+        backend.reset(port: 0, standard: .mt32)
+        #expect(sink.usesCustomTimbre(port: 0, channel: 0))
+        _ = mt32DriveIdle(backend)
+        #expect(!sink.usesCustomTimbre(port: 0, channel: 0))
+    }
+
     @Test func dacModeAndPartialCount() {
         let (_, clean) = mt32Backend(partials: 64, dac: .clean)
         #expect(clean.openedWith?.partials == 64)
@@ -1379,6 +1401,18 @@ private func mt32DriveIdle(
         private(set) var soundingCount = 0
         /// Maps program number → timbre memory padded address (e.g. PC 62 → slot 25 at 0x083200).
         var programToTimbreAddress: [UInt8: UInt32] = [62: 0x083200]
+        var assignments: [UInt8] = Array(1...9)
+        var memoryPart = 0
+
+        func memoryByte(atLinear address: UInt32) -> UInt8? {
+            if (0x4000D...0x40015).contains(address) {
+                return assignments[Int(address - 0x4000D)]
+            }
+            guard address == 0xC000 + UInt32(memoryPart) * 16 else { return 0 }
+            let channel = Int(assignments[memoryPart])
+            guard channel < 16 else { return nil }
+            return programToTimbreAddress[program[channel]] == nil ? 0 : 2
+        }
         private var phase = 0.0
         private var currentFreq = 440.0
 

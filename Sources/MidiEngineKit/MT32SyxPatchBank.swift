@@ -14,6 +14,7 @@
 // discarded with the old song.
 
 import Foundation
+import MidiBackends
 import MidiEngineCore
 import MidiSequencer
 
@@ -145,6 +146,34 @@ enum MT32SyxBank {
         var message: [UInt8] = [0xF0]
         message.append(contentsOf: bytes[index..<(index + length)])
         return (message, index + length)
+    }
+
+    /// Inspect the final event stream (including any injected sibling bank).
+    /// Munt's Timbre Temp and Memory regions are separate from patches and system setup.
+    static func containsTimbreData(segments: [PreparedSegment], arena: PayloadArena) -> Bool {
+        for segment in segments {
+            for merged in segment.events where merged.event.kind == .sysEx {
+                guard let slice = merged.event.payloadSlice else { continue }
+                if writesTimbre(arena[slice]) { return true }
+            }
+        }
+        return false
+    }
+
+    static func writesTimbre(_ message: ArraySlice<UInt8>) -> Bool {
+        let i = message.startIndex
+        guard message.count >= 11, message[i] == 0xF0, message[i + 1] == 0x41,
+            message[i + 3] == 0x16, message[i + 4] == 0x12, message.last == 0xF7,
+            message.dropFirst(5).dropLast().allSatisfy({ $0 < 128 }) else { return false }
+        let device = message[i + 2]
+        let region = message[i + 5]
+        let offset = UInt32(message[i + 6]) * 128 + UInt32(message[i + 7])
+        switch (device, region) {
+        case (0x10, 0x08): return offset % 256 < MT32ShadowMemory.timbreTempStride
+        case (0x10, 0x04): return offset < 8 * MT32ShadowMemory.timbreTempStride
+        case (0...0x0F, 0x02): return offset < MT32ShadowMemory.timbreTempStride
+        default: return false
+        }
     }
 
     /// True when any prepared segment already carries an MT-32 DT1 write

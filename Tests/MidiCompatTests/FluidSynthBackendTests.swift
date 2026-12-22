@@ -292,8 +292,7 @@ private func minimalDLS() -> Data {
                 ))
             let src = PresetSourceID(rawValue: 1)
             select(backend, source: src, bank: 0, program: 0, port: impulsePort)
-            // Full reverb send (reset leaves the §5.5 default 40; the test
-            // wants a loud, unambiguous tail either way).
+            // Reset leaves the send closed. Request an unambiguous tail.
             send(
                 backend,
                 [timed(.controlChange(controller: 91, value: 127), port: impulsePort)]
@@ -320,12 +319,51 @@ private func minimalDLS() -> Data {
         #expect(direct > 0.0005)  // hall tail genuinely rings (contrast)
     }
 
-    @Test func nativeSendsAndUnsupportedDelay() throws {
-        func note(_ events: [TimedBackendEvent]) throws -> [Float] {
+    @Test func nativeCC91GatesSF2SendsWithoutCuttingTheTail() throws {
+        func tail(sendLevel: UInt8?, stopVoice: Bool = false) throws -> [Float] {
+            let backend = try makeBackend()
+            let source = try backend.loadSoundFontStack([guPath]).keys.first!
+            backend.reset(port: 0, standard: .gs)
+            var hall = EffectParameters.fluidSynthDefault
+            hall.chorusLevel = 0
+            backend.setEffectParameters(port: 0, hall)
+            select(backend, source: source, bank: 0, program: 0)
+            // Force a nonzero SF2 reverb generator independently of the preset.
+            send(backend, [timed(.sf2Generator(gen: 16, data: 8192 + 500))])
+            if let sendLevel {
+                send(backend, [timed(.controlChange(controller: 91, value: sendLevel))])
+            }
+            send(backend, [timed(.noteOn(note: 60, velocity: 100))])
+            #expect(rms(render(backend, seconds: 0.2).l) > 0.001)
+            // At a 64-frame boundary, closing the send on a held voice must
+            // leave exactly the same hall tail as stopping the voice here.
+            if stopVoice {
+                backend.allSoundOff(port: 0)
+            } else {
+                send(backend, [timed(.controlChange(controller: 91, value: 0))])
+            }
+            _ = render(backend, seconds: 0.2)
+            backend.allSoundOff(port: 0)
+            return render(backend, seconds: 0.2).l
+        }
+        let unsent = try tail(sendLevel: nil)
+        let zero = try tail(sendLevel: 0)
+        #expect(maxAbs(zero) < 1e-6)
+        let wet = try tail(sendLevel: 40, stopVoice: true)
+        let stopped = try tail(sendLevel: 40)
+        #expect(rms(wet) > 0.0001)
+        #expect(maxDiff(unsent, stopped) < 1e-6)
+        #expect(maxDiff(stopped, wet) < 1e-6)
+    }
+
+    @Test func nativeSendsAndGSSystemEffects() throws {
+        func note(_ events: [TimedBackendEvent], _ standard: MIDIStandard = .gs,
+                  _ effects: EffectParameters = .fluidSynthDefault) throws -> [Float] {
             let backend = try makeBackend()
             #expect(!backend.capabilities.contains(.variationEffect))
             let source = try backend.loadSoundFontStack([guPath]).keys.first!
-            backend.reset(port: 0, standard: .gs)
+            backend.reset(port: 0, standard: standard)
+            backend.setEffectParameters(port: 0, effects)
             select(backend, source: source, bank: 0, program: 0)
             send(backend, events)
             send(backend, [timed(.noteOn(note: 60, velocity: 100))])
@@ -334,15 +372,34 @@ private func minimalDLS() -> Data {
         let plain = try note([])
         #expect(rms(plain) > 0.001)
         let zero = try note([timed(.controlChange(controller: 91, value: 0))])
-        #expect(maxDiff(plain, zero) == 0)
+        #expect(maxDiff(plain, zero) > 0.0001)
+        let forty = try note([timed(.controlChange(controller: 91, value: 40))])
+        let eighty = try note([timed(.controlChange(controller: 91, value: 80))])
+        #expect(maxDiff(plain, forty) == 0)
+        #expect(maxDiff(eighty, zero) > maxDiff(forty, zero))
         let delay = try note([timed(.controlChange(controller: 94, value: 127))])
-        #expect(maxDiff(plain, delay) == 0)
+        #expect(maxDiff(plain, delay) > 0.0001)
+        let xg = try note([timed(.controlChange(controller: 94, value: 127))], .xg)
+        #expect(maxDiff(zero, xg) == 0)
+        var fx = EffectParameters.fluidSynthDefault
+        fx.gsEQ[1] = 76
+        let boosted = try note([], .gs, fx)
+        #expect(maxDiff(plain, boosted) > 0.0001)
+        fx.gsEQParts = 0xFFFE
+        let bypass = try note([], .gs, fx)
+        #expect(maxDiff(plain, bypass) == 0)
+        fx.chorusProgram = 7
+        let noSend = try note([], .gs, fx)
+        let short = try note([timed(.controlChange(controller: 93, value: 127))], .gs, fx)
+        #expect(maxDiff(short, noSend) > 0.0001)
+        let other = try note([timed(.controlChange(controller: 93, value: 127), channel: 1)], .gs, fx)
+        #expect(maxDiff(other, noSend) == 0)
         let wet = try note([timed(.controlChange(controller: 91, value: 127))])
         #expect(maxDiff(plain, wet) > 0.001)
     }
 
     @Test(arguments: [EffectParameters.ReverbType.plate, .delay])
-    func fallbackReplacesNativeReverbAndRequiresCC91(type: EffectParameters.ReverbType) throws {
+    func fallbackReplacesNativeReverbAndHonorsGSDefaultCC91(type: EffectParameters.ReverbType) throws {
         var params = EffectParameters.fluidSynthDefault
         params.reverbType = type
         params.reverbDelayTimeMs = 125  // not the 280 ms default or the CC94 delay
@@ -366,16 +423,24 @@ private func minimalDLS() -> Data {
         }
 
         let dry = try note(off)
-        let unsent = try note(params)
+        let mute = [timed(.controlChange(controller: 91, value: 0))]
+        let initial = try note(params, beforeReset: mute)
+        let forty = try note(params, after: [timed(.controlChange(controller: 91, value: 40))])
+        let zero = try note(params, after: mute)
         #expect(rms(dry.l) > 0.001)
-        #expect(maxDiff(unsent.l, dry.l) == 0 && maxDiff(unsent.r, dry.r) == 0)
+        #expect(maxDiff(initial.l, dry.l) > 0.0001)
+        #expect(maxDiff(initial.l, forty.l) == 0 && maxDiff(initial.r, forty.r) == 0)
+        #expect(maxDiff(zero.l, dry.l) == 0 && maxDiff(zero.r, dry.r) == 0)
         let cc91 = [timed(.controlChange(controller: 91, value: 127))]
         // Neither a previous song's send nor the same channel on another port can feed this note.
         let isolated = try note(
             params, beforeReset: cc91,
-            before: [timed(.controlChange(controller: 91, value: 127), port: 1)],
+            before: mute + [timed(.controlChange(controller: 91, value: 127), port: 1)],
             after: [timed(.controlChange(controller: 94, value: 127))])
-        #expect(maxDiff(isolated.l, dry.l) == 0 && maxDiff(isolated.r, dry.r) == 0)
+        // The GS system delay must still sound, but it must not leak into CC91.
+        let onlyDelay = try note(off, after: [timed(.controlChange(controller: 94, value: 127))])
+        #expect(maxDiff(onlyDelay.l, dry.l) > 0.0001)
+        #expect(maxDiff(isolated.l, onlyDelay.l) == 0 && maxDiff(isolated.r, onlyDelay.r) == 0)
         let early = try note(params, before: cc91)
         let wet = try note(params, after: cc91)
         #expect(maxDiff(early.l, wet.l) == 0 && maxDiff(early.r, wet.r) == 0)
@@ -406,7 +471,7 @@ private func minimalDLS() -> Data {
         off.chorusLevel = 1
         let cc93 = [timed(.controlChange(controller: 93, value: 127))]
         let native = try note(off, after: cc93)
-        let chorus = try note(params, after: cc93)
+        let chorus = try note(params, after: mute + cc93)
         #expect(maxDiff(native.l, dry.l) > 0.001)
         #expect(maxDiff(chorus.l, native.l) == 0 && maxDiff(chorus.r, native.r) == 0)
     }
@@ -724,8 +789,7 @@ private func minimalDLS() -> Data {
         _ backend: FluidSynthBackend, gu: PresetSourceID
     ) -> (db: Double, left: Float, right: Float) {
         select(backend, source: gu, bank: 0, program: 0)
-        // SF2 presets can send to native effects even at CC91/93 = 0. Isolate
-        // dry channel balance by silencing both returns in this fixture only.
+        // Isolate dry channel balance, including presets with their own chorus send.
         var dry = EffectParameters.fluidSynthDefault
         dry.reverbLevel = 0
         dry.chorusLevel = 0

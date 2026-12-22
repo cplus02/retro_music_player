@@ -72,6 +72,16 @@ public struct ChannelState: Sendable, Equatable {
     public var channelPressure: UInt8 = 0
     /// Last received value of every CC (concrete; reset fills §5.5 defaults).
     public var controllers: InlineArray<128, UInt8>
+
+    private static let factoryCC91: UInt8 = 40
+    /// SC-88Pro sends its factory CC91 immediately. Other profiles wait for a positive CC91.
+    package static func initialReverbSend(for standard: MIDIStandard) -> UInt8 {
+        standard == .gs ? factoryCC91 : 0
+    }
+
+    /// CC121 preserves both the value and this gate.
+    public internal(set) var reverbSendEnabled = false
+    public var effectiveReverbSend: UInt8 { reverbSendEnabled ? controllers[91] : 0 }
     /// 0...16383, center 8192.
     public var pitchBend: UInt16
     public var selectorMode: SelectorMode
@@ -175,7 +185,7 @@ public struct ChannelState: Sendable, Equatable {
         // their neutral 64.
         controllers[8] = 64
         controllers[43] = 127
-        controllers[91] = 40
+        controllers[91] = Self.factoryCC91
         for cc in 70...79 { controllers[cc] = 64 }
         lastFallback = nil
     }
@@ -244,6 +254,7 @@ public struct ChannelState: Sendable, Equatable {
             lhs.xgKitBank == rhs.xgKitBank,
             lhs.gsDrumMap == rhs.gsDrumMap, lhs.xgPartMode == rhs.xgPartMode,
             lhs.channelPressure == rhs.channelPressure,
+            lhs.reverbSendEnabled == rhs.reverbSendEnabled,
             lhs.pitchBend == rhs.pitchBend, lhs.selectorMode == rhs.selectorMode,
             lhs.rpnMSB == rhs.rpnMSB, lhs.rpnLSB == rhs.rpnLSB,
             lhs.nrpnMSB == rhs.nrpnMSB, lhs.nrpnLSB == rhs.nrpnLSB,
@@ -342,6 +353,7 @@ public struct PortState: Sendable, Equatable {
                     c == 9
                 }
             channels[c].systemReset(pbRangeSemitones: pbRange, isDrum: drum)
+            channels[c].reverbSendEnabled = ChannelState.initialReverbSend(for: standard) > 0
         }
     }
 

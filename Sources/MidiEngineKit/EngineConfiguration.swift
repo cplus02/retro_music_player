@@ -371,10 +371,8 @@ public struct SongMetadata: Sendable, Equatable {
     public var allSegmentsMT32: Bool
     /// Text encoding used for names/lyrics (nil = plain ASCII/UTF-8).
     public var encodingName: String?
-    /// The song sounds with custom MT-32 timbres: either a loose .syx
-    /// patch bank beside the file was applied at load, or the file
-    /// itself embeds MT-32 DT1 writes. Display layers badge this; the
-    /// flag is backend-independent (the MT-32 gate is the UI's).
+    /// Prepared events contain MT-32 timbre data, not just setup messages.
+    /// This is independent of the current backend and live part selection.
     public var mt32CustomTimbres: Bool
     /// File name of the applied .syx bank, when one was applied.
     public var mt32SyxBankName: String?
@@ -504,12 +502,18 @@ public struct ChannelTelemetrySnapshot: Sendable, Equatable {
     public var pan: UInt8
     public var reverbSend: UInt8
     public var chorusSend: UInt8
+    public var effects: ChannelEffectsSnapshot
+    public var insertionName: String? { effects.insertionType.flatMap(GSInsertionProgram.name) }
     public var pitchBend: UInt16
     public var lastFallback: PresetFallbackInfo?
     public var peakL: Float
     public var peakR: Float
     /// Resolved preset display name (catalog → standard table → program).
     public var presetName: String
+    public enum PresetOrigin: Sendable, Equatable {
+        case soundFont(String), embeddedDLS, customTimbre
+    }
+    public var presetOrigin: PresetOrigin?
     /// Source (port, channel)s fanning into this destination.
     public var sourceChannels: [(port: UInt8, channel: UInt8)]
 
@@ -518,7 +522,9 @@ public struct ChannelTelemetrySnapshot: Sendable, Equatable {
         isDrum: Bool, activeMaskLo: UInt64, activeMaskHi: UInt64, volume: UInt8,
         pan: UInt8, reverbSend: UInt8, chorusSend: UInt8, pitchBend: UInt16,
         lastFallback: PresetFallbackInfo?, peakL: Float, peakR: Float,
-        presetName: String, sourceChannels: [(port: UInt8, channel: UInt8)]
+        presetOrigin: PresetOrigin? = nil,
+        presetName: String, sourceChannels: [(port: UInt8, channel: UInt8)],
+        effects: ChannelEffectsSnapshot = .init()
     ) {
         self.key = key
         self.program = program
@@ -531,11 +537,13 @@ public struct ChannelTelemetrySnapshot: Sendable, Equatable {
         self.pan = pan
         self.reverbSend = reverbSend
         self.chorusSend = chorusSend
+        self.effects = effects
         self.pitchBend = pitchBend
         self.lastFallback = lastFallback
         self.peakL = peakL
         self.peakR = peakR
         self.presetName = presetName
+        self.presetOrigin = presetOrigin
         self.sourceChannels = sourceChannels
     }
 
@@ -545,9 +553,10 @@ public struct ChannelTelemetrySnapshot: Sendable, Equatable {
             && lhs.activeMaskLo == rhs.activeMaskLo && lhs.activeMaskHi == rhs.activeMaskHi
             && lhs.volume == rhs.volume && lhs.pan == rhs.pan
             && lhs.reverbSend == rhs.reverbSend && lhs.chorusSend == rhs.chorusSend
+            && lhs.effects == rhs.effects
             && lhs.pitchBend == rhs.pitchBend && lhs.lastFallback == rhs.lastFallback
             && lhs.peakL == rhs.peakL && lhs.peakR == rhs.peakR
-            && lhs.presetName == rhs.presetName
+            && lhs.presetName == rhs.presetName && lhs.presetOrigin == rhs.presetOrigin
             && lhs.sourceChannels.elementsEqual(
                 rhs.sourceChannels, by: { $0.port == $1.port && $0.channel == $1.channel }
             )

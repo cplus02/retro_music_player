@@ -217,7 +217,9 @@ enum InspectCommand {
         case .masterCoarseTuning: return "masterCoarseTuning"
         case .xgPartPan: return "xgPartPan"
         case .partCoarseTuning: return "partCoarseTuning"
-        case .effect: return "effect"
+        case .effect, .gsDelayParameter, .gsEQParameter, .gsPartEQ, .gsPartSend,
+            .gsChorusParameter, .gsInsertionType, .gsInsertionParameter, .gsPartInsertion:
+            return "effect"
         case .mtsPassthrough: return "mts.passthrough"
         case .scaleTuning: return "scaleTuning"
         case .hardwareDisplay: return "display"

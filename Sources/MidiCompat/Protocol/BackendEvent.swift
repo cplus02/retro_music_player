@@ -93,7 +93,7 @@ public struct EffectParameters: Sendable, Equatable {
     }
 
     public var reverbType: ReverbType
-    /// 0...1 send/return level.
+    /// 0...1 return level, or up to 127/64 for GS delay characters.
     public var reverbLevel: Float
     /// 0...1 normalized decay for room, hall, and plate.
     public var reverbTime: Float
@@ -101,8 +101,31 @@ public struct EffectParameters: Sendable, Equatable {
     /// independent of the CC94 System Delay parameters.
     public var reverbDelayTimeMs: Float = 280
     public var reverbDelayFeedback: Float = 0.35
+    /// GS character 7 uses a shorter left tap; 6 stays centered.
+    public var reverbDelayPanning: Bool = false
+    /// Only GS 6/7 use the hardware timing and inverted feedback. A manually
+    /// configured `.delay` keeps the independent, damped delay algorithm.
+    public var gsReverbDelay = false
+    /// Keep GS registers across Character changes, even outside a delay.
+    public var gsReverbLevel: UInt8?
+    public var gsReverbTime: UInt8 = 64
+    public var gsReverbFeedback: UInt8 = 0
     /// 0...1 Chorus return gain; CC93 controls each channel's send separately.
     public var chorusLevel: Float
+    /// 0...3: native; GS 4...7 and GM2 4...5 use the CC93 replacement.
+    public var chorusProgram: UInt8 = 0
+    /// GS chorus offsets 39, 3B...40. 0xFF keeps a macro's original settings.
+    public var gsChorus = SIMD8<UInt8>(repeating: 0xFF)
+    /// One EFX processor per port. Parameters 1...20 start at address 03;
+    /// the rest of the DT1 block includes routing. Never infer sends from defaults.
+    public var insertionType: UInt16 = 0
+    public var insertionParts: UInt16 = 0
+    public var insertionValues = SIMD32<UInt8>(repeating: 0xFF)
+    /// GS 40 01 50...5A. 0xFF means use the selected macro's preset value.
+    public var gsDelay = SIMD16<UInt8>(repeating: 0xFF)
+    /// Low frequency/gain, high frequency/gain (GS 40 02 00...03).
+    public var gsEQ = SIMD4<UInt8>(0, 64, 0, 64)
+    public var gsEQParts: UInt16 = .max
     public var chorusRateHz: Float
     public var chorusDepthMs: Float
     /// 0...1 System Delay send level.

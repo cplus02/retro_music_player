@@ -79,6 +79,8 @@ public struct ChannelTelemetry: Sendable, Equatable {
     public var port: UInt8
     public var channel: UInt8
     public var program: UInt8
+    public var appliedSource: PresetSourceID?
+    public var customTimbre: Bool
     public var bankMSB: UInt8
     public var bankLSB: UInt8
     public var isDrum: Bool
@@ -92,6 +94,7 @@ public struct ChannelTelemetry: Sendable, Equatable {
     public var pan: UInt8
     public var reverbSend: UInt8
     public var chorusSend: UInt8
+    public var effects: ChannelEffectsSnapshot
     public var pitchBend: UInt16
     public var lastFallback: PresetFallbackInfo?
 
@@ -100,13 +103,16 @@ public struct ChannelTelemetry: Sendable, Equatable {
         bankMSB: UInt8, bankLSB: UInt8, isDrum: Bool,
         activeMaskLo: UInt64, activeMaskHi: UInt64, volume: UInt8 = 100,
         pan: UInt8 = 64, reverbSend: UInt8 = 40, chorusSend: UInt8 = 0,
+        appliedSource: PresetSourceID? = nil, customTimbre: Bool = false,
         pitchBend: UInt16 = 8192, lastFallback: PresetFallbackInfo? = nil,
-        xgKitBank: UInt8? = nil
+        xgKitBank: UInt8? = nil, effects: ChannelEffectsSnapshot = .init()
     ) {
         self.backend = backend
         self.port = port
         self.channel = channel
         self.program = program
+        self.appliedSource = appliedSource
+        self.customTimbre = customTimbre
         self.bankMSB = bankMSB
         self.bankLSB = bankLSB
         self.isDrum = isDrum
@@ -117,6 +123,7 @@ public struct ChannelTelemetry: Sendable, Equatable {
         self.pan = pan
         self.reverbSend = reverbSend
         self.chorusSend = chorusSend
+        self.effects = effects
         self.pitchBend = pitchBend
         self.lastFallback = lastFallback
     }
@@ -2209,26 +2216,37 @@ public final class SequencerEngine: @unchecked Sendable {
             )
         }
         for b in 0..<min(backends.count, engines.count) {
+            let capabilities = backends[b].capabilities
             for p in 0..<min(engines[b].portCount, Self.bucketPorts) {
+                guard let port = engines[b].portState(port: UInt8(p)) else { continue }
                 for c in 0..<16 {
-                    let state = engines[b].channelState(port: UInt8(p), channel: UInt8(c))
+                    let state = port.channels[c]
+                    let source: PresetSourceID?
+                    if !state.unresolved, case .catalog(let id, _, _) = state.selection {
+                        source = id
+                    } else {
+                        source = nil
+                    }
                     let idx = ((b * Self.bucketPorts) + p) * 16 + c
                     onTelemetry(
                         ChannelTelemetry(
                             backend: UInt8(b), port: UInt8(p), channel: UInt8(c),
-                            program: state?.program ?? 0,
-                            bankMSB: state?.bankMSB ?? 0,
-                            bankLSB: state?.bankLSB ?? 0,
-                            isDrum: state?.isPercussion ?? false,
+                            program: state.program ?? 0,
+                            bankMSB: state.bankMSB ?? 0,
+                            bankLSB: state.bankLSB ?? 0,
+                            isDrum: state.isPercussion,
                             activeMaskLo: telemetryBuckets[idx * 2],
                             activeMaskHi: telemetryBuckets[idx * 2 + 1],
-                            volume: state?.controllers[7] ?? 100,
-                            pan: state?.controllers[10] ?? 64,
-                            reverbSend: state?.controllers[91] ?? 40,
-                            chorusSend: state?.controllers[93] ?? 0,
-                            pitchBend: state?.pitchBend ?? 8192,
-                            lastFallback: state?.lastFallback,
-                            xgKitBank: state?.xgKitBank
+                            volume: state.controllers[7],
+                            pan: state.controllers[10],
+                            reverbSend: capabilities.contains(.nativeSynthParameters)
+                                ? state.effectiveReverbSend : state.controllers[91],
+                            chorusSend: state.controllers[93], appliedSource: source,
+                            customTimbre: backends[b].usesCustomTimbre(port: UInt8(p), channel: UInt8(c)),
+                            pitchBend: state.pitchBend,
+                            lastFallback: state.lastFallback,
+                            xgKitBank: state.xgKitBank,
+                            effects: port.channelEffects(c, capabilities: capabilities)
                         )
                     )
                 }

@@ -22,6 +22,8 @@ struct BrowserState {
     var navVisible = 10
     var trackVisible = 10
     var queueVisible = 10
+    var queuePosition = ""
+    var queueDuration = ""
     var lastClickAt: Date = .distantPast
     var lastClickRow = -1
     var lastClickContext = ""
@@ -519,11 +521,30 @@ extension Session {
         }
     }
 
+    /// Refresh alongside the rows, not on every frame. The server's index is one-based.
+    func updateQueueFooter(_ data: Row) {
+        browser.queuePosition = "共 \(queueRows.count) 首"
+        if let current = data["currentIndex"] as? Int {
+            browser.queuePosition += " · 目前播放第 \(current) 首"
+        }
+        guard let seconds = data["knownDurationSeconds"] as? Double,
+            let unknown = data["unknownDurationCount"] as? Int,
+            unknown == 0 || unknown < queueRows.count
+        else {
+            browser.queueDuration = "總時長未知"
+            return
+        }
+        browser.queueDuration = unknown == 0
+            ? "總時長 \(clockText(seconds))"
+            : "已知 \(clockText(seconds)) · 未知 \(unknown)"
+    }
+
     func drawQueue(_ box: Box) {
         guard box.w > 0, box.h > 0 else { return }
-        let hasFooter = box.h >= 4
-        let listHeight = hasFooter ? box.h - 2 : box.h - 1  // header + rows
-        browser.queueVisible = max(listHeight, 0)
+        // Keep at least one selectable row before adding duration, then position.
+        let footerRows = box.h >= 5 ? 2 : (box.h >= 3 ? 1 : 0)
+        let listHeight = box.h - 1 - footerRows
+        browser.queueVisible = listHeight
         let offset = browseScroll(
             selected: queueIndex, total: queueRows.count,
             visible: listHeight, stored: browser.queueScroll)
@@ -541,7 +562,7 @@ extension Session {
         put(titleX, box.y, "標題", .muted, width: titleW, bold: true)
         put(durX, box.y, "時長", .muted, width: durW, bold: true)
 
-        if queueRows.isEmpty {
+        if queueRows.isEmpty && listHeight > 0 {
             put(titleX, box.y + 1, "（佇列是空的）", .muted, width: max(box.w - markerW - indexW - 1, 0))
         } else {
             for visibleRow in 0..<max(listHeight, 0) {
@@ -580,14 +601,11 @@ extension Session {
             }
         }
 
-        if hasFooter {
-            var footer = "共 \(queueRows.count) 首"
-            if let current = queueCurrentID,
-                let i = queueRows.firstIndex(where: { str($0, "id") == current })
-            {
-                footer += " · 目前播放第 \(i + 1) 首"
-            }
-            put(box.x, box.bottom - 1, footer, .muted, width: box.w)
+        if footerRows == 2 {
+            put(box.x, box.bottom - 2, browser.queuePosition, .muted, width: box.w)
+        }
+        if footerRows > 0 {
+            put(box.x, box.bottom - 1, browser.queueDuration, .muted, width: box.w)
         }
     }
 
@@ -1052,8 +1070,10 @@ extension Session {
             await browseActivateNavItem(items[i])
 
         case .queue:
-            let i = browser.queueScroll + (y - box.y - 1)  // row 0 is the header
-            guard i >= 0, queueRows.indices.contains(i) else { return }
+            let row = y - box.y - 1  // exclude header and both footer lines, even when scrolled
+            guard (0..<browser.queueVisible).contains(row) else { return }
+            let i = browser.queueScroll + row
+            guard queueRows.indices.contains(i) else { return }
             queueIndex = i
             browseSyncQueueID()
             if browseRegisterClick(context: "queue", row: i) {

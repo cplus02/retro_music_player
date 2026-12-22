@@ -1584,6 +1584,78 @@
         }
       }
     },
+    "queue.totalDuration": {
+      "comment": "Views/AppleMusic/QueueColumnView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "總時長 %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Total duration: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合計時間：%@"
+          }
+        }
+      }
+    },
+    "queue.partialDuration": {
+      "comment": "Views/AppleMusic/QueueColumnView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已知 %@ · %lld 首未知"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Known: %@ · %lld unknown"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "判明分：%@ · %lld曲不明"
+          }
+        }
+      }
+    },
+    "queue.unknownDuration": {
+      "comment": "Views/AppleMusic/QueueColumnView.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "總時長未知"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Total duration unknown"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合計時間：不明"
+          }
+        }
+      }
+    },
     "copy.queueSection": {
       "comment": "Design/DesignTokens.swift:305",
       "extractionState": "manual",

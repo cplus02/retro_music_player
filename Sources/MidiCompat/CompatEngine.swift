@@ -299,7 +299,6 @@ public struct CompatEngine: Sendable {
     private mutating func applyBackendDefaults(port: Int) {
         if configs[port].caps.contains(.nativeSynthParameters) {
             ports[port].effectParams = .fluidSynthDefault
-            for channel in 0..<16 { ports[port].channels[channel].controllers[91] = 0 }
         }
         if configs[port].caps.contains(.ymfmidi) {
             applyYmfmidiDriverDefaults(port: port)
@@ -322,6 +321,9 @@ public struct CompatEngine: Sendable {
         port: Int, channel: Int, controller: UInt8, value: UInt8, into output: inout CompatOutput
     ) {
         ports[port].channels[channel].controllers[Int(controller)] = value
+        if controller == 91 {
+            ports[port].channels[channel].reverbSendEnabled = value > 0
+        }
         // ymfmidi original driver ignores CC121 outright: forward the raw
         // message and touch nothing — no RP-015 reset of tracked state, no
         // compensation events (a centred pitch-bend would reach the driver
@@ -952,6 +954,42 @@ public struct CompatEngine: Sendable {
         case .masterCoarseTuning(let semitones):
             ports[port].masterCoarseSemitones = semitones
             emitMasterTuning(port: port, into: &output)
+        case .gsPartSend(let channel, let controller, let value):
+            guard configs[port].caps.contains(.gsSystemEffects) else { return }
+            processCC(port: port, channel: Int(channel), controller: controller, value: value, into: &output)
+        case .gsDelayParameter, .gsEQParameter, .gsPartEQ, .gsChorusParameter,
+            .gsInsertionType, .gsInsertionParameter, .gsPartInsertion:
+            guard configs[port].caps.contains(.gsSystemEffects) else { return }
+            var params = ports[port].effectParams
+            switch decoded {
+            case .gsInsertionType(let type):
+                params.insertionType = type
+                params.insertionValues = .init(repeating: 0xFF)
+            case .gsInsertionParameter(let address, let value):
+                guard address < 32 else { return }
+                params.insertionValues[Int(address)] = value
+            case .gsPartInsertion(let channel, let enabled):
+                let mask = UInt16(1) << channel
+                if enabled { params.insertionParts |= mask } else { params.insertionParts &= ~mask }
+            case .gsChorusParameter(let address, let value):
+                guard (0x39...0x40).contains(address) else { return }
+                params.gsChorus[Int(address - 0x39)] = value
+                if address == 0x3D { params.chorusRateHz = Float(value) * 0.122 }
+                if address == 0x3E { params.chorusDepthMs = (Float(value) + 1) / 3.2 }
+            case .gsDelayParameter(let index, let value):
+                guard index <= 10 else { return }
+                if index == 0 { params.gsDelay = .init(repeating: 0xFF) }
+                params.gsDelay[Int(index)] = value
+            case .gsEQParameter(let index, let value):
+                guard index < 4 else { return }
+                params.gsEQ[Int(index)] = value
+            case .gsPartEQ(let channel, let enabled):
+                let mask = UInt16(1) << channel
+                if enabled { params.gsEQParts |= mask } else { params.gsEQParts &= ~mask }
+            default: return
+            }
+            ports[port].effectParams = params
+            output.appendCall(.setEffectParameters(port: UInt8(port), params: params))
         case .effect(let macro):
             processEffectMacro(port: port, macro: macro, into: &output)
         case .mtsPassthrough:
@@ -1046,6 +1084,8 @@ public struct CompatEngine: Sendable {
     ) {
         let caps = configs[port].caps
         let supplemental = caps.contains(.supplementalReverb)
+        let gsEffects = caps.contains(.gsSystemEffects)
+        if case .gm2ChorusType(let value) = macro, value > 5 { return }
         if caps.contains(.nativeSynthParameters) {
             switch macro {
             case .gsReverbMacro(5...7), .gsReverbCharacter(5...7), .gm2ReverbType(8),
@@ -1054,6 +1094,7 @@ public struct CompatEngine: Sendable {
                 dedupEmit(port: port, bit: Self.diagVariation, code: .unsupportedEffect, into: &output)
                 return
             case .gsChorusMacro(4...7), .gm2ChorusType(4...5):
+                if gsEffects { break }
                 dedupEmit(port: port, bit: Self.diagVariation, code: .unsupportedEffect, into: &output)
                 return
             default: break
@@ -1069,7 +1110,7 @@ public struct CompatEngine: Sendable {
             case .gsReverbTime, .gsReverbDelayFeedback:
                 .reverb
             case .gsChorusMacro(let m):
-                (m == 6 || m == 7) ? .variationEffect : .chorus
+                (m == 6 || m == 7) ? (gsEffects ? .gsSystemEffects : .variationEffect) : .chorus
             case .gsChorusLevel:
                 .chorus
             case .gm2ReverbType, .gm2ReverbTime:
@@ -1083,7 +1124,30 @@ public struct CompatEngine: Sendable {
                 port: port, bit: diagBit(for: required), code: .unsupportedEffect, into: &output)
             return
         }
-        let (params, code) = fxMapper.apply(macro, onto: ports[port].effectParams)
+        var (params, code) = fxMapper.apply(macro, onto: ports[port].effectParams)
+        if gsEffects {
+            switch macro {
+            case .gsChorusMacro(let type), .gm2ChorusType(let type):
+                guard type <= 7 else { return }
+                // GS short delays use the chorus send, never the independent CC94 bus.
+                if type >= 4 {
+                    params = ports[port].effectParams
+                    params.chorusRateHz = type >= 6 ? 0 : (type == 4 ? 2 : 1) * 0.122
+                    params.chorusDepthMs = type >= 6 ? 40 : (type == 4 ? 25 : 6) / 3.2
+                }
+                params.gsChorus = .init(repeating: 0xFF)
+                params.chorusProgram = type
+                params.chorusLevel = 1
+            case .gsChorusLevel(let level):
+                // The replacement GS chorus, unlike a normalized send, has unity at 64.
+                params.chorusLevel = Float(level) / 64
+            case .gm2ChorusModRate(let rate):
+                params.gsChorus[4] = rate
+            case .gm2ChorusModDepth(let depth):
+                params.gsChorus[5] = depth
+            default: break
+            }
+        }
         ports[port].effectParams = params
         output.appendCall(.setEffectParameters(port: UInt8(port), params: params))
         if let code {

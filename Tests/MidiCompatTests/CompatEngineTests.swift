@@ -171,9 +171,13 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     var arena = PayloadArena()
     let backend = RecordingBackend(supportedPortCount: 4, capabilities: caps)
     var output = CompatOutput()
-    #expect(engine.channelState(port: 0, channel: 0)!.controllers[91] == 0)
+    let initial = engine.channelState(port: 0, channel: 0)!
+    #expect(initial.controllers[91] == 40 && initial.reverbSendEnabled)
+    #expect(initial.effectiveReverbSend == 40)
     run(&engine, cc(0, 91, 40), backend: backend, output: &output)
-    #expect(engine.channelState(port: 0, channel: 0)!.controllers[91] == 40)
+    let explicit = engine.channelState(port: 0, channel: 0)!
+    #expect(explicit == initial)
+    #expect(explicit.controllers[91] == 40 && explicit.effectiveReverbSend == 40)
     let unsupported: [EffectMacroEvent] = [
         .gsReverbMacro(6), .gsChorusMacro(7), .gsChorusMacro(4), .gm2ChorusType(5),
         .gsReverbMacro(5), .gm2ReverbType(8),
@@ -184,8 +188,75 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     }
     #expect(engine.portState(port: 0)!.effectParams == .fluidSynthDefault)
     run(&engine, sysEx(.reset(.gs), arena: &arena), backend: backend, output: &output)
-    #expect(engine.channelState(port: 0, channel: 0)!.controllers[91] == 0)
+    #expect(engine.channelState(port: 0, channel: 0) == initial)
     #expect(engine.portState(port: 0)!.effectParams == .fluidSynthDefault)
+}
+
+@Test func reverbSendIsChannelLocalAndSurvivesCC121ButNotSystemReset() {
+    let caps: BackendCapabilities = [.presetSelection, .nativeSynthParameters, .reverb]
+    var engine = CompatEngine(profiles: [(.gs, caps, [:]), (.gs, caps, [:])])
+    let backend = RecordingBackend(supportedPortCount: 2, capabilities: caps)
+    var output = CompatOutput()
+    var arena = PayloadArena()
+    run(&engine, voice(.controlChange, channel: 0, data1: 91, data2: 85, port: 1),
+        backend: backend, output: &output)
+    for value: UInt8 in [1, 127, 40, 80, 0] {
+        run(&engine, cc(0, 91, value), backend: backend, output: &output)
+        #expect(backend.events.last?.event == .controlChange(controller: 91, value: value))
+        run(&engine, cc(0, 121, 0), backend: backend, output: &output)
+        let state = engine.channelState(port: 0, channel: 0)!
+        #expect(state.controllers[91] == value && state.effectiveReverbSend == value)
+        #expect(state.reverbSendEnabled == (value > 0))
+        #expect(engine.channelState(port: 0, channel: 1)?.effectiveReverbSend == 40)
+    }
+    run(&engine, sysEx(.reset(.gs), arena: &arena), backend: backend, output: &output)
+    let reset = engine.channelState(port: 0, channel: 0)!
+    #expect(reset.controllers[91] == 40 && reset.effectiveReverbSend == 40)
+    #expect(engine.channelState(port: 1, channel: 0)?.effectiveReverbSend == 85)
+}
+
+@Test func gsSystemEffectsStayOnSeparateBuses() {
+    let caps: BackendCapabilities = [.nativeSynthParameters, .reverb, .chorus, .gsSystemEffects]
+    var engine = makeEngine(standard: .gs, caps: caps)
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: caps)
+    var output = CompatOutput()
+    func apply(_ message: DecodedSysEx) {
+        run(&engine, sysEx(message, arena: &arena), backend: backend, output: &output)
+    }
+    apply(.gsDelayParameter(index: 0, value: 4))
+    apply(.gsDelayParameter(index: 8, value: 21))
+    apply(.gsEQParameter(index: 1, value: 76))
+    apply(.gsPartEQ(channel: 2, enabled: false))
+    for program: UInt8 in 4...7 {
+        apply(.effect(.gsChorusMacro(program)))
+        let fx = engine.portState(port: 0)!.effectParams
+        #expect(fx.chorusProgram == program && fx.chorusLevel == 1)
+        #expect(fx.gsDelay[0] == 4 && fx.gsDelay[8] == 21)
+        #expect(fx.gsEQ[1] == 76 && fx.gsEQParts == 0xFFFB)
+        #expect(engine.channelState(port: 0, channel: 0)?.effectiveReverbSend == 40)
+    }
+    apply(.effect(.gm2ChorusType(6)))
+    #expect(output.callCount == 0)
+    apply(.gsDelayParameter(index: 0, value: 2))
+    #expect(engine.portState(port: 0)!.effectParams.gsDelay[8] == 0xFF)
+    apply(.gsInsertionType(0x0111))
+    apply(.gsInsertionParameter(address: 3, value: 90))
+    apply(.gsPartInsertion(channel: 3, enabled: true))
+    apply(.effect(.gm2ChorusType(4)))
+    apply(.gsChorusParameter(address: 0x3B, value: 108))
+    apply(.gsChorusParameter(address: 0x3F, value: 64))
+    let patch = engine.portState(port: 0)!.effectParams
+    #expect(patch.insertionType == 0x0111 && patch.insertionParts == 8)
+    #expect(patch.insertionValues[3] == 90 && patch.insertionValues[0x17] == 255)
+    #expect(patch.gsChorus[2] == 108 && patch.gsChorus[6] == 64)
+    apply(.gsInsertionType(0x0110))
+    #expect(engine.portState(port: 0)?.effectParams.insertionValues[3] == 255)
+    #expect(engine.portState(port: 0)?.effectParams.insertionParts == 8)
+    apply(.gsPartSend(channel: 2, controller: 93, value: 65))
+    #expect(engine.channelState(port: 0, channel: 2)?.controllers[93] == 65)
+    apply(.reset(.gs))
+    #expect(engine.portState(port: 0)?.effectParams == .fluidSynthDefault)
 }
 
 @Test func supplementalReverbOnlyAcceptsReverbBusPrograms() {
@@ -199,13 +270,14 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     }
     apply(.gsReverbMacro(6))
     #expect(engine.portState(port: 0)?.effectParams.reverbType == .delay)
-    #expect(engine.channelState(port: 0, channel: 0)?.controllers[91] == 0)
+    #expect(engine.channelState(port: 0, channel: 0)?.controllers[91] == 40)
+    #expect(engine.channelState(port: 0, channel: 0)?.effectiveReverbSend == 40)
     apply(.gsReverbDelayFeedback(0))
     #expect(engine.portState(port: 0)?.effectParams.reverbDelayFeedback == 0)
     apply(.gsReverbLevel(32))
     #expect(engine.portState(port: 0)?.effectParams.reverbLevel == 0.5)
     apply(.gsReverbCharacter(7))
-    #expect(engine.portState(port: 0)?.effectParams.reverbDelayTimeMs == 350)
+    #expect(engine.portState(port: 0)?.effectParams.reverbDelayTimeMs == 112.40625)  // Character keeps Time 32
     apply(.gsReverbMacro(5))
     #expect(engine.portState(port: 0)?.effectParams.reverbType == .plate)
     apply(.gsReverbMacro(3))

@@ -184,6 +184,7 @@ final class Session {
             let follow = selected == nil || selected == queueCurrentID
             queueRows = items
             queueCurrentID = data["currentID"] as? String
+            updateQueueFooter(data)
             let target = follow ? queueCurrentID : selected
             queueIndex =
                 target.flatMap { id in items.firstIndex { str($0, "id") == id } }

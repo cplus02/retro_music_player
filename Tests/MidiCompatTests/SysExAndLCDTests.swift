@@ -183,6 +183,21 @@ private func effectParams() -> EffectParameters {
 
 // MARK: - Effect macro decode
 
+@Test func gsSystemEffectsDecodeValidParametersAndPartNumbers() {
+    func events(_ a: UInt8, _ b: UInt8, _ data: [UInt8]) -> [DecodedSysEx] {
+        decoder.decode(dt1(0x10, 0x42, [0x40, a, b], data)).events
+    }
+    #expect(events(1, 0x50, [9, 8, 0, 121, 120]) == [
+        .gsDelayParameter(index: 0, value: 9), .gsDelayParameter(index: 4, value: 120)])
+    #expect(events(2, 0, [2, 52, 1, 77]) == [
+        .gsEQParameter(index: 1, value: 52), .gsEQParameter(index: 2, value: 1)])
+    #expect(events(0x40, 0x20, [0]) == [.gsPartEQ(channel: 9, enabled: false)])
+    #expect(events(0x11, 0x21, [63, 40]) == [
+        .gsPartSend(channel: 0, controller: 93, value: 63),
+        .gsPartSend(channel: 0, controller: 91, value: 40)])
+    #expect(events(0x11, 0x2C, [85]) == [.gsPartSend(channel: 0, controller: 94, value: 85)])
+}
+
 @Test func gsEffectBlockWalk() {
     // 30 macro, 31 character, 32 skipped, 33 level, 34 time.
     let r = decoder.decode(dt1(0x10, 0x42, [0x40, 0x01, 0x30], [3, 3, 0, 64, 100]))
@@ -192,7 +207,13 @@ private func effectParams() -> EffectParameters {
             .effect(.gsReverbLevel(64)), .effect(.gsReverbTime(100)),
         ])
     let c = decoder.decode(dt1(0x10, 0x42, [0x40, 0x01, 0x38], [2, 0, 96]))
-    #expect(c.events == [.effect(.gsChorusMacro(2)), .effect(.gsChorusLevel(96))])
+    #expect(c.events == [.effect(.gsChorusMacro(2)), .gsChorusParameter(address: 0x39, value: 0),
+                         .effect(.gsChorusLevel(96))])
+    #expect(decoder.decode(dt1(16, 66, [64, 3, 0], [1])).events.isEmpty)
+    #expect(decoder.decode(dt1(16, 66, [64, 3, 0], [1, 17, 0, 96])).events == [
+        .gsInsertionType(0x0111), .gsInsertionParameter(address: 3, value: 96)])
+    #expect(decoder.decode(dt1(16, 66, [64, 65, 34], [1])).events == [
+        .gsPartInsertion(channel: 0, enabled: true)])
 }
 
 
@@ -299,10 +320,10 @@ private func effectParams() -> EffectParameters {
             .effect(.gm2ChorusType(3)), .effect(.gm2ChorusModRate(0x20)),
             .effect(.gm2ChorusModDepth(0x10)),
         ])
-    // Feedback (03) / send-to-reverb (04) / unknown slot / wide widths: ignored.
     #expect(
-        decoder.decode(universal([0x04, 0x05, 0x01, 0x01, 0x01, 0x01, 0x02, 0x03, 0x10])).events
-            .isEmpty)
+        decoder.decode(universal([0x04, 0x05, 1, 1, 1, 1, 2, 3, 16, 4, 32])).events == [
+            .gsChorusParameter(address: 0x3B, value: 16), .gsChorusParameter(address: 0x3F, value: 32)])
+    // Unknown slots and wide widths are ignored.
     #expect(
         decoder.decode(universal([0x04, 0x05, 0x01, 0x01, 0x01, 0x01, 0x03, 0x00, 0x01])).events
             .isEmpty)

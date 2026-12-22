@@ -10,6 +10,7 @@ See **GPL/LGPL corresponding source** below for source downloads and rebuild ste
 
 | Component | Version | License | Role |
 | :--- | :--- | :--- | :--- |
+| SpessaSynth Core | 4.4.16 | Apache-2.0 | Selected GS effects ported to native Swift and calibrated against the upstream DSP |
 | FluidSynth | 2.6.4 | LGPL-2.1-or-later | Main SoundFont (SF2/SF3/DLS) synth, dynamic `.dylib` |
 | libsndfile | 1.2.2 | LGPL-2.1-or-later (embeds GSM610 TU Berlin, ALAC Apache-2.0 and G72x Sun notices — see below) | Sample I/O for FluidSynth (static, PIC) |
 | libogg | 1.3.6 | BSD-3-Clause | Ogg container for SF3 (static) |
@@ -35,6 +36,16 @@ MIT, notice below) and `TestData/Licensed/` (see `docs/TEST_DATA_LICENSES.md`
 for individual credits and terms) are test inputs, not app resources.
 
 ## License notes
+
+### SpessaSynth Core (Apache-2.0)
+
+Copyright © 2026 Spessasus. [Upstream GS effects and implementation notes](https://github.com/spessasus/spessasynth_core/tree/4a6935c3fedc48eb47b378d462e4bd26529c7779/src/synthesizer/audio_engine/effects/gs/implementation).
+RMP contributors adapted the 64 SC-88Pro insertion programs, shared filters,
+delay lines and conversion tables, system EQ and selected GS send effects to Swift
+in `Sources/MidiBackends/Effects/`, changing buffer management, effect sends
+and real-time state handling. The reference runner is for offline comparisons;
+no JavaScript runtime or Roland binary is distributed. The complete Apache
+License 2.0 text reproduced under libsndfile/ALAC below also applies here.
 
 ### LGPL-2.1 components (FluidSynth, libsndfile, libmt32emu, libsoxr)
 
@@ -69,7 +80,8 @@ comes from each component's own headers, not from the licence text alone.
   `Scripts/patches/fluidsynth-sfloader-accessor.patch` adds
   `fluid_synth_get_sfloader()` for memory-DLS loading;
   `Scripts/patches/fluidsynth-port-effects.patch` adds optional contiguous
-  MIDI channel grouping and per-group reset for native effects.
+  MIDI channel grouping and per-group reset for native effects. A zero CC91
+  gates new reverb input per channel, including SoundFont generator sends.
   Both patches are part of the corresponding
   source for the shipped dylib (see "GPL/LGPL corresponding source" below).
 

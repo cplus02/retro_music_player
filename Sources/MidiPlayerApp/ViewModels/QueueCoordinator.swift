@@ -96,6 +96,47 @@ public final class QueueCoordinator {
     /// (by item id): each queue item is indexed exactly once per session.
     private var durationIndexedItemIDs: Set<UUID> = []
 
+    struct QueueDuration {
+        var knownSeconds = 0.0
+        var unknownCount = 0
+
+        var clock: String {
+            DesignTokens.Copy.clockText(knownSeconds, hours: knownSeconds >= 3600)
+        }
+    }
+
+    @ObservationIgnored private var durationCache: (
+        queueRevision: Int, libraryRevision: Int, summary: QueueDuration
+    )?
+
+    /// Original duration of every slot, including duplicates, played and skipped tracks.
+    /// Observe the array even on cache hits: queue.revision itself is observation-ignored.
+    var queueDuration: QueueDuration {
+        let items = queue.queue
+        let revision = queue.revision
+        let libraryRevision = library.revision
+        if let cache = durationCache, cache.queueRevision == revision,
+            cache.libraryRevision == libraryRevision
+        {
+            return cache.summary
+        }
+        var summary = QueueDuration()
+        if !items.isEmpty {
+            let lookup = library.durationLookup()
+            for item in items {
+                guard let seconds = knownDuration(of: item, lookup: lookup),
+                    summary.knownSeconds + seconds < Double(Int.max)
+                else {
+                    summary.unknownCount += 1
+                    continue
+                }
+                summary.knownSeconds += seconds
+            }
+        }
+        durationCache = (revision, libraryRevision, summary)
+        return summary
+    }
+
     // MARK: - Short-track skip preference
 
     /// 來源清單的清單級設定（nil = 未覆寫，沿用系統級）。由

@@ -22,7 +22,10 @@ RMP_RAW_STRICT=1 swift test -c release --scratch-path "$build" --filter RawBasel
 
 - E21 程式產生 GS reset、Hall 2、CC91、弦樂。0.55 秒放鍵、0.6 秒曲終，曲終一秒後仍有尾音。Type 2 沿用既有雙段測試，在零起算 frame 20137 靜音一格，下一格進第二段；未限幅的峰值可超過 1。兩者都不經檔案解析。
 - 舊音場會影響作品。`SoundStageSettings.resolved` 的手動倍率或自動衰減經 `applySongReverbScale` 回寫 FluidSynth 的 `PortEffectsUnit`，改變作品殘響回送，連兩次共有區間的樣本都不同。另一路是舊 `runSoundStage` 後才量 RMS，會影響尾音停止判定；本例倍率 1 時沒有量到長度差，不能推論所有曲目都不受影響。
-- 2026-12-22 起，FluidSynth 使用內建殘響與合唱，CC91 預設 0；作品的 CC、音色庫發送量和可對應的 GS/GM2 參數仍有效。2.0.0 正式版不模擬 Delay、Plate、Feedback Chorus 或 Flanger。自 2.0.1 起，只有在作品選用 GS Plate／Delay（含 Panning Delay 的中央回音近似）或 GM2 Plate 時，才用 `PortEffectsUnit` 取代該埠的原生殘響回送；輸入只取各聲道明確的 CC91，原生合唱保留。這些作品效果也包含於原音匯出，不啟用獨立 CC94、Feedback Chorus 或 Flanger。`Scripts/patches/fluidsynth-port-effects.patch` 僅處理 16 聲道一組的路由及逐埠清空，避免不同埠共用尾音。S-MU2000 不經此路徑。
+- FluidSynth 在 GS 新曲與 GS Reset 後，一般聲部的 CC91 實際發送量預設為 40，與明確送 40 相同。只選 Hall 不改變發送量，CC121 也保留發送。明確送 0 會停止新輸入（含音色庫內建發送），不截斷既有尾音。非 GS 標準不套用這項預設。`Scripts/patches/fluidsynth-port-effects.patch` 在原生音符層實施發送控制，另負責逐埠路由與重設。上述 E21 在發聲前已送 CC91=127；預設值另由 `Scripts/gs-reference/render.ts` 驗證。
+- GS Plate／Delay、GM2 Plate 使用 `PortEffectsUnit` 替代原生殘響。GS Delay／Panning Delay 採回授延遲與左右抽頭；與 CC94 的獨立 System Delay 分開。GS 合唱 4–7、GM2 合唱 4–5 或需要特殊控制與回送時改走 CC93 替代處理。支援 Chorus → Reverb、Chorus → Delay、Delay → Reverb。XG 的 CC94 不當成 GS Delay。GS 雙頻 EQ 預設 0 dB 旁路。
+- GS Insertion 依作品的型號與 Part 開關啟用，每埠將指定聲部合併送至同一組效果器。啟用後使用獨立的殘響發送（DT1 `40 03 17`，預設 40，送 0 關閉），不沿用一般聲部的 CC91。未指定、Thru 或未知型號保留原聲部及其發送路徑。支援 SC-88Pro 64 種型號、20 個參數位址與效果回送。這些是作品效果，包含在原音匯出，不經 SharedMixer 校正。S-MU2000 不經這條路徑。
+- [離線比對方式](../Scripts/gs-reference/README.md)：以 SpessaSynth Core 為軟體參照，不代表實機完全相同。直接寫入參數和 EFX Control Source／Depth 的即時控制器映射不同，後者尚未接入。原生 Hall、合唱及其他未替代的 FluidSynth 處理不宣稱與參照相同。
 - 嚴格模式使用現行 GS 和未改變的 Type 2；舊 GS 僅供比較。另在 GS 開啟 EQ、殘響和串音後比對受保護路徑的輸入。舊倍率 0 只是歷史反例，不是預期值；啟動時不讀舊音場設定，也不改寫音源的作品效果。
 
 ## 接入後的輸出規則

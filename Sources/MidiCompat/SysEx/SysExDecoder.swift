@@ -53,6 +53,14 @@ public enum DecodedSysEx: Sendable, Equatable {
     case partCoarseTuning(channel: UInt8, semitones: Int8)
     case xgPartPan(channel: UInt8, value: UInt8)
     case effect(EffectMacroEvent)
+    case gsChorusParameter(address: UInt8, value: UInt8)
+    case gsInsertionType(UInt16)
+    case gsInsertionParameter(address: UInt8, value: UInt8)
+    case gsPartInsertion(channel: UInt8, enabled: Bool)
+    case gsDelayParameter(index: UInt8, value: UInt8)
+    case gsEQParameter(index: UInt8, value: UInt8)
+    case gsPartEQ(channel: UInt8, enabled: Bool)
+    case gsPartSend(channel: UInt8, controller: UInt8, value: UInt8)
     /// Full message bytes with Device ID rewritten to 0x7F (caller arenas it).
     case mtsPassthrough(data: [UInt8])
     case scaleTuning(channel: UInt8, tuning: OctaveTuning)
@@ -182,7 +190,9 @@ public struct SysExDecoder: Sendable {
             case (0x0102, 0): events.append(.effect(.gm2ChorusType(value)))
             case (0x0102, 1): events.append(.effect(.gm2ChorusModRate(value)))
             case (0x0102, 2): events.append(.effect(.gm2ChorusModDepth(value)))
-            default: break  // Feedback / send-to-reverb / unknown: not renderable.
+            case (0x0102, 3): events.append(.gsChorusParameter(address: 0x3B, value: value))
+            case (0x0102, 4): events.append(.gsChorusParameter(address: 0x3F, value: value))
+            default: break
             }
             i += 2
         }
@@ -223,6 +233,13 @@ public struct SysExDecoder: Sendable {
         let bytes = Array(data)
         while i < bytes.count {
             let a = addr + i
+            // EFX TYPE is a single two-byte value, not two independent writes.
+            if a == 0x40_0300 {
+                guard i + 1 < bytes.count else { break }
+                events.append(.gsInsertionType(UInt16(bytes[i]) << 8 | UInt16(bytes[i + 1])))
+                i += 2
+                continue
+            }
             // Master Tune (40 00 00): four 4-bit nibbles, 0x0400 = 0, 0.1 cent/step.
             if a == 0x40_0000 {
                 if bytes.count - i >= 4 {
@@ -258,7 +275,40 @@ public struct SysExDecoder: Sendable {
                 events.append(.masterCoarseTuning(semitones: keyShift(value)))
             case 0x40_0138: events.append(.effect(.gsChorusMacro(value)))
             case 0x40_013A: events.append(.effect(.gsChorusLevel(value)))
+            case 0x40_0139 where value <= 7, 0x40_013B...0x40_0140:
+                events.append(.gsChorusParameter(address: UInt8(a & 0xFF), value: value))
+            case 0x40_0303...0x40_0319:
+                events.append(.gsInsertionParameter(address: UInt8(a & 0xFF), value: value))
+            case 0x40_031F where value <= 1:
+                events.append(.gsInsertionParameter(address: 0x1F, value: value))
+            case 0x40_0150...0x40_015A:
+                let index = UInt8(a - 0x40_0150)
+                switch index {
+                case 0 where value > 9, 1 where value > 7: break
+                case 2 where !(1...115).contains(value): break
+                case 3, 4:
+                    if (1...120).contains(value) {
+                        events.append(.gsDelayParameter(index: index, value: value))
+                    }
+                default: events.append(.gsDelayParameter(index: index, value: value))
+                }
+            case 0x40_0200...0x40_0203:
+                let index = UInt8(a - 0x40_0200)
+                if index.isMultiple(of: 2) ? value <= 1 : (52...76).contains(value) {
+                    events.append(.gsEQParameter(index: index, value: value))
+                }
             default:
+                let gsPart = gsPartChannel(UInt8((a >> 8) & 0x0F))
+                switch a & 0xFFF0FF {
+                case 0x404022 where value <= 1:
+                    events.append(.gsPartInsertion(channel: gsPart, enabled: value == 1))
+                case 0x404020 where value <= 1:
+                    events.append(.gsPartEQ(channel: gsPart, enabled: value == 1))
+                case 0x401021, 0x401022, 0x40102C:
+                    let cc: UInt8 = a & 0xFF == 0x21 ? 93 : (a & 0xFF == 0x22 ? 91 : 94)
+                    events.append(.gsPartSend(channel: gsPart, controller: cc, value: value))
+                default: break
+                }
                 // Part Key Shift (40 1p 16). The Fine offset (40 1p 17) is a
                 // Hz offset, not a pitch shift in cents: not modelled.
                 if a & 0xFFF0FF == 0x401016 {

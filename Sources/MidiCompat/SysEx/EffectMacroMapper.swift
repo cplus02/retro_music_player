@@ -44,15 +44,21 @@ public struct EffectMacroMapper: Sendable {
             return (mapGSReverbType(character, onto: current, presetTime: false), nil)
         case .gsReverbLevel(let value):
             var next = current
-            next.reverbLevel = Self.returnLevel(value)
+            next.gsReverbLevel = min(value, 127)
+            next.reverbLevel = next.gsReverbDelay ? Float(min(value, 127)) / 64 : Self.returnLevel(value)
             return (next, nil)
         case .gsReverbTime(let value):
             var next = current
-            next.reverbTime = Float(value) / 127
+            next.gsReverbTime = min(value, 127)
+            next.reverbTime = Float(next.gsReverbTime) / 127
+            if next.gsReverbDelay { Self.applyGSDelay(&next) }
             return (next, nil)
         case .gsReverbDelayFeedback(let value):
             var next = current
-            if next.reverbType == .delay {
+            next.gsReverbFeedback = min(value, 127)
+            if next.gsReverbDelay {
+                Self.applyGSDelay(&next)
+            } else if next.reverbType == .delay {
                 next.reverbDelayFeedback = Float(value) / 127
             }
             return (next, nil)
@@ -74,7 +80,8 @@ public struct EffectMacroMapper: Sendable {
             next.reverbTime = Float(value) / 127
             return (next, nil)
         case .gm2ChorusType(let type):
-            // GM2 0-5 share the GS chorus macro order.
+            // GM2 defines only 0-5. Short Delay and FB Delay (6/7) are GS-only.
+            guard type <= 5 else { return (current, nil) }
             return (mapGSChorusMacro(type, onto: current), nil)
         case .gm2ChorusModRate(let value):
             var next = current
@@ -96,7 +103,15 @@ public struct EffectMacroMapper: Sendable {
         min(Float(value) / 64, 1)
     }
 
-    // MARK: - GS reverb (macro table: SC-55/88)
+    // MARK: - GS reverb (SC-88Pro Owner's Manual pp. 52, 194)
+
+    // Adapted in Swift from spessasus/spessasynth_core (Apache-2.0),
+    // 4a6935c3fedc48eb47b378d462e4bd26529c7779: processor.ts setReverbMacro
+    // and gs/implementation/reverb.ts. Keep the independent CC94 bus untouched.
+    private static func applyGSDelay(_ next: inout EffectParameters) {
+        next.reverbDelayTimeMs = (13 + 112 * Float(next.gsReverbTime)) / 32
+        next.reverbDelayFeedback = -31 / 63 * (Float(min(next.gsReverbFeedback, 95)) / 64)
+    }
 
     private func mapGSReverbType(_ macro: UInt8, onto current: EffectParameters, presetTime: Bool)
         -> EffectParameters
@@ -121,16 +136,25 @@ public struct EffectMacroMapper: Sendable {
         case 5:  // Plate
             next.reverbType = .plate
             if presetTime { next.reverbTime = 0.6 }
-        case 6:  // Delay
+        case 6, 7:  // Delay / Panning Delay
             next.reverbType = .delay
-            next.reverbDelayTimeMs = 280
-            next.reverbDelayFeedback = 0.35
-        case 7:  // Panning Delay
-            next.reverbType = .delay
-            next.reverbDelayTimeMs = 350
-            next.reverbDelayFeedback = 0.4
         default:
-            break  // Invalid macro: silent no-op.
+            return current  // Invalid macro: silent no-op.
+        }
+        next.gsReverbDelay = next.reverbType == .delay
+        next.reverbDelayPanning = macro == 7
+        if presetTime {
+            // Keep the GS time byte separate from the portable room/hall decay.
+            next.gsReverbTime = SIMD8<UInt8>(80, 56, 72, 72, 64, 88, 32, 64)[Int(macro)]
+            next.gsReverbFeedback = macro == 6 ? 40 : (macro == 7 ? 32 : 0)
+            next.gsReverbLevel = 64
+        }
+        if next.gsReverbDelay {
+            if let level = next.gsReverbLevel { next.reverbLevel = Float(level) / 64 }
+            if presetTime { next.reverbTime = Float(next.gsReverbTime) / 127 }
+            Self.applyGSDelay(&next)
+        } else if current.gsReverbDelay {
+            next.reverbLevel = min(1, next.reverbLevel)
         }
         return next
     }

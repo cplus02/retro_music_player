@@ -1,4 +1,4 @@
-Subject: [PATCH] Opt-in contiguous MIDI channels per native FX group and group reset
+Subject: [PATCH] Group native FX by MIDI port and gate voice reverb sends at CC91 zero
 
 RMP renders four independent 16-channel ports through one serialized synth.
 Keep upstream routing by default. Do not change either effect algorithm.
@@ -38,6 +38,47 @@ Keep upstream routing by default. Do not change either effect algorithm.
      UPDATE_RVOICE_GENERIC_I2(fluid_rvoice_buffers_set_mapping, &voice->rvoice->buffers, 2, i + SYNTH_REVERB_CHANNEL);
      UPDATE_RVOICE_GENERIC_I2(fluid_rvoice_buffers_set_mapping, &voice->rvoice->buffers, 3, i + SYNTH_CHORUS_CHANNEL);
  
+@@ -742,6 +743,16 @@
+     return buffers;
+ }
+
++/* RMP: stop new input on the render thread without the mixer's one-block
++ * fade or a reset of the shared reverb tail. Buffer 2 is the reverb send. */
++static DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mute_reverb_send)
++{
++    fluid_rvoice_t *rvoice = obj;
++    (void)param;
++    rvoice->buffers.bufs[2].current_amp = 0.0f;
++    rvoice->buffers.bufs[2].target_amp = 0.0f;
++}
++
+ /*
+  * The value of a generator (gen) has changed.  (The different
+  * generators are listed in fluidsynth.h, or in SF2.01 page 48-49)
+@@ -818,4 +829,11 @@
+     case GEN_REVERBSEND:
++        /* RMP: gate the combined SF2, modulator and NRPN send, not the generator. */
++        if(fluid_channel_get_cc(voice->channel, EFFECTS_DEPTH1) == 0)
++        {
++            voice->reverb_send = 0.0f;
++            UPDATE_RVOICE0(fluid_rvoice_mute_reverb_send);
++            break;
++        }
+         /* The generator unit is 'tenths of a percent'. */
+         voice->reverb_send = x / 1000.0f;
+         fluid_clip(voice->reverb_send, 0.f, 1.f);
+@@ -1237,5 +1255,11 @@
+         }
+     }
+
++    /* RMP: a SoundFont can override the default CC91 modulator. */
++    if(cc && ctrl == EFFECTS_DEPTH1 && !is_gen_updated(updated_gen_bit, GEN_REVERBSEND))
++    {
++        fluid_voice_update_param(voice, GEN_REVERBSEND);
++    }
++
+     return FLUID_OK;
+ }
 --- a/src/synth/fluid_synth.c
 +++ b/src/synth/fluid_synth.c
 @@ -254,7 +254,8 @@

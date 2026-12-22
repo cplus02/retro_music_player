@@ -197,9 +197,7 @@ import Testing
         #expect(rect.height <= visible.height - 16)
     }
 
-    // MARK: - Builder statuses without live telemetry
-
-    @Test @MainActor func builderMarksUnreportedWithoutLiveSnapshot() throws {
+    @Test @MainActor func builderHidesMissingFieldsAndShowsOnlyRoutedEffects() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -220,29 +218,42 @@ import Testing
             id: StaffID(port: 0, channel: 0), key: nil, part: nil,
             family: .other, clef: .treble)
 
-        func row(_ tab: InspectorTab, _ label: String) -> InspectorRowData? {
-            InstrumentInspectorView.sections(tab: tab, vm: vm, session: session)
-                .flatMap(\.rows)
-                .first { $0.label == label }
+        func sections() -> [InspectorSectionData] {
+            InstrumentInspectorView.sections(vm: vm, session: session)
         }
+        let effects = L10n.tr("insp.tab.effects")
+        let performance = L10n.tr("insp.tab.performance")
+        #expect(sections().allSatisfy { $0.title != effects && $0.title != performance })
+        #expect(sections().flatMap(\.rows).allSatisfy { $0.value != L10n.tr("insp.value.unknown") })
+        #expect(InstrumentInspectorView.idealHeight(sections: sections()) >= 160)
 
-        // Effects: CC91/93 need live values; CC94 and every per-port
-        // parameter are unreported with reasons, never invented.
-        #expect(row(.effects, L10n.tr("insp.row.delaySend"))?.status == .unreported)
-        #expect(row(.effects, L10n.tr("insp.row.delaySend"))?.note != nil)
-        #expect(row(.effects, L10n.tr("insp.row.reverbType"))?.status == .unreported)
-        #expect(row(.effects, L10n.tr("insp.row.delayFeedback"))?.status == .unreported)
-        #expect(row(.overview, L10n.tr("insp.row.downgrade"))?.status == .unreported)
-        // No backend: no dedicated section is shown at all (I04 rule —
-        // only the relevant section appears, never a block of the
-        // inapplicable rows of every other source).
-        #expect(row(.source, L10n.tr("insp.row.cutoff")) == nil)
-        #expect(row(.source, L10n.tr("insp.row.perDrum")) == nil)
-        // Heights are computable for every tab.
-        for tab in InspectorTab.allCases {
-            let sections = InstrumentInspectorView.sections(tab: tab, vm: vm, session: session)
-            #expect(InstrumentInspectorView.idealHeight(sections: sections) > 200)
-        }
+        // A raw CC91 request and global mixer settings are not evidence of a channel effect.
+        var live = snapshot(reverbSend: 40)
+        #expect(ChannelEffects.customPresetRow(live, vm: vm) == nil)
+        live.presetOrigin = .soundFont("Custom.sf2")
+        vm.channels = [live.key: live]
+        #expect(sections().flatMap(\.rows).contains { $0.value == "Custom.sf2" })
+        #expect(ChannelEffects.customPresetRow(snapshot(channel: 1), vm: vm) == nil)
+        live.presetOrigin = nil
+        live.effects = .init(reverbType: .plate, chorusProgram: 5, reverbSend: 40,
+                             chorusSend: 63, delaySend: 17, eqEnabled: true, insertionType: 0x0406)
+        #expect(ChannelEffects.rows(live).map(\.value) == ["Rhodes Multi", "Plate · 40", "Flanger · 63", "17", "GS"])
+        live.effects = .init()
+        vm.channels = [live.key: live]
+        vm.updateMixerSettings { $0.crossfeed = true }
+        #expect(!sections().contains { $0.title == effects })
+        live.effects = .init(reverbType: .hall, reverbSend: 40)
+        vm.channels = [live.key: live]
+        let active = sections()
+        let fx = try #require(active.first { $0.title == effects })
+        #expect(fx.rows.map(\.value) == ["Hall · 40"])
+        #expect(fx.rows.map(\.value) == ChannelEffects.rows(live).map(\.value))
+        #expect(Array(active.compactMap(\.title).prefix(2)) == [effects, performance])
+        #expect(active.last?.expandable == true)
+        #expect(active.allSatisfy { !$0.rows.isEmpty })
+        live.effects = .init()
+        vm.channels = [live.key: live]
+        #expect(!sections().contains { $0.title == effects })
     }
 
     // MARK: - I02 GM/GM2: standard row, applied evidence, GS switch-off
@@ -268,8 +279,8 @@ import Testing
             id: StaffID(port: 0, channel: 0), key: nil, part: nil,
             family: .other, clef: .treble)
 
-        func row(_ tab: InspectorTab, _ label: String) -> InspectorRowData? {
-            InstrumentInspectorView.sections(tab: tab, vm: vm, session: session)
+        func row(_ label: String) -> InspectorRowData? {
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .flatMap(\.rows)
                 .first { $0.label == label }
         }
@@ -288,30 +299,35 @@ import Testing
                     loadedPaths: ["/tmp/GeneralUser-GS.sf2"], missingPaths: [])
             ],
             embeddedDLSOnTop: false)
-        #expect(row(.overview, L10n.tr("insp.row.standard"))?.value == "GM2")
-        #expect(row(.overview, L10n.tr("insp.row.standard"))?.status == .applied)
-        #expect(row(.overview, L10n.tr("insp.row.applied"))?.status == .unreported)
-        #expect(row(.overview, L10n.tr("insp.row.applied"))?.note != nil)
-        // Requested numbers must not leak into the applied row.
-        #expect(
-            row(.overview, L10n.tr("insp.row.applied"))?.value
-                == L10n.tr("insp.value.unknown"))
-        #expect(row(.overview, L10n.tr("insp.row.downgrade"))?.status == .unreported)
-        #expect(row(.source, L10n.tr("insp.row.standard"))?.value == "GM2")
-        #expect(row(.source, L10n.tr("insp.row.gmReset"))?.status == .unreported)
-        #expect(row(.source, L10n.tr("insp.row.gmReset"))?.note != nil)
-        // RPN 0,5 depth range is listed independently of CC1 modulation.
-        #expect(row(.source, L10n.tr("insp.row.modDepthRange"))?.status == .unreported)
-        #expect(row(.source, L10n.tr("insp.row.modDepthRange"))?.note != nil)
-        // GM playback: the GS section is omitted entirely.
-        #expect(row(.source, L10n.tr("insp.row.cutoff")) == nil)
-        // Performance fields the snapshot does not carry stay unreported.
-        #expect(row(.performance, L10n.tr("insp.row.expression"))?.status == .unreported)
-        #expect(row(.performance, L10n.tr("insp.row.sustain"))?.status == .unreported)
-        #expect(row(.performance, L10n.tr("insp.row.modulation"))?.status == .unreported)
-        #expect(row(.performance, L10n.tr("insp.row.bendRange"))?.status == .unreported)
-        #expect(row(.performance, L10n.tr("insp.row.tuning"))?.status == .unreported)
-        #expect(row(.performance, L10n.tr("insp.row.volume"))?.status == .requested)
+        #expect(row(L10n.tr("insp.row.standard"))?.value == "GM2")
+        #expect(row(L10n.tr("insp.row.standard"))?.status == .applied)
+        #expect(row(L10n.tr("insp.row.applied")) == nil)
+        #expect(row(L10n.tr("insp.row.soundfont")) == nil)
+        let custom = L10n.tr("ui.87eb3a54d8")
+        #expect(row(custom) == nil)
+        var selected = plain
+        selected.presetOrigin = .soundFont(SettingsStore.bundledGUPath())
+        vm.channels = [selected.key: selected]
+        #expect(row(custom) == nil)
+        selected.presetOrigin = .soundFont("/tmp/Orchestra.sf2")
+        vm.channels = [selected.key: selected]
+        #expect(row(custom)?.value == "Orchestra.sf2")
+        var other = snapshot(channel: 1)
+        other.presetOrigin = .soundFont("/tmp/Other.sf2")
+        vm.channels = [plain.key: plain, other.key: other]
+        #expect(row(custom) == nil)
+        vm.channels = [plain.key: plain]
+        #expect(row(L10n.tr("insp.row.requested"))?.value == "Bank 8/1 · Prog 1")
+        #expect(row(L10n.tr("insp.row.downgrade")) == nil)
+        #expect(row(L10n.tr("insp.row.gmReset")) == nil)
+        #expect(row(L10n.tr("insp.row.modDepthRange")) == nil)
+        #expect(row(L10n.tr("insp.row.cutoff")) == nil)
+        #expect(row(L10n.tr("insp.row.expression")) == nil)
+        #expect(row(L10n.tr("insp.row.sustain")) == nil)
+        #expect(row(L10n.tr("insp.row.modulation")) == nil)
+        #expect(row(L10n.tr("insp.row.bendRange")) == nil)
+        #expect(row(L10n.tr("insp.row.tuning")) == nil)
+        #expect(row(L10n.tr("insp.row.volume"))?.status == .requested)
 
         // A resolver fallback trace is applied evidence.
         let fb = PresetFallbackInfo(
@@ -319,12 +335,12 @@ import Testing
             requestedProgram: 10, appliedBank: 0, appliedProgram: 10)
         let traced = snapshot(bankMSB: 8, bankLSB: 1, fallback: fb)
         vm.channels = [traced.key: traced]
-        #expect(row(.overview, L10n.tr("insp.row.applied"))?.status == .applied)
+        #expect(row(L10n.tr("insp.row.applied"))?.status == .applied)
         #expect(
-            row(.overview, L10n.tr("insp.row.applied"))?.value == "Bank 0 · Prog 11")
-        #expect(row(.overview, L10n.tr("insp.row.downgrade"))?.status == .approximate)
+            row(L10n.tr("insp.row.applied"))?.value == "Bank 0 · Prog 11")
+        #expect(row(L10n.tr("insp.row.downgrade"))?.status == .approximate)
 
-        // Switching the port back to GS: GM rows switch off, GS rows read.
+        // Switching the port back to GS refreshes the effective standard.
         vm.soundFontEditor.soundFontReport = ActiveSoundFontReport(
             perPort: [
                 PortSoundFontInfo(
@@ -332,11 +348,11 @@ import Testing
                     loadedPaths: ["/tmp/GeneralUser-GS.sf2"], missingPaths: [])
             ],
             embeddedDLSOnTop: false)
-        #expect(row(.overview, L10n.tr("insp.row.standard"))?.value == "GS")
+        #expect(row(L10n.tr("insp.row.standard"))?.value == "GS")
         // GM section omitted once the port is GS again.
-        #expect(row(.source, L10n.tr("insp.row.gmReset")) == nil)
-        #expect(row(.source, L10n.tr("insp.row.modDepthRange")) == nil)
-        #expect(row(.source, L10n.tr("insp.row.cutoff"))?.status == .unreported)
+        #expect(row(L10n.tr("insp.row.gmReset")) == nil)
+        #expect(row(L10n.tr("insp.row.modDepthRange")) == nil)
+        #expect(row(L10n.tr("insp.row.cutoff")) == nil)
     }
 
     // MARK: - I03 XG: voice-kind classification from requested bank bytes
@@ -354,7 +370,7 @@ import Testing
         #expect(V.xgKind(requestedMSB: 0, requestedLSB: 0, isDrum: true) == .drumKit)
     }
 
-    @Test @MainActor func builderXGKindsAndVariationUnreported() throws {
+    @Test @MainActor func builderXGKindsAndHiddenVariation() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -375,13 +391,13 @@ import Testing
             id: StaffID(port: 0, channel: 0), key: nil, part: nil,
             family: .other, clef: .treble)
 
-        func row(_ tab: InspectorTab, _ label: String) -> InspectorRowData? {
-            InstrumentInspectorView.sections(tab: tab, vm: vm, session: session)
+        func row(_ label: String) -> InspectorRowData? {
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .flatMap(\.rows)
                 .first { $0.label == label }
         }
         func xgRow(_ label: String) -> InspectorRowData? {
-            InstrumentInspectorView.sections(tab: .source, vm: vm, session: session)
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .first { $0.title == L10n.tr("insp.section.xg") }?
                 .rows.first { $0.label == label }
         }
@@ -398,20 +414,18 @@ import Testing
         report(.xg)
         let sfxKit = snapshot(bankMSB: 126, isDrum: true, fallback: nil)
         vm.channels = [sfxKit.key: sfxKit]
-        #expect(row(.overview, L10n.tr("insp.row.standard"))?.value == "XG")
-        #expect(row(.overview, L10n.tr("insp.row.standard"))?.status == .applied)
+        #expect(row(L10n.tr("insp.row.standard"))?.value == "XG")
+        #expect(row(L10n.tr("insp.row.standard"))?.status == .applied)
         #expect(
             xgRow(L10n.tr("insp.row.xgKind"))?.value == L10n.tr("insp.xg.sfxKit"))
         #expect(xgRow(L10n.tr("insp.row.xgKind"))?.status == .requested)
-        // Variation type/connection/send and filter/envelope are not in
-        // the snapshot: unreported, never labelled as Delay.
-        #expect(xgRow(L10n.tr("insp.row.xgVariationType"))?.status == .unreported)
-        #expect(xgRow(L10n.tr("insp.row.xgVarConnection"))?.status == .unreported)
-        #expect(xgRow(L10n.tr("insp.row.xgVarSend"))?.status == .unreported)
-        #expect(xgRow(L10n.tr("insp.row.cutoff"))?.status == .unreported)
-        #expect(xgRow(L10n.tr("insp.row.perDrum"))?.status == .unreported)
+        #expect(xgRow(L10n.tr("insp.row.xgVariationType")) == nil)
+        #expect(xgRow(L10n.tr("insp.row.xgVarConnection")) == nil)
+        #expect(xgRow(L10n.tr("insp.row.xgVarSend")) == nil)
+        #expect(xgRow(L10n.tr("insp.row.cutoff")) == nil)
+        #expect(xgRow(L10n.tr("insp.row.perDrum")) == nil)
         // XG playback: the GM section is omitted entirely.
-        #expect(row(.source, L10n.tr("insp.row.gmReset")) == nil)
+        #expect(row(L10n.tr("insp.row.gmReset")) == nil)
 
         let sfxVoice = snapshot(bankMSB: 64, isDrum: false, fallback: nil)
         vm.channels = [sfxVoice.key: sfxVoice]
@@ -429,7 +443,7 @@ import Testing
         #expect(xgRow(L10n.tr("insp.row.xgKind")) == nil)
         #expect(xgRow(L10n.tr("insp.row.xgVariationType")) == nil)
         #expect(xgRow(L10n.tr("insp.row.cutoff")) == nil)
-        #expect(row(.source, L10n.tr("insp.row.gmReset"))?.status == .unreported)
+        #expect(row(L10n.tr("insp.row.gmReset")) == nil)
     }
 
     // MARK: - I04 S-MU2000: chip section, requested vs chip readback
@@ -455,13 +469,13 @@ import Testing
             id: StaffID(port: 0, channel: 0), key: nil, part: nil,
             family: .other, clef: .treble)
 
-        func row(_ tab: InspectorTab, _ label: String) -> InspectorRowData? {
-            InstrumentInspectorView.sections(tab: tab, vm: vm, session: session)
+        func row(_ label: String) -> InspectorRowData? {
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .flatMap(\.rows)
                 .first { $0.label == label }
         }
         func section(_ title: String) -> InspectorSectionData? {
-            InstrumentInspectorView.sections(tab: .source, vm: vm, session: session)
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .first { $0.title == title }
         }
 
@@ -470,18 +484,14 @@ import Testing
         vm.channels = [sfxKit.key: sfxKit]
         // Actual backend comes from the snapshot key, never FluidSynth state.
         #expect(
-            row(.overview, L10n.tr("insp.row.backend"))?.value
+            row(L10n.tr("insp.row.backend"))?.value
                 == BackendDescriptor(.mu2000).displayName)
         // Native chip path records no fallback: applied stays unknown.
-        #expect(row(.overview, L10n.tr("insp.row.applied"))?.status == .unreported)
+        #expect(row(L10n.tr("insp.row.applied")) == nil)
         #expect(
-            row(.overview, L10n.tr("insp.row.applied"))?.value
-                == L10n.tr("insp.value.unknown"))
-        #expect(
-            row(.overview, L10n.tr("insp.row.requested"))?.value
+            row(L10n.tr("insp.row.requested"))?.value
                 == "Bank 126/0 · Prog 1")
-        // MIDI-requested sends are wired; chip-internal state is not.
-        #expect(row(.effects, L10n.tr("insp.row.reverbSend"))?.status == .requested)
+        #expect(section(L10n.tr("insp.tab.effects")) == nil)
 
         let mu = section(L10n.tr("insp.section.mu2000"))
         #expect(mu != nil)
@@ -490,13 +500,12 @@ import Testing
         }
         #expect(muRow(L10n.tr("insp.row.xgKind"))?.value == L10n.tr("insp.xg.sfxKit"))
         #expect(muRow(L10n.tr("insp.row.xgKind"))?.status == .requested)
-        #expect(muRow(L10n.tr("insp.row.reverbType"))?.status == .unreported)
-        #expect(muRow(L10n.tr("insp.row.reverbType"))?.note != nil)
-        #expect(muRow(L10n.tr("insp.row.muChorusType"))?.status == .unreported)
-        #expect(muRow(L10n.tr("insp.row.xgVariationType"))?.status == .unreported)
-        #expect(muRow(L10n.tr("insp.row.xgVarConnection"))?.status == .unreported)
-        #expect(muRow(L10n.tr("insp.row.muInsertion"))?.status == .unreported)
-        #expect(muRow(L10n.tr("insp.row.muEQ"))?.status == .unreported)
+        #expect(muRow(L10n.tr("insp.row.reverbType")) == nil)
+        #expect(muRow(L10n.tr("insp.row.muChorusType")) == nil)
+        #expect(muRow(L10n.tr("insp.row.xgVariationType")) == nil)
+        #expect(muRow(L10n.tr("insp.row.xgVarConnection")) == nil)
+        #expect(muRow(L10n.tr("insp.row.muInsertion")) == nil)
+        #expect(muRow(L10n.tr("insp.row.muEQ")) == nil)
         // No FluidSynth dedicated section leaks into MU2000 playback.
         #expect(section(L10n.tr("insp.section.gs")) == nil)
         #expect(section(L10n.tr("insp.section.gm")) == nil)
@@ -510,8 +519,8 @@ import Testing
             backend: .mu2000, port: 1, channel: 0, program: 99, fallback: nil)
         vm.channels = [moved.key: moved, otherPort.key: otherPort]
         #expect(
-            row(.overview, L10n.tr("insp.row.requested"))?.value
-                == "Bank 0/0 · Prog 41")
+            row(L10n.tr("insp.row.requested"))?.value
+                == "Prog 41")
     }
 
     // MARK: - I05 MT-32: ROM report row, patch/timbre, effects exclusion
@@ -523,15 +532,14 @@ import Testing
                     machineID: "MT32_NEW_V2", family: .mt32New,
                     controlDescription: "", pcmDescription: "",
                     controlSHA1: "", pcmSHA1: "")))
-        #expect(active.value == "MT-32 (new) · MT32_NEW_V2")
-        #expect(active.status == .applied)
+        #expect(active?.value == "MT-32 (new) · MT32_NEW_V2")
+        #expect(active?.status == .applied)
         let fallback = InstrumentInspectorView.mtROMRow(
             .fallbackMapping(requestedMachineID: "MT32_OLD"))
-        #expect(fallback.value == L10n.tr("insp.mt.fallbackMapping"))
-        #expect(fallback.status == .approximate)
+        #expect(fallback?.value == L10n.tr("insp.mt.fallbackMapping"))
+        #expect(fallback?.status == .approximate)
         let idle = InstrumentInspectorView.mtROMRow(.notInUse)
-        #expect(idle.value == L10n.tr("insp.value.unknown"))
-        #expect(idle.status == .unreported)
+        #expect(idle == nil)
     }
 
     @Test @MainActor func builderMT32SectionAndEffectsExclusion() throws {
@@ -555,13 +563,13 @@ import Testing
             id: StaffID(port: 0, channel: 0), key: nil, part: nil,
             family: .other, clef: .treble)
 
-        func row(_ tab: InspectorTab, _ label: String) -> InspectorRowData? {
-            InstrumentInspectorView.sections(tab: tab, vm: vm, session: session)
+        func row(_ label: String) -> InspectorRowData? {
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .flatMap(\.rows)
                 .first { $0.label == label }
         }
         func section(_ title: String) -> InspectorSectionData? {
-            InstrumentInspectorView.sections(tab: .source, vm: vm, session: session)
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .first { $0.title == title }
         }
         func metadata(custom: Bool, syx: String?) -> SongMetadata {
@@ -581,52 +589,35 @@ import Testing
         func mtRow(_ label: String) -> InspectorRowData? {
             section(L10n.tr("insp.section.mt32"))?.rows.first { $0.label == label }
         }
-        // No ROM in the test double: report notInUse reads as unknown.
-        #expect(
-            mtRow(L10n.tr("insp.row.mtROM"))?.value == L10n.tr("insp.value.unknown"))
-        // Part: destination port/channel is not the MT-32 Part (shadow
-        // assignment can be reassigned by SysEx; no safe readback).
-        #expect(mtRow(L10n.tr("insp.row.mtPart"))?.status == .unreported)
-        #expect(
-            mtRow(L10n.tr("insp.row.mtPart"))?.value == L10n.tr("insp.value.unknown"))
-        #expect(
-            mtRow(L10n.tr("insp.row.mtPart"))?.note
-                == L10n.tr("insp.reason.noPartReadback"))
+        let custom = L10n.tr("ui.87eb3a54d8")
+        #expect(row(custom) == nil)
+        snap.presetOrigin = .customTimbre
+        vm.channels = [snap.key: snap]
+        #expect(row(custom)?.value == "GAME.SYX")
+        snap.presetOrigin = nil
+        vm.channels = [snap.key: snap]
+        #expect(row(custom) == nil)
+        #expect(mtRow(L10n.tr("insp.row.mtROM")) == nil)
+        #expect(mtRow(L10n.tr("insp.row.mtPart")) == nil)
+        #expect(mtRow(L10n.tr("insp.row.mtSongBank")) == nil)
         #expect(mtRow(L10n.tr("insp.row.mtPatch"))?.value == "Patch 13")
         #expect(mtRow(L10n.tr("insp.row.mtPatch"))?.status == .requested)
-        // Song-level bank: the .syx filename is a whole-song fact, not
-        // this voice's applied timbre.
-        #expect(mtRow(L10n.tr("insp.row.mtSongBank"))?.value == "GAME.SYX")
-        #expect(mtRow(L10n.tr("insp.row.mtSongBank"))?.status != .applied)
-        // Voice timbre: no song naming data installed for this row yet,
-        // and the snapshot presetName alone (catalog lookup by requested
-        // Bank/Program, blind to same-Program DT1 renames) is not used.
-        #expect(mtRow(L10n.tr("insp.row.mtTimbre"))?.status == .unreported)
-        #expect(
-            mtRow(L10n.tr("insp.row.mtTimbre"))?.value == L10n.tr("insp.value.unknown"))
-        #expect(
-            mtRow(L10n.tr("insp.row.mtTimbre"))?.note
-                == L10n.tr("insp.reason.noVoiceTimbre"))
-        #expect(mtRow(L10n.tr("insp.row.mtPartial"))?.status == .unreported)
+        #expect(mtRow(L10n.tr("insp.row.mtPartial")) == nil)
         // No FluidSynth/MU2000 section leaks into MT-32 playback.
         #expect(section(L10n.tr("insp.section.gs")) == nil)
         #expect(section(L10n.tr("insp.section.gm")) == nil)
         #expect(section(L10n.tr("insp.section.xg")) == nil)
         #expect(section(L10n.tr("insp.section.mu2000")) == nil)
 
-        // Same-program rename via presetName only: the overview name
-        // row (score-label path, part is nil here) follows it, but the
-        // MT-32 voice-timbre row stays unreported without naming data.
-        #expect(row(.overview, L10n.tr("insp.row.name"))?.value == "Custom Piano")
+        func name() throws -> String {
+            let selected = try #require(session.row)
+            return InstrumentInspectorView.panelTitle(row: selected, live: snap, vm: vm)
+        }
+        #expect(try name() == "Custom Piano")
         snap.presetName = "Renamed Timbre"
         vm.channels = [snap.key: snap]
-        #expect(row(.overview, L10n.tr("insp.row.name"))?.value == "Renamed Timbre")
-        #expect(mtRow(L10n.tr("insp.row.mtTimbre"))?.status == .unreported)
-
-        // Reliable voice name: song-aware per-program naming data
-        // (DT1 replay). Installing it fills the voice row as requested;
-        // a same-Program rename in that data is followed even while
-        // the snapshot presetName stays stale at the old name.
+        #expect(try name() == "Renamed Timbre")
+        // A song-specific rename takes precedence, without repeating the heading.
         func installNames(_ names: [UInt8: String]) {
             let part = ScorePart(
                 backend: 0, destPort: 0, destChannel: 0, isDrum: false,
@@ -639,61 +630,36 @@ import Testing
                 family: .other, clef: .treble)
         }
         installNames([12: "Custom Piano"])
-        #expect(mtRow(L10n.tr("insp.row.mtTimbre"))?.value == "Custom Piano")
-        #expect(mtRow(L10n.tr("insp.row.mtTimbre"))?.status == .requested)
+        #expect(try name() == "Custom Piano")
         installNames([12: "Renamed Timbre"])
-        #expect(mtRow(L10n.tr("insp.row.mtTimbre"))?.value == "Renamed Timbre")
-        #expect(row(.overview, L10n.tr("insp.row.name"))?.value == "Renamed Timbre")
-
-        // Effects tab: no GS chorus/delay sends, no per-port effect unit;
-        // native reverb rows unreported, global field kept separate.
-        #expect(row(.effects, L10n.tr("insp.row.chorusSend")) == nil)
-        #expect(row(.effects, L10n.tr("insp.row.delaySend")) == nil)
-        #expect(row(.effects, L10n.tr("insp.row.reverbType")) == nil)
-        #expect(row(.effects, L10n.tr("insp.row.mtReverbMode"))?.status == .unreported)
-        #expect(row(.effects, L10n.tr("insp.row.mtReverbTime"))?.status == .unreported)
-        #expect(row(.effects, L10n.tr("insp.row.mtReverbLevel"))?.status == .unreported)
+        #expect(try name() == "Renamed Timbre")
+        #expect(mtRow(L10n.tr("insp.row.mtTimbre")) == nil)
+        #expect(row(L10n.tr("insp.row.name")) == nil)
+        #expect(row(L10n.tr("insp.row.chorusSend")) == nil)
+        #expect(row(L10n.tr("insp.row.delaySend")) == nil)
+        #expect(row(L10n.tr("insp.row.reverbType")) == nil)
+        #expect(row(L10n.tr("insp.row.mtReverbMode")) == nil)
+        #expect(row(L10n.tr("insp.row.mtReverbTime")) == nil)
+        #expect(row(L10n.tr("insp.row.mtReverbLevel")) == nil)
         let globalField = L10n.tr("insp.row.globalField")
-        vm.updateMixerSettings { $0.reverbMix = 0 }
-        #expect(row(.effects, globalField)?.value == L10n.tr("insp.value.globalOff"))
         vm.updateMixerSettings { $0.crossfeed = true }
-        #expect(row(.effects, globalField)?.value == L10n.tr("insp.value.globalOn"))
-
-        // Song-level cases stay separate from the voice row: no custom
-        // timbres reads 無 at song level (never "applied" for the voice),
-        // embedded DT1 has no .syx name, and missing metadata is
-        // unreported. The voice name from naming data is unaffected.
+        #expect(row(globalField) == nil)
+        #expect(section(L10n.tr("insp.tab.effects")) == nil)
         vm.songMetadata = metadata(custom: false, syx: nil)
-        #expect(
-            mtRow(L10n.tr("insp.row.mtSongBank"))?.value == L10n.tr("insp.value.none"))
-        #expect(mtRow(L10n.tr("insp.row.mtSongBank"))?.status != .applied)
-        #expect(mtRow(L10n.tr("insp.row.mtTimbre"))?.value == "Renamed Timbre")
-
+        #expect(mtRow(L10n.tr("insp.row.mtSongBank")) == nil)
         vm.songMetadata = metadata(custom: true, syx: nil)
-        #expect(
-            mtRow(L10n.tr("insp.row.mtSongBank"))?.value
-                == L10n.tr("insp.mt.embeddedDT1"))
-
+        #expect(mtRow(L10n.tr("insp.row.mtSongBank")) == nil)
         vm.songMetadata = nil
-        #expect(mtRow(L10n.tr("insp.row.mtSongBank"))?.status == .unreported)
-        #expect(
-            mtRow(L10n.tr("insp.row.mtSongBank"))?.note
-                == L10n.tr("insp.reason.noSongInfo"))
-        vm.songMetadata = metadata(custom: true, syx: "GAME.SYX")
-
-        // Program change only: Patch follows the new Program, Part
-        // stays unreported (this does not simulate a shadow-memory
-        // Part reassignment, and MT-32 reset is likewise unverified —
-        // neither has a safe readback in the snapshot).
+        #expect(mtRow(L10n.tr("insp.row.mtSongBank")) == nil)
         let moved = snapshot(backend: .mt32, program: 40, fallback: nil)
         vm.channels = [moved.key: moved]
         #expect(
             mtRow(L10n.tr("insp.row.mtPatch"))?.value == "Patch 41")
-        #expect(mtRow(L10n.tr("insp.row.mtPart"))?.status == .unreported)
-        #expect(mtRow(L10n.tr("insp.row.mtTimbre"))?.status == .unreported)
+        #expect(mtRow(L10n.tr("insp.row.mtPart")) == nil)
+        #expect(mtRow(L10n.tr("insp.row.mtTimbre")) == nil)
     }
 
-    // MARK: - I06 YMF262 FM: unreported bank/voice with a custom bank, isolation
+    // MARK: - I06 YMF262 FM: omit global banks and isolate backends
 
     @Test @MainActor func builderFMSectionMelodicPercussionAndIsolation() throws {
         let root = FileManager.default.temporaryDirectory
@@ -716,91 +682,49 @@ import Testing
             id: StaffID(port: 0, channel: 0), key: nil, part: nil,
             family: .other, clef: .treble)
 
-        func row(_ tab: InspectorTab, _ label: String) -> InspectorRowData? {
-            InstrumentInspectorView.sections(tab: tab, vm: vm, session: session)
+        func row(_ label: String) -> InspectorRowData? {
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .flatMap(\.rows)
                 .first { $0.label == label }
         }
         func section(_ title: String) -> InspectorSectionData? {
-            InstrumentInspectorView.sections(tab: .source, vm: vm, session: session)
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .first { $0.title == title }
         }
-        func fmRow(_ label: String) -> InspectorRowData? {
-            section(L10n.tr("insp.section.fm"))?.rows.first { $0.label == label }
-        }
-
-        // A user-selected bank file: the engine does not report its
-        // name back, so every FM readback row (bank included) must
-        // stay unreported — never a false DMXOPL3 claim.
         settings.oplBankPath = "/tmp/custom.wopl"
         var snap = snapshot(backend: .ymf262, program: 12, isDrum: false, volume: 90)
-        // The factory builds FM backends with an empty preset catalog,
-        // so the snapshot name is only the Program placeholder. Peaks
-        // are the gated mix peak and must never surface as voice data.
         snap.presetName = "Program 13"
         snap.peakL = 0.99
         snap.peakR = 0.98
         vm.channels = [snap.key: snap]
 
-        #expect(section(L10n.tr("insp.section.fm")) != nil)
-        let fmReason = L10n.tr("insp.reason.noFMReadback")
-        #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .unreported)
-        #expect(fmRow(L10n.tr("insp.row.fmBank"))?.note == fmReason)
-        #expect(fmRow(L10n.tr("insp.row.fmVoice"))?.status == .unreported)
-        #expect(fmRow(L10n.tr("insp.row.fmVoice"))?.note == fmReason)
-        #expect(fmRow(L10n.tr("insp.row.fmAlgorithm"))?.status == .unreported)
-        #expect(fmRow(L10n.tr("insp.row.fmOperators"))?.status == .unreported)
-        #expect(fmRow(L10n.tr("insp.row.fmFeedback"))?.status == .unreported)
-        #expect(fmRow(L10n.tr("insp.row.fmVibrato"))?.status == .unreported)
-        #expect(fmRow(L10n.tr("insp.row.fmTremolo"))?.status == .unreported)
-        #expect(fmRow(L10n.tr("insp.row.fmTremolo"))?.note == fmReason)
-        // No FM-engine row anymore (WP3-2a): the FM section holds
-        // exactly the seven readback rows.
-        #expect(section(L10n.tr("insp.section.fm"))?.rows.count == 7)
-        // No other backend's section leaks into FM playback.
+        #expect(section(L10n.tr("insp.section.fm")) == nil)
+        #expect(row(L10n.tr("insp.row.drum"))?.value == L10n.tr("insp.value.melodic"))
+        #expect(row(L10n.tr("insp.row.fmVoice")) == nil)
+        #expect(row(L10n.tr("insp.row.fmOperators")) == nil)
         #expect(section(L10n.tr("insp.section.gs")) == nil)
         #expect(section(L10n.tr("insp.section.gm")) == nil)
         #expect(section(L10n.tr("insp.section.xg")) == nil)
         #expect(section(L10n.tr("insp.section.mu2000")) == nil)
         #expect(section(L10n.tr("insp.section.mt32")) == nil)
-        // Melodic now; mix peaks do not replace the voice volume.
-        #expect(
-            row(.source, L10n.tr("insp.row.rhythmPart"))?.value
-                == L10n.tr("insp.value.no"))
-        #expect(row(.performance, L10n.tr("insp.row.volume"))?.value == "90")
-        // Effects tab: FM engines have no reverb/chorus/delay units.
-        #expect(row(.effects, L10n.tr("insp.row.reverbSend")) == nil)
-        #expect(row(.effects, L10n.tr("insp.row.chorusSend")) == nil)
-        #expect(row(.effects, L10n.tr("insp.row.delaySend")) == nil)
-        #expect(row(.effects, L10n.tr("insp.row.reverbType")) == nil)
+        #expect(row(L10n.tr("insp.row.volume"))?.value == "90")
+        #expect(row(L10n.tr("insp.row.reverbSend")) == nil)
+        #expect(row(L10n.tr("insp.row.chorusSend")) == nil)
+        #expect(row(L10n.tr("insp.row.delaySend")) == nil)
+        #expect(row(L10n.tr("insp.row.reverbType")) == nil)
         let globalField = L10n.tr("insp.row.globalField")
-        vm.updateMixerSettings { $0.reverbMix = 0 }
-        #expect(row(.effects, globalField)?.value == L10n.tr("insp.value.globalOff"))
         vm.updateMixerSettings { $0.crossfeed = true }
-        #expect(row(.effects, globalField)?.value == L10n.tr("insp.value.globalOn"))
-
-        // Percussion switch: the base rhythm-part row flips, the FM
-        // section stays, and the voice name remains honestly unreported.
+        #expect(row(globalField) == nil)
+        #expect(section(L10n.tr("insp.tab.effects")) == nil)
         snap.isDrum = true
         vm.channels = [snap.key: snap]
-        #expect(
-            row(.source, L10n.tr("insp.row.rhythmPart"))?.value
-                == L10n.tr("insp.value.yes"))
-        #expect(section(L10n.tr("insp.section.fm")) != nil)
-        #expect(fmRow(L10n.tr("insp.row.fmVoice"))?.status == .unreported)
-
-        // WP3-2b: with a single FM engine there is no second-engine
-        // case left to verify here; bundled-vs-custom bank honesty
-        // is I07 below.
-
-        // Backend isolation: switching away removes the FM section.
+        #expect(row(L10n.tr("insp.row.drum"))?.value == L10n.tr("insp.value.drumKit"))
+        #expect(row(L10n.tr("insp.row.fmVoice")) == nil)
         let mt = snapshot(backend: .mt32, program: 12)
         vm.channels = [mt.key: mt]
         #expect(section(L10n.tr("insp.section.fm")) == nil)
         #expect(section(L10n.tr("insp.section.mt32")) != nil)
     }
-
-    // MARK: - I07 YMF262: bundled DMXOPL3 proof, custom-bank honesty, switch away
 
     @Test @MainActor func builderYmf262BundledCustomAndSwitch() throws {
         let root = FileManager.default.temporaryDirectory
@@ -823,65 +747,27 @@ import Testing
             id: StaffID(port: 0, channel: 0), key: nil, part: nil,
             family: .other, clef: .treble)
 
-        func row(_ tab: InspectorTab, _ label: String) -> InspectorRowData? {
-            InstrumentInspectorView.sections(tab: tab, vm: vm, session: session)
+        func row(_ label: String) -> InspectorRowData? {
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .flatMap(\.rows)
                 .first { $0.label == label }
         }
-        func fmRow(_ label: String) -> InspectorRowData? {
-            row(.source, label)
-        }
-        func assertFMSectionShape() {
-            // Assert by section shape, not by looking up deleted
-            // rows' labels (their keys are gone since WP3-2a).
-            let fm = InstrumentInspectorView.sections(tab: .source, vm: vm, session: session)
-                .first { $0.title == L10n.tr("insp.section.fm") }
-            #expect(fm?.rows.count == 7)
-            #expect(fmRow(L10n.tr("insp.row.fmBank")) != nil)
-        }
-
-        // Bundled bank: snapshot key .ymf262 with no user-selected
-        // bank path proves the bundled dmxopl.wopl loaded — the
-        // DMXOPL3 row is applied evidence; voice definition stays
-        // honestly unreported.
+        // A global WOPL selection is not a confirmed custom preset for this channel.
         let fm = snapshot(backend: .ymf262, program: 12)
         vm.channels = [fm.key: fm]
-        #expect(
-            fmRow(L10n.tr("insp.row.fmBank"))?.value == L10n.tr("insp.fm.bankDMXOPL3"))
-        #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .applied)
-        assertFMSectionShape()
-        #expect(fmRow(L10n.tr("insp.row.fmVoice"))?.status == .unreported)
-        #expect(fmRow(L10n.tr("insp.row.fmOperators"))?.status == .unreported)
-        #expect(row(.effects, L10n.tr("insp.row.chorusSend")) == nil)
-
-        // Custom bank: the user-selected file's name is not reported
-        // back by the engine, so the bank row must fall back to
-        // unreported — never a false DMXOPL3 claim.
+        #expect(row(L10n.tr("insp.row.fmBank")) == nil)
         settings.oplBankPath = "/tmp/custom.wopl"
-        #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .unreported)
-        #expect(
-            fmRow(L10n.tr("insp.row.fmBank"))?.value == L10n.tr("insp.value.unknown"))
-        #expect(
-            fmRow(L10n.tr("insp.row.fmBank"))?.note
-                == L10n.tr("insp.reason.noFMReadback"))
-        assertFMSectionShape()
-
-        // Clearing the custom bank restores the bundled-bank claim.
+        #expect(row(L10n.tr("insp.row.fmBank")) == nil)
         settings.oplBankPath = nil
-        #expect(fmRow(L10n.tr("insp.row.fmBank"))?.status == .applied)
-        #expect(
-            fmRow(L10n.tr("insp.row.fmBank"))?.value == L10n.tr("insp.fm.bankDMXOPL3"))
-        assertFMSectionShape()
-
-        // Switch away: the FM section (and its bank row) is gone.
+        #expect(row(L10n.tr("insp.row.fmBank")) == nil)
         let mt = snapshot(backend: .mt32, program: 12)
         vm.channels = [mt.key: mt]
-        #expect(fmRow(L10n.tr("insp.row.fmBank")) == nil)
+        #expect(row(L10n.tr("insp.row.fmBank")) == nil)
     }
 
     // MARK: - I08 OPNA/PC-98: PLAY5/DK4 voices, placeholder exclusion
 
-    @Test @MainActor func builderOPNAFormatsVoicesAndPlaceholders() throws {
+    @Test @MainActor func builderOPNAFormatsVoicesAndHiddenPlaceholders() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -898,17 +784,17 @@ import Testing
             romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
         let session = InstrumentSession()
 
-        func row(_ tab: InspectorTab, _ label: String) -> InspectorRowData? {
-            InstrumentInspectorView.sections(tab: tab, vm: vm, session: session)
+        func row(_ label: String) -> InspectorRowData? {
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .flatMap(\.rows)
                 .first { $0.label == label }
         }
         func section(_ title: String) -> InspectorSectionData? {
-            InstrumentInspectorView.sections(tab: .source, vm: vm, session: session)
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .first { $0.title == title }
         }
         func opnaRow(_ label: String) -> InspectorRowData? {
-            row(.source, label)
+            row(label)
         }
         func metadata(container: SongContainer) -> SongMetadata {
             SongMetadata(
@@ -932,7 +818,7 @@ import Testing
             vm.songMetadata = metadata(container: container)
         }
 
-        // PLAY5 FM voice 1: format/kind wired, definition unreported,
+        // PLAY5 FM voice 1: format/kind wired, definition hidden,
         // and no synthesized MIDI placeholder shown as a real value.
         show(channel: 0, container: .play5)
         #expect(section(L10n.tr("insp.section.opna")) != nil)
@@ -942,28 +828,23 @@ import Testing
         #expect(
             opnaRow(L10n.tr("insp.row.opnaVoiceKind"))?.value
                 == "\(L10n.tr("insp.opna.fm")) 1")
-        let opnaReason = L10n.tr("insp.reason.noOPNAReadback")
-        #expect(opnaRow(L10n.tr("insp.row.opnaVoice"))?.status == .unreported)
-        #expect(opnaRow(L10n.tr("insp.row.opnaVoice"))?.note == opnaReason)
-        #expect(opnaRow(L10n.tr("insp.row.fmAlgorithm"))?.status == .unreported)
-        #expect(opnaRow(L10n.tr("insp.row.fmFeedback"))?.status == .unreported)
-        #expect(opnaRow(L10n.tr("insp.row.opnaEnvelope"))?.status == .unreported)
-        #expect(opnaRow(L10n.tr("insp.row.opnaLFO"))?.status == .unreported)
-        let midiReason = L10n.tr("insp.reason.noOPNAMidi")
-        #expect(row(.overview, L10n.tr("insp.row.requested"))?.status == .unreported)
-        #expect(row(.overview, L10n.tr("insp.row.requested"))?.note == midiReason)
-        #expect(row(.overview, L10n.tr("insp.row.name"))?.status == .unreported)
-        #expect(row(.performance, L10n.tr("insp.row.volume"))?.status == .unreported)
-        #expect(row(.performance, L10n.tr("insp.row.pan"))?.status == .unreported)
-        #expect(row(.performance, L10n.tr("insp.row.bend"))?.status == .unreported)
-        #expect(row(.effects, L10n.tr("insp.row.reverbSend")) == nil)
-        #expect(row(.effects, L10n.tr("insp.row.chorusSend")) == nil)
-        #expect(row(.effects, L10n.tr("insp.row.delaySend")) == nil)
+        #expect(opnaRow(L10n.tr("insp.row.opnaVoice")) == nil)
+        #expect(opnaRow(L10n.tr("insp.row.fmAlgorithm")) == nil)
+        #expect(opnaRow(L10n.tr("insp.row.fmFeedback")) == nil)
+        #expect(opnaRow(L10n.tr("insp.row.opnaEnvelope")) == nil)
+        #expect(opnaRow(L10n.tr("insp.row.opnaLFO")) == nil)
+        #expect(row(L10n.tr("insp.row.requested")) == nil)
+        #expect(row(L10n.tr("insp.row.name")) == nil)
+        #expect(row(L10n.tr("insp.row.volume")) == nil)
+        #expect(row(L10n.tr("insp.row.pan")) == nil)
+        #expect(row(L10n.tr("insp.row.bend")) == nil)
+        #expect(row(L10n.tr("insp.row.reverbSend")) == nil)
+        #expect(row(L10n.tr("insp.row.chorusSend")) == nil)
+        #expect(row(L10n.tr("insp.row.delaySend")) == nil)
         let globalField = L10n.tr("insp.row.globalField")
-        vm.updateMixerSettings { $0.reverbMix = 0 }
-        #expect(row(.effects, globalField)?.value == L10n.tr("insp.value.globalOff"))
         vm.updateMixerSettings { $0.crossfeed = true }
-        #expect(row(.effects, globalField)?.value == L10n.tr("insp.value.globalOn"))
+        #expect(row(globalField) == nil)
+        #expect(section(L10n.tr("insp.tab.effects")) == nil)
         #expect(section(L10n.tr("insp.section.fm")) == nil)
         #expect(section(L10n.tr("insp.section.mt32")) == nil)
 
@@ -977,7 +858,7 @@ import Testing
         #expect(
             opnaRow(L10n.tr("insp.row.opnaVoiceKind"))?.value
                 == "\(L10n.tr("insp.opna.ssg")) 3")
-        #expect(opnaRow(L10n.tr("insp.row.opnaEnvelope"))?.status == .unreported)
+        #expect(opnaRow(L10n.tr("insp.row.opnaEnvelope")) == nil)
         #expect(opnaRow(L10n.tr("insp.row.fmAlgorithm")) == nil)
         #expect(opnaRow(L10n.tr("insp.row.fmFeedback")) == nil)
         #expect(opnaRow(L10n.tr("insp.row.opnaLFO")) == nil)
@@ -992,17 +873,11 @@ import Testing
                 == L10n.tr("insp.opna.play5"))
 
         // Forced OPNA backend on a non-OPNA container: format row is
-        // unreported, and missing metadata reads as no song info.
+        // omitted, as it is when song metadata is missing.
         show(channel: 0, container: .smf)
-        #expect(opnaRow(L10n.tr("insp.row.opnaFormat"))?.status == .unreported)
-        #expect(
-            opnaRow(L10n.tr("insp.row.opnaFormat"))?.note
-                == L10n.tr("insp.reason.noOPNAFormat"))
+        #expect(opnaRow(L10n.tr("insp.row.opnaFormat")) == nil)
         vm.songMetadata = nil
-        #expect(
-            opnaRow(L10n.tr("insp.row.opnaFormat"))?.note
-                == L10n.tr("insp.reason.noSongInfo"))
-
+        #expect(opnaRow(L10n.tr("insp.row.opnaFormat")) == nil)
         // Backend isolation: switching away removes the OPNA section.
         let fluid = snapshot(backend: .fluidsynth, channel: 0, program: 0)
         vm.channels = [fluid.key: fluid]
@@ -1032,13 +907,13 @@ import Testing
             id: StaffID(port: 0, channel: 0), key: nil, part: nil,
             family: .other, clef: .treble)
 
-        func row(_ tab: InspectorTab, _ label: String) -> InspectorRowData? {
-            InstrumentInspectorView.sections(tab: tab, vm: vm, session: session)
+        func row(_ label: String) -> InspectorRowData? {
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .flatMap(\.rows)
                 .first { $0.label == label }
         }
         func section(_ title: String) -> InspectorSectionData? {
-            InstrumentInspectorView.sections(tab: .source, vm: vm, session: session)
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .first { $0.title == title }
         }
 
@@ -1052,40 +927,30 @@ import Testing
 
         #expect(section(L10n.tr("insp.section.au")) != nil)
         #expect(
-            row(.source, L10n.tr("insp.row.auDevice"))?.value
+            row(L10n.tr("insp.row.auDevice"))?.value
                 == L10n.tr("insp.au.dlsDevice"))
-        #expect(row(.source, L10n.tr("insp.row.auDevice"))?.status == .applied)
+        #expect(row(L10n.tr("insp.row.auDevice"))?.status == .applied)
         #expect(
-            row(.source, L10n.tr("insp.row.auSetting"))?.value
+            row(L10n.tr("insp.row.auSetting"))?.value
                 == L10n.tr("insp.au.settingFixed"))
-        #expect(row(.source, L10n.tr("insp.row.auSetting"))?.status != .applied)
-        let auReason = L10n.tr("insp.reason.noAUReport")
-        #expect(row(.source, L10n.tr("insp.row.auBank"))?.status == .unreported)
-        #expect(row(.source, L10n.tr("insp.row.auBank"))?.note == auReason)
-        #expect(row(.source, L10n.tr("insp.row.auVoice"))?.status == .unreported)
+        #expect(row(L10n.tr("insp.row.auSetting"))?.status != .applied)
+        #expect(row(L10n.tr("insp.row.auBank")) == nil)
+        #expect(row(L10n.tr("insp.row.auVoice")) == nil)
+        #expect(row(L10n.tr("insp.row.auReadback")) == nil)
+        #expect(row(L10n.tr("insp.row.volume"))?.value == "0")
+        #expect(row(L10n.tr("insp.row.volume"))?.status == .requested)
+        #expect(row(L10n.tr("insp.row.pan"))?.status == .requested)
         #expect(
-            row(.source, L10n.tr("insp.row.auReadback"))?.value
-                == L10n.tr("insp.au.readbackNote"))
-        // Control value 0 is a real requested value, not unknown.
-        #expect(row(.performance, L10n.tr("insp.row.volume"))?.value == "0")
-        #expect(row(.performance, L10n.tr("insp.row.volume"))?.status == .requested)
-        #expect(row(.performance, L10n.tr("insp.row.pan"))?.status == .requested)
-        #expect(
-            row(.performance, L10n.tr("insp.row.pan"))?.value
+            row(L10n.tr("insp.row.pan"))?.value
                 != L10n.tr("insp.value.unknown"))
-        #expect(row(.performance, L10n.tr("insp.row.bend"))?.value == "0")
-        #expect(row(.effects, L10n.tr("insp.row.reverbSend"))?.value == "0")
+        #expect(row(L10n.tr("insp.row.bend"))?.value == "0")
+        #expect(section(L10n.tr("insp.tab.effects")) == nil)
         #expect(
-            row(.overview, L10n.tr("insp.row.drum"))?.value
+            row(L10n.tr("insp.row.drum"))?.value
                 == L10n.tr("insp.value.melodic"))
         #expect(section(L10n.tr("insp.section.opna")) == nil)
-
-        // No live snapshot: unknown, and the AU section goes with the
-        // actual backend (no snapshot key proves nothing).
         vm.channels = [:]
-        #expect(
-            row(.performance, L10n.tr("insp.row.volume"))?.value == L10n.tr("insp.value.unknown"))
-        #expect(row(.performance, L10n.tr("insp.row.volume"))?.status == .unreported)
+        #expect(row(L10n.tr("insp.row.volume")) == nil)
         #expect(section(L10n.tr("insp.section.au")) == nil)
         vm.channels = [snap.key: snap]
 
@@ -1094,9 +959,9 @@ import Testing
         // row follows the selection only.
         vm.backendSelection = .automatic
         #expect(section(L10n.tr("insp.section.au")) != nil)
-        #expect(row(.source, L10n.tr("insp.row.auDevice"))?.status == .applied)
+        #expect(row(L10n.tr("insp.row.auDevice"))?.status == .applied)
         #expect(
-            row(.source, L10n.tr("insp.row.auSetting"))?.value
+            row(L10n.tr("insp.row.auSetting"))?.value
                 == L10n.tr("insp.au.settingAuto"))
 
         // Fixed AU selection + actual FluidSynth snapshot: no AU
@@ -1107,11 +972,12 @@ import Testing
         vm.channels = [fluid.key: fluid]
         #expect(section(L10n.tr("insp.section.au")) == nil)
 
-        // System source -> OPNA switch: AU section out, OPNA in.
+        // No format metadata: show the OPNA voice in the summary, not an empty disclosure.
         let opna = snapshot(backend: .opna, channel: 0, program: 5, isDrum: true)
         vm.channels = [opna.key: opna]
         #expect(section(L10n.tr("insp.section.au")) == nil)
-        #expect(section(L10n.tr("insp.section.opna")) != nil)
+        #expect(section(L10n.tr("insp.section.opna")) == nil)
+        #expect(row(L10n.tr("insp.row.opnaVoiceKind"))?.value == "\(L10n.tr("insp.opna.fm")) 1")
     }
 
     @Test @MainActor func builderOPNAHidesSharedDrumRowsAndTitle() throws {
@@ -1146,8 +1012,8 @@ import Testing
             durationSeconds: 60, segmentCount: 1, trackCount: 6,
             standards: [.gm1], allSegmentsMT32: false)
 
-        func row(_ tab: InspectorTab, _ label: String) -> InspectorRowData? {
-            InstrumentInspectorView.sections(tab: tab, vm: vm, session: session)
+        func row(_ label: String) -> InspectorRowData? {
+            InstrumentInspectorView.sections(vm: vm, session: session)
                 .flatMap(\.rows)
                 .first { $0.label == label }
         }
@@ -1157,8 +1023,8 @@ import Testing
         var snap = snapshot(backend: .opna, channel: 0, program: 5, isDrum: true)
         snap.presetName = "Program 6"
         vm.channels = [snap.key: snap]
-        #expect(row(.overview, L10n.tr("insp.row.drum")) == nil)
-        #expect(row(.source, L10n.tr("insp.row.rhythmPart")) == nil)
+        #expect(row(L10n.tr("insp.row.drum")) == nil)
+        #expect(row(L10n.tr("insp.row.rhythmPart")) == nil)
         let opnaTitle = InstrumentInspectorView.panelTitle(
             row: rowVal, live: snap, vm: vm)
         #expect(opnaTitle == StaffID(port: 0, channel: 0).label)
@@ -1172,11 +1038,9 @@ import Testing
         fluid.presetName = "Custom Piano"
         vm.channels = [fluid.key: fluid]
         #expect(
-            row(.overview, L10n.tr("insp.row.drum"))?.value
+            row(L10n.tr("insp.row.drum"))?.value
                 == L10n.tr("insp.value.drumKit"))
-        #expect(
-            row(.source, L10n.tr("insp.row.rhythmPart"))?.value
-                == L10n.tr("insp.value.yes"))
+        #expect(row(L10n.tr("insp.row.rhythmPart")) == nil)
         #expect(
             InstrumentInspectorView.panelTitle(row: rowVal, live: fluid, vm: vm)
                 == "Custom Piano")

@@ -520,7 +520,10 @@ extension PlayerControlService {
         let pq = vm.queueCoordinator.queue
         let skip = vm.queueCoordinator.effectiveShortTrackSkip
         let currentIndex = pq.currentIndex
+        let duration = vm.queueCoordinator.queueDuration
         return [
+            "knownDurationSeconds": duration.knownSeconds,
+            "unknownDurationCount": duration.unknownCount,
             "items": pq.queue.enumerated().map {
                 queueItemDict(
                     $0.element, at: $0.offset, skip: skip, isCurrent: $0.offset == currentIndex)
