@@ -767,6 +767,44 @@ private func wavRMS16(_ url: URL) throws -> Float {
         print("E23 playing-seek-reset resets=\(resets()) end=\(position.songSeconds)s")
     }
 
+    @Test func liveFoldAcceleratesAllBatchesButExportKeepsWireTiming() async throws {
+        let url = try mt32LongLoopSongURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        // Exceed the first inline batch, then require a program change after the last DT1.
+        let writes = (0..<64).map {
+            MT32TargetWrite(device: 0x10, address: 0x080000 + UInt32($0 * 256), data: [1, 2, 3])
+        }
+        let chase = [MT32ChaseShort(status: 0xC1, data1: 5, data2: 0)]
+        for generation: UInt64 in [0, 1] {
+            let fake = MT32FakeEmulator()
+            let song = try await MIDIPlayerEngine.prepare(
+                url: url, options: LoadOptions(), selection: .fixed(.mt32), lockedStandard: nil,
+                generation: generation, profile: SoundFontProfile(defaultStack: []),
+                liveBackends: nil, liveIDs: nil, liveStacks: nil, liveCatalogs: nil, liveDLS: nil,
+                backendFactory: LiveBackendFactory(mt32Emulator: fake))
+            let backend = try #require(song.backends.first as? MT32Backend)
+            let start = fake.sampleClock
+            let before = fake.sysex.count
+            #expect(backend.beginFold(writes: writes, chaseShorts: chase))
+            var left = [Float](repeating: 0, count: 512)
+            var right = left
+            for _ in 0..<500 where !backend.isDrained {
+                backend.render(left: &left, right: &right, frameCount: 512)
+            }
+            #expect(backend.isDrained)
+            let packets = fake.sysex.dropFirst(before)
+            #expect(packets.count >= writes.count)
+            let last = try #require(packets.last)
+            let pc = try #require(fake.messages.last)
+            #expect(pc.packed == 0x05C1 && pc.frame > last.frame)
+            if generation == 0 {
+                #expect(last.frame - start >= Int64(writes.count - 1) * MT32SysExPacer.gapFrames)
+            } else {
+                #expect(pc.frame - start < 4_800)
+            }
+        }
+    }
+
     @Test func loopFoldResumesAndWraps() async throws {
         let fake = MT32FakeEmulator()
         let engine = MIDIPlayerEngine(

@@ -644,7 +644,7 @@ public final class SequencerEngine: @unchecked Sendable {
                 let pacing = backends.pacing(b)
             {
                 let plan = package.pacingRestores[b]
-                pacing.beginDiff(
+                pacing.beginSeekRestore(
                     writes: plan?.writes ?? [], chaseShorts: plan?.chaseShorts ?? [])
             }
         }

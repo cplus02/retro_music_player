@@ -900,6 +900,45 @@ private func mt32DriveIdle(
         #expect(fake.sysex.isEmpty)
     }
 
+    @Test func seekRestoreKeepsWirePayloadAndOrderWithoutHardwareDelays() throws {
+        let writes = [mt32MakeWrite(address: 0x7F0000, data: [0])] + (0..<135).map {
+            mt32MakeWrite(address: 0x080000 + UInt32($0 * 256), data: [1, 2, 3])
+        }
+        let chase = [MT32ChaseShort(status: 0xC1, data1: 5, data2: 0)]
+        let (normal, reference) = mt32Backend()
+        normal.beginDiff(writes: writes, chaseShorts: chase)
+        let wireBlocks = mt32DriveIdle(normal)
+        #expect(wireBlocks > 450)
+        for frames in [128, 512, 4096] {
+            let (backend, fake) = mt32Backend()
+            backend.beginSeekRestore(writes: writes, chaseShorts: chase)
+            let blocks = mt32DriveIdle(backend, frames: frames)
+            #expect(blocks * frames <= 12_288)
+            #expect(backend.isDrained)
+            #expect(fake.sysex.map(\.bytes) == reference.sysex.map(\.bytes))
+            #expect(fake.messages.map(\.packed) == reference.messages.map(\.packed))
+            let last = try #require(fake.sysex.last)
+            let first = try #require(fake.messages.first)
+            #expect(first.frame > last.frame)
+            #expect(fake.sysex.filter { $0.frame < 512 }.count <= 16)
+            // Switching back to ordinary setup must restore hardware timing.
+            backend.beginDiff(writes: writes, chaseShorts: chase)
+            #expect(mt32DriveIdle(backend) == wireBlocks)
+        }
+    }
+
+    @Test func seekRestoreRetriesChaseWhenPacerIsFull() {
+        let (backend, fake) = mt32Backend()
+        let chase = (0..<MT32Backend.maxChaseShorts).map {
+            MT32ChaseShort(status: 0xC1, data1: UInt8($0 % 128), data2: 0)
+        }
+        backend.beginSeekRestore(writes: [], chaseShorts: chase)
+        _ = mt32DriveIdle(backend)
+        #expect(backend.isDrained)
+        #expect(fake.messages.map(\.packed) == chase.map { 0xC1 | UInt32($0.data1) << 8 })
+        #expect(backend.droppedChaseShortCount == 0)
+    }
+
     @Test func diffDeliversMinimalThenSilent() {
         let (backend, fake) = mt32Backend()
         let writes = [

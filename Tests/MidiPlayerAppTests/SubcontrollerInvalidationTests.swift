@@ -34,6 +34,27 @@ private func makePlayer() throws -> PlayerViewModel {
 }
 
 @Suite struct SubcontrollerInvalidationTests {
+    @Test @MainActor func lcdTracksNoteCountNotMeterPeaks() throws {
+        let player = try makePlayer()
+        var a = makeSnap()
+        a.activeMaskLo = 3
+        a.activeMaskHi = 1 << 63
+        let b = makeSnap(channel: 1)
+        player.channels = [a.key: a, b.key: b]
+        let box = FlagBox()
+        let count = withObservationTracking {
+            player.retroLCDInput.voices
+        } onChange: { box.set() }
+        #expect(count == 3)
+        player.channels[b.key]?.peakL = 0.5
+        #expect(!box.get())
+        player.channels[b.key]?.activeMaskLo = 1
+        #expect(box.get())
+        #expect(player.retroLCDInput.voices == 4)
+        player.channels = [:]
+        #expect(player.retroLCDInput.voices == 0)
+    }
+
     @Test @MainActor func exportProgressInvalidatesOnWrite() throws {
         let player = try makePlayer()
         let box = FlagBox()

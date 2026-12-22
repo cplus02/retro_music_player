@@ -25,6 +25,9 @@ public protocol PacingBackend: MIDISinkBackend {
     func beginDiff(
         writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]
     )
+    /// Restore a discontinuous seek while the transport is muted. A software
+    /// synth may use its own bounded processing rate instead of wire time.
+    func beginSeekRestore(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort])
     /// Fold fast path: like `beginDiff`, but runs scan + decide + one
     /// stream step inline and reports whether pacing work remains. Clean
     /// folds return false (the fold proceeds immediately, no freeze, no
@@ -36,6 +39,10 @@ public protocol PacingBackend: MIDISinkBackend {
 }
 
 extension PacingBackend {
+    public func beginSeekRestore(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) {
+        beginDiff(writes: writes, chaseShorts: chaseShorts)
+    }
+
     /// Drained when no restore diff is active and no paced message is
     /// queued. Backend-neutral, so any caller holding the backend list
     /// can poll it without naming a concrete backend.

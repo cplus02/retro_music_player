@@ -411,7 +411,8 @@ import Testing
             _ = pump()
             blocks += 1
         }
-        #expect(blocks < 2000)
+        // A muted seek must not spend seconds replaying physical wire gaps.
+        #expect(blocks < 16)
         #expect(!backend.isDiffActive)
         let lastSysexFrame = fake.sysex.last?.frame ?? -1
         #expect(fake.sysex.count == writes.count)

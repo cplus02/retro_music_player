@@ -2252,15 +2252,7 @@ extension MIDIPlayerEngine {
         guard let song = current, let first = song.prepared.segments.first else {
             return
         }
-        var firstTick: UInt32?
-        for merged in first.events {
-            let event = merged.event
-            guard event.kind == .noteOn, event.data2 > 0 else { continue }
-            firstTick = firstTick.map { min($0, event.tick) } ?? event.tick
-        }
-        guard let tick = firstTick else { return }
-        let seconds = first.startSeconds + first.tempoMap.tickToSongSeconds(tick)
-        let target = max(0, seconds - 0.1)
+        let target = PreparedSong.trimmedStartSeconds(events: first.events, tempoMap: first.tempoMap)
         // Already at the start (first note within 100 ms of 0): a seek to 0
         // is a no-op for the cursor but still re-gates the device through a
         // full MT-32 diff, so skip it (the load already left us at 0).

@@ -170,6 +170,30 @@ private func routing1to1() -> PortRouting {
     #expect(range.startTick == 0 && range.endTick == 1000 && range.enabled)
 }
 
+@Test func loopTrimOnlyChangesTheUnmarkedFallback() throws {
+    var arena = PayloadArena()
+    let marker = markerMeta("loopStart", tick: 0, arena: &arena)
+    let cc = voice(.controlChange, tick: 0, channel: 0, data1: 111)
+    let notes = [
+        voice(.noteOn, tick: 0, channel: 0, data1: 60, data2: 0),
+        voice(.noteOn, tick: 960, channel: 0, data1: 60, data2: 90),
+    ]
+    func start(_ events: [RawMIDIEvent], trim: Bool = true) throws -> UInt32 {
+        let file = ParsedMIDIFile(
+            format: .type1, timeDivision: .ppq(480), tracks: [track(events)], arena: arena)
+        var budget = MemoryBudget(limit: 1 << 20)
+        let song = try PreparedSong.build(
+            file: file, mode: .single(0), routing: routing1to1(), standards: [.gm1],
+            trimLeadingSilence: trim, budget: &budget)
+        return song.segments[0].loop.startTick
+    }
+    #expect(try start(notes) == 864)  // first note at 1 s, keep 100 ms
+    #expect(try start(notes, trim: false) == 0)
+    #expect(try start([marker] + notes) == 0)
+    #expect(try start([cc] + notes) == 0)
+    #expect(try start([]) == 0)
+}
+
 @Test func loopInvalidAndEmpty() {
     var arena = PayloadArena()
     // End on the start tick is invalid (diagnosed); the later end pairs.

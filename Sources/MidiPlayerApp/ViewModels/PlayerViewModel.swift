@@ -74,7 +74,7 @@ public final class PlayerViewModel {
     public var engineLine: String?
     public var backendName: String?
     public var lcdText: String?
-    public var lcdStatus: String?
+    private(set) var activeVoiceCount = 0
     /// Song-tempo BPM at the playhead (1.0x; nil without a tempo map).
     public var currentBPM: Double?
     /// Hardware family of the last real SysEx display event (nil = none seen).
@@ -101,7 +101,15 @@ public final class PlayerViewModel {
         isMasterMuted ? DesignTokens.muteGainDB : sliderGainDB
     }
     var soundStageTask: Task<Void, Never>?
-    public var channels: [DestinationKey: ChannelTelemetrySnapshot] = [:]
+    public var channels: [DestinationKey: ChannelTelemetrySnapshot] = [:] {
+        didSet {
+            // Meter changes shouldn't invalidate the whole LCD.
+            let count = channels.values.reduce(0) {
+                $0 + $1.activeMaskLo.nonzeroBitCount + $1.activeMaskHi.nonzeroBitCount
+            }
+            if count != activeVoiceCount { activeVoiceCount = count }
+        }
+    }
     public var channelOrder: [DestinationKey] = []
     public var currentLyric: LyricLine?
     public var lyricTimeline = LyricsTimeline()
@@ -1202,7 +1210,6 @@ public final class PlayerViewModel {
             staffKeys = order
         }
         refreshEngineLine()
-        refreshLCDStatus()
     }
 
     /// Clears voices and suppresses late telemetry until the next `.playing`
@@ -1223,7 +1230,6 @@ public final class PlayerViewModel {
         telemetrySuppressed = true
         pendingTelemetry = []
         refreshEngineLine()
-        refreshLCDStatus()
     }
 
     private func noteDisplay(_ event: HardwareDisplayEvent) {
@@ -1245,13 +1251,10 @@ public final class PlayerViewModel {
             backendName = nil
             return
         }
-        let backends = Array(Set(channels.values.map { displayName(for: $0.key.backend) })).sorted()
-        // Preserve across transport.stop/transport.seek/ended/rests: empty channels mean "no live
-        // voices", not "no backend" (only a new load re-resolves the backend).
-        if let resolved = backends.first {
-            backendName = resolved
-            activeBackendID = channels.values.map(\.key.backend)
-                .min { displayName(for: $0) < displayName(for: $1) }
+        // Empty telemetry during rests, seeks or stop must preserve the last source.
+        if let backend = primaryBackend(in: channels.keys) {
+            backendName = backend.name
+            activeBackendID = backend.id
         }
         var parts: [String] = []
         if let bpm = currentBPM {
@@ -1261,25 +1264,6 @@ public final class PlayerViewModel {
             parts.append(meter)
         }
         engineLine = parts.isEmpty ? nil : parts.joined(separator: DesignTokens.Copy.listSeparator)
-    }
-
-    private func refreshLCDStatus() {
-        guard songMetadata != nil else {
-            lcdStatus = nil
-            return
-        }
-        let standards = Array(Set((songMetadata?.standards ?? []).map(displayName))).sorted()
-        let standardText =
-            songMetadata?.container == .play5
-            ? "PLAY5"
-            : (transport.effectiveStandardOverride.map(displayName)
-                ?? standards.joined(separator: "/"))
-        var voices = 0
-        for snap in channels.values {
-            voices += snap.activeMaskLo.nonzeroBitCount + snap.activeMaskHi.nonzeroBitCount
-        }
-        // Voices counted live; no sample-rate readout on the panel.
-        lcdStatus = "\(standardText) · \(voices)"
     }
 
     private func noteLoadDiagnostics(_ summary: DiagnosticsSummary) {
@@ -1313,7 +1297,6 @@ public final class PlayerViewModel {
         engineLine = nil
         backendName = nil
         lcdText = nil
-        lcdStatus = nil
         lcdDisplaySource = nil
         currentBPM = nil
         activeBackendID = nil

@@ -31,7 +31,8 @@ public enum LoopDetector {
     }
 
     public static func detect(
-        events: [MergedEvent], arena: PayloadArena, eotTick: UInt32
+        events: [MergedEvent], arena: PayloadArena, eotTick: UInt32,
+        fallbackStartTick: UInt32 = 0
     ) -> (range: LoopRange, diagnostics: [Diagnostic]) {
         var markers: [Marker] = []
         var cc111Tick: UInt32? = nil
@@ -119,7 +120,8 @@ public enum LoopDetector {
             return (LoopRange(startTick: cc, endTick: eotTick, enabled: cc < eotTick), diagnostics)
         }
         // Level 4: whole segment (disabled when empty).
-        return (LoopRange(startTick: 0, endTick: eotTick, enabled: eotTick > 0), diagnostics)
+        let start = fallbackStartTick < eotTick ? fallbackStartTick : 0
+        return (LoopRange(startTick: start, endTick: eotTick, enabled: eotTick > 0), diagnostics)
     }
 
     private static func classify(_ bytes: ArraySlice<UInt8>) -> MarkerKind? {

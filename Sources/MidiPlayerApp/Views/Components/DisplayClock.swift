@@ -67,6 +67,8 @@ final class DisplayClock {
 
     /// Presentation time of the latest tick (DisplayTimeline's subscription).
     private(set) var now = Date()
+    /// Same presentation instant as `now`, in Core Animation's monotonic time domain.
+    @ObservationIgnored private(set) var frameTarget = CACurrentMediaTime()
 
     /// Presentation time of the tick currently being delivered, set before
     /// observers run and cleared after; nil outside a tick. The view model
@@ -241,10 +243,11 @@ final class DisplayClock {
     func handleDisplayLink(targetTimestamp: CFTimeInterval, callbackMachTime: CFTimeInterval) {
         guard divider.shouldFire(targetTimestamp: targetTimestamp) else { return }
         let frameDate = Date().addingTimeInterval(targetTimestamp - callbackMachTime)
-        tick(frameDate: frameDate)
+        tick(frameDate: frameDate, target: targetTimestamp)
     }
 
-    private func tick(frameDate: Date) {
+    private func tick(frameDate: Date, target: CFTimeInterval = CACurrentMediaTime()) {
+        frameTarget = target
         currentFrameDate = frameDate
         for observer in observers.values { observer() }
         currentFrameDate = nil

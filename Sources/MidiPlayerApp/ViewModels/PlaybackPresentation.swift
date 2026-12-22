@@ -22,6 +22,19 @@ public func displayName(for backend: BackendID) -> String {
     backend.descriptor.displayName
 }
 
+/// Resolve each distinct backend once per refresh, in the current language.
+/// Keep the first destination on ties, as in the original minimum-by-name rule.
+func primaryBackend(in keys: some Sequence<DestinationKey>) -> (id: BackendID, name: String)? {
+    var seen = Set<BackendID>()
+    var result: (id: BackendID, name: String)?
+    for key in keys where seen.insert(key.backend).inserted {
+        let name = displayName(for: key.backend)
+        if let result, result.name <= name { continue }
+        result = (key.backend, name)
+    }
+    return result
+}
+
 /// Plain-language toast text for an engine error. Payloads are dropped
 /// on purpose: they can contain internal engine/library strings that
 /// must never reach the user.

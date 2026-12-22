@@ -17,6 +17,8 @@ struct BackendBuildContext: Sendable {
     var mt32ROMDirectory: URL?
     var mt32MachineID: String?
     var mt32ROMSetOverride: MT32ROMSet?
+    // Backend switches and ROM replacements are live; export opts out at preparation.
+    var accelerateMT32LoopRestore = true
     /// User-selected WOPL bank for ymf262 (nil = bundled DMXOPL
     /// builtin, ymfmidi model; a selected file keeps the AIL model).
     var oplBankPath: String? = nil
@@ -87,7 +89,9 @@ struct LiveBackendFactory: BackendFactory {
             let emulator = mt32EmulatorFactory?() ?? mt32Emulator
             // Clean DAC: Accurate emulates the hardware's digital overflow, which
             // wraps (full-scale pops) on loud notes — 30000 @1:52 (ch4 bass, vel 126).
-            let backend = MT32Backend(emulator: emulator, dacMode: .clean)
+            let backend = MT32Backend(
+                emulator: emulator, dacMode: .clean,
+                accelerateLoopRestore: context.accelerateMT32LoopRestore)
             let set: MT32ROMSet
             if let mt32ROMSetOverride = context.mt32ROMSetOverride {
                 set = mt32ROMSetOverride

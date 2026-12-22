@@ -202,11 +202,7 @@ extension PlayerViewModel {
         input.meter = meter
         input.bpm = currentBPM
         input.tempoScale = transport.tempoScale
-        var voices = 0
-        for snap in channels.values {
-            voices += snap.activeMaskLo.nonzeroBitCount + snap.activeMaskHi.nonzeroBitCount
-        }
-        input.voices = voices
+        input.voices = activeVoiceCount
         input.state = transport.playbackState
         input.isMT32CustomTimbres =
             (songMetadata?.mt32CustomTimbres ?? false) && activeBackendID == .mt32

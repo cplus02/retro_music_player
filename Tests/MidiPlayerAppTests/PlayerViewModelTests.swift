@@ -10,7 +10,7 @@ import Testing
 
 @testable import MidiPlayerAppKit
 
-private func makeSnap(
+func makeSnap(
     backend: BackendID = .fluidsynth, port: UInt8 = 0, channel: UInt8 = 0,
     program: UInt8 = 0, peak: Float = 0
 ) -> ChannelTelemetrySnapshot {
@@ -69,6 +69,16 @@ private func makeSnap(
         #expect(displayName(for: MIDIStandard.gs) == "GS")
         #expect(displayName(for: MIDIStandard.xg) == "XG")
         #expect(displayName(for: MIDIStandard.mt32) == "MT-32")
+    }
+
+    @Test func primaryBackendUsesLocalizedOrderAcrossRepeatedDestinations() throws {
+        let keys = [makeSnap().key, makeSnap(channel: 1).key, makeSnap(backend: .ymf262).key]
+        #expect(primaryBackend(in: [DestinationKey]()) == nil)
+        for order in [keys, Array(keys.reversed())] {
+            let result = try #require(primaryBackend(in: order))
+            #expect(result.name == order.map { displayName(for: $0.backend) }.min())
+            #expect(result.id == .ymf262)
+        }
     }
 
     @Test func backendVocab() {

@@ -229,6 +229,8 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
     private var differ = MT32ShadowDiffer()
     private var chaseShorts: [MT32ChaseShort] = []
     private var chaseIndex = 0
+    private let accelerateLoopRestore: Bool
+    private var acceleratedRestore = false
     /// Per-channel RPN-select scratch for chase pruning (reused, never grows).
     private var pruneRPNMSB = [UInt8](repeating: 0xFF, count: 16)
     private var pruneRPNLSB = [UInt8](repeating: 0xFF, count: 16)
@@ -267,8 +269,10 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
     public init(
         emulator: (any MT32Emulator)? = nil,
         partialCount: Int = 32,
-        dacMode: MT32DACMode = .accurate
+        dacMode: MT32DACMode = .accurate,
+        accelerateLoopRestore: Bool = false
     ) {
+        self.accelerateLoopRestore = accelerateLoopRestore
         self.emulator = emulator ?? LibMT32EmuEngine()
         self.partialCount = min(256, max(1, partialCount))
         self.dacMode = dacMode
@@ -316,6 +320,7 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
     public func beginDiff(
         writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]
     ) {
+        acceleratedRestore = false
         pacer.invalidate()
         differ.begin(writes: writes)
         fillChase(chaseShorts)
@@ -324,14 +329,24 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
         pacingRemaining.store(0, ordering: .relaxed)
     }
 
+    public func beginSeekRestore(writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]) {
+        beginDiff(writes: writes, chaseShorts: chaseShorts)
+        // Only feedPacer's restore packets use this rate. Live messages, even
+        // if queued during the drain, always retain their normal wire timing.
+        acceleratedRestore = true
+    }
+
     public func beginFold(
         writes: [MT32TargetWrite], chaseShorts: [MT32ChaseShort]
     ) -> Bool {
+        // The inline first batch and later render feeds must use the same
+        // spacing. Keep beginFold's empty-diff verdict and the drain barrier.
+        acceleratedRestore = accelerateLoopRestore
         pacer.invalidate()
         fillChase(chaseShorts)
         let shadow = shadow
         differ.beginFold(writes: writes, live: shadow) { [self] bytes in
-            pacer.enqueue(bytes)
+            pacer.tryEnqueue(bytes, acceleratedRestore: acceleratedRestore)
         }
         // Verdict: work remains (streaming, queued, or held chase) or the
         // fold is a proven no-op. (Invalidation safety: dropped packets are
@@ -541,16 +556,17 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
             // O(1) COW share (step never mutates live).
             let shadow = shadow
             _ = differ.step(live: shadow) { [self] bytes in
-                pacer.enqueue(bytes)
+                pacer.tryEnqueue(bytes, acceleratedRestore: acceleratedRestore)
             }
         }
         if !differ.isActive, chaseIndex < chaseShorts.count {
             var budget = Self.chaseReleasePerFeed
             while chaseIndex < chaseShorts.count, budget > 0 {
                 let short = chaseShorts[chaseIndex]
-                withShort(status: short.status, data1: short.data1, data2: short.data2) {
-                    pacer.enqueue($0)
+                let queued = withShort(status: short.status, data1: short.data1, data2: short.data2) {
+                    pacer.tryEnqueue($0, acceleratedRestore: acceleratedRestore)
                 }
+                guard queued else { break }
                 chaseIndex += 1
                 budget -= 1
             }

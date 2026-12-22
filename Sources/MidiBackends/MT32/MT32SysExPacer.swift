@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // sample-counted SysEx pacer (§7.2 item 3).
 //
-// Rev.0 MT-32 ROMs drop custom timbres on MIDI buffer overflow, so every
-// SysEx goes out paced: 31,250 bps wire time per byte plus a 40 ms guard
+// For live events, setup and offline folds, protect Rev.0 from MIDI buffer
+// overflow with physical pacing: 31,250 bps wire time per byte plus a 40 ms guard
 // gap between messages. Timing derives STRICTLY from rendered sample
 // counts (advance() per render) — never wall-clock — so realtime playback
 // and offline export pace identically, frame for frame.
@@ -52,8 +52,7 @@ public struct MT32SysExPacer: Sendable {
     private var usedBytes = 0
     private var renderedSamples: Int64 = 0
     private var lastReadyTime: Int64 = 0
-    private var lastLength = 0
-    private var lastGap: Int64 = 0
+    private var lastSpacing: Int64 = 0
     /// Whether a previous transmission anchors chaining (false until the
     /// first enqueue and after invalidate: the next message goes immediate).
     private var hasLast = false
@@ -117,11 +116,20 @@ public struct MT32SysExPacer: Sendable {
     /// shorts process instantly on real hardware too). Returns false (and
     /// counts a drop) only when the fixed storage is exhausted.
     public mutating func enqueue(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+        guard tryEnqueue(bytes, acceleratedRestore: false) else {
+            droppedCount += 1
+            return false
+        }
+        return true
+    }
+
+    /// A restore cursor retains rejected messages for the next feed. Backpressure
+    /// is not data loss; only the non-retrying live entry point counts drops.
+    mutating func tryEnqueue(_ bytes: UnsafeBufferPointer<UInt8>, acceleratedRestore: Bool) -> Bool {
         guard
             !bytes.isEmpty, liveCount < Self.maxMessages,
             bytes.count <= Self.arenaBytes - usedBytes
         else {
-            droppedCount += 1
             return false
         }
         // Chain from the previous transmission (even when already popped:
@@ -129,10 +137,7 @@ public struct MT32SysExPacer: Sendable {
         // The gap travels with the PRECEDING message (SysEx processing).
         let ready: Int64
         if hasLast {
-            ready = max(
-                renderedSamples,
-                lastReadyTime + Self.transmitFrames(byteCount: lastLength) + lastGap
-            )
+            ready = max(renderedSamples, lastReadyTime + lastSpacing)
         } else {
             ready = renderedSamples
         }
@@ -144,8 +149,15 @@ public struct MT32SysExPacer: Sendable {
         liveCount += 1
         usedBytes += bytes.count
         lastReadyTime = ready
-        lastLength = bytes.count
-        lastGap = bytes[0] == 0xF0 ? Self.gapFrames : 0
+        if acceleratedRestore {
+            // Munt's immediate-mode queue consumes events during rendering.
+            // Keep render intervals between packets (not a synchronous dump):
+            // at most 64 shorts or 16 DT1s per 512 frames, fewer for large writes.
+            lastSpacing = bytes[0] == 0xF0 ? 32 + Int64(bytes.count / 4) : 8
+        } else {
+            lastSpacing = Self.transmitFrames(byteCount: bytes.count)
+                + (bytes[0] == 0xF0 ? Self.gapFrames : 0)
+        }
         hasLast = true
         return true
     }
@@ -250,7 +262,7 @@ public struct MT32SysExPacer: Sendable {
         writePos = 0
         usedBytes = 0
         hasLast = false
-        lastGap = 0
+        lastSpacing = 0
     }
 
 }

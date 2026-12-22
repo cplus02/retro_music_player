@@ -260,6 +260,9 @@ enum SongPreparer {
                 context: BackendBuildContext(
                     stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
                     mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
+                    // renderOffline reserves generation zero. Its frozen frames
+                    // are part of the output file, so keep their original timing.
+                    accelerateMT32LoopRestore: generation != 0,
                     oplBankPath: oplBankPath, oplMode: oplMode)
             )
             backends = [built.backend]
@@ -305,7 +308,7 @@ enum SongPreparer {
         }
         var prepared = try PreparedSong.build(
             file: file, mode: options.sequenceMode, routing: routing, standards: standards,
-            budget: &budget
+            trimLeadingSilence: generation != 0 && options.trimLeadingSilence, budget: &budget
         )
         let originalSMF = file.format != .type2 && data.starts(with: "MThd".utf8) ? data : nil
         if let mu = backends.first as? MU2000Backend {

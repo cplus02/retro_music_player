@@ -111,7 +111,7 @@ struct ScoreView: View {
         let end = states[first...].firstIndex { $0.row.y > visibleY.maxY + padding } ?? states.count
         VStack(spacing: 0) {
             if showsScore {
-                MeasureRuler(layout: layout, nav: nav)
+                MeasureRuler(layout: layout, nav: nav, version: layoutVersion)
             }
             GeometryReader { bounds in
                 ScrollView {
@@ -124,7 +124,7 @@ struct ScoreView: View {
                             )
                             .equatable()
                             .allowsHitTesting(false)
-                            Notation(layout: layout, states: states, nav: nav, clip: visibleY)
+                            Notation(layout: layout, states: states, nav: nav, clip: visibleY, version: layoutVersion)
                                 .allowsHitTesting(false)
                         }
                         ScoreInput(
@@ -367,6 +367,7 @@ private struct MeasureRuler: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     let layout: ScoreLayoutModel
     let nav: ScoreNavigation
+    let version: Int
     @State private var preview: Double?
 
     private func loopSecondsList() -> [ClosedRange<Double>] {
@@ -391,10 +392,11 @@ private struct MeasureRuler: View {
     }
 
     var body: some View {
-        DisplayTimeline(
-            paused: !vm.transport.isPlaying || reduced || nav.center != nil || scenePhase != .active
-                || !uiActive
-        ) { date in
+        let follow = vm.transport.isPlaying && !reduced && nav.center == nil
+            && scenePhase == .active && uiActive
+        let animate = follow && ScoreMotion.enabled
+        let loops = loopSecondsList()
+        DisplayTimeline(paused: !follow) { date in
             let now = vm.scoreSeconds(at: date)
             let current = layout.measure(at: now)
             let center: Double = {
@@ -404,12 +406,14 @@ private struct MeasureRuler: View {
                 }
                 return now
             }()
-            let loops = loopSecondsList()
+
             GeometryReader { geo in
                 HStack(spacing: 0) {
                     Canvas { ctx, size in
-                        drawRuler(
-                            &ctx, size, center: center, now: now, current: current, loops: loops)
+                        if !animate {
+                            drawRuler(&ctx, size, center: center, current: current, loops: loops)
+                        }
+                        drawHandle(&ctx, size, center: center, now: now)
                         if let p = preview {
                             let density = S.pointsPerSecond * max(0.5, nav.zoom)
                             let width = max(0, size.width - S.start)
@@ -422,6 +426,18 @@ private struct MeasureRuler: View {
                         }
                     }
                     .frame(height: 26)
+                    .background {
+                        if animate {
+                            let motion = ScoreMotion(now: now, target: DisplayClock.shared.frameTarget,
+                                                     zoom: nav.zoom, rate: vm.transport.tempoScale,
+                                                     duration: vm.durationSeconds)
+                            ScoreRulerSurface(layout: layout, version: version, motion: motion,
+                                              size: CGSize(width: max(0, geo.size.width - S.controls), height: 26),
+                                              loops: loops)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .background(Color.primary.opacity(0.05))
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0)
@@ -503,16 +519,14 @@ private struct MeasureRuler: View {
     }
 
     private func drawRuler(
-        _ ctx: inout GraphicsContext, _ size: CGSize, center: Double, now: Double,
+        _ ctx: inout GraphicsContext, _ size: CGSize, center: Double,
         current: Int, loops: [ClosedRange<Double>]
     ) {
         let density = S.pointsPerSecond * max(0.5, nav.zoom)
         let width = max(0, size.width - S.start)
         let cursor = S.start + width * S.cursor
         func x(_ t: Double) -> CGFloat { cursor + (t - center) * density }
-        ctx.fill(
-            Path(CGRect(x: 0, y: 0, width: size.width, height: size.height)),
-            with: .color(Color.primary.opacity(0.05)))
+
         guard let seg = layout.segment else { return }
         for loop in loops {
             let x1 = max(S.start, x(loop.lowerBound))
@@ -552,6 +566,14 @@ private struct MeasureRuler: View {
                     at: CGPoint(x: px + 8, y: size.height / 2 - 1))
             }
         }
+    }
+
+    private func drawHandle(
+        _ ctx: inout GraphicsContext, _ size: CGSize, center: Double, now: Double
+    ) {
+        let density = S.pointsPerSecond * max(0.5, nav.zoom)
+        let cursor = S.start + max(0, size.width - S.start) * S.cursor
+        func x(_ t: Double) -> CGFloat { cursor + (t - center) * density }
         // Playhead inverted-triangle handle (item 9).
         let px = x(now)
         if px >= S.start, px <= size.width {
@@ -734,69 +756,31 @@ private struct Notation: View {
     let states: [StaffState]
     let nav: ScoreNavigation
     let clip: CGRect
-    private static let steps = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6]
+    let version: Int
+
+    private var projection: ScoreProjection {
+        ScoreProjection(layout: layout, states: states, clip: clip, zoom: nav.zoom,
+                        transpose: vm.transport.transpose)
+    }
 
     var body: some View {
-        DisplayTimeline(
-            paused: !vm.transport.isPlaying || reduced || nav.center != nil || scenePhase != .active
-                || !uiActive
-        ) { date in
+        let follow = vm.transport.isPlaying && !reduced && nav.center == nil
+            && scenePhase == .active && uiActive
+        DisplayTimeline(paused: !follow) { date in
             let now = vm.scoreSeconds(at: date)
-            Canvas { context, size in
-                draw(&context, size, now)
+            if follow && ScoreMotion.enabled {
+                let motion = ScoreMotion(now: now, target: DisplayClock.shared.frameTarget,
+                                         zoom: nav.zoom, rate: vm.transport.tempoScale,
+                                         duration: vm.durationSeconds)
+                GeometryReader { geo in
+                    ScoreNotationSurface(projection: projection, version: version,
+                                         motion: motion, size: geo.size)
+                }
+            } else {
+                // Browsing, reduced motion and paused playback never extrapolate.
+                Canvas { context, size in draw(&context, size, now) }
             }
         }.accessibilityHidden(true)
-    }
-
-    /// Slanted (-20°) handwritten-style head added to a batched path (item 6).
-    private func addHead(
-        _ p: inout Path, cx: CGFloat, cy: CGFloat, rx: CGFloat, ry: CGFloat
-    ) {
-        let t = CGAffineTransform(translationX: cx, y: cy).rotated(by: -20 * .pi / 180)
-        let m = CGMutablePath()
-        m.addEllipse(in: CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2), transform: t)
-        p.addPath(Path(m))
-    }
-
-    private func addSeg(_ p: inout Path, _ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat)
-    {
-        p.move(to: CGPoint(x: x1, y: y1))
-        p.addLine(to: CGPoint(x: x2, y: y2))
-    }
-
-    private func addX(_ p: inout Path, cx: CGFloat, cy: CGFloat, r: CGFloat) {
-        addSeg(&p, cx - r, cy - r, cx + r, cy + r)
-        addSeg(&p, cx - r, cy + r, cx + r, cy - r)
-    }
-
-    private func addDiamond(_ p: inout Path, cx: CGFloat, cy: CGFloat, r: CGFloat) {
-        p.move(to: CGPoint(x: cx, y: cy - r))
-        p.addLine(to: CGPoint(x: cx + r, y: cy))
-        p.addLine(to: CGPoint(x: cx, y: cy + r))
-        p.addLine(to: CGPoint(x: cx - r, y: cy))
-        p.closeSubpath()
-    }
-
-    private func addTriangle(
-        _ p: inout Path, cx: CGFloat, cy: CGFloat, r: CGFloat, up: Bool
-    ) {
-        if up {
-            p.move(to: CGPoint(x: cx - r, y: cy + r * 0.8))
-            p.addLine(to: CGPoint(x: cx + r, y: cy + r * 0.8))
-            p.addLine(to: CGPoint(x: cx, y: cy - r * 0.9))
-        } else {
-            p.move(to: CGPoint(x: cx - r, y: cy - r * 0.8))
-            p.addLine(to: CGPoint(x: cx + r, y: cy - r * 0.8))
-            p.addLine(to: CGPoint(x: cx, y: cy + r * 0.9))
-        }
-        p.closeSubpath()
-    }
-
-    private func addSharp(_ p: inout Path, cx: CGFloat, cy: CGFloat) {
-        addSeg(&p, cx - 1.5, cy - 4, cx - 1.5, cy + 4)
-        addSeg(&p, cx + 1.5, cy - 4, cx + 1.5, cy + 4)
-        addSeg(&p, cx - 3.2, cy - 1.2, cx + 3.2, cy - 1.7)
-        addSeg(&p, cx - 3.2, cy + 1.7, cx + 3.2, cy + 1.2)
     }
 
     private func draw(_ ctx: inout GraphicsContext, _ size: CGSize, _ now: Double) {
@@ -822,7 +806,6 @@ private struct Notation: View {
             nav.center
             ?? (reduced ? (seg.measures.isEmpty ? now : seg.measures[current].seconds) : now)
         let range = layout.visible(center: center, width: width, zoom: nav.zoom)
-        let origin = seg.measures.first?.seconds ?? 0
         let half = layout.rowHeight / 2
         let visible =
             clip.isNull ? CGRect(origin: .zero, size: size) : clip.insetBy(dx: 0, dy: -half)
@@ -865,235 +848,15 @@ private struct Notation: View {
                     with: .color(amber.opacity(0.06)))
             }
         }
-        let local = now - origin
-        // Batched paths (fixed draw count, independent of note count).
-        var past = Path()
-        var future = Path()
-        var dimPast = Path()
-        var dimFuture = Path()
-        var lit = Path()
-        var whiteDot = Path()
-        var tailDim = Path()
-        var tailQuiet = Path()
-        var tailLit = Path()
-        var accDim = Path()
-        var accQuiet = Path()
-        var accLit = Path()
-        let transpose = vm.transport.transpose
-        let tailH = S.head * 0.35
-        for i in range {
-            let nearby = layout.drawMeasure(i, around: current)
-            for n in seg.timeline.notesByMeasure[i] {
-                let px = x(origin + n.startSeconds)
-                let ex = x(origin + n.endSeconds)
-                // Long tails survive the head scrolling off the left edge (item 2).
-                guard ex >= S.start - S.head, px <= end + S.head,
-                    let index = layout.lookup[StaffID(port: n.destPort, channel: n.destChannel)],
-                    states.indices.contains(index)
-                else { continue }
-                let headVisible = px >= S.start - S.head && px <= end + S.head
-                let state = states[index]
-                let row = state.row
-                guard visible.minY <= row.y, row.y <= visible.maxY else { continue }
-                let active =
-                    state.playing && !state.quiet && n.startSeconds <= local && local < n.endSeconds
-                guard nearby || active else { continue }
-                let isDrumRow = row.clef == .percussion || n.isDrum
-                let rowShift: Int = {
-                    if let part = row.part {
-                        return ScoreLayoutModel.octaveShift(
-                            lowPitch: part.lowPitch, highPitch: part.highPitch, clef: row.clef,
-                            isDrum: part.isDrum || n.isDrum)
-                    }
-                    return 0
-                }()
-                let py: CGFloat
-                var drumHead: ScoreLayoutModel.DrumHead = .filled
-                var overflow: Int = 0  // -1 above (▲), +1 below (▼), 0 normal
-                if isDrumRow {
-                    let notation = ScoreLayoutModel.drumNotation(pitch: n.pitch)
-                    drumHead = notation.head
-                    py = row.y - CGFloat(notation.position) * S.staffGap / 2
-                } else {
-                    let pitch = max(0, min(127, Int(n.pitch) + transpose + rowShift * 12))
-                    let step = pitch / 12 * 7 + Self.steps[pitch % 12]
-                    let offset = (row.clef == .bass ? 29 : 41) - step
-                    let maxSteps = Int((half - S.head / 2) * 2 / S.staffGap)
-                    if abs(offset) > maxSteps {
-                        overflow = offset > 0 ? 1 : -1
-                        py =
-                            overflow > 0
-                            ? row.y + half - S.head : row.y - half + S.head
-                    } else {
-                        py = row.y + CGFloat(offset) * S.staffGap / 2
-                    }
-                }
-                let r = S.head / 2 * (active ? S.activeScale : 1)
-                // Duration tails (item 1): rounded bar from head to endSeconds.
-                if ex > px + r * 0.5 {
-                    let tailY = py - tailH / 2
-                    let startX = max(px + r * 0.4, S.start)
-                    if active {
-                        let nx = x(now)
-                        if nx > startX {
-                            tailLit.addPath(
-                                Path(
-                                    roundedRect: CGRect(
-                                        x: startX, y: tailY, width: max(1, min(ex, nx) - startX),
-                                        height: tailH),
-                                    cornerRadius: tailH / 2))
-                        }
-                        if ex > max(nx, startX) {
-                            tailDim.addPath(
-                                Path(
-                                    roundedRect: CGRect(
-                                        x: max(nx, startX), y: tailY, width: ex - max(nx, startX),
-                                        height: tailH),
-                                    cornerRadius: tailH / 2))
-                        }
-                    } else if state.quiet {
-                        tailQuiet.addPath(
-                            Path(
-                                roundedRect: CGRect(
-                                    x: startX, y: tailY, width: max(1, ex - startX), height: tailH),
-                                cornerRadius: tailH / 2))
-                    } else {
-                        tailDim.addPath(
-                            Path(
-                                roundedRect: CGRect(
-                                    x: startX, y: tailY, width: max(1, ex - startX), height: tailH),
-                                cornerRadius: tailH / 2))
-                    }
-                }
-                // Heads, ledger lines, sharps and drum glyphs only draw while the
-                // head itself is on screen; tails above already cover the rest.
-                if headVisible {
-                    // Overflow triangles instead of clamped wrong pitches (item 3).
-                    if overflow != 0 {
-                        var target = active ? accLit : (state.quiet ? accQuiet : accDim)
-                        addTriangle(&target, cx: px, cy: py, r: r, up: overflow < 0)
-                        if active {
-                            accLit = target
-                        } else if state.quiet {
-                            accQuiet = target
-                        } else {
-                            accDim = target
-                        }
-                        continue
-                    }
-                    if isDrumRow {
-                        switch drumHead {
-                        case .filled:
-                            addHeadTo(
-                                active, state, local: local, note: n, past: &past, future: &future,
-                                dimPast: &dimPast, dimFuture: &dimFuture, lit: &lit,
-                                cx: px, cy: py, rx: r, ry: r * 0.7)
-                        case .dot:
-                            addHeadTo(
-                                active, state, local: local, note: n, past: &past, future: &future,
-                                dimPast: &dimPast, dimFuture: &dimFuture, lit: &lit,
-                                cx: px, cy: py, rx: r * 0.55, ry: r * 0.4)
-                        case .x:
-                            if active {
-                                addX(&accLit, cx: px, cy: py, r: r)
-                            } else if state.quiet {
-                                addX(&accQuiet, cx: px, cy: py, r: r)
-                            } else {
-                                addX(&accDim, cx: px, cy: py, r: r)
-                            }
-                            // Ledger for top-line cymbals.
-                            if abs(Int((row.y - py) / (S.staffGap / 2))) >= 6 {
-                                if active {
-                                    addSeg(&accLit, px - S.head, py, px + S.head, py)
-                                } else if state.quiet {
-                                    addSeg(&accQuiet, px - S.head, py, px + S.head, py)
-                                } else {
-                                    addSeg(&accDim, px - S.head, py, px + S.head, py)
-                                }
-                            }
-                        case .xCircle:
-                            if active {
-                                addX(&accLit, cx: px, cy: py, r: r)
-                                accLit.addEllipse(
-                                    in: CGRect(x: px + r + 1, y: py - r * 0.5, width: r, height: r))
-                            } else if state.quiet {
-                                addX(&accQuiet, cx: px, cy: py, r: r)
-                                accQuiet.addEllipse(
-                                    in: CGRect(x: px + r + 1, y: py - r * 0.5, width: r, height: r))
-                            } else {
-                                addX(&accDim, cx: px, cy: py, r: r)
-                                accDim.addEllipse(
-                                    in: CGRect(x: px + r + 1, y: py - r * 0.5, width: r, height: r))
-                            }
-                        case .diamond:
-                            if active {
-                                addDiamond(&accLit, cx: px, cy: py, r: r)
-                            } else if state.quiet {
-                                addDiamond(&accQuiet, cx: px, cy: py, r: r)
-                            } else {
-                                addDiamond(&accDim, cx: px, cy: py, r: r)
-                            }
-                        case .triangle:
-                            if active {
-                                addTriangle(&accLit, cx: px, cy: py, r: r, up: true)
-                            } else if state.quiet {
-                                addTriangle(&accQuiet, cx: px, cy: py, r: r, up: true)
-                            } else {
-                                addTriangle(&accDim, cx: px, cy: py, r: r, up: true)
-                            }
-                        }
-                        continue
-                    }
-                    // Pitched heads + ledger + sharps.
-                    let pitch = max(0, min(127, Int(n.pitch) + transpose + rowShift * 12))
-                    let step = pitch / 12 * 7 + Self.steps[pitch % 12]
-                    let offset = (row.clef == .bass ? 29 : 41) - step
-                    for k in stride(from: 6, through: abs(offset), by: 2) {
-                        let h = row.y + CGFloat(k * offset.signum()) * S.staffGap / 2
-                        if active {
-                            addSeg(&accLit, px - S.head, h, px + S.head, h)
-                        } else if state.quiet {
-                            addSeg(&accQuiet, px - S.head, h, px + S.head, h)
-                        } else {
-                            addSeg(&accDim, px - S.head, h, px + S.head, h)
-                        }
-                    }
-                    addHeadTo(
-                        active, state, local: local, note: n, past: &past, future: &future,
-                        dimPast: &dimPast, dimFuture: &dimFuture, lit: &lit,
-                        cx: px, cy: py, rx: r, ry: r * 0.7)
-                    // Sharps follow the transposed (sounding) pitch, matching the head.
-                    let sharpPitch = UInt8(pitch)
-                    if ScoreLayoutModel.showsSharp(
-                        pitch: sharpPitch, isDrum: false, compact: layout.compact, zoom: nav.zoom)
-                    {
-                        if active {
-                            addSharp(&accLit, cx: px - r - 5, cy: py)
-                        } else if state.quiet {
-                            addSharp(&accQuiet, cx: px - r - 5, cy: py)
-                        } else {
-                            addSharp(&accDim, cx: px - r - 5, cy: py)
-                        }
-                    } else if ScoreLayoutModel.needsSharp(pitch: sharpPitch, isDrum: false) {
-                        // Compact / 50% zoom: white dot inside the head instead (item 4).
-                        whiteDot.addEllipse(
-                            in: CGRect(x: px - 1.2, y: py - 1.2, width: 2.4, height: 2.4))
-                    }
-                }
+        let notes = projection.paths(size: size, now: now, center: center, pass: .all)
+        for mark in ScoreNotePaths.marks {
+            let path = notes[keyPath: mark.path]
+            if mark.stroke > 0 {
+                ctx.stroke(path, with: .color(mark.color), lineWidth: mark.stroke)
+            } else {
+                ctx.fill(path, with: .color(mark.color))
             }
         }
-        ctx.fill(past, with: .color(.primary.opacity(S.past)))
-        ctx.fill(future, with: .color(.primary.opacity(S.future)))
-        ctx.fill(dimPast, with: .color(.primary.opacity(S.past * S.quiet)))
-        ctx.fill(dimFuture, with: .color(.primary.opacity(S.future * S.quiet)))
-        ctx.fill(lit, with: .color(amber))
-        ctx.fill(whiteDot, with: .color(.white.opacity(0.85)))
-        ctx.fill(tailDim, with: .color(.primary.opacity(0.28)))
-        ctx.fill(tailQuiet, with: .color(.primary.opacity(0.28 * S.quiet)))
-        ctx.fill(tailLit, with: .color(amber.opacity(0.85)))
-        ctx.stroke(accDim, with: .color(.primary.opacity(0.6)), lineWidth: 1)
-        ctx.stroke(accQuiet, with: .color(.primary.opacity(0.6 * S.quiet)), lineWidth: 1)
-        ctx.stroke(accLit, with: .color(amber), lineWidth: 1.2)
         // Playhead glow + line (item 9).
         ctx.fill(
             Path(CGRect(x: cursor - 12, y: 0, width: 12, height: size.height)),
@@ -1102,29 +865,4 @@ private struct Notation: View {
                 startPoint: CGPoint(x: cursor - 12, y: 0), endPoint: CGPoint(x: cursor, y: 0)))
         line(&ctx, cursor, 0, cursor, size.height, amber, 2)
     }
-
-    /// Adds a slanted head to the right batched path (keeps draw count fixed).
-    private func addHeadTo(
-        _ active: Bool, _ state: StaffState, local: Double, note n: ScoreNoteSpan,
-        past: inout Path, future: inout Path, dimPast: inout Path, dimFuture: inout Path,
-        lit: inout Path, cx: CGFloat, cy: CGFloat, rx: CGFloat, ry: CGFloat
-    ) {
-        if active {
-            addHead(&lit, cx: cx, cy: cy, rx: rx, ry: ry)
-        } else if state.quiet {
-            if local >= n.endSeconds {
-                addHead(&dimPast, cx: cx, cy: cy, rx: rx, ry: ry)
-            } else {
-                addHead(&dimFuture, cx: cx, cy: cy, rx: rx, ry: ry)
-            }
-        } else if local >= n.endSeconds {
-            addHead(&past, cx: cx, cy: cy, rx: rx, ry: ry)
-        } else {
-            addHead(&future, cx: cx, cy: cy, rx: rx, ry: ry)
-        }
-    }
-}
-
-extension Int {
-    fileprivate func signum() -> Int { self == 0 ? 0 : (self > 0 ? 1 : -1) }
 }

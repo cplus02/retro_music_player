@@ -55,6 +55,14 @@ public struct PreparedSong: Sendable, Equatable {
         self.totalSeconds = totalSeconds
     }
 
+    /// First playback and an unmarked whole-song loop share the same lead-in.
+    /// TrackMerger emits events in tick order; velocity-zero note-ons are offs.
+    public static func trimmedStartSeconds(events: [MergedEvent], tempoMap: TempoMap) -> Double {
+        guard let first = events.first(where: { $0.event.kind == .noteOn && $0.event.data2 > 0 })
+        else { return 0 }
+        return max(0, tempoMap.tickToSongSeconds(first.event.tick) - 0.1)
+    }
+
     /// Assembles the song for one sequence selection. Each segment gets an
     /// independent merge, tempo map, loop range, and score timeline.
     public static func build(
@@ -62,6 +70,7 @@ public struct PreparedSong: Sendable, Equatable {
         mode: SequenceMode,
         routing: PortRouting,
         standards: [MIDIStandard],
+        trimLeadingSilence: Bool = false,
         budget: inout MemoryBudget
     ) throws -> PreparedSong {
         let merger = TrackMerger()
@@ -90,8 +99,13 @@ public struct PreparedSong: Sendable, Equatable {
             let tempoMap = TempoMap(
                 events: merged, division: file.timeDivision, endTick: endTick
             )
+            // Resolve before keyframe construction so controller/program chase
+            // includes the skipped setup. Never override authored markers or CC111.
+            let lead = trimLeadingSilence && segments.isEmpty
+                ? trimmedStartSeconds(events: merged, tempoMap: tempoMap) : 0
             let (loop, loopDiagnostics) = LoopDetector.detect(
-                events: merged, arena: file.arena, eotTick: endTick
+                events: merged, arena: file.arena, eotTick: endTick,
+                fallbackStartTick: tempoMap.songSecondsToTick(lead)
             )
             let score = ScoreTimelineBuilder.build(
                 events: merged, tempoMap: tempoMap, routing: routing,

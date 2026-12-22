@@ -59,6 +59,8 @@ struct ScoreLayoutModel {
     private(set) var rows: [Row] = []
     private(set) var lookup: [StaffID: Int] = [:]
     private(set) var height: CGFloat = 0
+    // The sequencer buckets by onset, not by every measure a note sustains through.
+    private var tailBounds: [(end: Double, through: Double)] = []
     var compact: Bool { rows.count > S.compactLimit }
     var dense: Bool { rows.count > S.denseLimit }
     var rowHeight: CGFloat { compact ? S.compactRow : S.row }
@@ -80,6 +82,13 @@ struct ScoreLayoutModel {
     ) {
         self.segment = segment
         guard let segment else { return }
+        let origin = segment.measures.first?.seconds ?? 0
+        var through = origin
+        tailBounds = segment.timeline.notesByMeasure.map { notes in
+            let end = origin + notes.reduce(0.0) { max($0, $1.endSeconds) }
+            through = max(through, end)
+            return (end, through)
+        }
         let parts = Self.partsByStaff(segment, showEmpty: showEmpty)
         var keys = [StaffID: DestinationKey]()
         for key in channels.keys where channels[key]?.sourceChannels.isEmpty == false {
@@ -123,6 +132,18 @@ struct ScoreLayoutModel {
             lookup[rows[i].id] = i
             height += step
         }
+    }
+
+    /// The prefix maximum locates sustained tails on seeks without rescanning notes.
+    func noteMeasures(in visible: Range<Int>) -> some Sequence<Int> {
+        let first = visible.lowerBound
+        let start = segment.flatMap { $0.measures.indices.contains(first) ? $0.measures[first].seconds : nil } ?? .infinity
+        var lo = 0, hi = first
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if tailBounds[mid].through > start { hi = mid } else { lo = mid + 1 }
+        }
+        return (lo..<visible.upperBound).lazy.filter { $0 >= first || tailBounds[$0].end > start }
     }
 
     func measure(at seconds: Double) -> Int {
@@ -207,13 +228,13 @@ struct ScoreLayoutModel {
 
     /// Zoom-aware visible measure range. `zoom` defaults to 1.0 so existing
     /// callers keep working; density is `S.pointsPerSecond * zoom`.
-    func visible(center: Double, width: CGFloat, zoom: CGFloat = 1.0) -> Range<Int> {
+    func visible(center: Double, width: CGFloat, zoom: CGFloat = 1.0, lead: Double = 0) -> Range<Int> {
         guard let segment else { return 0..<0 }
         let density = max(1, S.pointsPerSecond * max(0.25, zoom))
         let span = width / density
         let count = min(segment.timeline.notesByMeasure.count, max(0, segment.measures.count - 1))
         let start = min(count, measure(at: center - span * S.cursor))
-        return start..<max(start, min(count, measure(at: center + span * (1 - S.cursor)) + 1))
+        return start..<max(start, min(count, measure(at: center + span * (1 - S.cursor) + lead) + 1))
     }
 
     /// Song seconds for a tick by interpolating measure boundaries.
