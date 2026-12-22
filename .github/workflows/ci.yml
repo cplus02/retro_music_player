@@ -38,5 +38,6 @@ jobs:
       - name: Build Swift packages (Debug)
         run: swift build
 
-      - name: Run Swift test suites
-        run: swift test
+      # Exercise the optimized audio path and keep timing tests from competing.
+      - name: Run Swift test suites (Release)
+        run: swift test -c release --no-parallel
