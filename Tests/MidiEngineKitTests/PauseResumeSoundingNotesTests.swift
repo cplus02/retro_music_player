@@ -144,6 +144,7 @@ func measure(
     engine: MIDIPlayerEngine, url: URL, options: LoadOptions,
     pauseSeconds: Double = 1.5, sleepNanos: UInt64 = 1_000_000,
     requireBackend: BackendID? = nil,
+    fixtureGainDB: Float = 0,
     noteOff: (_ songSeconds: Double) -> Double = { _ in 5 }
 ) async throws -> PauseResumeMeasurement? {
     // The pump must already run during load: commit/handoff commands wait
@@ -151,6 +152,7 @@ func measure(
     let pump = CapturePump(engine, sleepNanos: sleepNanos)
     do {
         try await engine.load(url: url, options: options)
+        if fixtureGainDB != 0 { try await engine.setMasterGainDB(fixtureGainDB) }
         if let requireBackend, await engine.liveBackendID() != requireBackend {
             await pump.stop()
             return nil
@@ -380,7 +382,9 @@ private enum OPNASongs {
         defer { try? FileManager.default.removeItem(at: url) }
         let m = try await measure(
             engine: makeEngine(), url: url, options: LoadOptions(backend: .automatic),
-            requireBackend: .opna, noteOff: { $0 * 2 / 3 })
+            // Undo the documented −4.7 dB PLAY5 listening trim for this quiet
+            // single-voice fixture. Keep the same audibility and release checks.
+            requireBackend: .opna, fixtureGainDB: 4.7, noteOff: { $0 * 2 / 3 })
         expectResumed(m, backend: "OPNA (PLAY5)")
     }
 
