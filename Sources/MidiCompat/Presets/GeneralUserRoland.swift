@@ -48,6 +48,25 @@ extension GeneralUserMap {
         }
     }
 
+    // Only after an exact GS miss. Effect variations in a single PC may
+    // represent unrelated sounds (e.g. scratches vs telephone rings).
+    static func gsFamily(_ msb: UInt8, _ pc: UInt8) -> Voice? {
+        switch (msb, pc) {
+        case (3...4, 120), (6, 120): return Voice(1, 120) // guitar cuts
+        case (10, 120): return Voice(2, 120) // string slap
+        case (6, 122): return Voice(3, 122) // wind
+        case (16...17, 122): return Voice(12, 122) // broadband noise
+        case (5, 123): return Voice(1, 123) // growl
+        case (7...9, 124): return Voice(4, 124) // scratches / tape
+        case (10, 124): return Voice(11, 127) // interference
+        case (11, 125): return Voice(3, 127) // percussive bang
+        case (6...8, 126): return Voice(0, 126) // applause
+        case (16...20, 126): return Voice(0, 54) // vocal samples
+        case (4...5, 127): return Voice(3, 127) // explosions
+        default: return nil
+        }
+    }
+
     // GM2 numbers variations by LSB; GU stores the corresponding GS variants.
     static func gm2Bank(_ lsb: UInt8, _ pc: UInt8) -> UInt8? {
         switch (lsb, pc) {

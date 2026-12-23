@@ -358,6 +358,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         for key in keys where !hasPinnedKey(key) {
             let source = PresetSourceID(rawValue: key.sourceRaw)
             guard let sfid = sfontID(for: source) else { continue }
+            if dynamicLoading, (130...151).contains(key.bank),
+               !GeneralUserRecipe.pinLayers(key, synth: synth, sfid: sfid) { continue }
             let ret = fluid_synth_pin_preset(
                 synth, sfid, Int32(key.bank), Int32(key.program))
             guard ret == 0 else { continue }  // FLUID_OK；缺 preset 就跳過

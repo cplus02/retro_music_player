@@ -11,6 +11,7 @@ public struct PresetEntry: Sendable, Equatable {
     public var program: UInt8
     /// Preset name from the file; may be empty.
     public var isGeneralUser = false
+    package var recipeAddress: UInt32?
     public var name: String
 
     public init(source: PresetSourceID, bank: UInt8, program: UInt8, name: String, isGeneralUser: Bool = false) {
@@ -42,6 +43,7 @@ public struct PresetCatalog: Sendable {
     /// Stack entries, top layer first.
     public private(set) var entries: [PresetEntry]
     private var index: [UInt32: PresetHit]
+    private var recipes: [UInt32: Int] = [:]
     /// Sources carrying XG-arranged drums (`bank == 127`).
     private var xgArrangedSources: Set<PresetSourceID>
     /// Sources whose SF2 bank 64 holds XG SFX (`CC0 == 64`) presets rather
@@ -69,6 +71,9 @@ public struct PresetCatalog: Sendable {
     /// Appends one entry below all existing layers.
     public mutating func append(_ entry: PresetEntry) {
         generalUserOnly = (entries.isEmpty || generalUserOnly) && entry.isGeneralUser
+        if let address = entry.recipeAddress, recipes[address] == nil {
+            recipes[address] = entries.count
+        }
         entries.append(entry)
         if entry.bank == 127 {
             xgArrangedSources.insert(entry.source)
@@ -87,6 +92,26 @@ public struct PresetCatalog: Sendable {
     /// O(1) top-down lookup. Returns nil when no layer provides the preset.
     public func lookup(bank: UInt8, program: UInt8) -> PresetHit? {
         index[Self.key(bank: bank, program: program)]
+    }
+
+    // Match the original MIDI address, never a previously substituted preset.
+    package static func recipeAddress(_ q: PresetQuery, drum: Bool) -> UInt32? {
+        let msb = UInt32(q.cc0 ?? 0), pc = UInt32(q.program)
+        guard msb < 128, (q.cc32 ?? 0) < 128, pc < 128 else { return nil }
+        // Never let acoustic search replace GM instruments, ordinary kits or
+        // already represented GS variations. XG SFX ignores Bank Select LSB.
+        switch q.standard {
+        case .gs where !drum && msb > 0 && pc >= 120: return (msb << 8) | pc
+        case .xg where !drum && msb == 64: return 0x10000 | pc
+        case .xg where drum && msb == 126: return 0x20000 | pc
+        default: return nil
+        }
+    }
+
+    func recipe(_ query: PresetQuery, drum: Bool) -> PresetEntry? {
+        guard generalUserOnly, !recipes.isEmpty,
+              let key = Self.recipeAddress(query, drum: drum), let i = recipes[key] else { return nil }
+        return entries[i]
     }
 
     /// O(1) RT-safe check whether `source` is XG-arranged (`bank == 127` drums).

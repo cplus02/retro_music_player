@@ -173,7 +173,7 @@ comes from each component's own headers, not from the licence text alone.
   License, or (at your option) any later version.
 - Special terms for this build: it is built with `-Denable-libsndfile=ON`,
   so the statically built libsndfile (and its static Ogg/Vorbis/FLAC/Opus
-  dependencies, below) is linked into `libfluidsynth`. Five **local
+  dependencies, below) is linked into `libfluidsynth`. Six **local
   modifications** are applied by
   `Scripts/fetch-deps.sh` (`build_fluidsynth()`):
   `Scripts/patches/fluidsynth-sfloader-accessor.patch` adds
@@ -185,7 +185,10 @@ comes from each component's own headers, not from the licence text alone.
   native reverb group; `Scripts/patches/fluidsynth-voice-drums.patch` adds
   per-key voice controls including a GS drum level curve, and `Scripts/patches/fluidsynth-drum-buses.patch`
   routes key-weighted signals to the supplemental effects.
-  All five patches are part of the corresponding
+  `Scripts/patches/fluidsynth-gu-recipes.patch` registers optional virtual
+  presets and per-voice synthesis for GeneralUser. The parameter table in
+  `Sources/MidiBackends/FluidSynth/GeneralUser.json` contains no sample data.
+  All six patches are part of the corresponding
   source for the shipped dylib (see "GPL/LGPL corresponding source" below).
 
 #### libsndfile 1.2.2 (LGPL-2.1-or-later, static, PIC)
@@ -1337,7 +1340,8 @@ The corresponding source for a distributed build comprises:
   SHA-256 checksums in `Scripts/deps.lock`), **as modified by this
   project** — namely with `Scripts/patches/fluidsynth-sfloader-accessor.patch`
   followed by `fluidsynth-port-effects.patch`, `fluidsynth-reverb-lpf.patch`,
-  `fluidsynth-voice-drums.patch` and `fluidsynth-drum-buses.patch` from
+  `fluidsynth-voice-drums.patch`, `fluidsynth-drum-buses.patch` and
+  `fluidsynth-gu-recipes.patch` from
   the same directory applied to FluidSynth, and the 88emu patches,
   applied by `Scripts/fetch-deps.sh` — together with `Scripts/fetch-deps.sh`
   and `Scripts/deps.lock` themselves, so the libraries can be rebuilt from

@@ -236,6 +236,78 @@ private func minimalDLS() -> Data {
         send(backend, [timed(.noteOff(note: 60, velocity: 64))])
     }
 
+    @Test func guAcousticRecipesResolveOnlyInPureStacks() throws {
+        let backend = try makeBackend()
+        let catalogs = try backend.loadSoundFontStack([guPath])
+        let catalog = try #require(catalogs.values.first)
+        let repeated = try backend.loadSoundFontStack([guPath])
+        #expect(repeated.values.first?.entries.count == catalog.entries.count)
+        let resolver = PresetResolver()
+        let recipes = GeneralUserRecipe.all
+        #expect(recipes.count == 11)
+        var mixed = catalog
+        mixed.append(PresetEntry(source: .init(rawValue: 2), bank: 0, program: 0, name: "Custom"))
+        for (i, recipe) in recipes.enumerated() {
+            let drum = recipe.drum
+            let query = PresetQuery(standard: recipe.standard, cc0: recipe.msb,
+                                    program: recipe.pc, isDrumPart: drum)
+            let hit = resolver.select(query, in: catalog)
+            #expect(hit.bank == recipe.bank)
+            #expect(Int(hit.program) == (drum ? Int(recipe.pc) : i))
+            #expect(hit.isDrum == drum)
+            #expect(resolver.select(query, in: mixed).bank < 130)
+        }
+        #expect(resolver.select(.init(standard: .mt32, program: 0), in: catalog).bank == 0)
+        #expect(resolver.select(.init(standard: .xg, cc0: 127, program: 56), in: catalog).bank == 128)
+        #expect(resolver.select(.init(standard: .gs, cc0: 127, program: 0), in: catalog).bank != 151)
+    }
+
+    @Test func guAcousticPreservesNativeInstrumentsAndTelephone() throws {
+        let backend = try makeBackend()
+        let catalogs = try backend.loadSoundFontStack([guPath])
+        let catalog = try #require(catalogs.values.first)
+        let resolver = PresetResolver()
+        for pc in UInt8(0)...127 {
+            for standard: MIDIStandard in [.gm1, .gs, .gm2, .xg] {
+                let q = PresetQuery(standard: standard, cc0: standard == .gm2 ? 121 : 0, program: pc)
+                let hit = resolver.select(q, in: catalog)
+                #expect(hit.bank == 0 && hit.program == pc)
+            }
+        }
+        let scratch = resolver.select(.init(standard: .gs, cc0: 7, program: 124), in: catalog)
+        #expect(scratch.bank == 4 && scratch.program == 124)
+        let phones: [(MIDIStandard, UInt8, UInt8, UInt8, UInt8)] = [
+            (.gs, 1, 0, 124, 1), (.gm2, 121, 1, 124, 1), (.gs, 127, 0, 123, 0),
+            (.xg, 64, 0, 64, 1), (.xg, 64, 0, 70, 1),
+        ]
+        for (standard, msb, lsb, pc, bank) in phones {
+            let hit = resolver.select(.init(standard: standard, cc0: msb, cc32: lsb, program: pc), in: catalog)
+            #expect(hit.bank == bank && hit.program == 124)
+        }
+    }
+
+    @Test func guAcousticLayersSurviveDynamicLoading() throws {
+        for (bank, pc, channel, note) in [(130, 0, 0, 60), (151, 1, 9, 36), (151, 1, 9, 41), (151, 0, 9, 29)] {
+            func play(dynamic: Bool) throws -> [Float] {
+                let backend = FluidSynthBackend()
+                try backend.configure(sampleRate: 48_000, dynamicSampleLoading: dynamic)
+                let catalogs = try backend.loadSoundFontStack([guPath])
+                let source = try #require(catalogs.keys.first)
+                let key = FluidPresetKey(source: source, bank: UInt16(bank), program: UInt8(pc))
+                if dynamic { #expect(backend.pinPresets([key]) == 1) }
+                select(backend, source: source, bank: key.bank, program: key.program, channel: UInt8(channel))
+                send(backend, [timed(.noteOn(note: UInt8(note), velocity: 100), channel: UInt8(channel))])
+                let result = render(backend, seconds: 0.25)
+                #expect(rms(result.l) + rms(result.r) > 0.00001)
+                #expect(backend.drainPendingPresetRequests().isEmpty)
+                return result.l + result.r
+            }
+            let full = try play(dynamic: false)
+            let pinned = try play(dynamic: true)
+            #expect(full.elementsEqual(pinned))
+        }
+    }
+
     @Test func emptyStackIsSilent() throws {
         let backend = try makeBackend()
         #expect(backend.isStackEmpty)

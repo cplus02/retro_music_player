@@ -1,0 +1,662 @@
+RMP: virtual GeneralUser recipes, applied after drum-buses. LGPL-2.1-or-later.
+Only the host registers these after validating the SoundFont digest. Both
+layers use native zones and the same note ID, with independent voice state.
+
+--- a/include/fluidsynth/sfont.h
++++ b/include/fluidsynth/sfont.h
+@@ -255,6 +255,20 @@
+ FLUIDSYNTH_API int fluid_sfont_get_id(fluid_sfont_t *sfont);
+ FLUIDSYNTH_API const char *fluid_sfont_get_name(fluid_sfont_t *sfont);
+ FLUIDSYNTH_API fluid_preset_t *fluid_sfont_get_preset(fluid_sfont_t *sfont, int bank, int prenum);
++
++/**
++ * Add a virtual preset to a default-loader GeneralUser SoundFont before use.
++ * Banks 130..150 take one row; bank 151 (programs 0..11) takes 128 rows by key.
++ * Each copied row has 26 floats: two [bank, program, key (-1 = input), gain
++ * (0 = unused), cents, shift in 48 kHz frames] layers, then 14 DSP parameters.
++ * With dynamic loading, pin all referenced original presets on the control
++ * thread before playback and keep them pinned until the SoundFont is unloaded.
++ * Pinning the virtual preset itself does not load samples.
++ * @return FLUID_OK on success, FLUID_FAILED for invalid or duplicate presets.
++ */
++FLUIDSYNTH_API int fluid_sfont_add_gu_preset(fluid_sfont_t *sfont, int bank, int program,
++                                             const char *name, const float *rows, int count);
++
+ FLUIDSYNTH_API void fluid_sfont_iteration_start(fluid_sfont_t *sfont);
+ FLUIDSYNTH_API fluid_preset_t *fluid_sfont_iteration_next(fluid_sfont_t *sfont);
+ 
+--- a/src/sfloader/fluid_defsfont.h
++++ b/src/sfloader/fluid_defsfont.h
+@@ -101,6 +101,9 @@
+ 
+ int fluid_zone_inside_range(fluid_zone_range_t *zone_range, int key, int vel);
+ 
++#define FLUID_GU_FIRST_BANK 130
++#define FLUID_GU_DRUM_BANK 151
++
+ /*
+  * fluid_defsfont_t
+  */
+@@ -119,6 +122,8 @@
+     fluid_sfont_t *sfont;           /* pointer to parent sfont */
+     fluid_list_t *sample;           /* the samples in this soundfont */
+     fluid_list_t *preset;           /* the presets of this soundfont */
++    fluid_list_t *preset_tail;      /* append without scanning thousands of mappings */
++    fluid_preset_t *gu_index[FLUID_GU_DRUM_BANK - FLUID_GU_FIRST_BANK + 1][128];
+     fluid_list_t *inst;             /* the instruments of this soundfont */
+     int mlock;                      /* Should we try memlock (avoid swapping)? */
+     int dynamic_samples;            /* Enables dynamic sample loading if set */
+@@ -153,6 +158,7 @@
+     fluid_preset_zone_t *global_zone;        /* the global zone of the preset */
+     fluid_preset_zone_t *zone;               /* the chained list of preset zones */
+     int pinned;                           /* preset samples pinned to sample cache? */
++    struct _fluid_gu_row_t *gu_rows;      /* owned mapping; NULL for native presets */
+ };
+ 
+ fluid_defpreset_t *new_fluid_defpreset(void);
+--- a/src/sfloader/fluid_defsfont.c
++++ b/src/sfloader/fluid_defsfont.c
+@@ -26,6 +26,12 @@
+ #include "fluid_synth.h"
+ #include "fluid_samplecache.h"
+ #include "fluid_chan.h"
++
++typedef struct _fluid_gu_row_t
++{
++    fluid_defpreset_t *source[2]; /* borrowed from the same SoundFont */
++    float values[26];
++} fluid_gu_row_t;
+ 
+ /* EMU8k/10k hardware applies this factor to initial attenuation generator values set at preset and
+  * instrument level in a soundfont. We apply this factor when loading the generator values to stay
+@@ -604,6 +610,7 @@
+ int fluid_defsfont_add_preset(fluid_defsfont_t *defsfont, fluid_defpreset_t *defpreset)
+ {
+     fluid_preset_t *preset;
++    fluid_list_t *node;
+ 
+     preset = new_fluid_preset(defsfont->sfont,
+                               fluid_defpreset_preset_get_name,
+@@ -624,8 +631,35 @@
+ 
+     fluid_preset_set_data(preset, defpreset);
+ 
+-    defsfont->preset = fluid_list_append(defsfont->preset, preset);
++    node = FLUID_NEW(fluid_list_t);
++    if(node == NULL)
++    {
++        delete_fluid_preset(preset);
++        return FLUID_FAILED;
++    }
++    node->data = preset;
++    node->next = NULL;
++    if(defsfont->preset_tail)
++    {
++        defsfont->preset_tail->next = node;
++    }
++    else
++    {
++        defsfont->preset = node;
++    }
++    defsfont->preset_tail = node;
+ 
++    /* Include native presets in these banks, preserving first-match semantics. */
++    if(defpreset->bank >= FLUID_GU_FIRST_BANK && defpreset->bank <= FLUID_GU_DRUM_BANK &&
++       defpreset->num < 128)
++    {
++        fluid_preset_t **slot = &defsfont->gu_index[defpreset->bank - FLUID_GU_FIRST_BANK][defpreset->num];
++        if(!*slot)
++        {
++            *slot = preset;
++        }
++    }
++
+     return FLUID_OK;
+ }
+ 
+@@ -637,6 +671,11 @@
+     fluid_preset_t *preset;
+     fluid_list_t *list;
+ 
++    if(bank >= FLUID_GU_FIRST_BANK && bank <= FLUID_GU_DRUM_BANK && num >= 0 && num < 128)
++    {
++        return defsfont->gu_index[bank - FLUID_GU_FIRST_BANK][num];
++    }
++
+     for(list = defsfont->preset; list != NULL; list = fluid_list_next(list))
+     {
+         preset = (fluid_preset_t *)fluid_list_get(list);
+@@ -650,6 +689,87 @@
+     return NULL;
+ }
+ 
++/* Control thread only. Resolve every active layer before publishing the preset.
++ * Its own zone list stays empty: Swift pins the referenced originals directly. */
++int fluid_sfont_add_gu_preset(fluid_sfont_t *sfont, int bank, int program,
++                              const char *name, const float *rows, int count)
++{
++    fluid_defsfont_t *defsfont;
++    fluid_defpreset_t *preset;
++    int i, j, layer;
++
++    if(!sfont || sfont->get_preset != fluid_defsfont_sfont_get_preset || !name || !rows ||
++       bank < FLUID_GU_FIRST_BANK || bank > FLUID_GU_DRUM_BANK || program < 0 ||
++       program >= (bank == FLUID_GU_DRUM_BANK ? 12 : 128) ||
++       count != (bank == FLUID_GU_DRUM_BANK ? 128 : 1))
++    {
++        return FLUID_FAILED;
++    }
++
++    defsfont = fluid_sfont_get_data(sfont);
++    if(!defsfont || defsfont->sfont != sfont || fluid_defsfont_get_preset(defsfont, bank, program))
++    {
++        return FLUID_FAILED;
++    }
++
++    preset = new_fluid_defpreset();
++    if(!preset)
++    {
++        return FLUID_FAILED;
++    }
++    preset->bank = bank;
++    preset->num = program;
++    FLUID_STRNCPY(preset->name, name, sizeof(preset->name));
++    preset->gu_rows = FLUID_ARRAY(fluid_gu_row_t, count);
++    if(!preset->gu_rows)
++    {
++        goto fail;
++    }
++
++    for(i = 0; i < count; i++, rows += 26)
++    {
++        fluid_gu_row_t *row = &preset->gu_rows[i];
++        for(j = 0; j < 26; j++)
++        {
++            if(!isfinite(rows[j]))
++            {
++                goto fail;
++            }
++        }
++        FLUID_MEMCPY(row->values, rows, sizeof(row->values));
++        for(layer = 0; layer < 2; layer++)
++        {
++            const float *p = rows + 6 * layer;
++            fluid_preset_t *source;
++            row->source[layer] = NULL;
++            if(p[3] == 0.0f)
++            {
++                continue; /* includes silent drum keys */
++            }
++            if(p[0] < 0 || p[0] >= FLUID_GU_FIRST_BANK || p[0] != (int)p[0] ||
++               p[1] < 0 || p[1] > 127 || p[1] != (int)p[1] ||
++               p[2] < -1 || p[2] > 127 || p[2] != (int)p[2])
++            {
++                goto fail;
++            }
++            source = fluid_defsfont_get_preset(defsfont, (int)p[0], (int)p[1]);
++            if(!source)
++            {
++                goto fail;
++            }
++            row->source[layer] = fluid_preset_get_data(source);
++        }
++    }
++    if(fluid_defsfont_add_preset(defsfont, preset) == FLUID_OK)
++    {
++        return FLUID_OK;
++    }
++
++fail:
++    delete_fluid_defpreset(preset);
++    return FLUID_FAILED;
++}
++
+ /*
+  * fluid_defsfont_iteration_start
+  */
+@@ -696,6 +816,7 @@
+     defpreset->global_zone = NULL;
+     defpreset->zone = NULL;
+     defpreset->pinned = FALSE;
++    defpreset->gu_rows = NULL;
+     return defpreset;
+ }
+ 
+@@ -721,6 +842,7 @@
+         zone = defpreset->zone;
+     }
+ 
++    FLUID_FREE(defpreset->gu_rows);
+     FLUID_FREE(defpreset);
+ }
+ 
+@@ -886,11 +1008,9 @@
+     }
+ }
+ 
+-/*
+- * fluid_defpreset_noteon
+- */
+-int
+-fluid_defpreset_noteon(fluid_defpreset_t *defpreset, fluid_synth_t *synth, int chan, int key, int vel)
++static int
++fluid_defpreset_play_layer(fluid_defpreset_t *defpreset, fluid_synth_t *synth, int chan, int key, int vel,
++                           const float *row, int layer, int drum)
+ {
+     fluid_preset_zone_t *preset_zone, *global_preset_zone;
+     fluid_inst_t *inst;
+@@ -898,6 +1018,7 @@
+     fluid_voice_zone_t *voice_zone;
+     fluid_list_t *list;
+     fluid_voice_t *voice;
++    int source_key = row && row[layer * 6 + 2] >= 0 ? (int)row[layer * 6 + 2] : key;
+     int tuned_key;
+     int i;
+ 
+@@ -909,13 +1030,13 @@
+      * For drum channels we always select Soundfont samples by key numbers.
+      */
+ 
+-    if(synth->channel[chan]->channel_type == CHANNEL_TYPE_MELODIC)
++    if(!drum && synth->channel[chan]->channel_type == CHANNEL_TYPE_MELODIC)
+     {
+-        tuned_key = (int)(fluid_channel_get_key_pitch(synth->channel[chan], key) / 100.0f + 0.5f);
++        tuned_key = (int)(fluid_channel_get_key_pitch(synth->channel[chan], source_key) / 100.0f + 0.5f);
+     }
+     else
+     {
+-        tuned_key = key;
++        tuned_key = source_key;
+     }
+ 
+     global_preset_zone = fluid_defpreset_get_global_zone(defpreset);
+@@ -947,6 +1068,10 @@
+                 {
+ 
+                     inst_zone = voice_zone->inst_zone;
++                    if(row && !inst_zone->sample->data)
++                    {
++                        continue; /* absent or unpinned: never load from the audio thread */
++                    }
+ 
+                     /* this is a good zone. allocate a new synthesis process and initialize it */
+                     voice = fluid_synth_alloc_voice_LOCAL(synth, inst_zone->sample, chan, key, vel, &voice_zone->range);
+@@ -1046,6 +1171,26 @@
+                                                             preset_zone->mod, /* local preset modulators */
+                                                             FLUID_VOICE_ADD); /* mode */
+ 
++                    if(row)
++                    {
++                        /* Keep key for note-off and mapped drum_key for MIDI effects.
++                         * Honor a fixed key already specified by the SF2 instrument. */
++                        if(source_key != key && fluid_voice_gen_value(voice, GEN_KEYNUM) < 0)
++                        {
++                            fluid_voice_gen_set(voice, GEN_KEYNUM, source_key);
++                        }
++                        fluid_voice_gen_incr(voice, GEN_FINETUNE, row[layer * 6 + 4]);
++                        /* Reset is queued, not synchronous. The queued set_sample
++                         * already holds a reference protecting this SoundFont
++                         * until the renderer copies the immutable recipe. */
++                        fluid_rvoice_param_t param[MAX_EVENT_PARAMS] = {0};
++                        param[0].ptr = (void *)row;
++                        param[1].i = layer;
++                        param[2].i = drum;
++                        fluid_rvoice_eventhandler_push(voice->eventhandler, fluid_rvoice_set_gu,
++                                                       voice->rvoice, param);
++                    }
++
+                     /* add the synthesis process to the synthesis loop. */
+                     fluid_synth_start_voice(synth, voice);
+ 
+@@ -1065,6 +1210,36 @@
+     return FLUID_OK;
+ }
+ 
++int
++fluid_defpreset_noteon(fluid_defpreset_t *defpreset, fluid_synth_t *synth, int chan, int key, int vel)
++{
++    const fluid_gu_row_t *row;
++    int drum, layer;
++
++    if(!defpreset->gu_rows)
++    {
++        return fluid_defpreset_play_layer(defpreset, synth, chan, key, vel, NULL, 0, 0);
++    }
++    if(key < 0 || key > 127)
++    {
++        return FLUID_FAILED;
++    }
++
++    drum = defpreset->bank == FLUID_GU_DRUM_BANK;
++    row = &defpreset->gu_rows[drum ? key : 0];
++    /* Both layers allocate through the original note-on's synth->storeid. */
++    for(layer = 0; layer < 2; layer++)
++    {
++        if(row->source[layer] &&
++           fluid_defpreset_play_layer(row->source[layer], synth, chan, key, vel,
++                                      row->values, layer, drum) != FLUID_OK)
++        {
++            return FLUID_FAILED;
++        }
++    }
++    return FLUID_OK;
++}
++
+ /*
+  * fluid_defpreset_set_global_zone
+  */
+--- a/src/rvoice/fluid_rvoice.h
++++ b/src/rvoice/fluid_rvoice.h
+@@ -118,6 +118,7 @@
+     /* Stuff needed for phase calculations */
+ 
+     fluid_real_t pitch;              /* the pitch in midicents */
++    fluid_real_t output_rate;        /* GU time base, independent of sample pitch */
+     fluid_real_t root_pitch_hz;      /* the base note of the note in hz */
+     fluid_real_t max_filter_fres_ct; /* the maximum IIR filter cutoff frequency in absolute cents (= fluid_hz2ct(0.45 * output_rate)) */
+ 
+@@ -160,6 +161,17 @@
+         int mapping;
+     } bufs[FLUID_RVOICE_MAX_BUFS];
+ };
++
++/* Per-note GU processing; never retains a pointer into the preset. */
++typedef struct
++{
++    int active, drum, shift, queued, ended, ahead;
++    double age; /* elapsed output frames, including any initial silence */
++    float gain, fx[14];
++    fluid_real_t pending[2 * FLUID_BUFSIZE];
++    /* Left context of the four centered filters, in recipe order. */
++    fluid_real_t past4[12], past6[48], past8[1], past10[2];
++} fluid_rvoice_gu_t;
+ 
+ /*
+  * Hard realtime parameters needed to synthesize a voice
+@@ -171,6 +183,7 @@
+     fluid_iir_filter_t resonant_filter; /* IIR resonant dsp filter */
+     fluid_iir_filter_t resonant_custom_filter; /* optional custom/general-purpose IIR resonant filter */
+     fluid_rvoice_buffers_t buffers;
++    fluid_rvoice_gu_t gu;
+ 
+     /* Finished callback, invoked from the render thread when the rvoice
+      * finishes and is about to be removed from the mixer's active list. */
+@@ -181,6 +194,7 @@
+ 
+ 
+ int fluid_rvoice_write(fluid_rvoice_t *voice, fluid_real_t *dsp_buf);
++DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_set_gu);
+ 
+ DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_buffers_set_amp);
+ DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_buffers_set_mapping);
+--- a/src/rvoice/fluid_rvoice.c
++++ b/src/rvoice/fluid_rvoice.c
+@@ -283,8 +283,8 @@
+  * Panning, reverb and chorus are processed separately. The dsp interpolation
+  * routine is in (fluid_rvoice_dsp.c).
+  */
+-int
+-fluid_rvoice_write(fluid_rvoice_t *voice, fluid_real_t *dsp_buf)
++static int
++fluid_rvoice_write_raw(fluid_rvoice_t *voice, fluid_real_t *dsp_buf)
+ {
+     int ticks = voice->envlfo.ticks;
+     int count, is_looping;
+@@ -470,10 +470,233 @@
+     
+     fluid_iir_filter_apply(&voice->resonant_filter, &voice->resonant_custom_filter, dsp_buf, count);
+     fluid_check_fpe("voice_filter fluid_iir_filter_apply()");
++
++    return count;
++}
++
++static double gu_rate(const fluid_rvoice_t *v)
++{
++    return v->dsp.output_rate > 0 ? v->dsp.output_rate : 48000.0;
++}
++
++DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_set_gu)
++{
++    fluid_rvoice_t *v = obj;
++    const float *row = param[0].ptr;
++    int layer = param[1].i, drum = param[2].i;
++    fluid_rvoice_gu_t *g = &v->gu;
++    double shift;
++    memset(g, 0, sizeof(*g));
++    if(!row || (layer != 0 && layer != 1))
++    {
++        return;
++    }
++    g->gain = row[6 * layer + 3];
++    memcpy(g->fx, row + 12, sizeof(g->fx));
++    g->drum = drum;
++    /* R7 search bounds: +/-10 ms. Bound pre-roll work even with bad input. */
++    shift = row[6 * layer + 5];
++    if(shift >= -480 && shift <= 480)
++    {
++        g->shift = (int)lround(shift * gu_rate(v) / 48000.0);
++    }
++    if(!drum)
++    {
++        g->ahead = (g->fx[1] ? 12 : 0) + (g->fx[3] ? 48 : 0)
++                 + (g->fx[5] ? 1 : 0) + (g->fx[7] ? 2 : 0);
++    }
++    g->active = 1;
++}
++
++/* Two centered boxcars, or a centered three-tap shelf. The caller supplies
++ * right context; save the unmodified left context for the next block. */
++static void gu_fir(fluid_real_t *x, int n, fluid_real_t *past, int radius, float w)
++{
++    fluid_real_t input[2 * FLUID_BUFSIZE + 48];
++    double box[2 * FLUID_BUFSIZE], sum = 0;
++    int i, width = radius + 1;
++    memcpy(input, past, radius * sizeof(*past));
++    memcpy(input + radius, x, n * sizeof(*x));
++    memcpy(past, input + FLUID_BUFSIZE, radius * sizeof(*past));
++    if(radius <= 2)
++    {
++        for(i = 0; i < n - radius; i++)
++        {
++            x[i] += w * (0.5 * x[i] - 0.25 * (input[i] + input[i + 2 * radius]));
++        }
++        return;
++    }
++    for(i = 0; i < radius; i++)
++    {
++        sum += input[i];
++    }
++    for(i = 0; i < n; i++)
++    {
++        sum += input[i + radius];
++        box[i] = sum / width;
++        sum -= input[i];
++    }
++    sum = 0;
++    for(i = 0; i < radius; i++)
++    {
++        sum += box[i];
++    }
++    for(i = 0; i < n - radius; i++)
++    {
++        sum += box[i + radius];
++        x[i] += w * (x[i] - sum / width);
++        sum -= box[i];
++    }
++}
++
++/* Each stage is linear in the input, so it can run independently per layer.
++ * Keep the recipe order: time-varying gains do not commute with the FIRs. */
++static double gu_env(const float *fx, int stage, double t)
++{
++    static const double centers[] = {0.25, 0.75, 0.5, 0.125, 0.375, 0.625};
++    double gain = 1.0;
++    int i;
++    if(t > 1.0) t = 1.0;
++    switch(stage)
++    {
++    case 3: return 1.0 + fx[0] * (2 * t - 1);
++    case 5: return 1.0 + fx[2] * exp(-12 * t);
++    case 7: return 1.0 + fx[4] * 4 * t * (1 - t);
++    case 9: return 1.0 + fx[6] * (t > 0.5 ? 2 * t - 1 : 0);
++    default:
++        for(i = 0; i < 6; i++)
++        {
++            if(fx[i + 8])
++            {
++                double d = (t - centers[i]) / (i < 2 ? 0.16 : 0.085);
++                gain *= 1.0 + fx[i + 8] * exp(-d * d);
++            }
++        }
++        return gain;
++    }
++}
++
++static void gu_melody(fluid_rvoice_gu_t *g, fluid_real_t *x, double rate)
++{
++    static const int radius[] = {12, 48, 1, 2};
++    fluid_real_t *past[] = {g->past4, g->past6, g->past8, g->past10};
++    int s, i, n = FLUID_BUFSIZE + g->ahead;
++    double dt = 1.0 / (0.6 * rate), t = g->age * dt;
++    for(s = 0; s < 5; s++)
++    {
++        /* Evaluate slow envelopes at block boundaries, including the next
++         * block's context on the same grid as its eventual output. */
++        if(s == 4 || g->fx[2 * s])
++        {
++            int stage = 3 + 2 * s;
++            double a = gu_env(g->fx, stage, t);
++            for(i = 0; i < n; )
++            {
++                int start = i;
++                double b = gu_env(g->fx, stage, t + (start + FLUID_BUFSIZE) * dt);
++                double step = (b - a) / FLUID_BUFSIZE;
++                for(; i < n && i < start + FLUID_BUFSIZE; i++)
++                {
++                    x[i] *= a + (i - start) * step;
++                }
++                a = b;
++            }
++        }
++        if(s < 4 && g->fx[2 * s + 1])
++        {
++            gu_fir(x, n, past[s], radius[s], g->fx[2 * s + 1]);
++            n -= radius[s];
++        }
++    }
++}
+ 
++static void gu_drums(fluid_rvoice_gu_t *g, fluid_real_t *x, int n, double rate)
++{
++    static const int ms[] = {0, 8, 20, 40, 80, 140, 240, 360, 600, 900, 1250, 1620};
++    int i = 0, k = 0;
++    while(i < n)
++    {
++        double at = g->age + i, end, slope = 0, db, amp, ratio;
++        while(k < 11 && at >= ms[k + 1] * rate / 1000) k++;
++        end = k < 11 ? ms[k + 1] * rate / 1000 : g->age + n;
++        db = g->fx[k];
++        if(k < 11)
++        {
++            double start = ms[k] * rate / 1000;
++            slope = (g->fx[k + 1] - db) / (end - start);
++            db += (at - start) * slope;
++        }
++        /* Linear interpolation in dB is geometric interpolation in amplitude. */
++        amp = exp2(db / 6.020599913279624);
++        ratio = exp2(slope / 6.020599913279624);
++        do
++        {
++            x[i++] *= amp;
++            amp *= ratio;
++        } while(i < n && g->age + i < end);
++    }
++}
++
++/* Read ahead only on this voice, never delay the mixer. Rendering and dropping
++ * negative shifts uses the real interpolator, pitch, loop and SF2 envelope.
++ * The largest centered FIR chain needs 12 + 48 + 1 + 2 = 63 future samples. */
++static int gu_write(fluid_rvoice_t *v, fluid_real_t *buf)
++{
++    fluid_rvoice_gu_t *g = &v->gu;
++    fluid_real_t x[3 * FLUID_BUFSIZE];
++    int i, n = g->queued, need = FLUID_BUFSIZE + g->ahead, count;
++    if(g->gain == 0) return 0;
++    if(g->shift >= FLUID_BUFSIZE)
++    {
++        g->shift -= FLUID_BUFSIZE;
++        g->age += FLUID_BUFSIZE;
++        return -1;
++    }
++    memcpy(x, g->pending, n * sizeof(*x));
++    if(g->shift > 0)
++    {
++        n = g->shift;
++        memset(x, 0, n * sizeof(*x));
++        g->shift = 0;
++    }
++    while(n < need && !g->ended)
++    {
++        int got = fluid_rvoice_write_raw(v, buf);
++        int skip = -g->shift;
++        if(got < 0)
++        {
++            got = FLUID_BUFSIZE;
++            memset(buf, 0, got * sizeof(*buf));
++        }
++        g->ended = got < FLUID_BUFSIZE;
++        if(skip > got) skip = got;
++        g->shift += skip;
++        memcpy(x + n, buf + skip, (got - skip) * sizeof(*x));
++        n += got - skip;
++    }
++    if(!n) return 0;
++    count = n < FLUID_BUFSIZE ? n : FLUID_BUFSIZE;
++    g->queued = n - count;
++    memcpy(g->pending, x + count, g->queued * sizeof(*x));
++    if(g->drum)
++    {
++        gu_drums(g, x, count, gu_rate(v));
++    }
++    else
++    {
++        if(n < need) memset(x + n, 0, (need - n) * sizeof(*x));
++        gu_melody(g, x, gu_rate(v));
++    }
++    for(i = 0; i < count; i++) buf[i] = x[i] * g->gain;
++    g->age += count;
+     return count;
+ }
+ 
++int fluid_rvoice_write(fluid_rvoice_t *voice, fluid_real_t *dsp_buf)
++{
++    return voice->gu.active ? gu_write(voice, dsp_buf) : fluid_rvoice_write_raw(voice, dsp_buf);
++}
++
+ /**
+  * Initialize buffers up to (and including) bufnum
+  */
+@@ -536,6 +759,7 @@
+ {
+     fluid_rvoice_t *voice = obj;
+ 
++    voice->gu.active = 0; /* set_gu clears all history before enabling it again */
+     voice->dsp.has_looped = 0;
+     voice->envlfo.ticks = 0;
+     voice->envlfo.noteoff_ticks = 0;
+@@ -761,6 +985,7 @@
+     fluid_rvoice_t *voice = obj;
+     fluid_real_t value = param[0].real;
+ 
++    voice->dsp.output_rate = value;
+     voice->dsp.max_filter_fres_ct = fluid_hz2ct(0.45f * value);
+ }
+ 
+@@ -933,6 +1158,7 @@
+ {
+     fluid_rvoice_t *voice = obj;
+ 
++    voice->gu.active = 0; /* hard stop: discard any prefetched audio */
+     fluid_adsr_env_set_section(&voice->envlfo.volenv, FLUID_VOICE_ENVFINISHED);
+     fluid_adsr_env_set_section(&voice->envlfo.modenv, FLUID_VOICE_ENVFINISHED);
+ }

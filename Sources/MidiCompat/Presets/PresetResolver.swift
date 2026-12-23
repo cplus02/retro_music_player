@@ -187,6 +187,23 @@ public struct PresetResolver: Sendable {
     public func select(_ query: PresetQuery, in catalog: PresetCatalog) -> PresetSelection {
         let program = query.program & 0x7F
         let drum = isDrumQuery(query, generalUserOnly: catalog.generalUserOnly)
+        if catalog.generalUserOnly, query.standard == .gs, !drum,
+           let msb = query.cc0, msb < 126, program >= 120 {
+            if let exact = catalog.lookup(bank: msb, program: program) {
+                return selected(exact, bank: msb, program: program, query: query,
+                                program: program, isDrum: false, kind: nil)
+            }
+            if let family = GeneralUserMap.gsFamily(msb, program),
+               let hit = catalog.lookup(bank: family.bank, program: family.program) {
+                return selected(hit, bank: family.bank, program: family.program, query: query,
+                                program: program, isDrum: false, kind: .staticTableRemap)
+            }
+        }
+        if let recipe = catalog.recipe(query, drum: drum) {
+            return selected(PresetHit(source: recipe.source, name: recipe.name),
+                            bank: recipe.bank, program: recipe.program, query: query,
+                            program: program, isDrum: drum, kind: .staticTableRemap)
+        }
         if catalog.generalUserOnly, let pc = GeneralUserMap.extendedProgram(query, drum: drum),
             let hit = catalog.lookup(bank: 129, program: pc)
         {

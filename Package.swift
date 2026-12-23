@@ -81,7 +81,8 @@ let package = Package(
                 "CFluidSynth", "CEmu88", "CYMFM",
             ],
             resources: [
-                .copy("YMFM262/dmxopl.wopl")
+                .copy("YMFM262/dmxopl.wopl"),
+                .copy("FluidSynth/GeneralUser.json")
             ],
             swiftSettings: releaseExclusivity
         ),

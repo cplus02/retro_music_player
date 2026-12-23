@@ -201,20 +201,12 @@ private func waitUntil(
         let source = PresetSourceID(rawValue: 1)
         let pinned = Set(fluid.pinnedPresetKeys())
         print("E26 dynamic pinned presets: \(pinned.count)")
-        // Melodic PCs, the drum kit (bank 128), and the Program-0 default
-        // every never-selected channel replays on a backward seek.
-        #expect(
-            pinned.contains(
-                FluidPresetKey(source: source, bank: 0, program: 40)))
-        #expect(
-            pinned.contains(
-                FluidPresetKey(source: source, bank: 0, program: 25)))
-        #expect(
-            pinned.contains(
-                FluidPresetKey(source: source, bank: 128, program: 0)))
-        #expect(
-            pinned.contains(
-                FluidPresetKey(source: source, bank: 0, program: 0)))
+        // Matching GM voices and Standard drums use unmodified physical presets.
+        // PC 0 is also required by never-selected channels on a backward seek.
+        for pc: UInt8 in [40, 25, 0] {
+            #expect(pinned.contains(FluidPresetKey(source: source, bank: 0, program: pc)))
+        }
+        #expect(pinned.contains(FluidPresetKey(source: source, bank: 128, program: 0)))
     }
 
     @Test func perStandardCatalogsUseTheirOwnStackOrder() async throws {

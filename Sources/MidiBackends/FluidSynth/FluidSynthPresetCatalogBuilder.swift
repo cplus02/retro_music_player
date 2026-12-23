@@ -55,6 +55,9 @@ public func fluidBuildPresetCatalogs(
                     source: source, bank: UInt8(bank), program: UInt8(program), name: name, isGeneralUser: bundled
                 ))
         }
+        if bundled {
+            GeneralUserRecipe.register(font: sfont, source: source, entries: &entries)
+        }
         out[source] = PresetCatalog(entries: entries)
     }
     return out

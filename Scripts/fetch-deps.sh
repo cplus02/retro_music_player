@@ -217,7 +217,7 @@ build_fluidsynth() {
   extract "$SOURCES/fluidsynth-$FLUIDSYNTH_VERSION.tar.gz" "$SRCROOT/fluidsynth"
   # The build stamp includes every FluidSynth patch. Voice sends require the drum table.
   local change
-  for change in sfloader-accessor port-effects reverb-lpf voice-drums drum-buses; do
+  for change in sfloader-accessor port-effects reverb-lpf voice-drums drum-buses gu-recipes; do
     info "[fluidsynth] applying patches/fluidsynth-$change.patch"
     (cd "$SRCROOT/fluidsynth" && patch -p1 --forward < "$SCRIPT_DIR/patches/fluidsynth-$change.patch") \
       || die "[fluidsynth] $change patch failed to apply"
