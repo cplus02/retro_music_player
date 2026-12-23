@@ -81,7 +81,7 @@ struct RawBaselineTests {
             return capture(payload, backend: backend, stage: stage, blocks: 900, processed: processed)
         }
         let raw = try run(MixerSettings())
-        // Native FluidSynth FX; docs/RAW_BASELINE.md retains the pre-migration capture.
+        // Native FluidSynth FX, before listening-stage processing.
         report("GS", raw, expected: "ad37eda098f15ea77956cedc1f838211e4fc6ebeab4d17cea495509c37e7fd9c")
         try #require(raw.count > 2 * 76_800)
         #expect(raw.dropFirst(2 * 76_800).contains { abs($0) > 0.0001 })
