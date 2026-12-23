@@ -104,7 +104,9 @@ struct TransportCapsule: View {
                         VStack(alignment: .leading, spacing: 2) {
                             MarqueeLabel(
                                 text: shell.songTitle ?? L10n.tr("ui.e6f221f665"),
-                                font: DesignTokens.bodyFont.weight(.semibold))
+                                font: DesignTokens.bodyFont.weight(.semibold)
+                            )
+                            .trackPathHelp(shell.songMetadata?.url?.path ?? "")
                             Text(
                                 shell.exports.exportBatchStatus
                                     ?? DesignTokens.Copy.timeLine(

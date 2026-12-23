@@ -28,6 +28,7 @@ struct SynthTrackRow: View {
                     .foregroundStyle(isMissing ? Color.secondary : Color.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .trackPathHelp(entry.item.fallbackPath)
                 HStack(spacing: DesignTokens.space4) {
                     Text(entry.sourceNames.joined(separator: L10n.tr("format.separator")))
                     Text("·")
@@ -52,8 +53,9 @@ struct SynthTrackRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
-            L10n.tr("format.track", entry.item.title, entry.category.title,
-                    entry.sourceNames.joined(separator: L10n.tr("format.separator")))
+            L10n.tr(
+                "format.track", entry.item.title, entry.category.title,
+                entry.sourceNames.joined(separator: L10n.tr("format.separator")))
                 + (isMissing ? L10n.tr("ui.f8152136f3") : "")
         )
     }

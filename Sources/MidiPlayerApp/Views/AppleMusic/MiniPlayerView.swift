@@ -317,7 +317,11 @@ public struct MiniPlayerView: View {
                     MarqueeLabel(
                         text: shell.songTitle ?? shell.queueCoordinator.queue.currentItem?.title
                             ?? L10n.tr("ui.e6f221f665"),
-                        font: DesignTokens.bodyFont.weight(.semibold))
+                        font: DesignTokens.bodyFont.weight(.semibold)
+                    )
+                    .trackPathHelp(
+                        shell.songMetadata?.url?.path ?? shell.queueCoordinator.queue.currentItem?
+                            .fallbackPath ?? "")
                     if let tag = standardTag {
                         Text(tag)
                             .font(.system(size: 9, weight: .medium, design: .monospaced))

@@ -64,7 +64,9 @@ struct PlaylistSearchResultsView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel(L10n.tr("ui.8fb5115018", "\(match.name)", Int64(match.trackCount)))
+                                .accessibilityLabel(
+                                    L10n.tr(
+                                        "ui.8fb5115018", "\(match.name)", Int64(match.trackCount)))
                             }
                         }
                     }
@@ -83,6 +85,7 @@ struct PlaylistSearchResultsView: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(match.item.title).font(DesignTokens.bodyFont)
                                                 .lineLimit(1)
+                                                .trackPathHelp(match.item.fallbackPath)
                                             Text(L10n.tr("ui.426c75a865", "\(match.playlistName)"))
                                                 .font(DesignTokens.auxFont)
                                                 .foregroundStyle(Color.secondary)
@@ -106,7 +109,10 @@ struct PlaylistSearchResultsView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel(L10n.tr("ui.130f7890c5", "\(match.item.title)", "\(match.playlistName)"))
+                                .accessibilityLabel(
+                                    L10n.tr(
+                                        "ui.130f7890c5", "\(match.item.title)",
+                                        "\(match.playlistName)"))
                             }
                         }
                     }

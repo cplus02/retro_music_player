@@ -55,6 +55,7 @@ public final class SettingsStore {
         static let appLanguage = "appLanguage"
         static let lcdTint = "lcdTint"
         static let showEmptyChannels = "showEmptyChannels"
+        static let showTrackPathOnHover = "showTrackPathOnHover"
         static let encodingRegion = "encodingRegion"
         static let scoreZoom = "scoreZoom"
         static let queueAutoSort = "queueAutoSort"
@@ -340,7 +341,8 @@ public final class SettingsStore {
             if !entries.isEmpty { perStandard[standard] = resolved }
         }
         perStandardEntries = overrides
-        return SoundFontProfile(defaultStack: defaultStack, perStandard: perStandard,
+        return SoundFontProfile(
+            defaultStack: defaultStack, perStandard: perStandard,
             isDefaultStack: !defaultsEntries.contains { $0.isEnabled && !$0.isBundled })
     }
 
@@ -434,6 +436,19 @@ public final class SettingsStore {
         set {
             withMutation(keyPath: \.showEmptyChannels) {
                 defaults.set(newValue, forKey: Key.showEmptyChannels)
+            }
+        }
+    }
+
+    /// Hovering a track name shows its full file path (default off).
+    public var showTrackPathOnHover: Bool {
+        get {
+            access(keyPath: \.showTrackPathOnHover)
+            return defaults.bool(forKey: Key.showTrackPathOnHover)
+        }
+        set {
+            withMutation(keyPath: \.showTrackPathOnHover) {
+                defaults.set(newValue, forKey: Key.showTrackPathOnHover)
             }
         }
     }

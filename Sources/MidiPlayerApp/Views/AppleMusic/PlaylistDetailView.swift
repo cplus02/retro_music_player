@@ -209,8 +209,10 @@ struct PlaylistDetailView<ManageItems: View>: View {
                 .font(DesignTokens.bodyFont)
                 .foregroundStyle(Color.secondary)
                 .multilineTextAlignment(.center)
-            Button(L10n.tr("ui.ed42a456bd")) { shell.queueCoordinator.pickFilesForPlaylist(listID: id) }
-                .buttonStyle(.borderedProminent)
+            Button(L10n.tr("ui.ed42a456bd")) {
+                shell.queueCoordinator.pickFilesForPlaylist(listID: id)
+            }
+            .buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, DesignTokens.space32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -230,7 +232,9 @@ struct PlaylistDetailView<ManageItems: View>: View {
     private func playlistItemMenu(ids: Set<UUID>, in doc: PlaylistDocument) -> some View {
         let picked = doc.items.filter { ids.contains($0.id) }
         if picked.isEmpty {
-            Button(L10n.tr("ui.ed42a456bd")) { shell.queueCoordinator.pickFilesForPlaylist(listID: doc.id) }
+            Button(L10n.tr("ui.ed42a456bd")) {
+                shell.queueCoordinator.pickFilesForPlaylist(listID: doc.id)
+            }
         } else {
             if picked.count == 1, let item = picked.first,
                 let index = doc.items.firstIndex(where: { $0.id == item.id })
@@ -291,6 +295,7 @@ private struct PlaylistTrackRow: View {
         HStack(spacing: DesignTokens.space8) {
             Text(item.title).font(DesignTokens.bodyFont)
                 .lineLimit(1)
+                .trackPathHelp(item.fallbackPath)
             Spacer(minLength: DesignTokens.space4)
             HStack(spacing: 3) {
                 if chosenStandard != nil {

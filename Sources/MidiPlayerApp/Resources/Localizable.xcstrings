@@ -15652,6 +15652,30 @@
         }
       }
     },
+    "ui.f793bb6770": {
+      "comment": "Views/Settings/SafariSettingsView.swift:127",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "滑鼠停留在曲目名稱時顯示檔案路徑"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show File Path When Hovering Over Track Name"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲名にマウスを合わせたときにファイルパスを表示"
+          }
+        }
+      }
+    },
     "ui.f7f7807b99": {
       "comment": "Views/Settings/SoundStageSettingsView.swift:61",
       "extractionState": "manual",

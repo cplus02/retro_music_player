@@ -123,6 +123,12 @@ private struct GeneralSettingsPage: View {
                         get: { player.settings.showEmptyChannels },
                         set: { player.settings.showEmptyChannels = $0 }
                     ))
+                Toggle(
+                    L10n.tr("ui.f793bb6770"),
+                    isOn: Binding(
+                        get: { player.settings.showTrackPathOnHover },
+                        set: { player.settings.showTrackPathOnHover = $0 }
+                    ))
             }
             Section {
                 Toggle(

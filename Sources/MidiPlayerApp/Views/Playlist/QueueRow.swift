@@ -95,11 +95,19 @@ public struct QueueRow: View {
             }
         }
         .contentShape(Rectangle())
-        .help(isMissing ? DesignTokens.Copy.missingFileTip(path: item.fallbackPath) : "")
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
             "\(item.title)\(isMissing ? L10n.tr("ui.f8152136f3") : "")\(isCurrent ? L10n.tr("ui.a559b048aa") : "")"
         )
+        .helpIfNotEmpty(missingTip)
+    }
+
+    /// 遺失檔案優先顯示「原路徑…可重新連結」；沒有記錄到路徑時退回單純的遺失提示。
+    private var missingTip: String {
+        guard isMissing else { return "" }
+        return item.fallbackPath.isEmpty
+            ? DesignTokens.Copy.missingFile
+            : DesignTokens.Copy.missingFileTip(path: item.fallbackPath)
     }
 
     /// Only the playing row scrolls long titles; the rest stay still (no page-wide motion).
@@ -109,12 +117,14 @@ public struct QueueRow: View {
                 text: item.title, font: DesignTokens.bodyFont.weight(.semibold)
             )
             .foregroundStyle(isMissing ? Color.secondary : Color.primary)
+            .trackPathHelp(item.fallbackPath)
         } else {
             Text(item.title)
                 .font(DesignTokens.bodyFont)
                 .foregroundStyle(isMissing ? Color.secondary : Color.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .trackPathHelp(item.fallbackPath)
         }
     }
 

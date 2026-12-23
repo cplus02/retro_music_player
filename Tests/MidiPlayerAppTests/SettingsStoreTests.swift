@@ -5,8 +5,9 @@
 import Foundation
 import MidiAudio
 import MidiEngineKit
-import MidiPlayerAppKit
 import Testing
+
+@testable import MidiPlayerAppKit
 
 private struct EphemeralDefaults {
     let name = "midi-player-test-\(UUID().uuidString)"
@@ -43,6 +44,7 @@ private struct EphemeralDefaults {
         #expect(store.trimLeadingSilence)
         #expect(store.lcdTintRaw == "green")
         #expect(!store.showEmptyChannels)
+        #expect(!store.showTrackPathOnHover)
         #expect(store.encodingRegion == "auto")
         #expect(!store.automaticallyChecksForUpdates)
         #expect(store.lastSuccessfulUpdateCheckAt == nil)
@@ -93,6 +95,36 @@ private struct EphemeralDefaults {
         let profile = reloaded.soundFontProfile()
         #expect(profile.defaultStack.isEmpty)  // missing legacy entries remain visible, but are not sent to the engine
         #expect(reloaded.soundFontEntries.map(\.fallbackPath) == ["/a.sf2", "/b.sf2"])
+    }
+
+    @Test @MainActor func showTrackPathOnHoverRoundTrips() {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        #expect(!store.showTrackPathOnHover)
+
+        store.showTrackPathOnHover = true
+        #expect(SettingsStore(defaults: ephemeral.defaults).showTrackPathOnHover)
+
+        store.showTrackPathOnHover = false
+        #expect(!SettingsStore(defaults: ephemeral.defaults).showTrackPathOnHover)
+    }
+
+    /// The General-page toggle label must load from the compiled catalog in
+    /// every interface language, not just exist in the source .xcstrings.
+    @Test @MainActor func trackPathHoverLabelLoadsInAllLocales() throws {
+        let resources = try #require(Bundle.module.resourceURL)
+        var titles = Set<String>()
+        for language in ["zh-Hant", "en", "ja"] {
+            let bundle = try #require(
+                Bundle(url: resources.appendingPathComponent(language + ".lproj")))
+            L10n.$bundle.withValue(bundle) {
+                let title = L10n.tr("ui.f793bb6770")
+                #expect(!title.hasPrefix("ui."), "\(language): missing translation")
+                titles.insert(title)
+            }
+        }
+        #expect(titles.count == 3)
     }
 
     @Test @MainActor func legacyFMKeysAreClearedAtLaunch() {
@@ -209,6 +241,9 @@ private struct EphemeralDefaults {
         fired("oplMode", \.oplMode) { $0.oplMode = .original }
         fired("encodingRegion", \.encodingRegion) { $0.encodingRegion = "Big5" }
         fired("backendRaw", \.backendRaw) { $0.backendRaw = "mt32" }
+        fired("showTrackPathOnHover", \.showTrackPathOnHover) {
+            $0.showTrackPathOnHover = true
+        }
         fired("recentFilePaths", \.recentFilePaths) { $0.recentFilePaths = ["/a.mid"] }
         fired("standardRaw", \.standardRaw) { $0.standardRaw = "gs" }
         fired("mt32ROMDirectory", \.mt32ROMDirectory) {

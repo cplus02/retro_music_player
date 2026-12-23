@@ -14,14 +14,14 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 畫面
 
-**[2.1.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.1.0)｜整合 88emu。** Sound Canvas 與 MT-32／CM-32L 共用整合版 88emu，可選擇自備 ROM 對應的機型。另改善 FluidSynth 的 GS／XG 效果、GeneralUser 音色回退與點陣顯示。
+**[2.2.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.0)｜查看曲目檔案路徑。** 在「設定 → 一般」開啟路徑提示後，將滑鼠停在曲名上就能查看完整檔案路徑。預設關閉。
 
 | 畫面 | 看點 |
 | :---: | --- |
 | ![音色與音場：殘響 0%、立體寬度 100%、耳機交叉混音關閉](Assets/Screenshots/settings-soundstage.png) | **設定 → 音色與音場。** 展開「十段細調」調整 EQ，或調整殘響、立體寬度與耳機交叉混音。終端播放器按 `g` 開啟音場面板。 |
 | ![播放清單與待播佇列](Assets/Screenshots/playlist-queue.png) | **播放清單與待播佇列。** 左側依合成器種類分類，右側是這次的待播順序；每首曲子都標出使用的音源與長度，可以直接雙擊切換。 |
 | ![MT-32 自訂音色播放中的琥珀色 LCD 與總譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 自訂音色播放中。** 套用同資料夾的 `.syx` 或曲目內嵌的自訂音色時，LCD 與總譜會標示「自訂音色」，琥珀色主題呈現另一種年代的質感。 |
-| ![一般設定與軟體更新](Assets/Screenshots/settings-general.png) | **一般。** 調整主音量、略過曲首空白、文字編碼與空聲部顯示，也能手動或每天自動檢查 GitHub 正式版。 |
+| ![一般設定與軟體更新](Assets/Screenshots/settings-general.png) | **一般。** 調整主音量、略過曲首空白、文字編碼與空聲部顯示，也能手動或每天自動檢查 GitHub 正式版。可選擇在滑鼠停留於曲名時顯示完整檔案路徑（預設關閉）。 |
 | ![2.0.0 關於與授權](Assets/Screenshots/settings-about.png) | **關於與授權。** 查看版本、原始碼連結及第三方授權全文。2.0.0 重包版的清單已列出 SharedMixer 與相關元件。 |
 | ![跳過短曲](Assets/Screenshots/short-skip.png) | **跳過短曲。** 播放列可設定跳過 N 秒以下的曲目，支援播放清單記憶與系統預設；短曲在待播清單中會輕微淡化。 |
 
@@ -175,14 +175,14 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### スクリーンショット
 
-**[2.1.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.1.0)｜88emu を統合。** Sound Canvas と MT-32／CM-32L が共通の 88emu を使用し、お手持ちの ROM に対応する機種を選択できます。FluidSynth の GS／XG エフェクト、GeneralUser の代替音色、ドット表示も改善しました。
+**[2.2.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.0)｜曲のファイルパスを確認。** 「設定 → 一般」でパスの表示を有効にすると、曲名にポインタを合わせてフルパスを確認できます。初期設定はオフです。
 
 | 画面 | 見どころ |
 | :---: | --- |
 | ![EQと音場：リバーブ 0%、ステレオ幅 100%、クロスフィードオフ](Assets/Screenshots/settings-soundstage.png) | **設定 → EQと音場。** 10 バンド EQ、リバーブ、ステレオ幅、ヘッドホン用クロスフィードを調整できます。ターミナルでは `g` で音場パネルを開きます。 |
 | ![プレイリストと再生キュー](Assets/Screenshots/playlist-queue.png) | **プレイリストと再生キュー。** 左側はシンセサイザーの種類ごとに分類し、右側は今回の再生順です。各曲には使用する音源と長さが表示され、ダブルクリックで切り替えられます。 |
 | ![MT-32 カスタム音色の再生中の琥珀色 LCD と楽譜](Assets/Screenshots/mt32-custom-timbre.png) | **MT-32 カスタム音色の再生中。** 同じフォルダーの `.syx` や曲に埋め込まれたカスタム音色を適用すると、LCD と楽譜に「カスタム音色」と表示されます。琥珀色のテーマは別の時代の質感を演出します。 |
-| ![一般設定とソフトウェアアップデート](Assets/Screenshots/settings-general.png) | **一般。** マスター音量、曲頭の無音スキップ、文字コード、空パートの表示を設定し、GitHub の正式版を手動または毎日自動で確認できます。 |
+| ![一般設定とソフトウェアアップデート](Assets/Screenshots/settings-general.png) | **一般。** マスター音量、曲頭の無音スキップ、文字コード、空パートの表示を設定し、GitHub の正式版を手動または毎日自動で確認できます。曲名にポインタを合わせたときにファイルのフルパスを表示することもできます（初期設定はオフ）。 |
 | ![2.0.0 の情報とライセンス](Assets/Screenshots/settings-about.png) | **情報。** バージョン、ソースへのリンク、第三者ライセンスの全文を確認できます。2.0.0 の再配布版では SharedMixer と関連コンポーネントも一覧に表示されます。 |
 | ![短い曲のスキップ](Assets/Screenshots/short-skip.png) | **短い曲のスキップ。** 再生バーで N 秒以下の曲をスキップできます。プレイリスト単位またはシステム既定で記憶し、待機リストでは短い曲が薄く表示されます。 |
 
@@ -333,13 +333,13 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Screenshots
 
-**[2.1.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.1.0) | Integrated 88emu.** Sound Canvas and MT-32/CM-32L now share the integrated 88emu engine. Choose a model supported by your own ROMs. This release also improves GS/XG effects in FluidSynth, GeneralUser fallback voices and dot-matrix displays.
+**[2.2.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.0) | See where a track is stored.** Enable file path tooltips in Settings → General, then hover over a track title to see its full path. Off by default.
 
 | Screen | Highlights |
 | :---: | --- |
 | ![EQ and Stage with 0% reverb, 100% width and crossfeed off](Assets/Screenshots/settings-soundstage.png) | **Settings → EQ & Stage.** Adjust the ten-band EQ, reverb, stereo width and headphone crossfeed. Press `g` in the terminal player to open the soundstage panel. |
 | ![Playlist and queue](Assets/Screenshots/playlist-queue.png) | **Playlist and Up Next queue.** The left side groups songs by synthesizer type; the right side is this session's play order. Each song shows its sound source and length, and you can double-click to switch. |
-| ![General settings and software updates](Assets/Screenshots/settings-general.png) | **General.** Set master volume, leading silence, text encoding and empty-part visibility. Check GitHub releases manually or automatically each day. |
+| ![General settings and software updates](Assets/Screenshots/settings-general.png) | **General.** Set master volume, leading silence, text encoding and empty-part visibility. Check GitHub releases manually or automatically each day. Optionally show the full file path when hovering over a track title (off by default). |
 | ![About and licenses in 2.0.0](Assets/Screenshots/settings-about.png) | **About.** View the version, source link and third-party notices. The 2.0.0 repack lists SharedMixer and its components in the summary. |
 | ![Skip short tracks](Assets/Screenshots/short-skip.png) | **Skip short tracks.** The playback bar can skip tracks shorter than N seconds, with playlist or system memory; short tracks are lightly dimmed in the queue. |
 

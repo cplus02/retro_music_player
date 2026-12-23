@@ -60,6 +60,8 @@ struct RetroLCDDisplayView: View {
             topRow(lines: lines, telemetry: telemetry, tint: tint, narrow: narrow)
             LCDDotText(text: lines.title, tint: tint)
                 .equatable()
+                .contentShape(Rectangle())
+                .trackPathHelp(shell.songMetadata?.url?.path ?? "")
                 .padding(.top, 6)
             Spacer(minLength: 4)
             telemetryCards(telemetry, tint: tint, narrow: narrow)
@@ -107,11 +109,12 @@ struct RetroLCDDisplayView: View {
     /// 畫面一致），所以切換狀態時不會推動旁邊的標籤，英文、日文也不會被截斷。
     static func statusSlotWidth() -> CGFloat {
         let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        let widest = RetroLCDFormatting.allStatusTexts.map { text in
-            NSAttributedString(
-                string: text, attributes: [.font: font, .kern: 1]
-            ).size().width
-        }.max() ?? 0
+        let widest =
+            RetroLCDFormatting.allStatusTexts.map { text in
+                NSAttributedString(
+                    string: text, attributes: [.font: font, .kern: 1]
+                ).size().width
+            }.max() ?? 0
         return max(52, ceil(widest) + 2)
     }
 
@@ -126,7 +129,8 @@ struct RetroLCDDisplayView: View {
             .padding(.horizontal, 5)
             .padding(.vertical, 2.5)
             .background(
-                Capsule().fill(known ? tint.opacity(0.92) : Color.clear))
+                Capsule().fill(known ? tint.opacity(0.92) : Color.clear)
+            )
             .overlay(
                 Capsule().strokeBorder(
                     known ? Color.clear : tint.opacity(0.3), lineWidth: 0.5))
@@ -139,11 +143,14 @@ struct RetroLCDDisplayView: View {
     ) -> some View {
         HStack(spacing: 6) {
             card(
-                label: L10n.tr("ui.6be71fae84"), value: t.bpm, unit: "BPM", tint: tint, narrow: narrow)
+                label: L10n.tr("ui.6be71fae84"), value: t.bpm, unit: "BPM", tint: tint,
+                narrow: narrow)
             card(
-                label: L10n.tr("copy.measurePrefix"), value: t.bar, unit: nil, tint: tint, narrow: narrow)
+                label: L10n.tr("copy.measurePrefix"), value: t.bar, unit: nil, tint: tint,
+                narrow: narrow)
             card(
-                label: L10n.tr("ui.d0d1427b3e"), value: t.voices, unit: nil, tint: tint, narrow: narrow)
+                label: L10n.tr("ui.d0d1427b3e"), value: t.voices, unit: nil, tint: tint,
+                narrow: narrow)
         }
     }
 
@@ -163,7 +170,8 @@ struct RetroLCDDisplayView: View {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(displayedValue)
                     .font(
-                        .system(size: narrow ? 12 : 14, weight: .semibold, design: .monospaced))
+                        .system(size: narrow ? 12 : 14, weight: .semibold, design: .monospaced)
+                    )
                     .monospacedDigit()
                     .foregroundStyle(tint.opacity(0.96))
                     .shadow(color: tint.opacity(0.35), radius: 3)

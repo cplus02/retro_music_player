@@ -51,6 +51,7 @@ struct MarqueeLabel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.midiUIActive) private var uiActive
+    @Environment(\.tooltipSuppliedByAncestor) private var suppliedByAncestor
     @State private var textWidth: CGFloat = 0
     @State private var containerWidth: CGFloat = 0
     @State private var startedAt = Date()
@@ -94,7 +95,10 @@ struct MarqueeLabel: View {
             }
             .clipped()
             .onChange(of: text) { startedAt = Date() }
-            .help(textWidth > containerWidth + 1 ? text : "")
+            // The two scrolling copies represent one accessible title.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: text))
+            .helpIfNotEmpty(!suppliedByAncestor && textWidth > containerWidth + 1 ? text : "")
     }
 
     private var scrollingContent: some View {
