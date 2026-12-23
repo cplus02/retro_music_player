@@ -1670,9 +1670,8 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 allocator.noteOn(
                     channel: ch, key: note, kind: kind, instrumentKey: instrumentKey,
                     incomingLevel: incomingLevel,
-                    silentMask: { [weak self] chipIndex in
-                        self?.silentMask(chip: chipIndex) ?? 0
-                    })
+                    // Synchronous, nonescaping: a weak capture boxes every note in Debug.
+                    silentMask: { chipIndex in self.silentMask(chip: chipIndex) })
             })
         else {
             droppedVoiceCount.wrappingAdd(1, ordering: .relaxed)
