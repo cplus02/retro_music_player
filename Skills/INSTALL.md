@@ -41,7 +41,7 @@ SKILLS="$HOME/.agents/skills"
 
 ## 授權與原始碼
 
-Retro Music Player 採 GPL-3.0-or-later。請至「設定 → 關於與授權」或隨附 App 的 `Contents/Resources/` 查看 `LICENSE.txt` 與 `THIRD_PARTY_LICENSES.md`。SharedMixer、Signalsmith Basics、Signalsmith DSP 與 libbs2b 採 MIT；STFX 採 Boost Software License 1.0。GeneralUser GS 依其音色庫授權隨 App 提供，不含 Roland 或 Yamaha ROM。
+Retro Music Player 自有原始碼採 GPL-3.0-or-later，整合 88emu 的執行檔依 GPL 第 3 版散布。請至「設定 → 關於與授權」或隨附 App 的 `Contents/Resources/` 查看 `LICENSE.txt` 與 `THIRD_PARTY_LICENSES.md`。SharedMixer、Signalsmith Basics、Signalsmith DSP 與 libbs2b 採 MIT；STFX 採 Boost Software License 1.0。GeneralUser GS 依其音色庫授權隨 App 提供，不含 Roland 或 Yamaha ROM。
 
 請從[對應版本的發布頁](https://github.com/cplus02/retro_music_player/releases)取得應用程式原始碼（含 SharedMixer）、第三方原始碼包與 `README.restore.txt`。安裝包的 `SHA256SUMS` 可用 `shasum -a 256 -c SHA256SUMS` 驗證。
 

@@ -155,7 +155,7 @@ sh Scripts/bundle-app.sh
 
 ### 授權
 
-Retro Music Player 採 [GPL-3.0-or-later](LICENSE)。[第三方授權與修改聲明](THIRD_PARTY_LICENSES.md)也收錄於「設定 → 關於與授權」。[SharedMixer](Packages/SharedMixer)、Signalsmith Basics、Signalsmith DSP 與 libbs2b 採 MIT，STFX 採 Boost Software License 1.0。GeneralUser GS 依獨立授權隨 App 提供。[校準 MIDI](TestData/Licensed/generated/calibration/output_level.mid) 採 [CC0-1.0](docs/TEST_DATA_LICENSES.md)。
+Retro Music Player 自有原始碼採 [GPL-3.0-or-later](LICENSE)，整合 88emu 的執行檔依 GPL 第 3 版散布。[第三方授權與修改聲明](THIRD_PARTY_LICENSES.md)也收錄於「設定 → 關於與授權」。[SharedMixer](Packages/SharedMixer)、Signalsmith Basics、Signalsmith DSP 與 libbs2b 採 MIT，STFX 採 Boost Software License 1.0。GeneralUser GS 依獨立授權隨 App 提供。[校準 MIDI](TestData/Licensed/generated/calibration/output_level.mid) 採 [CC0-1.0](docs/TEST_DATA_LICENSES.md)。
 
 [各版發布頁](https://github.com/cplus02/retro_music_player/releases)提供對應的應用程式原始碼（含 SharedMixer）、第三方原始碼包及還原說明。畫面中的曲名、商標及上方比較影片不因本專案的 GPL 而取得授權。
 
@@ -313,7 +313,7 @@ Xcode と Swift 6 が必要です。ネイティブ依存の xcframework は `Sc
 
 ### ライセンス
 
-Retro Music Player は [GPL-3.0-or-later](LICENSE) です。[第三者ライセンスと変更点](THIRD_PARTY_LICENSES.md)は「設定 → 情報」でも確認できます。[SharedMixer](Packages/SharedMixer)、Signalsmith Basics、Signalsmith DSP、libbs2b は MIT、STFX は Boost Software License 1.0 です。GeneralUser GS は独自ライセンスでアプリに同梱されます。[校正用 MIDI](TestData/Licensed/generated/calibration/output_level.mid) は [CC0-1.0](docs/TEST_DATA_LICENSES.md) です。
+Retro Music Player 独自のソースコードは [GPL-3.0-or-later](LICENSE)、88emu を統合した実行ファイルは GPL 第 3 版で配布します。[第三者ライセンスと変更点](THIRD_PARTY_LICENSES.md)は「設定 → 情報」でも確認できます。[SharedMixer](Packages/SharedMixer)、Signalsmith Basics、Signalsmith DSP、libbs2b は MIT、STFX は Boost Software License 1.0 です。GeneralUser GS は独自ライセンスでアプリに同梱されます。[校正用 MIDI](TestData/Licensed/generated/calibration/output_level.mid) は [CC0-1.0](docs/TEST_DATA_LICENSES.md) です。
 
 [各リリース](https://github.com/cplus02/retro_music_player/releases)から対応するアプリのソース（SharedMixer を含む）、第三者ソースのアーカイブ、復元手順を入手できます。画面内の曲名・商標や上の比較動画に対する権利は、本プロジェクトの GPL では許諾されません。
 
@@ -470,7 +470,7 @@ Requires Xcode and Swift 6. Native dependency xcframeworks come from `Scripts/fe
 
 ### License
 
-Retro Music Player is licensed under [GPL-3.0-or-later](LICENSE). [Third-party notices and modifications](THIRD_PARTY_LICENSES.md) are also available in Settings → About. [SharedMixer](Packages/SharedMixer), Signalsmith Basics, Signalsmith DSP and libbs2b use the MIT license; STFX uses the Boost Software License 1.0. GeneralUser GS ships with the app under its own license. The [calibration MIDI](TestData/Licensed/generated/calibration/output_level.mid) is [CC0-1.0](docs/TEST_DATA_LICENSES.md).
+Retro Music Player’s own source is licensed under [GPL-3.0-or-later](LICENSE). The combined executable with 88emu is distributed under GPL version 3. [Third-party notices and modifications](THIRD_PARTY_LICENSES.md) are also available in Settings → About. [SharedMixer](Packages/SharedMixer), Signalsmith Basics, Signalsmith DSP and libbs2b use the MIT license; STFX uses the Boost Software License 1.0. GeneralUser GS ships with the app under its own license. The [calibration MIDI](TestData/Licensed/generated/calibration/output_level.mid) is [CC0-1.0](docs/TEST_DATA_LICENSES.md).
 
 [Release pages](https://github.com/cplus02/retro_music_player/releases) provide the corresponding application source (including SharedMixer), third-party source archive and restore instructions. The project’s GPL does not grant rights to track titles or trademarks shown in screenshots or to the comparison videos above.
 

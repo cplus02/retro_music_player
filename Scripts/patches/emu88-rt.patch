@@ -387,3 +387,21 @@
 +		std::pmr::unsynchronized_pool_resource m_midiPool;
 +		std::pmr::deque<MailboxByte> m_toHost{&m_midiPool};
 +		std::pmr::deque<std::array<uint8_t, 4>> m_pendingPackets{&m_midiPool};
+--- a/source/cpu/CMakeLists.txt
++++ b/source/cpu/CMakeLists.txt
+@@ -8,6 +7,0 @@
+-add_subdirectory(mc68k EXCLUDE_FROM_ALL)
+-
+-# mc68k does not declare an include root of its own, so #include "mc68k/..."
+-# used to resolve only through the blanket source/ root that baseLib exported.
+-# Hand it the cpu/ root here until the submodule declares it itself.
+-target_include_directories(68kEmu PUBLIC ${CMAKE_CURRENT_LIST_DIR})
+--- a/source/framework/hardwareLib/CMakeLists.txt
++++ b/source/framework/hardwareLib/CMakeLists.txt
+@@ -7 +6,0 @@
+-	am29f.cpp am29f.h
+@@ -17 +15,0 @@
+-	sciMidi.cpp sciMidi.h
+@@ -29 +27 @@
+-target_link_libraries(hardwareLib PUBLIC 68kEmu synthLib)
++target_link_libraries(hardwareLib PUBLIC synthLib)

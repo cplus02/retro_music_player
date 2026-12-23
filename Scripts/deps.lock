@@ -58,12 +58,10 @@ GEARMULATOR_VERSION="2.2.30"
 GEARMULATOR_GIT_COMMIT="451e71abb1bd4c7edb35d7fc7d514456270c7218"
 GEARMULATOR_URL="https://codeload.github.com/dsp56300/gearmulator/tar.gz/refs/tags/$GEARMULATOR_VERSION"
 GEARMULATOR_SHA256="d61ef284d394db966d74a6d250ff8c2cd3388bbb91d7a47c44738a9aa4af74da"
-# GitHub source archives omit gitlinks. Pins follow source/cpu/{dsp56300,mc68k}
+# GitHub source archives omit gitlinks. Pins follow source/cpu/dsp56300
 # and dsp56300/source/asmjit at the commits above (measured 2026-12-23).
 DSP56300_GIT_COMMIT="8b731966f9792789adc39fe180a8cf68508f816a"
 DSP56300_SHA256="e10b86c13ceda078a7195a3e72083872957c3148821aa8877fe4510169746a52"
-MC68K_GIT_COMMIT="cc3693a23fde2ea97aec261198f9e6291ead5e5e"
-MC68K_SHA256="bc2b9f4c6abe3bd0948ab5cf10d42330e98b927f47906d1020e3d1e9bc20a635"
 ASMJIT_GIT_COMMIT="3577608cab0bc509f856ebf6e41b2f9d9f71acc4"
 ASMJIT_SHA256="b617a31ba91d4ef8863ee7929e36bdae71dbffb248b2ededd5ea66b9a890224b"
 

@@ -7,7 +7,7 @@
 #   Vendor/Frameworks/Emu88.xcframework (static)
 #   Vendor/Frameworks/YMFM.xcframework (via Scripts/build-ymfm.sh, see below)
 #
-# LICENSE POSTURE (user decision 2026-12-12): the app is GPL-3.0-or-later
+# LICENSE POSTURE (user decision 2026-12-12): RMP sources are GPL-3.0-or-later
 # (see /LICENSE). The GPL tripwire guards the LGPL FluidSynth dylib and
 # its codecs. Gearmulator is intentionally GPL and linked into the app.
 #
@@ -279,7 +279,6 @@ build_emu88() {
   local cpu="$src/source/cpu"
   fetch_emu88_submodule dsp56300 "$DSP56300_GIT_COMMIT" "$DSP56300_SHA256" "$cpu/dsp56300"
   fetch_emu88_submodule asmjit "$ASMJIT_GIT_COMMIT" "$ASMJIT_SHA256" "$cpu/dsp56300/source/asmjit"
-  fetch_emu88_submodule mc68k "$MC68K_GIT_COMMIT" "$MC68K_SHA256" "$cpu/mc68k"
   (cd "$src" && patch -p1 --forward < "$SCRIPT_DIR/patches/emu88-rt.patch")
 
   cmake -S "$SCRIPT_DIR/emu88" -B "$build" $(cmake_common) \
@@ -521,7 +520,7 @@ main() {
   info "S01 fetch-deps OK"
   info "  frameworks: $FRAMEWORKS/FluidSynth.xcframework $FRAMEWORKS/Emu88.xcframework $FRAMEWORKS/YMFM.xcframework"
   info "  soundfont:  $SOUNDFONTS/GeneralUser-GS.sf2"
-  info "  license:    app is GPL-3.0-or-later (see /LICENSE)"
+  info "  license:    RMP sources GPL-3.0-or-later; combined executable GPL-3.0 (see /LICENSE)"
 }
 
 main
