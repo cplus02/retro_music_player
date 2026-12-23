@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Retro LCD panel text: pure functions only (unit-tested without a view).
 // Every string is built from real song state — no fabricated hardware
-// model names, SysEx bytes or counters. The panel shows music facts only
-// (status, song standard, meter, title, tempo, bar, voices): no engine
-// names, no sound-source kinds and no SoundFont file names.
+// model names, SysEx bytes or counters. The source is independent of the song standard.
 
 import Foundation
 import MidiEngineKit
@@ -11,6 +9,7 @@ import MidiEngineKit
 /// Snapshot of everything the retro LCD shows (value type → trivially testable).
 public struct RetroLCDInput: Equatable, Sendable {
     public var hasSong = false
+    public var source: String?
     public var songTitle: String?
     public var songFileName: String?
     /// Hardware LCD text from a real display SysEx (nil = none).
@@ -48,6 +47,7 @@ public struct RetroLCDLines: Equatable, Sendable {
     public var standard: String
     /// Meter, plus `降級映射` / `SysEx` markers when active; may be empty.
     public var secondary: String
+    public var source: String?
     public var title: String
 }
 
@@ -79,6 +79,7 @@ public enum RetroLCDFormatting {
             statusText: statusText(input),
             standard: input.hasSong ? (standardName(input) ?? "--") : "--",
             secondary: secondaryInfo(input),
+            source: input.hasSong ? input.source : nil,
             title: title(input))
     }
 
@@ -189,6 +190,7 @@ extension PlayerViewModel {
     var retroLCDInput: RetroLCDInput {
         var input = RetroLCDInput()
         input.hasSong = hasSong
+        input.source = lcdSource
         input.songTitle = songTitle
         input.songFileName = songMetadata?.url?.lastPathComponent
         input.lcdText = lcdText

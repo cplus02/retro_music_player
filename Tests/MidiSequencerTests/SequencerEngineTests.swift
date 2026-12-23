@@ -648,6 +648,48 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
         }
     }
 
+    @Test func xgGeneralUserRetainsSourceKeyOnlyForRemappedDrumHits() throws {
+        let rig = Rig()
+        let catalog = PresetCatalog(entries: [UInt8(0), 56].map {
+            PresetEntry(source: PresetSourceID(rawValue: 1), bank: 128, program: $0,
+                        name: "Kit", isGeneralUser: true)
+        })
+        let compat = CompatEngine(profiles: [
+            (standard: .xg, caps: fullCaps, catalogs: [.xg: catalog])
+        ])
+        try rig.load(
+            song: makeSong([makeSegment(index: 0, endTick: 1000)]),
+            streams: [scheduled([
+                voice(.controlChange, tick: 0, channel: 9, data1: 0, data2: 127),
+                voice(.programChange, tick: 0, channel: 9, data1: 0),
+                voice(.controlChange, tick: 1, channel: 9, data1: 99, data2: 0x1A),
+                voice(.controlChange, tick: 1, channel: 9, data1: 98, data2: 29),
+                voice(.controlChange, tick: 1, channel: 9, data1: 6, data2: 0),
+                // 29 and 38 share a sample, while 17 sounds on the NRPN key itself.
+                voice(.noteOn, tick: 2, channel: 9, data1: 29, data2: 90),
+                voice(.noteOn, tick: 3, channel: 9, data1: 38, data2: 90),
+                voice(.noteOn, tick: 4, channel: 9, data1: 17, data2: 90),
+                voice(.noteOff, tick: 5, channel: 9, data1: 17),
+                voice(.controlChange, tick: 6, channel: 9, data1: 0, data2: 126),
+                voice(.programChange, tick: 6, channel: 9, data1: 0),
+                voice(.noteOn, tick: 7, channel: 9, data1: 36, data2: 90),
+                voice(.noteOn, tick: 8, channel: 9, data1: 48, data2: 90),  // dropped SFX key
+                voice(.noteOn, tick: 9, channel: 0, data1: 60, data2: 90),
+            ])], compat: compat)
+        rig.engine.applyTranspose(12)
+        rig.advance(100)
+        let events = rig.backend.events
+        let hits = events.filter {
+            if case .noteOn = $0.event { return true }
+            return false
+        }
+        let pitches: [UInt8] = [38, 38, 29, 48, 72]
+        #expect(hits.map(\.event) == pitches.map { BackendEvent.noteOn(note: $0, velocity: 90) })
+        #expect(hits.map(\.sourceDrumKey) == [29, nil, 17, 36, nil])
+        #expect(events.compactMap(\.sourceDrumKey) == [29, 17, 36])
+        #expect(events.map(\.event).contains(.drumKeyParameter(key: 29, parameter: .level, value: 0)))
+    }
+
     @Test func xgSFXKitPreservesKeysAndMutesMissingPrograms() throws {
         let rig = Rig()
         let source = PresetSourceID(rawValue: 1)
@@ -872,6 +914,126 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
         #expect(rig.telemetry.filter { $0.channel == 1 }.allSatisfy { $0.effects == .init() })
     }
 
+    @Test func firmwareRollbackRearmsOnlyHeldPedals() throws {
+        let caps: BackendCapabilities = [.rawSysEx, .nativeSustainPedal, .firmwareSysEx]
+        let rig = Rig(capabilities: caps)
+        var target = CompatEngine(profiles: [(.gs, caps, [:])])
+        var output = CompatOutput()
+        target.process(.voice(voice(.controlChange, tick: 0, channel: 2, data1: 64, data2: 99)), into: &output)
+        try rig.load(song: makeSong([makeSegment(index: 0, endTick: 100)]), streams: [[]], compat: target)
+        rig.engine.applySeek(SeekPackage(engines: [target], applies: [(events: [], calls: [])],
+                                        segment: 0, eventIndex: 0, songSeconds: 0, tick: 0))
+        let writes = sendEntries(rig.log).filter { $0.contains("controller: 64") }
+        #expect(writes.count == 2)
+        #expect(writes.first?.contains("value: 0") == true)
+        #expect(writes.last?.contains("p0c2") == true && writes.last?.contains("value: 99") == true)
+    }
+
+    @Test func firmwareResetDoesNotExtendFade() throws {
+        let caps: BackendCapabilities = [.rawSysEx, .nativeSustainPedal, .firmwareSysEx]
+        let rig = Rig(capabilities: caps)
+        let loop = LoopRange(startTick: 0, endTick: 100, enabled: true)
+        try rig.load(song: makeSong([makeSegment(index: 0, endTick: 100, loop: loop)]),
+                     streams: [scheduled([voice(.noteOn, tick: 0, channel: 0, data1: 60, data2: 90)])],
+                     compat: CompatEngine(profiles: [(.gs, caps, [:])]))
+        let plan = LoopApply(events: [], calls: [], firmwareReset: true)
+        rig.engine.adoptLoopData(applies: [[plan]], needsPacing: [false], setupSysExPreloaded: false)
+        rig.engine.applyLoopMode(.count(1, fadeOutSeconds: 0.1))
+        #expect(!rig.advance(4899).reachedEnd)
+        #expect(rig.advance(1).reachedEnd)
+        #expect(rig.renders.last?.g1 == 0)
+    }
+
+    @Test func firmwareFoldPacesWritesBeforeNextAttack() throws {
+        let caps: BackendCapabilities = [.rawSysEx, .nativeSustainPedal, .firmwareSysEx]
+        let rig = Rig(capabilities: caps)
+        let loop = LoopRange(startTick: 0, endTick: 100, enabled: true)
+        try rig.load(song: makeSong([makeSegment(index: 0, endTick: 300, loop: loop)]),
+                     streams: [scheduled([voice(.noteOn, tick: 0, channel: 0, data1: 60, data2: 90),
+                                          voice(.noteOff, tick: 40, channel: 0, data1: 60)])],
+                     compat: CompatEngine(profiles: [(.gs, caps, [:])]))
+        let plan = LoopApply(events: [], calls: [], firmwareRestore: [
+            .init(port: 0, channel: 0, event: .controlChange(controller: 93, value: 80)),
+            .init(port: 0, channel: 0, event: .programChange(3))])
+        rig.engine.adoptLoopData(applies: [[plan]], needsPacing: [false], setupSysExPreloaded: false)
+        rig.engine.applyLoopMode(.count(2, fadeOutSeconds: 0))
+        _ = rig.advance(120)
+        _ = rig.advance(80)
+        let log = sendEntries(rig.log)
+        #expect(log.contains { $0.hasPrefix("send@100:") && $0.contains("controller: 93") })
+        #expect(log.contains { $0.hasPrefix("send@147:") && $0.contains("programChange") })
+        #expect(log.contains { $0.hasPrefix("send@194:") && $0.contains("noteOn") })
+    }
+
+    @Test func nativePacketsAndControllersBypassProFX() throws {
+        var arena = PayloadArena()
+        let gs = SysExHandle(slice: arena.append([0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 1, 0x30, 5, 0, 10, 0xF7] as [UInt8]))
+        let xg = SysExHandle(slice: arena.append([0xF0, 0x43, 0x10, 0x4C, 2, 1, 0x5A, 1, 0xF7] as [UInt8]))
+        for caps: BackendCapabilities in [[.rawSysEx, .nativeSustainPedal, .firmwareSysEx],
+                                         [.rawSysEx, .nativeSustainPedal, .masterVolume],
+                                         [.ymfmidi, .ignoresHoldPedals, .masterVolume], [], [.masterVolume]] {
+            let rig = Rig(capabilities: caps)
+            let cc = scheduled([voice(.controlChange, tick: 3, channel: 0, data1: 121, data2: 0)])
+            let stream: [ScheduledEvent] = [
+                .init(tick: 0, input: .sysEx(port: 0, decoded: .effect(.gsReverbMacro(5)), handle: gs),
+                      firmwarePacket: gs, originalDriverDT1: true),
+                .init(tick: 0, input: .sysEx(port: 0, decoded: .effect(.gsReverbCharacter(0)), handle: gs)),
+                .init(tick: 2, input: .sysEx(port: 0, decoded: .xgEffect(address: 0x5A, value: 1, low: nil),
+                                            handle: xg), firmwarePacket: xg),
+            ] + cc
+            try rig.load(song: makeSong([makeSegment(index: 0, endTick: 4096)]), streams: [stream],
+                         compat: CompatEngine(profiles: [(.xg, caps, [:])]))
+            _ = rig.advance(1024)
+            #expect(!rig.backend.calls.contains { if case .effectParameters = $0 { true } else { false } })
+            let events = rig.backend.events.map(\.event)
+            if caps.contains(.firmwareSysEx) || caps.contains(.ymfmidi) {
+                #expect(events == [.sysEx(gs), .sysEx(xg), .controlChange(controller: 121, value: 0)])
+            } else if caps.contains(.rawSysEx) {
+                #expect(events == [.sysEx(xg), .controlChange(controller: 121, value: 0)])
+            } else {
+                #expect(!events.contains { if case .sysEx = $0 { true } else { false } })
+            }
+        }
+    }
+
+    @Test func telemetryFirmwareTracksFXWithoutSendingHostEffects() throws {
+        let caps: BackendCapabilities = [.rawSysEx, .nativeSustainPedal, .firmwareSysEx]
+        let rig = Rig(capabilities: caps)
+        var arena = PayloadArena()
+        let handle = SysExHandle(slice: arena.append([0xF0, 0xF7] as [UInt8]))
+        func item(_ tick: UInt32, _ message: DecodedSysEx, send: Bool = false) -> ScheduledEvent {
+            ScheduledEvent(tick: tick, input: .sysEx(port: 0, decoded: message, handle: handle),
+                           firmwarePacket: send ? handle : nil)
+        }
+        let stream = [
+            item(0, .effect(.gsReverbMacro(5))),
+            item(1, .gsInsertionType(0x0173)),
+            item(2, .gsPartInsertion(channel: 0, enabled: true)),
+            item(3, .gsEQParameter(index: 1, value: 76)),
+            item(4, .gsPartSend(channel: 0, controller: 93, value: 52)),
+            item(5, .gsPartSend(channel: 0, controller: 94, value: 38)),
+            item(1100, .gsPartInsertion(channel: 0, enabled: false), send: true),
+            item(1101, .effect(.gsChorusMacro(5))),
+            item(2200, .reset(.gm1)),
+        ]
+        var compat = CompatEngine(profiles: [(.gs, caps, [:])])
+        // Simulate a mid-song GM reset, not a conflicting reset before the first note.
+        compat.closeSetupWindow(port: 0)
+        try rig.load(song: makeSong([makeSegment(index: 0, endTick: 4096)]), streams: [stream],
+                     compat: compat)
+        for _ in 0..<3 { rig.advance(1024) }
+        let fx = rig.telemetry.filter { $0.channel == 0 }.map(\.effects)
+        #expect(fx == [
+            .init(reverbType: .plate, reverbSend: 40, eqEnabled: true, insertionType: 0x0173),
+            .init(reverbType: .plate, chorusProgram: 5, reverbSend: 40, chorusSend: 52,
+                  delaySend: 38, eqEnabled: true),
+            .init(),
+        ])
+        #expect(rig.telemetry.filter { $0.channel == 1 }.allSatisfy { $0.effects.insertionType == nil })
+        #expect(rig.backend.events.map(\.event) == [.sysEx(handle)])
+        #expect(!rig.backend.calls.contains { if case .effectParameters = $0 { true } else { false } })
+    }
+
     @Test func telemetryDoesNotInventNativeChipEffects() {
         for standard in [MIDIStandard.xg, .mt32] {
             var port = PortState(standard: standard)
@@ -953,6 +1115,20 @@ private func countOffs(_ calls: [RecordingBackend.RecordedCall], pitch: UInt8? =
     }
 
     /// Telemetry sweeps every 1024 output frames with un-transposed masks.
+    @Test func telemetryKeepsAppliedBankUntilProgramChange() throws {
+        let rig = Rig()
+        try rig.load(
+            song: makeSong([makeSegment(index: 0, endTick: 100000)]),
+            streams: [scheduled([
+                voice(.programChange, tick: 0, channel: 0, data1: 43),
+                voice(.controlChange, tick: 1, channel: 0, data1: 0, data2: 127),
+            ])], compat: makeEngine(standard: .gs))
+        _ = rig.advance(1024)
+        let live = try #require(rig.telemetry.first { $0.channel == 0 })
+        #expect(live.bankMSB == 127 && live.appliedBank == 0)
+        #expect(live.program == 43 && !live.isDrum)
+    }
+
     @Test func telemetrySweepsAtFrameCadence() throws {
         let rig = Rig()
         let song = makeSong([makeSegment(index: 0, endTick: 100000)])

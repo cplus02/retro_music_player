@@ -53,12 +53,15 @@ public struct MT32SysExPacer: Sendable {
     private var renderedSamples: Int64 = 0
     private var lastReadyTime: Int64 = 0
     private var lastSpacing: Int64 = 0
-    /// Whether a previous transmission anchors chaining (false until the
-    /// first enqueue and after invalidate: the next message goes immediate).
-    private var hasLast = false
     public private(set) var droppedCount = 0
 
-    public init() {
+    // The firmware consumes bytes while rendering, not when a packet is submitted.
+    // A seek may cancel queued packets, but cannot retract the one on the UART.
+    private let waitsForWire: Bool
+    private var inFlightUntil: Int64 = 0
+
+    public init(waitsForWire: Bool = false) {
+        self.waitsForWire = waitsForWire
         headers = [Header](
             repeating: Header(offset: 0, length: 0, readyTime: 0, suppressed: false),
             count: Self.maxMessages)
@@ -78,7 +81,9 @@ public struct MT32SysExPacer: Sendable {
             / Int64(Self.wireBytesPerSecond)
     }
 
-    public var pendingCount: Int { liveCount }
+    public var pendingCount: Int {
+        liveCount == 0 && renderedSamples < inFlightUntil ? 1 : liveCount
+    }
     public var pendingBytes: Int {
         var total = 0
         for slot in 0..<liveCount {
@@ -90,11 +95,10 @@ public struct MT32SysExPacer: Sendable {
     public var isPacing: Bool { pendingCount > 0 }
     public var renderedSampleCount: Int64 { renderedSamples }
 
-    /// Frames until the queue fully drains at current time (>= 0). Empty
-    /// reads 0 even when a stale chain time lingers (post-invalidate).
+    /// Include the final transmission and guard time for a physical UART.
     public func framesRemaining() -> Int64 {
-        guard pendingCount > 0 else { return 0 }
-        return max(0, lastReadyTime - renderedSamples)
+        guard liveCount > 0 else { return max(0, inFlightUntil - renderedSamples) }
+        return max(0, lastReadyTime + (waitsForWire ? lastSpacing : 0) - renderedSamples)
     }
 
     /// Whether the head message is due at the current clock (headers queue
@@ -135,12 +139,7 @@ public struct MT32SysExPacer: Sendable {
         // Chain from the previous transmission (even when already popped:
         // its bytes still occupy the wire); idle gaps collapse via max().
         // The gap travels with the PRECEDING message (SysEx processing).
-        let ready: Int64
-        if hasLast {
-            ready = max(renderedSamples, lastReadyTime + lastSpacing)
-        } else {
-            ready = renderedSamples
-        }
+        let ready = max(renderedSamples, lastReadyTime + lastSpacing)
         let offset = writePos
         writeRing(bytes)
         headers[(head + liveCount) % Self.maxMessages] = Header(
@@ -149,17 +148,19 @@ public struct MT32SysExPacer: Sendable {
         liveCount += 1
         usedBytes += bytes.count
         lastReadyTime = ready
-        if acceleratedRestore {
-            // Munt's immediate-mode queue consumes events during rendering.
+        if acceleratedRestore && !waitsForWire {
+            // Only immediate-mode emulators can consume faster than the UART.
             // Keep render intervals between packets (not a synchronous dump):
             // at most 64 shorts or 16 DT1s per 512 frames, fewer for large writes.
             lastSpacing = bytes[0] == 0xF0 ? 32 + Int64(bytes.count / 4) : 8
         } else {
-            lastSpacing = Self.transmitFrames(byteCount: bytes.count)
-                + (bytes[0] == 0xF0 ? Self.gapFrames : 0)
+            lastSpacing = Self.wireSpacing(status: bytes[0], count: bytes.count)
         }
-        hasLast = true
         return true
+    }
+
+    private static func wireSpacing(status: UInt8, count: Int) -> Int64 {
+        transmitFrames(byteCount: count) + (status == 0xF0 ? gapFrames : 0)
     }
 
     /// Copies bytes into the arena ring at writePos (wrapping as needed).
@@ -192,6 +193,10 @@ public struct MT32SysExPacer: Sendable {
         {
             let header = headers[head]
             if !header.suppressed {
+                if waitsForWire {
+                    inFlightUntil = renderedSamples + Self.wireSpacing(
+                        status: arena[header.offset], count: header.length)
+                }
                 deliver(header: header, body)
             }
             head = (head + 1) % Self.maxMessages
@@ -261,7 +266,7 @@ public struct MT32SysExPacer: Sendable {
         head = 0
         writePos = 0
         usedBytes = 0
-        hasLast = false
+        lastReadyTime = inFlightUntil
         lastSpacing = 0
     }
 

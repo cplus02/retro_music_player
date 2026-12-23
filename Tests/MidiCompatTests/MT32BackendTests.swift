@@ -529,6 +529,25 @@ private func mt32RunDiff(
         #expect(MT32SysExPacer.gapFrames == 1920)  // 40 ms @ 48 kHz
     }
 
+    @Test func invalidationCancelsQueuedPacketsButNotFirmwareTransmission() {
+        var pacer = MT32SysExPacer(waitsForWire: true)
+        let upload = mt32DT1(device: 0x10, address: 0x080000, data: .init(repeating: 0, count: 246))
+        upload.withUnsafeBufferPointer { _ = pacer.enqueue($0) }
+        upload.withUnsafeBufferPointer { _ = pacer.enqueue($0) }
+        #expect(pacer.popDue { _ in } == 1)
+        pacer.advance(frames: 128)
+        pacer.invalidate()
+        let remaining = MT32SysExPacer.transmitFrames(byteCount: 256) + MT32SysExPacer.gapFrames - 128
+        #expect(pacer.framesRemaining() == remaining)
+        #expect(pacer.isPacing)
+        [UInt8(0xC1), 2].withUnsafeBufferPointer { _ = pacer.tryEnqueue($0, acceleratedRestore: true) }
+        #expect(pacer.framesUntilNextDue() == remaining)
+        pacer.advance(frames: Int(remaining))
+        #expect(pacer.popDue { _ in } == 1)
+        pacer.advance(frames: Int(MT32SysExPacer.transmitFrames(byteCount: 2)))
+        #expect(!pacer.isPacing)
+    }
+
     @Test func readyTimesChainDeterministically() {
         var pacer = MT32SysExPacer()
         let first = [UInt8](repeating: 0xF0, count: 10) + [0xF7]
@@ -832,6 +851,8 @@ private func mt32DriveIdle(
     @Test func identityAndCapabilities() {
         let (backend, _) = mt32Backend()
         #expect(backend.id == "mt32")
+        #expect(backend.listeningTrimDB == 0) // Uncalibrated test emulator.
+        #expect(MT32Backend().listeningTrimDB == -7.7) // MT-32 board calibration.
         #expect(backend.supportedPortCount == 1)
         #expect(backend.capabilities.contains(.masterVolume))
         #expect(backend.capabilities.contains(.rawSysEx))
@@ -859,6 +880,62 @@ private func mt32DriveIdle(
         #expect(sink.usesCustomTimbre(port: 0, channel: 0))
         _ = mt32DriveIdle(backend)
         #expect(!sink.usesCustomTimbre(port: 0, channel: 0))
+    }
+
+    @Test func groupMWithoutBoardMemoryReads() {
+        let (backend, _) = mt32Backend()
+        let writes = [
+            mt32MakeWrite(address: 0x10000D, data: [0, 0]),
+            mt32MakeWrite(address: 0x030010, data: [2]),
+            mt32MakeWrite(address: 0x050008, data: [2]),
+        ]
+        #expect(MT32SilentDrive.drive(backends: [backend], writes: [writes]))
+        #expect(backend.usesCustomTimbre(port: 0, channel: 0))
+        #expect(!backend.usesCustomTimbre(port: 0, channel: 2))
+        mt32Send(backend, [.programChange(0)])
+        #expect(!backend.usesCustomTimbre(port: 0, channel: 0))
+        mt32Send(backend, [.programChange(1)])
+        #expect(backend.usesCustomTimbre(port: 0, channel: 0))
+        backend.reset(port: 0, standard: .mt32)
+        _ = mt32DriveIdle(backend)
+        #expect(!backend.usesCustomTimbre(port: 0, channel: 0))
+    }
+
+    @Test func firmwareDrainsHOFShapedSetupAndSeekThroughLastPacket() throws {
+        // K2TEST1_03: 135 tick-zero DT1s, including separate timbre bodies/names.
+        // Reproduce lengths and addresses, not the song's patch contents.
+        var system = [UInt8](repeating: 0, count: 23)
+        system[1...3] = [1, 2, 4]  // reverb mode, time, level
+        var writes = [
+            mt32MakeWrite(address: 0x030000, data: .init(repeating: 0, count: 128)),
+            mt32MakeWrite(address: 0x030110, data: .init(repeating: 0, count: 256)),
+        ]
+        for i in 0..<4 {
+            writes.append(mt32MakeWrite(address: 0x050000 + UInt32(i * 512), data: .init(repeating: 0, count: 256)))
+        }
+        writes.append(mt32MakeWrite(address: 0x100000, data: system))
+        for size in [236, 10] {
+            for i in 0..<64 {
+                let address: UInt32 = 0x080000 + UInt32(i * 512) + (size == 236 ? 10 : 0)
+                writes.append(mt32MakeWrite(address: address, data: .init(repeating: 0, count: size)))
+            }
+        }
+        let fake = MT32OrderingFakeEmulator()
+        fake.waitsForWire = true
+        let backend = MT32Backend(emulator: fake)
+        try backend.configure(sampleRate: 48_000)
+        #expect(MT32SilentDrive.drive(backends: [backend], writes: [writes]))
+        #expect(fake.timeline.count == 135)
+        #expect(fake.timbreMemory[0x100000] == system)
+        #expect(fake.sampleClock >= MT32SysExPacer.transmitFrames(byteCount: 18_525) + 135 * MT32SysExPacer.gapFrames)
+
+        let last = mt32MakeWrite(address: 0x080000, data: .init(repeating: 1, count: 246))
+        backend.beginSeekRestore(writes: [last], chaseShorts: [])
+        _ = mt32DriveIdle(backend, frames: 128)
+        let packet = try #require(fake.timeline.last)
+        #expect(packet.entry == .sysex(address: last.address, data: last.data))
+        #expect(fake.sampleClock - packet.frame >= MT32SysExPacer.transmitFrames(byteCount: 256) + MT32SysExPacer.gapFrames)
+        #expect(backend.isDrained)
     }
 
     @Test func dacModeAndPartialCount() {
@@ -1388,6 +1465,7 @@ private func mt32DriveIdle(
             var pan: UInt8
         }
 
+        var waitsForWire = false
         var isOpen = false
         var actualSampleRate: Double { 48_000 }
         private(set) var sampleClock: Int64 = 0

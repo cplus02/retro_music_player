@@ -1,4 +1,4 @@
-# Retro Music Player 2.0.1 — Third-Party Licenses
+# Retro Music Player — Third-Party Licenses
 
 Copyright (C) 2026 Retro Music Player contributors. The app is licensed under
 **GPL-3.0-or-later** (`LICENSE`); third-party code and assets retain their
@@ -10,6 +10,7 @@ See **GPL/LGPL corresponding source** below for source downloads and rebuild ste
 
 | Component | Version | License | Role |
 | :--- | :--- | :--- | :--- |
+| RMP LCD CJK (GNU Unifont subset) | 16.0.04 | SIL OFL 1.1 | Native bitmap glyphs for the LCD |
 | SpessaSynth Core | 4.4.16 | Apache-2.0 | Selected GS effects ported to native Swift and calibrated against the upstream DSP |
 | FluidSynth | 2.6.4 | LGPL-2.1-or-later | Main SoundFont (SF2/SF3/DLS) synth, dynamic `.dylib` |
 | libsndfile | 1.2.2 | LGPL-2.1-or-later (embeds GSM610 TU Berlin, ALAC Apache-2.0 and G72x Sun notices — see below) | Sample I/O for FluidSynth (static, PIC) |
@@ -17,8 +18,7 @@ See **GPL/LGPL corresponding source** below for source downloads and rebuild ste
 | libvorbis | 1.3.7 | BSD-3-Clause (incl. TU Berlin preserved notice in `lpc.c` — see below) | Vorbis codec for SF3 (static) |
 | FLAC (libraries only) | 1.5.0 | BSD-3-Clause | Required by libsndfile's build gate (static) |
 | Opus | 1.6.1 | BSD-3-Clause (incl. Koen Vos and Arm Limited 2024 copyright lines — see below) | Required by libsndfile's build gate (static) |
-| libmt32emu (munt) | 2.8.6 | LGPL-2.1-or-later (embeds sha1 by Micael Hildenborg, BSD-3 — see below) | MT-32/CM-32L emulator (BYOR), dynamic `.dylib` |
-| libsoxr | 0.1.3 | LGPL-2.1-or-later (incl. Takuya OOURA fft4g/dbesi0 notices — see below) | Resampler for mt32emu 32kHz → 48kHz (static) |
+| 88emu (Gearmulator) | 2.2.30 | GPL-3.0 (see below for derived components) | Roland GS and LA board emulation, static, no ROMs |
 | ymfm | commit 7c14828 (2026-12) | BSD-3-Clause | YMF262 (OPL3) chip emulation — the sole FM engine's chip — and YM2203 emulation for PLAY5 (OPNA backend), static |
 | ymfmidi | 0.6.0, commit 94b0ab1 | BSD-3-Clause | 32-step volume table, panning, voice-allocation and controller rules transcribed in the in-house Swift original-mode driver for the bundled DMXOPL3 bank (algorithms/data only; no ymfmidi C++ linked — see below) |
 | DMXOPL3 timbre bank (`dmxopl.wopl`) | DMXOPL master e83c144; byte-identical to ymfmidi 0.6.0 `GENMIDI.wopl` | MIT (see below) | Bundled default OPL3 timbre bank for the ymfm engine |
@@ -35,6 +35,105 @@ system library is bundled. The Fat Man bank (`Tests/Fixtures/fatman.wopl`,
 MIT, notice below) and `TestData/Licensed/` (see `docs/TEST_DATA_LICENSES.md`
 for individual credits and terms) are test inputs, not app resources.
 
+## RMP LCD CJK — GNU Unifont 16.0.04
+
+`RMPLCD.bin` is a subset repacked by `Scripts/lcd-reference/main.swift` from [GNU Unifont](https://unifoundry.com/pub/unifont/unifont-16.0.04/font-builds/unifont-16.0.04.hex.gz). The font data, separate from the application code and original ASCII glyphs, is distributed under SIL OFL 1.1.
+
+Copyright (C) 1998-2025 Roman Czyborra, Paul Hardy, Qianqian Fang, Andrew Miller, Johnnie Weaver, David Corbett, Nils Moskopp, Rebecca Bettencourt, Minseo Lee, Ho-Seok Ee, et al.
+
+```text
+The SIL Open Font License version 1.1 is copied below, and is also
+available with a FAQ at http://scripts.sil.org/OFL.
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+```
+
 ## License notes
 
 ### SpessaSynth Core (Apache-2.0)
@@ -47,9 +146,9 @@ and real-time state handling. The reference runner is for offline comparisons;
 no JavaScript runtime or Roland binary is distributed. The complete Apache
 License 2.0 text reproduced under libsndfile/ALAC below also applies here.
 
-### LGPL-2.1 components (FluidSynth, libsndfile, libmt32emu, libsoxr)
+### LGPL-2.1 components (FluidSynth, libsndfile)
 
-Versions, source URLs and SHA-256 checksums for these four libraries are
+Versions, source URLs and SHA-256 checksums for these libraries are
 pinned in `Scripts/deps.lock` (the single source of truth, sourced by
 `Scripts/fetch-deps.sh`); the extracted pinned sources live under
 `Vendor/src/`. The complete, unmodified GNU Lesser General Public License
@@ -74,7 +173,7 @@ comes from each component's own headers, not from the licence text alone.
   License, or (at your option) any later version.
 - Special terms for this build: it is built with `-Denable-libsndfile=ON`,
   so the statically built libsndfile (and its static Ogg/Vorbis/FLAC/Opus
-  dependencies, below) is linked into `libfluidsynth`. Two **local
+  dependencies, below) is linked into `libfluidsynth`. Five **local
   modifications** are applied by
   `Scripts/fetch-deps.sh` (`build_fluidsynth()`):
   `Scripts/patches/fluidsynth-sfloader-accessor.patch` adds
@@ -82,7 +181,11 @@ comes from each component's own headers, not from the licence text alone.
   `Scripts/patches/fluidsynth-port-effects.patch` adds optional contiguous
   MIDI channel grouping and per-group reset for native effects. A zero CC91
   gates new reverb input per channel, including SoundFont generator sends.
-  Both patches are part of the corresponding
+  `Scripts/patches/fluidsynth-reverb-lpf.patch` filters the input to each
+  native reverb group; `Scripts/patches/fluidsynth-voice-drums.patch` adds
+  per-key voice controls including a GS drum level curve, and `Scripts/patches/fluidsynth-drum-buses.patch`
+  routes key-weighted signals to the supplemental effects.
+  All five patches are part of the corresponding
   source for the shipped dylib (see "GPL/LGPL corresponding source" below).
 
 #### libsndfile 1.2.2 (LGPL-2.1-or-later, static, PIC)
@@ -370,192 +473,36 @@ Carsten Bormann
  * Mountain View, California  94043
 ```
 
-#### libmt32emu 2.8.6 / munt (LGPL-2.1-or-later, dynamic `.dylib`)
+### 88emu / Gearmulator 2.2.30 — GPL version 3
 
-- Pinned: tag `libmt32emu_2_8_6`, commit
-  `965213b0859ae11c970965f6ecb5b8e055ea9e40` (`Scripts/deps.lock`); shipped
-  as `libmt32emu.2.8.6.dylib` inside `Contents/Frameworks/` via
-  `Vendor/Frameworks/MT32Emu.xcframework`.
-- Applicable copyright/grant lines (upstream `mt32emu/README.md` in the
-  pinned source): "Copyright (C) 2003, 2004, 2005, 2006, 2008, 2009 Dean
-  Beeler, Jerome Fisher" and "Copyright (C) 2011-2026 Dean Beeler, Jerome
-  Fisher, Sergey V. Mikayev", under the GNU Lesser General Public License
-  as published by the Free Software Foundation, either version 2.1 of the
-  License, or (at your option) any later version. Per-file headers carry
-  their own year ranges in the pinned source (for example
-  `mt32emu/src/mt32emu.h` lines 1-2 run to 2022 and `mt32emu/src/Part.h`
-  lines 1-2 run to 2025) and govern those files.
-- Special terms for this build: built shared as a dylib, with the
-  statically built libsoxr below doing the resampling. Upstream ships
-  `mt32emu/COPYING.LESSER.txt` (the LGPL-2.1 text) together with
-  `mt32emu/COPYING.txt` (the GPL version 2 text the LGPL refers to). No
-  source modification.
-- libmt32emu embeds an SHA-1 implementation under BSD-3-Clause, not covered
-  by `COPYING.LESSER.txt`; reproduced verbatim from
-  `mt32emu/src/sha1/sha1.cpp` lines 1-26 in the pinned source:
+RMP links the native 88emu_bundle from [Gearmulator](https://github.com/dsp56300/gearmulator/tree/451e71abb1bd4c7edb35d7fc7d514456270c7218), with the CPU dependencies pinned in `Scripts/deps.lock`. The combined executable is distributed under GPL version 3; see `LICENSE`. The app's own source remains GPL-3.0-or-later. See `Scripts/emu88`, `Scripts/patches` and `Scripts/fetch-deps.sh` for the headless build and local real-time audio changes. No ROMs or device firmware are distributed. Roland, Sound Canvas and GS are trademarks of Roland Corporation; there is no affiliation or endorsement.
+
+Derived components credited by upstream in `doc/88emu_readme.md`:
+
+- Nuked-SC55, Copyright (C) 2021, 2024 nukeykt, GPL-2.0-or-later.
+- Nuked-MT32, Copyright (C) 2024, 2025 nukeykt, GPL-2.0-or-later.
+- HG61H20R36F emulator in munt, Copyright (C) 2013, 2014 Sergey V. Mikayev, LGPL-2.1-or-later (text below). The standalone libmt32emu library is not linked.
+
+AsmJit notice (`source/cpu/dsp56300/source/asmjit/LICENSE.md`):
 
 ```text
-/*
- Copyright (c) 2011, Micael Hildenborg
- All rights reserved.
+Copyright (c) 2008-2020 The AsmJit Authors
 
- Redistribution and use in source and binary forms, with or without
- modification, are permitted provided that the following conditions are met:
-    * Redistributions of source code must retain the above copyright
-      notice, this list of conditions and the following disclaimer.
-    * Redistributions in binary form must reproduce the above copyright
-      notice, this list of conditions and the following disclaimer in the
-      documentation and/or other materials provided with the distribution.
-    * Neither the name of Micael Hildenborg nor the
-      names of its contributors may be used to endorse or promote products
-      derived from this software without specific prior written permission.
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
 
- THIS SOFTWARE IS PROVIDED BY Micael Hildenborg ''AS IS'' AND ANY
- EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- DISCLAIMED. IN NO EVENT SHALL Micael Hildenborg BE LIABLE FOR ANY
- DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
- (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
- LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
- ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
- SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-```
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
 
-#### libsoxr 0.1.3 (LGPL-2.1-or-later, static, PIC)
-
-- Pinned `-Source` tarball (`Scripts/deps.lock`); built static-only into
-  `Vendor/prefix/lib/libsoxr.a` and linked into `libmt32emu` for the
-  32 kHz -> 48 kHz resampling.
-- Applicable copyright/grant lines and special terms are in the upstream
-  `LICENCE` file, reproduced verbatim immediately below. Note in particular
-  LICENCE note 1 (works based on the `examples/` directory that are not
-  resampling examples are not derivative works of the examples) and note 2
-  (building with `pffft.c` requires the licence embedded in that file).
-  **PFFFT in this build:** the pinned build's CMake cache sets
-  `WITH_PFFFT=ON`, but the resulting `libsoxr.a` contains no `pffft.o`
-  (it contains `fft4g32.c.o`/`fft4g64.c.o` instead) and the shipped
-  `libmt32emu` dylib contains no pffft symbols — so PFFFT/FFTPACK code is
-  **not** linked into the shipped binary in this build. The embedded
-  header is nevertheless retained below for completeness per LICENCE
-  note 2; its terms would apply if a future build actually links
-  `pffft.c`. Examples are not built.
-- One **local modification** is applied by `Scripts/fetch-deps.sh`
-  (`build_soxr()`): `patches/soxr-arm64.patch` as named by `SOXR_PATCH` in
-  `Scripts/deps.lock` (vendored file: `Scripts/patches/soxr-arm64.patch`),
-  adding `__arm64__` SIMD guards because soxr 0.1.3 predates Apple Silicon.
-  Credit: Misty De Meo, Homebrew `arm64_defines.patch` (2020-09-15).
-  This patch is part of the corresponding source for the shipped code.
-
-```text
-SoX Resampler Library       Copyright (c) 2007-18 robs@users.sourceforge.net
-
-This library is free software; you can redistribute it and/or modify it
-under the terms of the GNU Lesser General Public License as published by
-the Free Software Foundation; either version 2.1 of the License, or (at
-your option) any later version.
-
-This library is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser
-General Public License for more details.
-
-You should have received a copy of the GNU Lesser General Public License
-along with this library; if not, see <https://www.gnu.org/licenses/>.
-
-
-Notes
-
-1. Re software in the `examples' directory: works that are not resampling
-examples but are based on the given examples -- for example, applications using
-the library -- shall not be considered to be derivative works of the examples.
-
-2. If building with pffft.c, see the licence embedded in that file.
-```
-
-libsoxr also embeds two components by Takuya OOURA, reproduced here:
-
-From `src/fft4g.c` lines 1-7 (note the request to refer to the package
-when modifying this code; this project's patch does not modify
-`fft4g.c`):
-
-```text
-/* Copyright Takuya OOURA, 1996-2001.
-
-You may use, copy, modify and distribute this code for any
-purpose (include commercial use) and without fee.  Please
-refer to this package when you modify this code.
-
-Package home:  http://www.kurims.kyoto-u.ac.jp/~ooura/fft.html
-```
-
-From `src/dbesi0.c` lines 1-7:
-
-```text
-/*  Copyright(C) 1996 Takuya OOURA
-
-You may use, copy, modify this code for any purpose and
-without fee.
-
-Package home:  http://www.kurims.kyoto-u.ac.jp/~ooura/bessel.html
-*/
-```
-
-Embedded licence header from `Vendor/src/soxr/src/pffft.c`, retained per
-LICENCE note 2 (not linked into the shipped binary in this build — see the
-PFFFT note above):
-
-```text
-/* https://bitbucket.org/jpommier/pffft/raw/483453d8f7661058e74aa4e7cf5c27bcd7887e7a/pffft.c
- * with minor changes for libsoxr. */
-
-/* Copyright (c) 2013  Julien Pommier ( pommier@modartt.com )
-
-   Based on original fortran 77 code from FFTPACKv4 from NETLIB
-   (http://www.netlib.org/fftpack), authored by Dr Paul Swarztrauber
-   of NCAR, in 1985.
-
-   As confirmed by the NCAR fftpack software curators, the following
-   FFTPACKv5 license applies to FFTPACKv4 sources. My changes are
-   released under the same terms.
-
-   FFTPACK license:
-
-   http://www.cisl.ucar.edu/css/software/fftpack5/ftpk.html
-
-   Copyright (c) 2004 the University Corporation for Atmospheric
-   Research ("UCAR"). All rights reserved. Developed by NCAR's
-   Computational and Information Systems Laboratory, UCAR,
-   www.cisl.ucar.edu.
-
-   Redistribution and use of the Software in source and binary forms,
-   with or without modification, is permitted provided that the
-   following conditions are met:
-
-   - Neither the names of NCAR's Computational and Information Systems
-   Laboratory, the University Corporation for Atmospheric Research,
-   nor the names of its sponsors or contributors may be used to
-   endorse or promote products derived from this Software without
-   specific prior written permission.
-
-   - Redistributions of source code must retain the above copyright
-   notices, this list of conditions, and the disclaimer below.
-
-   - Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions, and the disclaimer below in the
-   documentation and/or other materials provided with the
-   distribution.
-
-   THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-   EXPRESS OR IMPLIED, INCLUDING, BUT NOT LIMITED TO THE WARRANTIES OF
-   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-   NONINFRINGEMENT. IN NO EVENT SHALL THE CONTRIBUTORS OR COPYRIGHT
-   HOLDERS BE LIABLE FOR ANY CLAIM, INDIRECT, INCIDENTAL, SPECIAL,
-   EXEMPLARY, OR CONSEQUENTIAL DAMAGES OR OTHER LIABILITY, WHETHER IN AN
-   ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-   CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE
-   SOFTWARE.
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
 ```
 
 #### GNU Lesser General Public License version 2.1 (complete text, reproduced once)
@@ -563,11 +510,7 @@ PFFFT note above):
 The following is the complete, unmodified LGPL-2.1 text as shipped in the
 pinned FluidSynth 2.6.4 tarball at `Vendor/src/fluidsynth/LICENSE`. The
 other LGPL components ship the same licence version in their own pinned
-files (`Vendor/src/sndfile/COPYING`, `Vendor/src/munt/mt32emu/COPYING.LESSER.txt`,
-`Vendor/src/soxr/COPYING.LGPL`); those copies differ from this one only in
-Free Software Foundation address lines, indentation/blank lines and the
-example signature in "How to Apply These Terms", and remain the
-authoritative copies in the pinned sources.
+files (`Vendor/src/sndfile/COPYING` and the component notices above).
 
 ```text
                   GNU LESSER GENERAL PUBLIC LICENSE
@@ -1292,19 +1235,7 @@ Limited" (`src/opus.c`, `src/opus_decoder.c`, `celt/mathops.c`).
 
 ### GPL/LGPL corresponding source, modifications, and relinking/replacement
 
-For v2.0.1, use both parts together:
-
-1. Follow **Application source, patches and build scripts** in the **Source & License** section of the [v2.0.1 release](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.1). That link pins the full build commit. The archive
-   includes `Sources/CMU`, the DMXOPL3 bank, `Packages/SharedMixer` with its
-   patched dependencies, `Scripts/ymfm/`, build scripts and local patches.
-   `bash Scripts/verify-shared-mixer.sh` checks the source export against
-   `SHARED_MIXER_SHA256` in `Scripts/deps.lock`.
-2. [v2.0.1 release](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.1):
-   `retro_music_player-v2.0.1-third-party-sources.tar.gz` contains eight
-   unmodified upstream archives pinned in `Scripts/deps.lock` plus ymfm
-   pinned in `Scripts/build-ymfm.sh`. See `MANIFEST.tsv` for URLs and hashes,
-   `MANIFEST.sha256` for verification and `README.restore.txt` for cache and
-   `YMFM_TARBALL` instructions. SharedMixer and CMU are in part 1, not part 2.
+Use the application source at the exact build commit together with the pinned upstream sources. For releases, use the matching **Source & License** links and verify the supplied source manifest. SharedMixer and CMU are in the application tree. The 88emu build requires the Gearmulator, dsp56300, mc68k and AsmJit archives, not ROMs.
 
 GeneralUser GS is bundled in the app but fetched separately when building
 (`Scripts/fetch-deps.sh`, version and hashes in `Scripts/deps.lock`). Neither
@@ -1315,14 +1246,14 @@ available under the applicable licenses and verify access before distribution.
 The corresponding source for a distributed build comprises:
 
 - this app's own GPL-3.0-or-later source at the version/commit
-  corresponding to the distributed binary (see `LICENSE` and part 1 above);
+  corresponding to the distributed binary (see `LICENSE` and the application source above);
 - the complete pinned upstream sources of FluidSynth, libsndfile,
-  libmt32emu (munt), libsoxr and the static Xiph libraries (URLs and
+  Gearmulator and its dependencies, and the static Xiph libraries (URLs and
   SHA-256 checksums in `Scripts/deps.lock`), **as modified by this
   project** — namely with `Scripts/patches/fluidsynth-sfloader-accessor.patch`
-  and `Scripts/patches/fluidsynth-port-effects.patch` applied to FluidSynth
-  and `Scripts/patches/soxr-arm64.patch` (the
-  `SOXR_PATCH` entry in `Scripts/deps.lock`) applied to libsoxr, all
+  followed by `fluidsynth-port-effects.patch`, `fluidsynth-reverb-lpf.patch`,
+  `fluidsynth-voice-drums.patch` and `fluidsynth-drum-buses.patch` from
+  the same directory applied to FluidSynth, and the 88emu patches,
   applied by `Scripts/fetch-deps.sh` — together with `Scripts/fetch-deps.sh`
   and `Scripts/deps.lock` themselves, so the libraries can be rebuilt from
   that source exactly as shipped;
@@ -1335,17 +1266,11 @@ notices, and modified library source must be provided as modified so
 recipients can see and reuse it under the same licence terms; changes to
 the GPL-licensed app code itself are conveyed under GPL-3.0-or-later.
 
-**Rebuilding and replacing the two dynamic libraries.** `libfluidsynth`
-and `libmt32emu` are replaceable at runtime: they ship as dylibs in the
-app's `Contents/Frameworks/` (copied by `Scripts/bundle-app.sh` from
-`Vendor/Frameworks/FluidSynth.xcframework/macos-arm64/` and
-`Vendor/Frameworks/MT32Emu.xcframework/macos-arm64/`), and the bundle step
-rewrites their install names to `@executable_path/../Frameworks/<name>`
-and adds that `@executable_path/../Frameworks` rpath to the executable.
+**Rebuilding the libraries.** FluidSynth ships as a replaceable dylib under
+`Contents/Frameworks/`. The 88emu library is static; rebuild and relink
+the application for changes to it.
 
-1. Rebuild from pinned source (relinking any modified static libraries —
-   libsndfile/libogg/libvorbis/FLAC/Opus into `libfluidsynth`, libsoxr into
-   `libmt32emu` — in the process). From the repository root:
+1. Rebuild from pinned source (including the static dependencies) from the repository root:
 
    ```sh
    bash Scripts/fetch-deps.sh --force
@@ -1353,14 +1278,12 @@ and adds that `@executable_path/../Frameworks` rpath to the executable.
 
    This downloads the archives pinned in `Scripts/deps.lock` (verifying
    each SHA-256), builds the static prefix under `Vendor/prefix/`, and
-   recreates `Vendor/Frameworks/FluidSynth.xcframework` and
-   `Vendor/Frameworks/MT32Emu.xcframework`.
+   recreates `Vendor/Frameworks/FluidSynth.xcframework` and `Vendor/Frameworks/Emu88.xcframework`.
 
    **Warning — `--force`/`--clean` wipe local edits under `Vendor/src/`.**
    Whenever a dependency is (re)built, `fetch-deps.sh` re-extracts its
    pinned tarball over `Vendor/src/<dep>` (`rm -rf` first) and only then
-   applies the patches it knows about (the three in `Scripts/patches/`
-   named above); any hand edits made inside `Vendor/src/` are destroyed,
+   applies the patches from `Scripts/patches/`; any hand edits made inside `Vendor/src/` are destroyed,
    and `--clean` additionally deletes `Vendor/src/`, `Vendor/build/`,
    `Vendor/prefix/` and `Vendor/Frameworks/`. The per-dependency stamps
    in `Vendor/build/.stamps` track `Scripts/deps.lock` (and, for FluidSynth,
@@ -1375,11 +1298,10 @@ and adds that `@executable_path/../Frameworks` rpath to the executable.
    the CMake options in `fetch-deps.sh`) before re-running this step, so
    the modified code is actually linked into the rebuilt dylib.
 2. Re-bundle (or replace in place). Re-running `Scripts/bundle-app.sh`
-   rebuilds the app and copies the two rebuilt dylibs into
+   rebuilds the app and copies the rebuilt FluidSynth dylib into
    `Contents/Frameworks/` with the install-name rewrite and signing
    described above. To replace a dylib in an existing bundle by hand
-   instead: keep the same file name (`libfluidsynth.3.6.4.dylib` or
-   `libmt32emu.2.8.6.dylib`), copy it into `Contents/Frameworks/`, reset
+   instead: keep the same file name (`libfluidsynth.3.6.4.dylib`), copy it into `Contents/Frameworks/`, reset
    its install name with
    `install_name_tool -id "@executable_path/../Frameworks/<name>" <dylib>`,
    and re-sign the dylib and the app (`codesign --force --sign -`) — the
@@ -1388,6 +1310,8 @@ and adds that `@executable_path/../Frameworks` rpath to the executable.
    executable's load commands are updated to match.
 
 ### GeneralUser GS v2.0.3 — License v2.0 (S. Christian Collins)
+
+The optional RMP GU4 test build uses a modified bank with additional presets and offline renders derived from this SoundFont by `Scripts/gu-voices.py`. No ROM samples are included.
 
 - Redistribution **allowed**: "feel free to use it in your software projects,
   and to modify the SoundFont bank or its packaging"; for redistribution the

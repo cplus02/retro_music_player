@@ -349,6 +349,9 @@ struct ControlTransportTests {
         // `status` itself must not grow telemetry fields.
         let status = try #require(
             try await service.transport(["status"]) as? [String: Any])
+        #expect(status["lcdDots"] == nil)
+        #expect(dict["lcdTitle"] as? String == "RETRO MUSIC PLAYER")
+        #expect((dict["lcdDots"] as? [String])?.count == 2)
         #expect(status["spectrum"] == nil)
         #expect(status["notes"] == nil)
         #expect(status["channels"] == nil)
@@ -359,6 +362,12 @@ struct ControlTransportTests {
         defer { harness.tearDown() }
         let (service, vm) = (harness.service, harness.player)
         await vm.load(url: try harness.song("telemetry.mid"))
+        vm.lcdText = "夜の街 SC-88Pro"
+        let frame = await service.telemetryDict()
+        #expect(frame["lcdTitle"] as? String == vm.lcdText)
+        #expect(frame["lcdSource"] as? String == vm.lcdSource)
+        #expect(frame["lcdDots"] as? [String] == LCDDotRun.terminalRows("夜の街 SC-88Pro"))
+        vm.lcdText = nil
         let result = try await service.execute(["telemetry"]) as? [String: Any]
         let dict = try #require(result)
         #expect(dict["hasSong"] as? Bool == true)

@@ -74,7 +74,9 @@ extension Session {
                 drawPane(.nav, Box(0, area.y, left, area.h))
                 drawPane(.queue, Box(w - right, area.y, right, area.h))
             }
-            let lcd = min(14, max(5, (area.h + 1) / 3))
+            let dotRows = (status["lcdDots"] as? [String])?.count ?? 0
+            let minimum = min(area.h - 8, dotRows + 4)
+            let lcd = min(14, max(5, minimum, (area.h + 1) / 3))
             drawPane(.lcd, Box(left, area.y, w - left - right, lcd))
             drawPane(.monitor, Box(left, area.y + lcd, w - left - right, area.h - lcd))
         }

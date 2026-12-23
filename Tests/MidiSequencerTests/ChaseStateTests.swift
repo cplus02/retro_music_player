@@ -1083,6 +1083,44 @@ func ymf262ChaseRestoresNativeRPNRegistersWithoutSharedAddress(afterCC121: Bool)
     }
 }
 
+@Test func originalDriverChaseTracksGSModeAfterXG() throws {
+    let caps: BackendCapabilities = [.ymfmidi, .ignoresHoldPedals]
+    var engine = CompatEngine(profiles: [(.xg, caps, [:])])
+    var output = CompatOutput(), arena = PayloadArena()
+    let packet = arena.append([0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 1, 0x30, 5, 10, 0xF7] as [UInt8])
+    let handle = SysExHandle(slice: packet)
+    engine.process(.voice(voice(.controlChange, tick: 0, channel: 0, data1: 32, data2: 5)), into: &output)
+    engine.noteOriginalGS(port: 0)
+    let port = try #require(engine.portState(port: 0))
+    #expect(port.activeStandard == .xg && port.channels[0].bankMSB == 5)
+    let apply = StateChaser.applyEvents(target: .init(ports: [port], pacingWrites: []), caps: [caps])
+    #expect(apply.calls.contains(.reset(port: 0, standard: .gs)))
+    engine.process(.sysEx(port: 0, decoded: .reset(.xg), handle: handle), into: &output)
+    #expect(engine.portState(port: 0)?.originalDriverGS == false)
+}
+
+@Test func firmwareChaseDoesNotOverwritePartSysExWithDefaultOrOlderCC() throws {
+    let caps: BackendCapabilities = [.rawSysEx, .nativeSustainPedal, .firmwareSysEx]
+    var engine = CompatEngine(profiles: [(.gs, caps, [:])])
+    var output = CompatOutput(), arena = PayloadArena()
+    let handle = SysExHandle(slice: arena.append([0xF0, 0xF7] as [UInt8]))
+    func sends() throws -> [BackendEvent] {
+        let target = ChaseTargetState(ports: [try #require(engine.portState(port: 0))], pacingWrites: [])
+        return StateChaser.applyEvents(target: target, caps: [caps]).events.compactMap {
+            if case .controlChange(let cc, _) = $0.event, (91...94).contains(cc) { return $0.event }
+            return nil
+        }
+    }
+    #expect(try sends().isEmpty)
+    engine.process(.voice(voice(.controlChange, tick: 0, channel: 2, data1: 93, data2: 12)), into: &output)
+    engine.process(.sysEx(port: 0, decoded: .gsPartSend(channel: 2, controller: 93, value: 80), handle: handle), into: &output)
+    #expect(try sends().isEmpty)
+    engine.process(.voice(voice(.controlChange, tick: 1, channel: 2, data1: 93, data2: 0)), into: &output)
+    #expect(try sends() == [.controlChange(controller: 93, value: 0)])
+    engine.process(.sysEx(port: 0, decoded: .reset(.gs), handle: handle), into: &output)
+    #expect(try sends().isEmpty)
+}
+
 @Test func chaseNeverSelectedOnMT32LeavesPatchTimbresAlone() throws {
     // MT-32 (raw SysEx): Setup-SysEx patch-temp timbres must not be
     // overwritten by a Program Change 0 on never-selected channels; channels
@@ -1105,6 +1143,22 @@ func ymf262ChaseRestoresNativeRPNRegistersWithoutSharedAddress(afterCC121: Bool)
     }
     #expect(channelEvents(applied, 1).contains(.programChange(5)))
     #expect(channelEvents(applied, 0).contains(.pitchBend(value: 8192)))
+}
+
+@Test func gsDrumChaseReplaysLastSendAndDisabledPartner() throws {
+    let raw: [RawMIDIEvent] = [
+        voice(.controlChange, tick: 0, channel: 9, data1: 99, data2: 0x1F),
+        voice(.controlChange, tick: 0, channel: 9, data1: 98, data2: 127),
+        voice(.controlChange, tick: 0, channel: 9, data1: 6, data2: 80),
+        voice(.controlChange, tick: 10, channel: 9, data1: 99, data2: 0x1E),
+        voice(.controlChange, tick: 10, channel: 9, data1: 98, data2: 127),
+        voice(.controlChange, tick: 10, channel: 9, data1: 6, data2: 42),
+    ]
+    let replay = try chaseApply(raw, atTick: 480, standard: .gs, caps: fullCaps, catalogs: true)
+    #expect(replay.calls.contains(.clearDrumKeyParameters(port: 0)))
+    let events = channelEvents(replay, 9)
+    #expect(events.contains(.drumKeyParameter(key: 127, parameter: .chorusSend, value: 42)))
+    #expect(events.contains(.drumKeyParameter(key: 127, parameter: .delaySend, value: 0)))
 }
 
 @Test func chaseClearsDrumTableOnlyWhenBackendHasOne() throws {

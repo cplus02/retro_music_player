@@ -319,6 +319,34 @@ private func minimalDLS() -> Data {
         #expect(direct > 0.0005)  // hall tail genuinely rings (contrast)
     }
 
+    @Test func nativeReverbPreLPFIsWetOnlyAndLocalToOnePort() throws {
+        func note(filterPort: UInt8?, sendLevel: UInt8) throws -> [Float] {
+            let backend = try makeBackend()
+            let source = try backend.loadSoundFontStack([guPath]).keys.first!
+            for port: UInt8 in 0...1 {
+                backend.reset(port: port, standard: .gs)
+                var fx = EffectParameters.fluidSynthDefault
+                fx.chorusLevel = 0
+                fx.gsReverbPreLPF = filterPort == port ? 7 : 0
+                backend.setEffectParameters(port: port, fx)
+            }
+            select(backend, source: source, bank: 0, program: 0)
+            send(backend, [timed(.controlChange(controller: 91, value: sendLevel)),
+                           timed(.noteOn(note: 84, velocity: 110))])
+            return render(backend, seconds: 0.4).l
+        }
+        let dry = try note(filterPort: nil, sendLevel: 0)
+        let filteredDry = try note(filterPort: 0, sendLevel: 0)
+        #expect(maxDiff(dry, filteredDry) == 0)
+        let plain = try note(filterPort: nil, sendLevel: 127)
+        let other = try note(filterPort: 1, sendLevel: 127)
+        #expect(maxDiff(plain, other) == 0)
+        let filtered = try note(filterPort: 0, sendLevel: 127)
+        #expect(maxDiff(plain, filtered) > 0.00001)
+        // Subtract identical dry audio to compare only the hall's return.
+        #expect(rms(zip(filtered, dry).map(-)) < rms(zip(plain, dry).map(-)))
+    }
+
     @Test func nativeCC91GatesSF2SendsWithoutCuttingTheTail() throws {
         func tail(sendLevel: UInt8?, stopVoice: Bool = false) throws -> [Float] {
             let backend = try makeBackend()
@@ -356,6 +384,42 @@ private func minimalDLS() -> Data {
         #expect(maxDiff(stopped, wet) < 1e-6)
     }
 
+    @Test func xgFluidWetOnlyAndPortIsolation() throws {
+        func note(_ fx: EffectParameters, sendLevel: UInt8, port: UInt8 = 0,
+                  standard: MIDIStandard = .xg, controller: UInt8 = 94) throws -> [Float] {
+            let backend = try makeBackend()
+            let source = try backend.loadSoundFontStack([guPath]).keys.first!
+            backend.reset(port: 0, standard: standard)
+            backend.reset(port: 1, standard: .xg)
+            backend.setEffectParameters(port: port, fx)
+            select(backend, source: source, bank: 0, program: 0)
+            send(backend, [timed(.controlChange(controller: controller, value: sendLevel)),
+                           timed(.noteOn(note: 60, velocity: 100))])
+            return render(backend, seconds: 0.55).l
+        }
+        var fx = EffectParameters.fluidSynthDefault
+        let dry = try note(fx, sendLevel: 0)
+        fx.xg[0x5A] = 1
+        fx.xg[0x40] = 5; fx.xg[0x41] = 0
+        let wet = try note(fx, sendLevel: 100)
+        #expect(maxDiff(dry, wet) > 0.0001)
+        #expect(wet.prefix(4800).elementsEqual(dry.prefix(4800)))
+        #expect(try note(fx, sendLevel: 0) == dry)
+        #expect(try note(fx, sendLevel: 100, port: 1) == dry)
+        #expect(try note(fx, sendLevel: 100, standard: .gm1) == dry)
+        fx.xg[0x56] = 0
+        #expect(try note(fx, sendLevel: 100) == dry)
+        for (base, cc, type): (Int, UInt8, UInt8) in [(0, 91, 1), (0x20, 93, 0x41)] {
+            fx = .fluidSynthDefault
+            fx.xg[base] = type; fx.xg[base + 1] = 0
+            #expect(try note(fx, sendLevel: 0, controller: cc) == dry)
+            let on = try note(fx, sendLevel: 100, controller: cc)
+            #expect(maxDiff(dry, on) > 0.0001)
+            fx.xg[base] = 0
+            #expect(try note(fx, sendLevel: 100, controller: cc) == dry)
+        }
+    }
+
     @Test func nativeSendsAndGSSystemEffects() throws {
         func note(_ events: [TimedBackendEvent], _ standard: MIDIStandard = .gs,
                   _ effects: EffectParameters = .fluidSynthDefault) throws -> [Float] {
@@ -381,6 +445,16 @@ private func minimalDLS() -> Data {
         #expect(maxDiff(plain, delay) > 0.0001)
         let xg = try note([timed(.controlChange(controller: 94, value: 127))], .xg)
         #expect(maxDiff(zero, xg) == 0)
+        // Chase restores the rack before the controller replay. Only GS routes CC94 to Delay.
+        let sends = [timed(.controlChange(controller: 91, value: 0)),
+                     timed(.controlChange(controller: 94, value: 127))]
+        var chase = EffectParameters.fluidSynthDefault
+        chase.chaseStandard = .gs
+        let enteredGS = try note(sends, .gm1, chase)
+        #expect(maxDiff(enteredGS, zero) > 0.0001)
+        #expect(try maxDiff(enteredGS, note(sends, .gs)) == 0)
+        chase.chaseStandard = .gm1
+        #expect(try maxDiff(zero, note(sends, .gs, chase)) == 0)
         var fx = EffectParameters.fluidSynthDefault
         fx.gsEQ[1] = 76
         let boosted = try note([], .gs, fx)
@@ -489,7 +563,7 @@ private func minimalDLS() -> Data {
     }
 
     private func checkPortReset(fallback: EffectParameters? = nil) throws {
-        func tail(reset: UInt8?) throws -> [Float] {
+        func tail(reset: UInt8?, chase: MIDIStandard? = nil) throws -> [Float] {
             let backend = try makeBackend()
             let source = try backend.loadSoundFontStack([guPath]).keys.first!
             backend.reset(port: 3, standard: .gs)
@@ -503,6 +577,11 @@ private func minimalDLS() -> Data {
             backend.allSoundOff(port: 3)
             _ = render(backend, seconds: 0.051)  // partial 64-frame quantum
             if let reset { backend.reset(port: reset, standard: .gs) }
+            if let chase {
+                var fx = fallback ?? .fluidSynthDefault
+                fx.chaseStandard = chase
+                backend.setEffectParameters(port: 3, fx)
+            }
             // Re-enter the same algorithm so bypass alone cannot hide a stale tail.
             if reset == 3, let fallback { backend.setEffectParameters(port: 3, fallback) }
             return render(backend, seconds: 0.3).l
@@ -513,6 +592,9 @@ private func minimalDLS() -> Data {
         #expect(rms(untouched) > 0.0001)
         #expect(maxDiff(other, untouched) == 0)
         #expect(maxAbs(own) < 0.000001)
+        // A same-mode loop keeps its tail; crossing GS → GM resets the rack even for the same program.
+        #expect(try maxDiff(tail(reset: nil, chase: .gs), untouched) == 0)
+        #expect(try maxAbs(tail(reset: nil, chase: .gm1)) < 0.000001)
     }
 
     /// §9.2: RMI-embedded DLS loads from memory (no temp files), sounds, and
@@ -745,7 +827,104 @@ private func minimalDLS() -> Data {
         #expect(maxDiff(poly, port1Mono) > 0.01 * maxAbs(poly))
     }
 
-    @Test func fluidFallbackDoesNotEmulateXGDrumOverrides() throws {
+    // 0xx: GS defaults, 1xx: GS alternate programs, 2xx: XG system buses.
+    @Test func mappedDrumUsesSourceKeyForNRPN() throws {
+        func hit(_ source: UInt8?) throws -> [Float] {
+            let backend = try makeBackend()
+            let gu = try backend.loadSoundFontStack([guPath]).keys.first!
+            backend.reset(port: 0, standard: .xg)
+            send(backend, [timed(.setDrumChannel(true), channel: 9)])
+            select(backend, source: gu, bank: 128, program: 0, channel: 9)
+            var note = timed(.noteOn(note: 38, velocity: 110), channel: 9)
+            note.sourceDrumKey = source
+            send(backend, [timed(.drumKeyParameter(key: 29, parameter: .level, value: 0), channel: 9), note])
+            return render(backend, seconds: 0.2).l
+        }
+        let reference = try hit(nil)
+        #expect(rms(reference) > 0.0001)
+        #expect(try rms(hit(29)) < rms(reference) * 0.001)
+    }
+
+    @Test(arguments: [91, 93, 94, 191, 193, 291, 293, 294, 391, 393])
+    func drumSendOnlyChangesTheAddressedKey(_ mode: Int) throws {
+        let cc = UInt8(mode % 100)
+        let sendParameter: DrumKeyParameter = cc == 91 ? .reverbSend : cc == 93 ? .chorusSend : .delaySend
+        let xg = mode >= 200
+        func snare(_ part: UInt8, key: UInt8? = nil, amount: UInt8 = 0) throws -> [Float] {
+            let backend = try makeBackend()
+            let gu = try backend.loadSoundFontStack([guPath]).keys.first!
+            backend.reset(port: 0, standard: xg ? .xg : .gs)
+            var fx = EffectParameters.fluidSynthDefault
+            if xg {
+                fx.xg[0] = 1; fx.xg[1] = 0
+                fx.xg[0x20] = 0x41; fx.xg[0x21] = 0
+                fx.xg[0x40] = 5; fx.xg[0x41] = 0; fx.xg[0x5A] = 1
+                if mode >= 300 {
+                    fx.xg[0x5A] = 0; fx.xg[0x5B] = 9
+                    fx.xg[0x54] = 0; fx.xg[0x55] = 127
+                }
+            }
+            if mode == 191 { fx.reverbType = .plate }
+            if mode == 193 { fx.chorusProgram = 7 }
+            backend.setEffectParameters(port: 0, fx)
+            send(backend, [timed(.setDrumChannel(true), channel: 9)])
+            select(backend, source: gu, bank: 128, program: 0, channel: 9)
+            if let key {
+                send(backend, [timed(.drumKeyParameter(key: key, parameter: sendParameter, value: amount), channel: 9)])
+            }
+            send(backend, [timed(.controlChange(controller: 91, value: 0), channel: 9),
+                           timed(.controlChange(controller: cc, value: part), channel: 9),
+                           timed(.noteOn(note: 38, velocity: 110), channel: 9)])
+            return render(backend, seconds: 0.6).l
+        }
+        let dry = try snare(0)
+        let wet = try snare(127)
+        #expect(maxDiff(dry, wet) > 0.00001)
+        #expect(try maxDiff(dry, snare(127, key: 38)) < 0.000001)
+        #expect(try maxDiff(wet, snare(127, key: 36)) < 0.000001)
+        if xg {
+            // Native tap includes the part CC: do not apply it a second time.
+            #expect(try maxDiff(snare(64), snare(64, key: 38, amount: 127)) < 0.000001)
+        }
+    }
+
+    @Test func gsDrumLevelTracksSC88CurveAndResets() throws {
+        let backend = try makeBackend()
+        let source = try backend.loadSoundFontStack([guPath]).keys.first!
+        func hit(_ standard: MIDIStandard, _ level: UInt8?, chase: MIDIStandard? = nil) -> Float {
+            backend.reset(port: 0, standard: standard)
+            if let chase {
+                var fx = EffectParameters.fluidSynthDefault
+                fx.chaseStandard = chase
+                backend.setEffectParameters(port: 0, fx)
+            }
+            send(backend, [timed(.setDrumChannel(true), channel: 9)])
+            select(backend, source: source, bank: 128, program: 0, channel: 9)
+            send(backend, [timed(.controlChange(controller: 91, value: 0), channel: 9)])
+            if let level {
+                send(backend, [timed(.drumKeyParameter(key: 38, parameter: .level, value: level), channel: 9)])
+            }
+            send(backend, [timed(.noteOn(note: 38, velocity: 105), channel: 9)])
+            return rms(render(backend, seconds: 0.6).l)
+        }
+        let full = hit(.gs, 127)
+        #expect(full > 0.0001)
+        #expect(abs(hit(.gs, nil) / full - 1) < 0.001)
+        #expect(hit(.gs, 0) < 0.000001)
+        for level: UInt8 in [16, 32, 64, 96, 112] {
+            let ratio = Float(level) / 127
+            #expect(abs(hit(.gs, level) / full - ratio * ratio) < 0.001)
+        }
+        let gm = hit(.gm1, 127)
+        #expect(abs(hit(.gm1, 64) / gm - 64.0 / 127) < 0.001)
+        let half: Float = 64.0 / 127
+        for other: MIDIStandard in [.gm1, .xg] {
+            #expect(abs(hit(other, 64, chase: .gs) / full - half * half) < 0.001)
+            #expect(abs(hit(.gs, 64, chase: other) / gm - half) < 0.001)
+        }
+    }
+
+    @Test func fluidDrumOverridesAreKeyLocalAndClearable() throws {
         func kick(overrides: Bool, key: UInt8 = 36, clear: Bool = false) throws -> [Float] {
             let backend = try makeBackend()
             let gu = try backend.loadSoundFontStack([guPath]).keys.first!
@@ -779,7 +958,7 @@ private func minimalDLS() -> Data {
         let plain = try kick(overrides: false)
         let withParams = try kick(overrides: true)
         #expect(rms(plain) > 0.001)
-        #expect(maxDiff(plain, withParams) == 0)
+        #expect(rms(withParams) < rms(plain) * 0.5)
         #expect(try maxDiff(plain, kick(overrides: true, key: 37)) == 0)
         #expect(try maxDiff(plain, kick(overrides: true, clear: true)) == 0)
     }

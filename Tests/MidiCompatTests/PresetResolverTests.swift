@@ -561,6 +561,50 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
     #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 2) == nil)
 }
 
+@Test func generalUserCMAndGM2AreMelodicOnly() {
+    let entries = [(0, 43), (8, 25), (8, 31), (1, 31), (128, 56), (120, 12)].map {
+        PresetEntry(source: topSource, bank: UInt8($0.0), program: UInt8($0.1), name: "", isGeneralUser: true)
+    }
+    let gu = PresetCatalog(entries: entries)
+    let mixed = PresetCatalog(entries: entries + [entry(bottomSource, 0, 0, "Piano")])
+    let bass = PresetQuery(standard: .gs, cc0: 127, program: 56)
+    let guitar = PresetQuery(standard: .gs, cc0: 126, program: 12)
+    let feedback = PresetQuery(standard: .gm2, cc0: 121, cc32: 1, program: 31)
+    let resolver = PresetResolver()
+    let b = resolver.select(bass, in: gu)
+    #expect(!b.isDrum && b.bank == 0 && b.program == 43 && b.fallbackKind == .staticTableRemap)
+    #expect(b.requestedCC0 == 127 && b.requestedProgram == 56)
+    let g = resolver.select(guitar, in: gu)
+    #expect(!g.isDrum && g.bank == 8 && g.program == 25)
+    #expect(resolver.select(feedback, in: gu).bank == 8)
+    #expect(resolver.select(feedback, in: mixed).bank == 1)
+    #expect(resolver.select(bass, in: mixed).isDrum)
+    let kit = PresetQuery(standard: .gs, cc0: 127, program: 56, isDrumPart: true)
+    #expect(resolver.select(kit, in: gu).bank == 128)
+    let missing = PresetCatalog(entries: [entries.last!])
+    #expect(resolver.select(guitar, in: missing).unresolved == .missingMelodicPreset)
+}
+
+@Test func generalUserDrumCoverageMatchesMUKeyRanges() {
+    let notes = GeneralUserMap.notes
+    for kit in [0, 1, 8, 16, 24, 25, 32, 40, 48] {
+        let base = kit * 128
+        #expect(notes[base + 13] == 86 && notes[base + 14] == 87)
+        // Electro and Analog use Filter Snap, not Castanets.
+        #expect(notes[base + 30] == (kit == 24 || kit == 25 ? 27 : 85))
+        for key in 25...28 { #expect((27...87).contains(notes[base + key])) }
+        for key in 85...87 { #expect(notes[base + key] == GeneralUserMap.drop) }
+    }
+    for (kit, ranges) in [(128, [28...29, 36...41, 52...52, 68...74, 84...91]),
+        (129, [36...44, 52...65, 68...73, 84...88])]
+    {
+        for key in 0..<128 {
+            let defined = ranges.contains { $0.contains(key) }
+            #expect((notes[kit * 128 + key] != GeneralUserMap.drop) == defined)
+        }
+    }
+}
+
 @Test func generalUserDecisions() {
     let voices = GeneralUserMap.voices.compactMap { $0 }
     #expect(voices.count == 506)
@@ -589,6 +633,23 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
 }
 
 // Check actual key ranges, not just the names of the bundled presets.
+@Test func generalUserExtendedBankRequiresVerifiedCatalog() {
+    let special = PresetEntry(source: topSource, bank: 129, program: 5, name: "Vein +", isGeneralUser: true)
+    let kit = PresetEntry(source: topSource, bank: 129, program: 120, name: "SFX", isGeneralUser: true)
+    let base = PresetEntry(source: topSource, bank: 0, program: 48, name: "Strings", isGeneralUser: true)
+    let full = PresetCatalog(entries: [special, kit, base])
+    let resolver = PresetResolver()
+    let voice = PresetQuery(standard: .xg, cc0: 48, cc32: 72, program: 8)
+    #expect(resolver.select(voice, in: full).bank == 129)
+    #expect(resolver.select(voice, in: PresetCatalog(entries: [base])).bank == 0)
+    let mixed = PresetCatalog(entries: [special, entry(bottomSource, 0, 8, "Custom")])
+    #expect(resolver.select(voice, in: mixed).bank != 129)
+    let sfx = PresetQuery(standard: .xg, cc0: 126, program: 1, isDrumPart: true)
+    #expect(resolver.select(sfx, in: full).program == 120)
+    #expect(resolver.select(sfx, in: full).isDrum)
+    #expect(resolver.select(.init(standard: .gs, cc0: 48, cc32: 72, program: 8), in: full).bank != 129)
+}
+
 @Test func generalUserCoverage() throws {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
@@ -641,7 +702,18 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
         }
     }
     #expect(presets.count == 287)
-    for voice in GeneralUserMap.voices.compactMap({ $0 }) {
+    var melodies = GeneralUserMap.voices.compactMap { $0 }
+    for pc in UInt8(0)...127 {
+        for bank: UInt8 in [126, 127] { melodies.append(GeneralUserMap.cm(bank, pc)) }
+        for lsb in UInt8(0)...127 {
+            if let bank = GeneralUserMap.gm2Bank(lsb, pc) { melodies.append(.init(bank, pc)) }
+            for msb: UInt8 in [0, 48, 64] {
+                if let target = GeneralUserMap.extraXG(msb, lsb, pc) { melodies.append(target) }
+            }
+        }
+    }
+    for voice in melodies {
+        #expect(voice.bank < 120)
         #expect(presets[Int(voice.bank) * 128 + Int(voice.program)]?.isEmpty == false)
     }
     for kit in [0, 1, 8, 16, 24, 25, 32, 40, 48, 128, 129] {

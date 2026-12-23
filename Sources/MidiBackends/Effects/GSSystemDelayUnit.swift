@@ -2,35 +2,46 @@
 
 import Foundation
 
+// Match the mono GS send path measured against SpessaSynth Core's DefaultGSDelay
+// (4a6935c3, Apache-2.0). Keep filter states in Double and delay memory in Float.
+struct GSSendFilter {
+    var b0 = 1.0, b1 = 0.0, a1 = 0.0
+    var x1 = 0.0, y1 = 0.0
+
+    mutating func clear() {
+        x1 = 0
+        y1 = 0
+    }
+
+    mutating func process(_ x: Double) -> Double {
+        // Preserve even very quiet sends exactly in bypass. Keep history for live edits.
+        if b0 == 1 && b1 == 0 && a1 == 0 {
+            x1 = x
+            y1 = x
+            return x
+        }
+        let y = b0 * x + b1 * x1 + a1 * y1
+        x1 = x
+        y1 = abs(y) < 1e-30 ? 0 : y
+        return y1
+    }
+
+    mutating func setPreLowPass(_ value: UInt8, sampleRate: Double) {
+        // Map the 32 kHz one-pole (B = value / 8) to the host rate.
+        let scale = 32_000 / sampleRate
+        let pole = Double(value) / 8
+        let gain = (1 - pole) / (1 + pole)
+        let t = gain * scale
+        b0 = value == 0 ? 1 : gain * (1 + scale) / (1 + t)
+        b1 = value == 0 ? 0 : gain * (scale - 1) / (1 + t)
+        a1 = value == 0 ? 0 : (1 - t) / (1 + t)
+    }
+}
+
 /// GS System Delay (CC94), independent of the CC91 reverb delay programs.
 /// Configure off the render thread. Input is the summed, send-weighted stereo bus;
 /// output includes Delay Level but no dry sound or downstream reverb.
 final class GSSystemDelayUnit {
-    // Match the mono GS send path measured against SpessaSynth Core's DefaultGSDelay
-    // (4a6935c3, Apache-2.0). Keep filter states in Double and delay memory in Float.
-    private struct Filter {
-        var b0 = 1.0, b1 = 0.0, a1 = 0.0
-        var x1 = 0.0, y1 = 0.0
-
-        mutating func process(_ x: Double) -> Double {
-            let y = b0 * x + b1 * x1 + a1 * y1
-            x1 = x
-            y1 = abs(y) < 1e-30 ? 0 : y
-            return y1
-        }
-
-        mutating func setPreLowPass(_ value: UInt8, sampleRate: Double) {
-            // Map the 32 kHz one-pole (B = value / 8) to the host rate.
-            let scale = 32_000 / sampleRate
-            let pole = Double(value) / 8
-            let gain = (1 - pole) / (1 + pole)
-            let t = gain * scale
-            b0 = value == 0 ? 1 : gain * (1 + scale) / (1 + t)
-            b1 = value == 0 ? 0 : gain * (scale - 1) / (1 + t)
-            a1 = value == 0 ? 0 : (1 - t) / (1 + t)
-        }
-    }
-
     private struct Preset {
         var ms: Double
         var feedback: Double  // signed GS units
@@ -69,8 +80,9 @@ final class GSSystemDelayUnit {
     private var validFrames = 0
     private var preset = presets[0]
     private var outputGain = 1.0
-    private var dcBlocker = Filter()
-    private var lowPass = Filter()
+    private var presetReturnTrim: Float = 1
+    private var dcBlocker = GSSendFilter()
+    private var lowPass = GSSendFilter()
     private var centerFrames = 1
     private var leftFrames = 1
     private var rightFrames = 1
@@ -89,7 +101,7 @@ final class GSSystemDelayUnit {
         self.sampleRate = sampleRate
         let t = tan(.pi * min(19.88, sampleRate * 0.49) / sampleRate)
         let b = 1 / (1 + t)
-        dcBlocker = Filter(b0: b, b1: -b, a1: (1 - t) / (1 + t))
+        dcBlocker = GSSendFilter(b0: b, b1: -b, a1: (1 - t) / (1 + t))
         maxDelayFrames = max(1, Int(sampleRate.rounded()))
         ring?.deallocate()
         ring = .allocate(capacity: maxDelayFrames)
@@ -100,10 +112,8 @@ final class GSSystemDelayUnit {
 
     /// Invalidate history in constant time, without changing any controls.
     func reset() {
-        dcBlocker.x1 = 0
-        dcBlocker.y1 = 0
-        lowPass.x1 = 0
-        lowPass.y1 = 0
+        dcBlocker.clear()
+        lowPass.clear()
         clearLine()
     }
 
@@ -114,9 +124,23 @@ final class GSSystemDelayUnit {
         reverbOutput = 0
     }
 
-    func setMacro(_ macro: UInt8) {
+    func setMacro(_ macro: UInt8, soundCanvas: Bool = false) {
         guard Int(macro) < Self.presets.count else { return }
-        let next = Self.presets[Int(macro)]
+        var next = Self.presets[Int(macro)]
+        // SC-88Pro GS preset tap times (ms), measured separately on L/R.
+        // Preserve the center feedback clock. Explicit 53/54 writes win.
+        if soundCanvas {
+            switch macro {
+            case 4: next.leftRatio = 24 * 250.5 / 500; next.rightRatio = 24 * 501 / 500
+            case 5, 8: next.leftRatio = 24 * 346.5 / 700; next.rightRatio = 24 * 701.34 / 700
+            case 6: next.leftRatio = 24 * 498.5 / 1000
+            case 7: next.leftRatio = 24 * 130.5 / 260; next.rightRatio = 24 * 260.5 / 260
+            case 9: next.leftRatio = 24 * 658.5 / 750
+            default: break
+            }
+        }
+        // Only attenuate the preset's reverb feed, not the delay itself.
+        presetReturnTrim = soundCanvas && macro == 8 ? 0.25 : 1
         if preset.ms != next.ms { clearLine() }
         preset = next
         outputGain = 1
@@ -143,7 +167,9 @@ final class GSSystemDelayUnit {
         case 0x57: preset.right = Double(value)
         case 0x58: outputGain = Double(value) / 64
         case 0x59: preset.feedback = Double(value) - 64
-        case 0x5A: preset.toReverb = Float(value)
+        case 0x5A:
+            preset.toReverb = Float(value)
+            presetReturnTrim = 1
         default: return
         }
         updateTaps()
@@ -193,7 +219,7 @@ final class GSSystemDelayUnit {
         head += 1
         if head == ring.count { head = 0 }
         if validFrames < ring.count { validFrames += 1 }
-        reverbOutput = Float((l + r + c) * Double(reverbSend))
+        reverbOutput = Float((l + r + c) * Double(reverbSend)) * presetReturnTrim
         return (Float((l + c) * outputGain), Float((r + c) * outputGain))
     }
 

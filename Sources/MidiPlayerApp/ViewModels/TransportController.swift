@@ -65,6 +65,7 @@ public final class TransportController {
     var clearVoicesAction: (() -> Void)?
     var liftTelemetrySuppressionAction: (() -> Void)?
     var refreshEngineLineAction: (() -> Void)?
+    var refreshLiveSourceAction: (() async -> Void)?
     var refreshSynthCatalogAction: (() -> Void)?
     var onEndedAction: (() -> Void)?
     var onPlaybackStateChanged: ((MIDIPlayerState) -> Void)?
@@ -245,6 +246,7 @@ public final class TransportController {
             if let songURL, currentSongURL() == songURL {
                 scheduleStandardSave(standard, for: songURL)
             }
+            await refreshLiveSourceAction?()
             refreshEngineLineAction?()
             refreshSynthCatalogAction?()
             toasts.enqueue(
@@ -387,6 +389,7 @@ public final class TransportController {
             try await engine.setStandardOverride(standard)
             standardOverride = standard
             settings.standardRaw = standard?.rawValue ?? "auto"
+            await refreshLiveSourceAction?()
             refreshEngineLineAction?()
             toasts.enqueue(
                 standard.map { L10n.tr("ui.4361b2561a", "\(displayName(for: $0))") }

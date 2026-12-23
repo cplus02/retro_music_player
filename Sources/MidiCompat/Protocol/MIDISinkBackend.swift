@@ -15,6 +15,9 @@ public protocol MIDISinkBackend: AnyObject, Sendable {
     var supportedPortCount: Int { get }
     var capabilities: BackendCapabilities { get }
 
+    /// Firmware-only recovery for a loop with no reversible parameter delta.
+    func resetFirmwareForLoop()
+    func firmwareSettleSeconds(for packet: SysExHandle) -> Double
     func reset(port: UInt8, standard: MIDIStandard)
     func send(_ events: UnsafeBufferPointer<TimedBackendEvent>)
     func setMasterVolume(port: UInt8, _ linearGain: Float)
@@ -35,6 +38,8 @@ public protocol MIDISinkBackend: AnyObject, Sendable {
 }
 
 extension MIDISinkBackend {
+    public func resetFirmwareForLoop() {}
+    public func firmwareSettleSeconds(for packet: SysExHandle) -> Double { 0.005 }
     public func setEffectBeat(_ seconds: Float) {}
     public func usesCustomTimbre(port: UInt8, channel: UInt8) -> Bool { false }
     public func clearDrumKeyParameters(port: UInt8) {}

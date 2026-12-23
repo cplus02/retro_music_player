@@ -238,6 +238,52 @@ private func renderTail(unit: PortEffectsUnit, count: Int = block) -> (outL: [Fl
         }
     }
 
+    @Test func gsReverbPreLPFFiltersInputNotFeedback() {
+        // SpessaSynth Core 4a6935c3 DefaultGSReverb: Character 6, Time 0, Feedback 40, Pre-LPF 7.
+        let measured: [(Double, Int, Float, Float, Float)] = [
+            (32_000, 13, 0.12475651, 0.10867592, -0.01948792),
+            (44_100, 18, 0.10957805, 0.08173260, -0.02014793),
+            (48_000, 20, 0.10624474, 0.07567757, -0.02075796),
+            (96_000, 39, 0.08689999, 0.03955874, -0.02044460),
+        ]
+        for (rate, tap, first, second, repeatTap) in measured {
+            let unit = PortEffectsUnit()
+            unit.configure(sampleRate: rate, maxBlockFrames: block)
+            var fx = EffectMacroMapper().apply(.gsReverbMacro(6), onto: .fluidSynthDefault).0
+            fx.gsReverbTime = 0
+            fx.gsReverbPreLPF = 7
+            unit.snapParameters(fx)
+            unit.snapChannelSend(channel: 0, reverb: 1, chorus: 0, delay: 0)
+            let dry = renderBlock(unit: unit, left: [1], right: [1])
+            #expect(dry.outL == [1] && dry.outR == [1])
+            unit.updateParameters(fx)  // A repeated write must not clear the filter tail.
+            let tail = renderTail(unit: unit).outL
+            #expect(abs(tail[tap - 1] - first) < 1e-6)
+            #expect(abs(tail[tap] - second) < 1e-6)
+            #expect(abs(tail[2 * tap - 1] - repeatTap) < 1e-6)
+        }
+    }
+
+    @Test func gsPlatePreLPFLeavesDryUntouchedAndResetsHistory() throws {
+        let unit = makeUnit()
+        var fx = params(reverb: .plate, reverbLevel: 1)
+        func impulse(_ lpf: UInt8) -> [Float] {
+            unit.reset()
+            fx.gsReverbPreLPF = lpf
+            unit.snapParameters(fx)
+            unit.snapChannelSend(channel: 0, reverb: 1, chorus: 0, delay: 0)
+            let dry = renderBlock(unit: unit, left: [0.75], right: [0.25])
+            #expect(dry.outL == [0.75] && dry.outR == [0.25])
+            return renderTail(unit: unit, count: 2048).outL
+        }
+        let plain = impulse(0)
+        let filtered = impulse(7)
+        let onset = try #require(plain.firstIndex { $0 != 0 })
+        #expect(abs(filtered[onset] / plain[onset] - 5.0 / 47) < 1e-6)
+        _ = renderBlock(unit: unit, left: [1], right: [1])
+        #expect(impulse(7) == filtered)
+    }
+
     @Test func gsTimeAndFeedbackRetargetTheRingingLine() {
         let unit = makeUnit()
         let mapper = EffectMacroMapper()

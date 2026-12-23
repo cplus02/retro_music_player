@@ -211,11 +211,14 @@ enum InspectCommand {
         switch decoded {
         case .reset(let marker): return "reset.\(marker)"
         case .gsRhythmPart: return "gs.rhythm"
+        case .gsDrumKey: return "gs.drumKey"
         case .xgPartMode: return "xg.partMode"
         case .masterVolume: return "masterVolume"
         case .masterFineTuning: return "masterFineTuning"
         case .masterCoarseTuning: return "masterCoarseTuning"
         case .xgPartPan: return "xgPartPan"
+        case .xgEffect: return "xg.effect"
+        case .xgPartEffect: return "xg.partEffect"
         case .partCoarseTuning: return "partCoarseTuning"
         case .effect, .gsDelayParameter, .gsEQParameter, .gsPartEQ, .gsPartSend,
             .gsChorusParameter, .gsInsertionType, .gsInsertionParameter, .gsPartInsertion:

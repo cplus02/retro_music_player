@@ -73,6 +73,7 @@ public final class PlayerViewModel {
     public var songTitle: String?
     public var engineLine: String?
     public var backendName: String?
+    private(set) var lcdSource: String?
     public var lcdText: String?
     private(set) var activeVoiceCount = 0
     /// Song-tempo BPM at the playhead (1.0x; nil without a tempo map).
@@ -364,6 +365,7 @@ public final class PlayerViewModel {
             self?.telemetrySuppressed = false
         }
         self.transport.refreshEngineLineAction = { [weak self] in self?.refreshEngineLine() }
+        self.transport.refreshLiveSourceAction = { [weak self] in await self?.refreshLiveSource() }
         self.transport.refreshSynthCatalogAction = { [weak self] in self?.refreshSynthCatalog() }
         self.transport.onEndedAction = { [weak self] in
             Task { [weak self] in await self?.queueCoordinator.autoAdvance() }
@@ -685,6 +687,7 @@ public final class PlayerViewModel {
             let loops = await engine.currentLoopRanges()
             let soundFont = await engine.activeSoundFontReport()
             let rom = await engine.activeMT32ROMReport()
+            let source = await engine.liveSourceName()
             guard request == loadRequest else { return .cancelled }
             telemetrySuppressed = false
             songMetadata = metadata
@@ -698,6 +701,7 @@ public final class PlayerViewModel {
             transport.loopRanges = loops
             soundFontEditor.soundFontReport = soundFont
             activeROMReport = rom
+            lcdSource = source
             songTitle = songMetadata?.title
             durationSeconds = songMetadata?.durationSeconds
             refreshEngineLine()
@@ -797,7 +801,7 @@ public final class PlayerViewModel {
         defer { backendChanging = false }
         do {
             let result = try await engine.applyMT32ROMSelection()
-            activeROMReport = await engine.activeMT32ROMReport()
+            await refreshLiveSource()
             toasts.enqueue(
                 result == .cancelledBySongChange
                     ? L10n.tr("ui.99d522311d") : L10n.tr("ui.35cc90d3bf"))
@@ -883,7 +887,7 @@ public final class PlayerViewModel {
         await pushOplControls()
         try await engine.setBackend(selection)
         scoreSnapshot = await engine.currentScoreSnapshot()
-        activeROMReport = await engine.activeMT32ROMReport()
+        await refreshLiveSource()
         soundFontEditor.soundFontReport = await engine.activeSoundFontReport()
         if case .fixed = selection, let live = await engine.liveBackendID() {
             backendSelection = .fixed(live)
@@ -1247,6 +1251,15 @@ public final class PlayerViewModel {
         }
     }
 
+    private func refreshLiveSource() async {
+        let request = loadRequest
+        let rom = await engine.activeMT32ROMReport()
+        let source = await engine.liveSourceName()
+        guard request == loadRequest, hasSong else { return }
+        activeROMReport = rom
+        lcdSource = source
+    }
+
     /// Mini-player subline: clean music facts only (tempo, meter). No
     /// sound-source kinds and no SoundFont names. `backendName` is still
     /// tracked separately for menus that need the plain sound-source name.
@@ -1302,6 +1315,7 @@ public final class PlayerViewModel {
         durationSeconds = nil
         engineLine = nil
         backendName = nil
+        lcdSource = nil
         lcdText = nil
         lcdDisplaySource = nil
         currentBPM = nil

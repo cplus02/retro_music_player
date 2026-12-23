@@ -188,10 +188,10 @@ private func writeTemp(_ data: Data, name: String) throws -> URL {
 /// test; call the returned closure (defer) to restore the volatile domain.
 /// Without the env var this is a no-op, so ROM-available branches key off
 /// `MU2000Backend.available` either way.
-private func installTestMUROMDirectory() -> () -> Void {
+private func installTestMUROMDirectory(fallback: String? = nil) -> () -> Void {
     let defaults = UserDefaults.standard
     let args = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
-    guard let rom = ProcessInfo.processInfo.environment["RMP_TEST_MU_ROM"] else { return {} }
+    guard let rom = ProcessInfo.processInfo.environment["RMP_TEST_MU_ROM"] ?? fallback else { return {} }
     defaults.setVolatileDomain(
         args.merging(["MU2000ROMDirectory": rom]) { _, new in new },
         forName: UserDefaults.argumentDomain)
@@ -735,15 +735,8 @@ private final class PumpDriver: Sendable {
                 at: romDir.appendingPathComponent("dump/\(name)"),
                 withDestinationURL: dumps.appendingPathComponent(name))
         }
-        let previous = UserDefaults.standard.string(forKey: "MU2000ROMDirectory")
-        UserDefaults.standard.set(romDir.path, forKey: "MU2000ROMDirectory")
-        defer {
-            if let previous {
-                UserDefaults.standard.set(previous, forKey: "MU2000ROMDirectory")
-            } else {
-                UserDefaults.standard.removeObject(forKey: "MU2000ROMDirectory")
-            }
-        }
+        let restore = installTestMUROMDirectory(fallback: romDir.path)
+        defer { restore() }
         guard MU2000Backend.available else {
             Issue.record("no S-MU2000 ROM set on this machine, skipped", severity: .warning)
             return
@@ -1245,6 +1238,60 @@ private final class PumpDriver: Sendable {
         #expect(await engine.currentState() == .idle)
     }
     // MARK: - R3: MTS rewrite + tuning audio (E08/E16)
+
+    @Test func originalDriverSeesEachDecodedGSPacketOnceEvenInPreload() throws {
+        let packet: [UInt8] = [0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 1, 0x30, 5, 0, 10, 0xF7]
+        let unknown: [UInt8] = [0xF0, 0x41, 0x10, 0x42, 0x12, 0x50, 0, 0, 1, 47, 0xF7]
+        let data = SMF.file(tracks: [SMF.portPacketTrack(port: 0, packets: [SMF.gsReset, packet, unknown])])
+        var budget = MemoryBudget()
+        let (file, _) = try SMFParser().parse(data, budget: &budget)
+        let routing = PortRouting.build(sourcePortCount: 1, sourceStandards: [.gs], backends: [1], policy: .fold)
+        let prepared = try PreparedSong.build(file: file, mode: .single(0), routing: routing,
+                                              standards: [.gs], budget: &budget)
+        var arena = file.arena
+        let stream = try SongPreparer.buildStreams(prepared: prepared, routing: routing, arena: &arena,
+                                                   budget: &budget, backendIDs: [.ymf262])[0]
+        #expect(stream.filter(\.originalDriverDT1).count == 2)
+        #expect(stream.allSatisfy { $0.firmwarePacket == nil })
+        #expect(stream.filter { if case .sysEx(_, .effect, _) = $0.input { true } else { false } }.count == 2)
+        #expect(!MU2000Backend().capabilities.contains(.xgSystemEffects))
+    }
+
+    @Test func xgEffectsSurviveSchedulingAndChase() throws {
+        let packets: [[UInt8]] = [SMF.xgReset,
+            [0xF0, 0x43, 0x10, 0x4C, 2, 1, 0x40, 5, 0, 0xF7],
+            [0xF0, 0x43, 0x10, 0x4C, 2, 1, 0x5A, 1, 0xF7],
+            [0xF0, 0x43, 0x10, 0x4C, 8, 2, 0x14, 94, 0xF7]]
+        let data = SMF.file(tracks: [SMF.portPacketTrack(port: 0, packets: packets)])
+        var budget = MemoryBudget()
+        let (file, _) = try SMFParser().parse(data, budget: &budget)
+        let routing = PortRouting.build(sourcePortCount: 1, sourceStandards: [.xg], backends: [1], policy: .fold)
+        let prepared = try PreparedSong.build(file: file, mode: .single(0), routing: routing,
+                                              standards: [.xg], budget: &budget)
+        var arena = file.arena
+        let stream = try SongPreparer.buildStreams(prepared: prepared, routing: routing, arena: &arena,
+                                                   budget: &budget, backendIDs: [.fluidsynth])[0]
+        let changes = stream.compactMap { item -> DecodedSysEx? in
+            guard case .sysEx(_, let msg, _) = item.input else { return nil }
+            return msg
+        }
+        #expect(changes == [.reset(.xg), .xgEffect(address: 0x40, value: 5, low: 0),
+                           .xgEffect(address: 0x5A, value: 1, low: nil),
+                           .xgPartEffect(channel: 2, address: 0x14, value: 94)])
+        let caps = FluidSynthBackend().capabilities
+        let engine = CompatEngine(profiles: [(.xg, caps, [:])])
+        let events = prepared.segments[0].events
+        let index = try KeyframeIndex.build(events: events, tempoMap: TempoMap(events: events, division: .ppq(480),
+            endTick: 960), routing: routing, arena: arena, baseEngine: engine, loop: .disabled, budget: &budget)
+        let target = StateChaser.computeTargetState(atTick: 100, events: events, keyframes: index,
+                                                    routing: routing, arena: arena, baseEngine: engine)
+        let apply = StateChaser.applyEvents(target: target, caps: [caps])
+        #expect(apply.calls.contains {
+            guard case .setEffectParameters(0, let fx) = $0 else { return false }
+            return fx.chaseStandard == .xg && fx.xg[0x40] == 5 && fx.xg[0x5A] == 1
+        })
+        #expect(apply.events.contains(.init(port: 0, channel: 2, event: .controlChange(controller: 94, value: 94))))
+    }
 
     @Test func mtsDeviceRewriteLandsInStream() throws {
         // Direct rewrite proof: a 0x10 packet in the file must reach the
@@ -1760,8 +1807,8 @@ private final class PumpDriver: Sendable {
                 }
                 return false
             }))
-        #expect(
-            !song.loopApplies[0][0].calls.contains(.clearDrumKeyParameters(port: 0)))
+        // Clear any key edits made inside the loop before restoring its initial kit.
+        #expect(song.loopApplies[0][0].calls.filter { $0 == .clearDrumKeyParameters(port: 0) }.count == 1)
     }
     @Test func loopFoldRewritesMTSTablesOnlyWhenLoopBodyHasMTS() async throws {
         // P2-4 (f)：Loop 內沒有 MTS 時折回前後調律表相同，不重寫（寫表在 FluidSynth 會配置）；

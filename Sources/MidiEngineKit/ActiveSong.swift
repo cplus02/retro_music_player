@@ -21,6 +21,9 @@ struct ActiveSong: Sendable {
     var perSegmentStandards: [[DestPortStandard]]
     /// Per-segment source standards (ActiveNoteTracker backend/route rebuilds).
     var perSegmentSource: [[MIDIStandard]]
+    /// All detected standards including mid-song resets, before any lock.
+    /// Empty for note-less fragments. Retained for live automatic rerouting.
+    var detectedStandards: Set<MIDIStandard>
     var tracker: ActiveNoteTracker
     var routing: PortRouting
     var keyframes: [[KeyframeIndex]]

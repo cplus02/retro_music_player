@@ -51,10 +51,16 @@ public struct BackendCapabilities: OptionSet, Sendable {
     public static let gsSystemEffects = BackendCapabilities(rawValue: 1 << 18)
 
     /// Every capability (test doubles; extend when adding flags).
+    /// Firmware consumes one original packet, not the host’s decoded DSP commands.
+    public static let firmwareSysEx = BackendCapabilities(rawValue: 1 << 19)
+
+    /// Host-side XG Effect 1 subset, independent of GS Delay and firmware.
+    public static let xgSystemEffects = BackendCapabilities(rawValue: 1 << 20)
+
     public static let all: BackendCapabilities = [
         .presetSelection, .masterVolume, .reverb, .chorus, .variationEffect,
         .octaveTuning, .mtsTuning, .rawSysEx, .sampleAccurate,
         .masterTuning, .drumKeyParameters, .nativeSynthParameters,
-        .nativeSustainPedal, .supplementalReverb, .gsSystemEffects,
+        .nativeSustainPedal, .supplementalReverb, .gsSystemEffects, .xgSystemEffects,
     ]
 }

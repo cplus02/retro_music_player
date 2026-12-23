@@ -24,7 +24,8 @@ enum PlayCommand {
         let stack = needsStack ? DefaultSoundFont.resolve(explicit: flags["sf2"]) : []
         guard !needsStack || !stack.isEmpty else { return 1 }
         let engine = MIDIPlayerEngine(
-            soundFontProfile: SoundFontProfile(defaultStack: stack),
+            soundFontProfile: SoundFontProfile(defaultStack: stack,
+                isDefaultStack: flags["sf2"] == nil && ProcessInfo.processInfo.environment["MIDI_PLAYER_SF2"] == nil),
             startAudio: true
         )
         var options = LoadOptions()
@@ -50,6 +51,10 @@ enum PlayCommand {
         do {
             try await engine.load(url: URL(fileURLWithPath: path), options: options)
         } catch {
+            if case EngineError.romUnavailable = error, backendSelection == .fixed(.emu88) {
+                fputs("midi-cli: check MIDI_PLAYER_ROLAND_ROM and MIDI_PLAYER_ROLAND_MODEL\n", stderr)
+                return 2
+            }
             if case EngineError.romUnavailable = error {
                 fputs(
                     "midi-cli: load failed: romUnavailable (BYOR: --mt32-rom <dir> or MIDI_PLAYER_MT32_ROM)\n",

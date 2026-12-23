@@ -4,12 +4,12 @@
 #
 # Produces (arm64, macOS 27+, no Homebrew linkage):
 #   Vendor/Frameworks/FluidSynth.xcframework
-#   Vendor/Frameworks/MT32Emu.xcframework
+#   Vendor/Frameworks/Emu88.xcframework (static)
 #   Vendor/Frameworks/YMFM.xcframework (via Scripts/build-ymfm.sh, see below)
 #
 # LICENSE POSTURE (user decision 2026-12-12): the app is GPL-3.0-or-later
-# (see /LICENSE). The GPL tripwire below guards every dep shipped in the
-# xcframeworks — no exemptions.
+# (see /LICENSE). The GPL tripwire guards the LGPL FluidSynth dylib and
+# its codecs. Gearmulator is intentionally GPL and linked into the app.
 #
 # Usage:
 #   bash Scripts/fetch-deps.sh [--force] [--clean] [--jobs N]
@@ -63,7 +63,7 @@ need_tool() {
 }
 need_tool curl; need_tool shasum; need_tool cmake; need_tool xcodebuild
 need_tool patch; need_tool unzip; need_tool otool; need_tool file
-need_tool sysctl; need_tool find; need_tool tar; need_tool ar
+need_tool sysctl; need_tool find; need_tool tar; need_tool ar; need_tool lipo; need_tool nm
 # Hermetic builds: pkg-config must see ONLY our prefix (never /opt/homebrew).
 
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
@@ -79,6 +79,8 @@ mkdir -p "$SOURCES" "$SRCROOT" "$BUILD" "$PREFIX" "$FRAMEWORKS" "$SOUNDFONTS" "$
 lock_hash() {
   if [ "$1" = fluidsynth ]; then
     (cd "$SCRIPT_DIR" && shasum -a 256 deps.lock patches/fluidsynth-*.patch) | shasum -a 256 | cut -d' ' -f1
+  elif [ "$1" = emu88 ]; then
+    (cd "$SCRIPT_DIR" && shasum -a 256 deps.lock emu88/CMakeLists.txt patches/emu88-rt.patch) | shasum -a 256 | cut -d' ' -f1
   else
     shasum -a 256 "$LOCK" | cut -d' ' -f1
   fi
@@ -209,35 +211,17 @@ build_sndfile() {
   mark_done sndfile
 }
 
-build_soxr() {
-  is_done soxr && { info "[soxr] up to date"; return 0; }
-  fetch soxr "$SOXR_URL" "$SOXR_SHA256" "soxr-$SOXR_VERSION-Source.tar.xz"
-  extract "$SOURCES/soxr-$SOXR_VERSION-Source.tar.xz" "$SRCROOT/soxr"
-  info "[soxr] applying $SOXR_PATCH"
-  (cd "$SRCROOT/soxr" && patch -p1 --forward < "$SCRIPT_DIR/$SOXR_PATCH") \
-    || die "[soxr] arm64 patch failed to apply"
-  cmake -S "$SRCROOT/soxr" -B "$BUILD/soxr" $(cmake_common) \
-    -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF \
-    -DWITH_OPENMP=OFF -DWITH_LSR_BINDINGS=OFF
-  cmake --build "$BUILD/soxr" -j "$JOBS"
-  cmake --install "$BUILD/soxr" --prefix "$PREFIX"
-  assert_prefix_static soxr
-  [ -f "$PREFIX/lib/pkgconfig/soxr.pc" ] \
-    || die "[soxr] soxr.pc missing; mt32emu would not find soxr"
-  mark_done soxr
-}
-
 build_fluidsynth() {
   is_done fluidsynth && { info "[fluidsynth] up to date"; return 0; }
   fetch fluidsynth "$FLUIDSYNTH_URL" "$FLUIDSYNTH_SHA256" "fluidsynth-$FLUIDSYNTH_VERSION.tar.gz"
   extract "$SOURCES/fluidsynth-$FLUIDSYNTH_VERSION.tar.gz" "$SRCROOT/fluidsynth"
-  # Both local patches participate in the FluidSynth-only build stamp.
-  info "[fluidsynth] applying patches/fluidsynth-sfloader-accessor.patch"
-  (cd "$SRCROOT/fluidsynth" && patch -p1 --forward < "$SCRIPT_DIR/patches/fluidsynth-sfloader-accessor.patch") \
-    || die "[fluidsynth] sfloader-accessor patch failed to apply"
-  info "[fluidsynth] applying patches/fluidsynth-port-effects.patch"
-  (cd "$SRCROOT/fluidsynth" && patch -p1 --forward < "$SCRIPT_DIR/patches/fluidsynth-port-effects.patch") \
-    || die "[fluidsynth] port-effects patch failed to apply"
+  # The build stamp includes every FluidSynth patch. Voice sends require the drum table.
+  local change
+  for change in sfloader-accessor port-effects reverb-lpf voice-drums drum-buses; do
+    info "[fluidsynth] applying patches/fluidsynth-$change.patch"
+    (cd "$SRCROOT/fluidsynth" && patch -p1 --forward < "$SCRIPT_DIR/patches/fluidsynth-$change.patch") \
+      || die "[fluidsynth] $change patch failed to apply"
+  done
   local stage="$BUILD/stage-fluidsynth"
   rm -rf "$stage"; mkdir -p "$stage"
   # Pure synth library: every audio/MIDI driver OFF (2.6.x uses enable-sdl3).
@@ -277,34 +261,37 @@ build_fluidsynth() {
   mark_done fluidsynth
 }
 
-build_mt32emu() {
-  is_done mt32emu && { info "[mt32emu] up to date"; return 0; }
-  fetch mt32emu "$MT32EMU_URL" "$MT32EMU_SHA256" "munt-$MT32EMU_VERSION.tar.gz"
-  extract "$SOURCES/munt-$MT32EMU_VERSION.tar.gz" "$SRCROOT/munt"
-  local stage="$BUILD/stage-mt32emu"
-  rm -rf "$stage"; mkdir -p "$stage"
-  # Configure the mt32emu/ subdir only (no smf2wav/Qt); resample via soxr.
-  cmake -S "$SRCROOT/munt/mt32emu" -B "$BUILD/mt32emu" $(cmake_common) \
-    -DCMAKE_INSTALL_PREFIX="$stage" \
-    -Dlibmt32emu_SHARED=ON -DBUILD_TESTING=OFF \
-    -Dlibmt32emu_WITH_INTERNAL_RESAMPLER=OFF \
-    -DCMAKE_INSTALL_NAME_DIR="@rpath"
-  # Tripwire: our static soxr must be the one found.
-  grep -i "soxr" "$BUILD/mt32emu/CMakeCache.txt" | grep -Fq "$PREFIX" \
-    || die "[mt32emu] CMake did not pick up our soxr under $PREFIX"
-  info "[mt32emu] soxr: $PREFIX"
-  cmake --build "$BUILD/mt32emu" -j "$JOBS"
-  cmake --install "$BUILD/mt32emu" --prefix "$stage"
-  local dylib
-  dylib="$(find "$stage/lib" -name 'libmt32emu*.dylib' -type f | head -1)"
-  [ -n "$dylib" ] || die "[mt32emu] built dylib not found under $stage/lib"
-  # xcframework ships the real file only (no SONAME symlinks): point the
-  # install_name at the actual filename so dependents load it.
-  install_name_tool -id "@rpath/$(basename "$dylib")" "$dylib"
-  rm -rf "$FRAMEWORKS/MT32Emu.xcframework"
-  xcodebuild -create-xcframework -library "$dylib" -headers "$stage/include" \
-    -output "$FRAMEWORKS/MT32Emu.xcframework"
-  mark_done mt32emu
+fetch_emu88_submodule() { # repository commit sha256 destination
+  local archive="$1-$2.tar.gz"
+  fetch "$1" "https://codeload.github.com/dsp56300/$1/tar.gz/$2" "$3" "$archive"
+  extract "$SOURCES/$archive" "$4"
+}
+
+build_emu88() {
+  local src="$SRCROOT/gearmulator" build="$BUILD/emu88" out="$FRAMEWORKS/Emu88.xcframework"
+  if is_done emu88 && [ -f "$out/macos-arm64/lib88emu.a" ] && [ -f "$out/macos-arm64/Headers/c_interface.h" ]; then
+    info "[emu88] up to date"; return 0
+  fi
+  local archive="gearmulator-$GEARMULATOR_VERSION.tar.gz"
+  fetch gearmulator "$GEARMULATOR_URL" "$GEARMULATOR_SHA256" "$archive"
+  extract "$SOURCES/$archive" "$src"
+  # GitHub tarballs leave gitlink directories empty. Restore the parent first.
+  local cpu="$src/source/cpu"
+  fetch_emu88_submodule dsp56300 "$DSP56300_GIT_COMMIT" "$DSP56300_SHA256" "$cpu/dsp56300"
+  fetch_emu88_submodule asmjit "$ASMJIT_GIT_COMMIT" "$ASMJIT_SHA256" "$cpu/dsp56300/source/asmjit"
+  fetch_emu88_submodule mc68k "$MC68K_GIT_COMMIT" "$MC68K_SHA256" "$cpu/mc68k"
+  (cd "$src" && patch -p1 --forward < "$SCRIPT_DIR/patches/emu88-rt.patch")
+
+  cmake -S "$SCRIPT_DIR/emu88" -B "$build" $(cmake_common) \
+    -DGEARMULATOR="$src" -DGEARMULATOR_VERSION="$GEARMULATOR_VERSION"
+  cmake --build "$build" --target 88emu_bundle -j "$JOBS"
+  local headers="$BUILD/stage-emu88/include"
+  rm -rf "$headers"; mkdir -p "$headers"
+  cp "$src/source/ronaldo/88emu/88lib/c_interface.h" "$headers/"
+  rm -rf "$out"
+  xcodebuild -create-xcframework -library "$build/ronaldo/88emu/88lib/lib88emu.a" \
+    -headers "$headers" -output "$out"
+  mark_done emu88
 }
 
 # ymfm (YM2203 + YMF262 register-level cymf262 facade) is built by
@@ -365,7 +352,7 @@ fetch_soundfont() {
 
 # --- GPL tripwire (link-aware): only SHIPPED objects are scanned ---------------
 # A source file matters iff its object lands in a shipped .dylib, i.e.:
-#   (a) it is compiled in a final-lib build dir (fluidsynth/mt32emu), or
+#   (a) it is compiled in a final-lib build dir (fluidsynth), or
 #   (b) its object file is a member of a static archive named on a final
 #       dylib link line (link.txt). Built-but-unlinked helpers (e.g. FLAC's
 #       src/share utf8/grabbag/getopt convenience libs, which never enter
@@ -383,7 +370,7 @@ gpl_tripwire() {
   # 1. static archives named on final dylib link lines (link.txt of the
   #    shared-lib targets; @response files expanded).
   local f tok rsp
-  for f in $(find "$BUILD/fluidsynth" "$BUILD/mt32emu" -name 'link.txt' 2>/dev/null); do
+  for f in $(find "$BUILD/fluidsynth" -name 'link.txt' 2>/dev/null); do
     if ! grep -q '\.dylib' "$f" 2>/dev/null; then continue; fi
     tr ' ' '\n' < "$f" | grep '\.a$' | sort -u >> "$linked_a" || true
     for tok in $(tr ' ' '\n' < "$f" | grep '^@' || true); do
@@ -412,13 +399,12 @@ gpl_tripwire() {
   # dependencies must not enter the scan (unused caches must not fail us).
   for cc in "$BUILD"/ogg/compile_commands.json "$BUILD"/vorbis/compile_commands.json \
             "$BUILD"/flac/compile_commands.json "$BUILD"/opus/compile_commands.json \
-            "$BUILD"/sndfile/compile_commands.json "$BUILD"/soxr/compile_commands.json \
-            "$BUILD"/fluidsynth/compile_commands.json "$BUILD"/mt32emu/compile_commands.json; do
+            "$BUILD"/sndfile/compile_commands.json "$BUILD"/fluidsynth/compile_commands.json; do
     if [ ! -f "$cc" ]; then continue; fi
     local dep final_only
     dep="$(basename "$(dirname "$cc")")"
     final_only=0
-    if [ "$dep" = "fluidsynth" ] || [ "$dep" = "mt32emu" ]; then final_only=1; fi
+    if [ "$dep" = "fluidsynth" ]; then final_only=1; fi
     awk -v final="$final_only" '
       /^\{$/ { f=""; o="" }
       /"file": "/ { f=$0; sub(/.*"file": "/,"",f); sub(/".*/,"",f) }
@@ -488,19 +474,21 @@ check_gpl_file() {
 # --- final artifact verification (S01 acceptance) -------------------------------
 verify_artifacts() {
   info "verifying final artifacts..."
-  local fail=0 fw dylib
-  for fw in FluidSynth MT32Emu; do
-    dylib="$(find "$FRAMEWORKS/${fw}.xcframework" -name '*.dylib' -type f | head -1)"
-    if [ -z "$dylib" ]; then err "missing dylib in ${fw}.xcframework"; fail=1; continue; fi
-    info "  $dylib"
-    if ! file "$dylib" | grep -q "arm64"; then err "not arm64: $dylib"; fail=1; fi
-    if [ "$(basename "$(otool -D "$dylib" | tail -1)")" != "$(basename "$dylib")" ]; then err "install_name mismatch (unloadable): $dylib"; fail=1; fi
-    if otool -L "$dylib" | grep -Eq "/opt/homebrew|libglib"; then
-      err "contaminated linkage in $dylib:"
-      otool -L "$dylib" >&2
-      fail=1
-    fi
-  done
+  local fail=0 dylib emu88="$FRAMEWORKS/Emu88.xcframework/macos-arm64"
+  dylib="$(find "$FRAMEWORKS/FluidSynth.xcframework" -name '*.dylib' -type f | head -1)"
+  [ -n "$dylib" ] || die "missing dylib in FluidSynth.xcframework"
+  info "  $dylib"
+  if ! file "$dylib" | grep -q "arm64"; then err "not arm64: $dylib"; fail=1; fi
+  if [ "$(basename "$(otool -D "$dylib" | tail -1)")" != "$(basename "$dylib")" ]; then err "install_name mismatch (unloadable): $dylib"; fail=1; fi
+  if otool -L "$dylib" | grep -Eq "/opt/homebrew|libglib"; then
+    err "contaminated linkage in $dylib:"
+    otool -L "$dylib" >&2
+    fail=1
+  fi
+  [ -f "$emu88/Headers/c_interface.h" ] || die "[emu88] missing c_interface.h"
+  lipo -verify_arch "$ARCH" "$emu88/lib88emu.a" || die "[emu88] missing $ARCH static library"
+  nm -gU "$emu88/lib88emu.a" | grep ' _emu88_render_float$' >/dev/null \
+    || die "[emu88] missing C interface in lib88emu.a"
   [ -d "$FRAMEWORKS/YMFM.xcframework" ] \
     || { err "missing $FRAMEWORKS/YMFM.xcframework (run Scripts/build-ymfm.sh)"; fail=1; }
   if [ -d "$FRAMEWORKS/YMFM.xcframework" ] && find "$FRAMEWORKS/YMFM.xcframework" -name 'cymfmidi.h' | grep -q .; then
@@ -514,10 +502,7 @@ verify_artifacts() {
   [ "$fail" = 0 ] || return 1
   info "artifacts verified."
   info "linkage:"
-  for fw in FluidSynth MT32Emu; do
-    dylib="$(find "$FRAMEWORKS/${fw}.xcframework" -name '*.dylib' -type f | head -1)"
-    otool -L "$dylib" | sed 's/^/    /'
-  done
+  otool -L "$dylib" | sed 's/^/    /'
 }
 
 # --- main ---------------------------------------------------------------------
@@ -527,15 +512,14 @@ main() {
   build_flac
   build_opus
   build_sndfile
-  build_soxr
   build_fluidsynth
-  build_mt32emu
+  build_emu88
   build_ymfm
   fetch_soundfont
   gpl_tripwire
   verify_artifacts
   info "S01 fetch-deps OK"
-  info "  frameworks: $FRAMEWORKS/FluidSynth.xcframework $FRAMEWORKS/MT32Emu.xcframework $FRAMEWORKS/YMFM.xcframework"
+  info "  frameworks: $FRAMEWORKS/FluidSynth.xcframework $FRAMEWORKS/Emu88.xcframework $FRAMEWORKS/YMFM.xcframework"
   info "  soundfont:  $SOUNDFONTS/GeneralUser-GS.sf2"
   info "  license:    app is GPL-3.0-or-later (see /LICENSE)"
 }

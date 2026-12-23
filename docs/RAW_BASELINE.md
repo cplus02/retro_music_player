@@ -25,7 +25,8 @@ RMP_RAW_STRICT=1 swift test -c release --scratch-path "$build" --filter RawBasel
 - FluidSynth 在 GS 新曲與 GS Reset 後，一般聲部的 CC91 實際發送量預設為 40，與明確送 40 相同。只選 Hall 不改變發送量，CC121 也保留發送。明確送 0 會停止新輸入（含音色庫內建發送），不截斷既有尾音。非 GS 標準不套用這項預設。`Scripts/patches/fluidsynth-port-effects.patch` 在原生音符層實施發送控制，另負責逐埠路由與重設。上述 E21 在發聲前已送 CC91=127；預設值另由 `Scripts/gs-reference/render.ts` 驗證。
 - GS Plate／Delay、GM2 Plate 使用 `PortEffectsUnit` 替代原生殘響。GS Delay／Panning Delay 採回授延遲與左右抽頭；與 CC94 的獨立 System Delay 分開。GS 合唱 4–7、GM2 合唱 4–5 或需要特殊控制與回送時改走 CC93 替代處理。支援 Chorus → Reverb、Chorus → Delay、Delay → Reverb。XG 的 CC94 不當成 GS Delay。GS 雙頻 EQ 預設 0 dB 旁路。
 - GS Insertion 依作品的型號與 Part 開關啟用，每埠將指定聲部合併送至同一組效果器。啟用後使用獨立的殘響發送（DT1 `40 03 17`，預設 40，送 0 關閉），不沿用一般聲部的 CC91。未指定、Thru 或未知型號保留原聲部及其發送路徑。支援 SC-88Pro 64 種型號、20 個參數位址與效果回送。這些是作品效果，包含在原音匯出，不經 SharedMixer 校正。S-MU2000 不經這條路徑。
-- [離線比對方式](../Scripts/gs-reference/README.md)：以 SpessaSynth Core 為軟體參照，不代表實機完全相同。直接寫入參數和 EFX Control Source／Depth 的即時控制器映射不同，後者尚未接入。原生 Hall、合唱及其他未替代的 FluidSynth 處理不宣稱與參照相同。
+- [離線比對方式](../Scripts/gs-reference/README.md)：以 SpessaSynth Core 為軟體參照，不代表實機完全相同。EFX 支援直接寫入參數及兩組 Control Source／Depth（CC1～95、通道觸後、彎音輪），由分配到插入效果的聲部驅動。
+- GS Reverb Pre-LPF 僅濾除送進殘響的高頻，預設 0 旁路；作品明確選擇 GS Macro 時載入該預設的濾波值。鼓組逐鍵參數在 FluidSynth voice 層套用，未指定的鍵不加偏移。1D／1E／1F 按比例調整聲部發送量，GS 同鍵合唱與延遲以最後設定為準；不把 XG Variation 當成 GS Delay。原生 Hall、合唱及其他未替代的 FluidSynth 處理不宣稱與參照相同。
 - 嚴格模式使用現行 GS 和未改變的 Type 2；舊 GS 僅供比較。另在 GS 開啟 EQ、殘響和串音後比對受保護路徑的輸入。舊倍率 0 只是歷史反例，不是預期值；啟動時不讀舊音場設定，也不改寫音源的作品效果。
 
 ## 接入後的輸出規則

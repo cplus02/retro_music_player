@@ -28,14 +28,27 @@ ffmpeg -hide_banner -nostats -t 34 -i "$out" -af ebur128=peak=true -f null -
 | FluidSynth / GeneralUser GS | -33.8 | -39.3 | -34.1 | -37.7 | -30.7 | -17.1 |
 | YMF262 專業版內建音色 | -27.4 | -28.7 | -31.8 | -32.2 | -23.6 | -8.9 |
 | S-MU2000 | -26.8 | -30.2 | -27.8 | -30.1 | -23.8 | -11.8 |
-| MT-32（`--standard mt32`） | -23.7 | -29.4 | -23.1 | -35.0 | -21.5 | -10.7 |
+| MT-32（舊版參照） | -23.7 | -29.4 | -23.1 | -35.0 | -21.5 | -10.7 |
 | AU / Apple DLS | -22.6 | -29.0 | -22.9 | -26.8 | -19.7 | -7.1 |
+
+88emu 以相同檔案重測（`--backend emu88 --standard gs`，`MIDI_PLAYER_ROLAND_ROM` 指向 ROM 目錄，`MIDI_PLAYER_ROLAND_MODEL` 指定機型）。聆聽補償不作用於 `--raw`。
+
+| 機型 | LUFS | dBTP | 補償 dB |
+|---|---:|---:|---:|
+| SC-88Pro | −29.7 | −13.4 | +2.7 |
+| SC-88 | −30.5 | −13.6 | +3.5 |
+| SC-88VL | −30.4 | −13.0 | +3.4 |
+| SC-55mkII | −31.8 | −14.5 | +4.8 |
+| SC-155mkII | −31.9 | −15.5 | +4.9 |
+| SC-8850 | −31.4 | −14.1 | +4.4 |
+| CM-32L | −19.2 | −7.0 | −7.8 |
+| MT-32 2.07 | −19.3 | −6.6 | −7.7 |
 
 MT-32 需 `--mt32-rom <目錄>`；S-MU2000 需本機 ROM，若與 App 共用匯入目錄可在 `--raw` 後加 `-MU2000ROMDirectory "$(defaults read org.midiplayer.app MU2000ROMDirectory)"`。OPNA 需另用 PLAY5／DK4 音色資料，本檔無聲，不納入。單一測試檔只能提供初估，不能代表所有曲目。
 
 ### 固定聆聽補償（目標 −27 LUFS）
 
-以 −27 減去表中整體 LUFS：FluidSynth +6.8 dB、專業版 YMF262 +0.4 dB、S-MU2000 −0.2 dB、MT-32 −3.3 dB、Apple DLS −4.4 dB。未量測的原版 YMF262、其他 AU 與未知後端維持 0 dB。補償不隨歌曲或力度變化，也不改寫 MIDI。改用不同音色庫可能改變結果。
+以 −27 減去表中整體 LUFS：FluidSynth +6.8 dB、專業版 YMF262 +0.4 dB、S-MU2000 −0.2 dB、Apple DLS −4.4 dB。未量測的原版 YMF262、其他 AU 與未知後端維持 0 dB。補償不隨歌曲或力度變化，也不改寫 MIDI。改用不同音色庫可能改變結果。
 
 OPNA 另以本機原生 `.M` 曲庫測量，曲目不隨 repo 散布。先用 `midi-cli inspect` 區分 PLAY5 與 DK4.M，依檔案 SHA-256 去重，以 `midi-cli render <曲目> -o <輸出.wav> --backend opna --format float32 --max-seconds 34 --raw` 渲染。只取長度至少 34 秒的曲目計算前 34 秒的整體 LUFS 中位數，避免短音效主導；所有曲目均檢查峰值。保留晶片驅動原有比例與輸出倍率。
 

@@ -6,6 +6,21 @@ import Testing
 @Suite struct EffectMacroMapperTests {
     private let mapper = EffectMacroMapper()
 
+    @Test func gsReverbPreLPFIsPresetOnlyByGSMacros() {
+        let base = EffectParameters.fluidSynthDefault
+        #expect(base.gsReverbPreLPF == 0 && EffectParameters.powerOnDefault.gsReverbPreLPF == 0)
+        let custom = mapper.apply(.gsReverbPreLPF(7), onto: base).0
+        #expect(custom.gsReverbPreLPF == 7)
+        #expect(mapper.apply(.gsReverbPreLPF(8), onto: custom).0 == custom)
+        #expect(mapper.apply(.gsReverbPreLPF(0), onto: custom).0 == base)
+        let presets: [UInt8] = [3, 4, 0, 4, 0, 0, 0, 0]
+        for type: UInt8 in 0...7 {
+            #expect(mapper.apply(.gsReverbMacro(type), onto: custom).0.gsReverbPreLPF == presets[Int(type)])
+            #expect(mapper.apply(.gsReverbCharacter(type), onto: custom).0.gsReverbPreLPF == 7)
+        }
+        #expect(mapper.apply(.gm2ReverbType(3), onto: base).0.gsReverbPreLPF == 0)
+    }
+
     @Test func gsDelayCharacterSelectsAlgorithmWithoutResettingFeedback() {
         let base = EffectParameters.powerOnDefault
         #expect(!base.reverbDelayPanning && !EffectParameters.fluidSynthDefault.reverbDelayPanning)

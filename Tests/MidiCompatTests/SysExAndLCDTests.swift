@@ -81,6 +81,26 @@ private func effectParams() -> EffectParameters {
 
 // MARK: - Multi-drum assignment
 
+@Test func gsDrumSetupMapAddressesAndBlockCarry() {
+    func decode(_ page: UInt8, _ key: UInt8, _ data: [UInt8]) -> [DecodedSysEx] {
+        decoder.decode(dt1(0x10, 0x42, [0x41, page, key], data)).events
+    }
+    #expect(decode(0x01, 127, [60, 99]) == [
+        .gsDrumKey(map: 1, key: 127, parameter: .pitchCoarse, value: 64),
+        .gsDrumKey(map: 1, key: 0, parameter: .level, value: 99),
+    ])
+    let pages: [(UInt8, DrumKeyParameter)] = [
+        (0x14, .pan), (0x15, .reverbSend), (0x16, .chorusSend), (0x19, .delaySend),
+    ]
+    for (page, parameter) in pages {
+        #expect(decode(page, 36, [0, 127]) == [
+            .gsDrumKey(map: 2, key: 36, parameter: parameter, value: 0),
+            .gsDrumKey(map: 2, key: 37, parameter: parameter, value: 127),
+        ])
+    }
+    for page: UInt8 in [0, 3, 7, 8, 10, 0x21] { #expect(decode(page, 60, [1]).isEmpty) }
+}
+
 @Test func gsRhythmPartMapping() {
     // GS Part 0 -> Ch 10 (index 9).
     var r = decoder.decode(dt1(0x10, 0x42, [0x40, 0x10, 0x15], [0x01]))
@@ -97,6 +117,28 @@ private func effectParams() -> EffectParameters {
     // Out-of-range value ignored.
     r = decoder.decode(dt1(0x10, 0x42, [0x40, 0x10, 0x15], [0x03]))
     #expect(r.events.isEmpty)
+}
+
+@Test func xgEffectSizesAndAddresses() {
+    func events(_ address: UInt8, _ data: [UInt8]) -> [DecodedSysEx] {
+        decoder.decode(xg([2, 1, address], data, device: 15)).events
+    }
+    for address: UInt8 in [0, 0x20, 0x40, 0x42, 0x54] {
+        #expect(events(address, [3, 4]) == [.xgEffect(address: address, value: 3, low: 4)])
+        #expect(events(address, [3]).isEmpty)
+        #expect(events(address, [3, 4, 5]).isEmpty)
+        #expect(events(address + 1, [4]).isEmpty)
+    }
+    for address: UInt8 in [0x0C, 0x2E, 0x56, 0x58, 0x59, 0x75] {
+        #expect(events(address, [64]) == [.xgEffect(address: address, value: 64, low: nil)])
+        #expect(events(address, [64, 0]).isEmpty)
+    }
+    #expect(events(0x5A, [2]).isEmpty)
+    #expect(events(0x0D, [0]).isEmpty)
+    #expect(events(0x42, [0, 128]).isEmpty)
+    #expect(decoder.decode(xg([8, 16, 0x11], [0])).events.isEmpty)
+    #expect(decoder.decode(xg([8, 15, 0x13], [40])).events == [
+        .xgPartEffect(channel: 15, address: 0x13, value: 40)])
 }
 
 @Test func xgPartMode() {
@@ -199,13 +241,15 @@ private func effectParams() -> EffectParameters {
 }
 
 @Test func gsEffectBlockWalk() {
-    // 30 macro, 31 character, 32 skipped, 33 level, 34 time.
+    // 30 macro, 31 character, 32 Pre-LPF, 33 level, 34 time.
     let r = decoder.decode(dt1(0x10, 0x42, [0x40, 0x01, 0x30], [3, 3, 0, 64, 100]))
     #expect(
         r.events == [
             .effect(.gsReverbMacro(3)), .effect(.gsReverbCharacter(3)),
-            .effect(.gsReverbLevel(64)), .effect(.gsReverbTime(100)),
+            .effect(.gsReverbPreLPF(0)), .effect(.gsReverbLevel(64)), .effect(.gsReverbTime(100)),
         ])
+    #expect(decoder.decode(dt1(16, 66, [64, 1, 0x32], [7])).events == [.effect(.gsReverbPreLPF(7))])
+    #expect(decoder.decode(dt1(16, 66, [64, 1, 0x32], [8, 50])).events == [.effect(.gsReverbLevel(50))])
     let c = decoder.decode(dt1(0x10, 0x42, [0x40, 0x01, 0x38], [2, 0, 96]))
     #expect(c.events == [.effect(.gsChorusMacro(2)), .gsChorusParameter(address: 0x39, value: 0),
                          .effect(.gsChorusLevel(96))])

@@ -54,10 +54,11 @@ final class GSChorusUnit {
     }
 
     /// SC-88Pro pp. 53, 195; preset values from SC-8850 p. 83. Conventional
-    /// chorus stays native unless a GS control requires this replacement.
+    /// programs 0...3 are enabled by the owner supplying their feedback values.
     func setMacro(
         _ macro: UInt8, rateHz: Float? = nil, depthMs: Float? = nil,
-        feedback: UInt8? = nil, delay: UInt8? = nil, preLPF: UInt8? = nil
+        feedback: UInt8? = nil, delay: UInt8? = nil, preLPF: UInt8? = nil,
+        soundCanvas: Bool = false
     ) {
         let feedback = feedback.flatMap { $0 <= 127 ? $0 : nil }
         let delay = delay.flatMap { $0 <= 127 ? $0 : nil }
@@ -91,6 +92,12 @@ final class GSChorusUnit {
         phaseStep = (2 * hz / sampleRate).truncatingRemainder(dividingBy: 2)
         delayFrames = Double(delay ?? preset.delay) * 6 * scale
         sweepFrames = Double(steps) * 5 * scale
+        // SC-88Pro GS Short Delay and FB Delay: at zero rate both channels
+        // use the long tap (43.8125 ms), including the feedback path.
+        if soundCanvas && active >= 6 && rate == 0 && delay == nil && steps == 128 {
+            delayFrames += sweepFrames
+            sweepFrames = 0
+        }
         feedbackGain = Double(feedback ?? preset.feedback) / 128
 
         // Match the 32 kHz pole B = preLPF / 8 at the host sample rate.

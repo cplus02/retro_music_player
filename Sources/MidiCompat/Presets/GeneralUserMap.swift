@@ -527,6 +527,39 @@ enum GeneralUserMap {
     }()
 
     // 128 and 129 distinguish the two SFX layouts from ordinary kits.
+    // Scripts/gu-voices.py: only available in the extended GeneralUser bank.
+    static func extendedProgram(_ q: PresetQuery, drum: Bool) -> UInt8? {
+        if drum { return q.standard == .xg && q.cc0 == 126 && q.program < 2 ? 120 : nil }
+        if q.standard == .gs { return q.cc0 == 127 && q.program == 121 ? 1 : nil }
+        guard q.standard == .xg else { return nil }
+        if q.cc0 == 64 && q.program == 4 { return 0 }
+        guard q.cc0 == 48 else { return nil }
+        switch (q.cc32 ?? 0, q.program) {
+        case (8,17): return 2
+        case (24,5): return 3
+        case (24,9): return 4
+        case (72,8): return 5
+        case (48,4): return 6
+        case (72,1): return 7
+        case (72,5): return 8
+        case (72,17): return 9
+        case (120,0): return 10
+        case (16,1): return 11
+        case (24,7): return 12
+        case (72,2): return 13
+        case (72,14): return 14
+        case (72,18): return 15
+        case (88,2): return 16
+        case (104,0): return 17
+        case (8,4): return 18
+        case (16,10): return 19
+        case (24,8): return 20
+        case (72,7): return 21
+        case (72,11): return 22
+        default: return nil
+        }
+    }
+
     static func kit(_ msb: UInt8?, _ program: UInt8) -> Int? {
         if msb == 126 { return program < 2 ? 128 + Int(program) : nil }
         switch program {
@@ -720,6 +753,19 @@ enum GeneralUserMap {
         t[48 * 128 + 32] = 31
         t[48 * 128 + 33] = 35
         t[48 * 128 + 34] = 37
+        // MU1000/2000 List Book pp.48,52. Map SOURCE keys only: 13/14/30
+        // still need GU 86/87/85. The brush kit has its own 25...28 above.
+        for kit in [0, 1, 8, 16, 24, 25, 32, 40, 48] {
+            let base = kit * 128
+            if kit != 40 {
+                t[base + 25] = 38
+                t[base + 26] = 70
+                t[base + 27] = 40
+                t[base + 28] = 38
+            }
+            for key in 85...87 { t[base + key] = drop }
+        }
+        // SFX kits: approximate only the occupied keys missing from GU.
         t[128 * 128 + 36] = 48
         t[128 * 128 + 37] = 49
         t[128 * 128 + 39] = 50
@@ -733,15 +779,33 @@ enum GeneralUserMap {
         t[128 * 128 + 84] = 76
         t[128 * 128 + 85] = 77
         t[128 * 128 + 86] = 78
-        t[128 * 128 + 90] = drop
-        t[128 * 128 + 91] = drop
-        t[129 * 128 + 36] = drop
+        t[128 * 128 + 28] = 78  // Insects
+        t[128 * 128 + 29] = 78  // Bacteria
+        t[128 * 128 + 38] = 49  // Distorted Cutting Noise
+        t[128 * 128 + 40] = 47  // Bass Slide
+        t[128 * 128 + 41] = 41  // Pick Scrape
+        t[128 * 128 + 74] = 80  // Cave
+        t[128 * 128 + 87] = 76  // Kitty
+        t[128 * 128 + 88] = 80  // Growl
+        t[128 * 128 + 89] = 59  // Haunted
+        t[128 * 128 + 90] = 59  // Ghost
+        t[128 * 128 + 91] = 80  // Maou
+        t[129 * 128 + 36] = 62  // Phone Call
+        t[129 * 128 + 42] = 62  // Telephone Ring 2
+        t[129 * 128 + 43] = 41  // Anthr
+        t[129 * 128 + 44] = 82  // Turn Table
+        t[129 * 128 + 60] = 75  // Burst
+        t[129 * 128 + 62] = 84  // Submarine
+        t[129 * 128 + 63] = 74  // Connectivity
+        t[129 * 128 + 64] = 81  // Mystery
+        t[129 * 128 + 65] = 71  // Charging
+        t[129 * 128 + 73] = 58  // Applause 2
+        t[129 * 128 + 88] = 75  // Fireball
         t[129 * 128 + 37] = 59
         t[129 * 128 + 38] = 60
         t[129 * 128 + 39] = 61
         t[129 * 128 + 40] = 61
         t[129 * 128 + 41] = 62
-        t[129 * 128 + 42] = drop
         t[129 * 128 + 52] = 63
         t[129 * 128 + 53] = 64
         t[129 * 128 + 54] = 65
@@ -750,9 +814,7 @@ enum GeneralUserMap {
         t[129 * 128 + 57] = 68
         t[129 * 128 + 58] = 69
         t[129 * 128 + 59] = 71
-        t[129 * 128 + 60] = drop
         t[129 * 128 + 61] = 68
-        t[129 * 128 + 62] = drop
         t[129 * 128 + 68] = 52
         t[129 * 128 + 69] = 53
         t[129 * 128 + 70] = 54

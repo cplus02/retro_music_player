@@ -1,0 +1,138 @@
+Subject: [PATCH] Filter each GS reverb send before the native reverb
+
+Apply after fluidsynth-port-effects.patch. The default bypass leaves the
+original signal intact; each mixer group owns its input filter history.
+
+--- a/include/fluidsynth/synth.h
++++ b/include/fluidsynth/synth.h
+@@ -178,6 +178,8 @@
+ FLUIDSYNTH_API int fluid_synth_set_reverb_group_damp(fluid_synth_t *synth, int fx_group, double damping);
+ FLUIDSYNTH_API int fluid_synth_set_reverb_group_width(fluid_synth_t *synth, int fx_group, double width);
+ FLUIDSYNTH_API int fluid_synth_set_reverb_group_level(fluid_synth_t *synth, int fx_group, double level);
++/* RMP: GS Reverb Pre-LPF (0 = bypass, 1..7), one group only. */
++FLUIDSYNTH_API int fluid_synth_set_reverb_group_pre_lpf(fluid_synth_t *synth, int fx_group, int value);
+
+ FLUIDSYNTH_API int fluid_synth_get_reverb_group_roomsize(fluid_synth_t *synth, int fx_group, double *roomsize);
+ FLUIDSYNTH_API int fluid_synth_get_reverb_group_damp(fluid_synth_t *synth, int fx_group, double *damping);
+--- a/src/synth/fluid_synth.c
++++ b/src/synth/fluid_synth.c
+@@ -6342,6 +6342,21 @@
+     return fluid_synth_reverb_set_param(synth, fx_group, FLUID_REVERB_LEVEL, level);
+ }
+
++int fluid_synth_set_reverb_group_pre_lpf(fluid_synth_t *synth, int fx_group, int value)
++{
++    fluid_rvoice_param_t param[MAX_EVENT_PARAMS] = {0};
++    int ret;
++    fluid_return_val_if_fail(synth != NULL && fx_group >= 0 && fx_group < synth->effects_groups, FLUID_FAILED);
++    fluid_return_val_if_fail(value >= 0 && value <= 7, FLUID_FAILED);
++    fluid_synth_api_enter(synth);
++    param[0].i = fx_group;
++    param[1].i = value;
++    param[2].real = synth->sample_rate;
++    ret = fluid_rvoice_eventhandler_push(synth->eventhandler, fluid_rvoice_mixer_set_reverb_pre_lpf,
++                                          synth->eventhandler->mixer, param);
++    FLUID_API_RETURN(ret);
++}
++
+ /**
+  * Set one reverb parameter to one fx groups.
+  * @param synth FluidSynth instance.
+--- a/src/rvoice/fluid_rvoice_mixer.h
++++ b/src/rvoice/fluid_rvoice_mixer.h
+@@ -76,6 +76,7 @@
+
+ DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_set_chorus_params);
+ DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_set_reverb_params);
++DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_set_reverb_pre_lpf);
+
+ DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_reset_reverb);
+ DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_reset_chorus);
+--- a/src/rvoice/fluid_rvoice_mixer.cpp
++++ b/src/rvoice/fluid_rvoice_mixer.cpp
+@@ -84,6 +84,40 @@
+     double reverb_param[FLUID_REVERB_PARAM_LAST];
+     int reverb_on; /* reverb on/off */
+
++    /* RMP: GS send input only, not dry audio, chorus or reverb feedback.
++     * As in SpessaSynth Core 4a6935c3 (Apache-2.0), SendInput / setDampPole:
++     * map the 32 kHz pole (value / 8) to the actual mixer rate. */
++    int pre_lpf;
++    double b0, b1, a1, x1, y1;
++
++    void set_pre_lpf(int value, double rate)
++    {
++        pre_lpf = value;
++        const double scale = 32000.0 / rate;
++        const double gain = (8.0 - value) / (8.0 + value);
++        const double t = gain * scale;
++        b0 = gain * (1.0 + scale) / (1.0 + t);
++        b1 = gain * (scale - 1.0) / (1.0 + t);
++        a1 = (1.0 - t) / (1.0 + t);
++    }
++
++    void filter_reverb_send(fluid_real_t *in, int count)
++    {
++        if(!pre_lpf)
++        {
++            /* Track the last input across bypass without rewriting any sample. */
++            if(count > 0) x1 = y1 = in[count - 1];
++            return;
++        }
++        for(int n = 0; n < count; ++n)
++        {
++            const double y = b0 * in[n] + b1 * x1 + a1 * y1;
++            x1 = in[n];
++            y1 = fabs(y) < 1e-30 ? 0.0 : y;
++            in[n] = static_cast<fluid_real_t>(y1);
++        }
++    }
++
+     fluid_chorus_t *chorus; /**< Chorus unit */
+     /* chorus shadow parameters here will be returned if queried */
+     double chorus_param[FLUID_CHORUS_PARAM_LAST];
+@@ -214,6 +248,8 @@
+                     samp_idx = buf_idx * FLUID_MIXER_MAX_BUFFERS_DEFAULT * FLUID_BUFSIZE;
+                     sample_count = current_blockcount * FLUID_BUFSIZE;
+
++                    mixer->fx[f].filter_reverb_send(&in_rev[samp_idx], sample_count);
++
+                     /* in mix mode, map fx out_rev at index f to a dry buffer at index dry_idx */
+                     if(mix_fx_to_out)
+                     {
+@@ -792,6 +828,7 @@
+         if(mixer->fx[i].reverb)
+         {
+             fluid_revmodel_samplerate_change(mixer->fx[i].reverb, samplerate);
++            mixer->fx[i].set_pre_lpf(mixer->fx[i].pre_lpf, samplerate);
+
+             /*
+               fluid_revmodel_samplerate_change() shouldn't fail if the reverb was created
+@@ -1276,6 +1313,12 @@
+     }
+ }
+
++DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_set_reverb_pre_lpf)
++{
++    fluid_rvoice_mixer_t *mixer = static_cast<fluid_rvoice_mixer_t *>(obj);
++    mixer->fx[param[0].i].set_pre_lpf(param[1].i, param[2].real);
++}
++
+ DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_mixer_set_reverb_params)
+ {
+     fluid_rvoice_mixer_t *mixer = static_cast<fluid_rvoice_mixer_t *>(obj);
+@@ -1309,6 +1352,7 @@
+     fluid_rvoice_mixer_t *mixer = static_cast<fluid_rvoice_mixer_t *>(obj);
+     const int group = param[0].i;
+     fluid_revmodel_reset(mixer->fx[group].reverb);
++    mixer->fx[group].x1 = mixer->fx[group].y1 = 0.0;
+     fluid_chorus_reset(mixer->fx[group].chorus);
+ }
+
+@@ -1320,5 +1364,6 @@
+     for(i = 0; i < mixer->fx_units; i++)
+     {
+         fluid_revmodel_reset(mixer->fx[i].reverb);
++        mixer->fx[i].x1 = mixer->fx[i].y1 = 0.0;
+     }
+ }

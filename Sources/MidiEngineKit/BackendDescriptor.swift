@@ -27,7 +27,7 @@ public struct BackendDescriptor: Sendable, Equatable {
     /// names and no SoundFont file names: the LCD shows music facts only.
     public var lcdLabelKeys: [BackendNameKey] { [nameKey] }
     /// Title in the sound-source menu, or nil when this backend has no menu
-    /// row of its own (.opna and .coremidi are never listed). The MT-32
+    /// row of its own (.emu88, .opna and .coremidi are never listed). The MT-32
     /// row's dynamic ROM-set title replaces this base title when
     /// `usesROMSetTitle` is true.
     public let hasMenuTitle: Bool
@@ -49,6 +49,11 @@ public struct BackendDescriptor: Sendable, Equatable {
                 id: id, nameKey: .gmGS, hasMenuTitle: true, menuRowID: .fluidsynth,
                 channelPeakKind: .perChannelPeak, usesSoundFontStack: true,
                 usesROMSetTitle: false, canLowerOwnReverb: true)
+        case .emu88:
+            self.init(
+                id: id, nameKey: .gmGS, hasMenuTitle: false, menuRowID: .emu88,
+                channelPeakKind: .mixedPeak, usesSoundFontStack: false,
+                usesROMSetTitle: false, canLowerOwnReverb: false)
         case .ymf262:
             self.init(
                 id: id, nameKey: .fm, hasMenuTitle: true, menuRowID: .ymf262,

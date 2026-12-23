@@ -18,6 +18,8 @@ import MidiSequencer
 /// Backend identity (stable raw values for UI/CLI).
 public enum BackendID: String, Sendable, Equatable, Hashable, CaseIterable {
     case fluidsynth
+    /// Automatic GM/GS emulation; no separate sound-source menu row.
+    case emu88
     /// ymfm OPL3; the only FM engine.
     case ymf262
     case mt32
@@ -135,7 +137,15 @@ public struct SoundFontProfile: Sendable, Equatable {
     /// Per-standard stack overrides (rarely more than one distinct stack).
     public var perStandard: [MIDIStandard: [String]]
 
-    public init(defaultStack: [String], perStandard: [MIDIStandard: [String]] = [:]) {
+    /// True only for the application's unmodified fallback SoundFont stack.
+    /// A user-selected stack keeps priority over automatic GM/GS emulation.
+    public var isDefaultStack: Bool
+
+    public init(
+        defaultStack: [String], perStandard: [MIDIStandard: [String]] = [:],
+        isDefaultStack: Bool = false
+    ) {
+        self.isDefaultStack = isDefaultStack
         self.defaultStack = defaultStack
         self.perStandard = perStandard
     }
@@ -239,10 +249,11 @@ public enum MT32ROMFamily: String, Sendable, Equatable, CaseIterable {
     case unknown
 }
 
-/// One half of a ROM pair (incomplete-set hints).
+/// One missing ROM component (incomplete-set hints).
 public enum MT32ROMPart: String, Sendable, Equatable {
     case control
     case pcm
+    case reverb
 }
 
 /// A complete, backend-loadable control + PCM pair.
@@ -268,26 +279,32 @@ public struct MT32ROMSetInfo: Sendable, Equatable {
     }
 }
 
-/// Half a ROM set (kept in the managed library for later completion).
+/// Partial ROM set (kept in the managed library for later completion).
 public struct MT32IncompleteROMInfo: Sendable, Equatable {
     public var machineID: String
     public var family: MT32ROMFamily
     public var hasControl: Bool
     public var hasPCM: Bool
+    public var hasReverb: Bool
 
     public init(
-        machineID: String, family: MT32ROMFamily, hasControl: Bool, hasPCM: Bool
+        machineID: String, family: MT32ROMFamily, hasControl: Bool, hasPCM: Bool,
+        hasReverb: Bool = false
     ) {
         self.machineID = machineID
         self.family = family
         self.hasControl = hasControl
         self.hasPCM = hasPCM
+        self.hasReverb = hasReverb
     }
 
-    public var missing: MT32ROMPart { hasControl ? .pcm : .control }
+    public var missing: MT32ROMPart {
+        if !hasControl { return .control }
+        return hasPCM ? .reverb : .pcm
+    }
 }
 
-/// One libmt32emu-recognized source file (managed library copies as <sha1>.rom).
+/// One recognized LA source file (managed library copies as <sha1>.rom).
 public struct MT32IdentifiedROMFile: Sendable, Equatable {
     public var sourceURL: URL
     public var sha1: String

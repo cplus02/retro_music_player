@@ -1,0 +1,389 @@
+# Gearmulator 2.2.30, macOS arm64: keep the C ABI and the board/firmware path.
+# Preallocate common MIDI/PCM buffers, recycle FIFO storage, and defer LCD snapshots
+# until requested. Each context pools variable-size SysEx payloads and their copies.
+# Oversized dumps and queues may grow on the heap, never truncated by the RT patch.
+# Zero-context diff against the SHA-256 pinned tarball; apply with patch -p1.
+# Recheck with Scripts/emu88/check-rt.sh after updating the source pins.
+--- a/source/cpu/mcs96/cpu.hpp
++++ b/source/cpu/mcs96/cpu.hpp
+@@ -150,0 +151,3 @@ class Cpu final : public emu::SliceCore {
++  void prepare_code_pages(u32 base, u32 size) {
++    for (u32 p = base; p < base + size; p += CellPages::kPageSize) cells_.page(p);
++  }
+--- a/source/framework/baseLib/hybridcontainer.h
++++ b/source/framework/baseLib/hybridcontainer.h
+@@ -35 +35 @@ namespace baseLib
+-		HybridContainer(const HybridContainer& _source) noexcept
++		HybridContainer(const HybridContainer& _source)
+@@ -470 +469,0 @@ namespace baseLib
+-			m_useArray = false;
+@@ -472,0 +472 @@ namespace baseLib
++			m_useArray = false;
+@@ -486 +486 @@ namespace baseLib
+-		std::array<T, MaxFixedSize> m_array;
++		std::array<T, MaxFixedSize> m_array{};
+--- a/source/framework/synthLib/device.cpp
++++ b/source/framework/synthLib/device.cpp
+@@ -20,0 +21 @@ namespace synthLib
++		m_translatorOut.reserve(16);
+--- a/source/framework/synthLib/mameResamplers.cpp
++++ b/source/framework/synthLib/mameResamplers.cpp
+@@ -157 +157 @@ namespace synthLib
+-        static float sample_at(const std::deque<float>& src, const int64_t srcBase, const int64_t index)
++        static float sample_at(const std::vector<float>& src, const int64_t srcBase, const int64_t index)
+@@ -183,0 +184 @@ namespace synthLib
++        m_scratchBuffer.reserve(16384);
+@@ -294 +295 @@ namespace synthLib
+-    void MameResamplerHq::apply(const std::deque<float>& src, const int64_t srcBase, float* dest, const uint64_t destSample, const uint32_t samples, const float gain) const
++    void MameResamplerHq::apply(const std::vector<float>& src, const int64_t srcBase, float* dest, const uint64_t destSample, const uint32_t samples, const float gain) const
+@@ -454 +455 @@ namespace synthLib
+-    void MameResamplerLofi::apply(const std::deque<float>& src, const int64_t srcBase, float* dest, const uint64_t destSample, const uint32_t samples, const float gain) const
++    void MameResamplerLofi::apply(const std::vector<float>& src, const int64_t srcBase, float* dest, const uint64_t destSample, const uint32_t samples, const float gain) const
+--- a/source/framework/synthLib/mameResamplers.h
++++ b/source/framework/synthLib/mameResamplers.h
+@@ -25 +25 @@ namespace synthLib
+-        virtual void apply(const std::deque<float>& src, int64_t srcBase, float* dest, uint64_t destSample, uint32_t samples, float gain) const = 0;
++        virtual void apply(const std::vector<float>& src, int64_t srcBase, float* dest, uint64_t destSample, uint32_t samples, float gain) const = 0;
+@@ -41 +41 @@ namespace synthLib
+-        void apply(const std::deque<float>& src, int64_t srcBase, float* dest, uint64_t destSample, uint32_t samples, float gain) const override;
++        void apply(const std::vector<float>& src, int64_t srcBase, float* dest, uint64_t destSample, uint32_t samples, float gain) const override;
+@@ -70 +70 @@ namespace synthLib
+-        void apply(const std::deque<float>& src, int64_t srcBase, float* dest, uint64_t destSample, uint32_t samples, float gain) const override;
++        void apply(const std::vector<float>& src, int64_t srcBase, float* dest, uint64_t destSample, uint32_t samples, float gain) const override;
+--- a/source/framework/synthLib/midiBufferParser.cpp
++++ b/source/framework/synthLib/midiBufferParser.cpp
+@@ -9,0 +10 @@
++		m_midiEvents.reserve(16);
+@@ -99 +100 @@
+-		if (_events.empty())
++		if (_events.empty() && _events.capacity() >= m_midiEvents.capacity())
+@@ -117,2 +118,2 @@
+-		SMidiEvent ev(m_pendingEvent.source);
+-		ev.sysex.swap(m_sysexBuffer);
++		if(m_sysexBuffer.back() != M_ENDOFSYSEX)
++			m_sysexBuffer.push_back(M_ENDOFSYSEX);
+@@ -120,4 +121,2 @@
+-		if(ev.sysex.back() != M_ENDOFSYSEX)
+-			ev.sysex.push_back(M_ENDOFSYSEX);
+-
+-		m_midiEvents.push_back(ev);
++		// Keep the parser scratch, give the event its own exact-length payload.
++		m_midiEvents.emplace_back(m_pendingEvent.source, m_sysexBuffer, m_sysexPool);
+--- a/source/framework/synthLib/midiBufferParser.h
++++ b/source/framework/synthLib/midiBufferParser.h
+@@ -14,0 +15,6 @@
++		void prepareSysex(std::pmr::memory_resource& _pool, size_t _bytes)
++		{
++			m_sysexPool = &_pool;
++			m_sysexBuffer.reserve(_bytes);
++		}
++
+@@ -47,0 +54 @@
++		std::pmr::memory_resource* m_sysexPool = std::pmr::get_default_resource();
+--- a/source/framework/synthLib/midiRateLimiter.cpp
++++ b/source/framework/synthLib/midiRateLimiter.cpp
+@@ -11,0 +12,5 @@ namespace synthLib
++		// Recycle deque blocks when MIDI crosses the end of a block.
++		m_pendingRealtime.resize(512);
++		m_pendingRealtime.clear();
++		m_pendingBytes.resize(8192);
++		m_pendingBytes.clear();
+--- a/source/framework/synthLib/midiRateLimiter.h
++++ b/source/framework/synthLib/midiRateLimiter.h
+@@ -5,0 +6 @@
++#include <memory_resource>
+@@ -128,3 +129,4 @@ namespace synthLib
+-		std::deque<uint8_t> m_pendingBytes;
+-		std::deque<SMidiEvent> m_pendingSysex;
+-		std::deque<SMidiEvent> m_pendingRealtime;
++		std::pmr::unsynchronized_pool_resource m_midiPool;
++		std::pmr::deque<uint8_t> m_pendingBytes{&m_midiPool};
++		std::pmr::deque<SMidiEvent> m_pendingSysex{&m_midiPool};
++		std::pmr::deque<SMidiEvent> m_pendingRealtime{&m_midiPool};
+--- a/source/framework/synthLib/midiTypes.h
++++ b/source/framework/synthLib/midiTypes.h
+@@ -310,0 +311,3 @@
++
++		SMidiEvent(MidiEventSource _source, const SysexBuffer& _bytes, std::pmr::memory_resource* _pool)
++			: a(0), b(0), c(0), sysex(_bytes, _pool), offset(0), source(_source) {}
+@@ -311,0 +315 @@
++		// A plain pmr::vector copy silently reverts to the global default resource.
+@@ -313 +317 @@
+-			: a(_e.a), b(_e.b), c(_e.c), sysex(_e.sysex), offset(_e.offset), source(_e.source), replyTo(_e.replyTo), type(_e.type)
++			: a(_e.a), b(_e.b), c(_e.c), sysex(_e.sysex, _e.sysex.get_allocator()), offset(_e.offset), source(_e.source), replyTo(_e.replyTo), type(_e.type)
+@@ -349 +353 @@
+-		SMidiEvent& operator = (SMidiEvent&& _e) noexcept
++		SMidiEvent& operator = (SMidiEvent&& _e) // different PMR resources may require a copy
+--- a/source/framework/synthLib/resampler.h
++++ b/source/framework/synthLib/resampler.h
+@@ -52,0 +53,7 @@ namespace synthLib
++		void prepareStereo()
++		{
++			setChannelCount(2);
++			m_mameInputTemp.resize(2);
++			for(auto& samples : m_mameInputTemp) samples.reserve(16384);
++			for(auto& samples : m_mameTempOutput) samples.reserve(16384);
++		}
+@@ -73 +80 @@ namespace synthLib
+-		std::vector<std::deque<float>> m_mameTempOutput;
++		std::vector<std::vector<float>> m_mameTempOutput;
+--- a/source/ronaldo/88emu/88lib/boards/laBoard.cpp
++++ b/source/ronaldo/88emu/88lib/boards/laBoard.cpp
+@@ -79 +79,11 @@ namespace emu88Lib
+-		m_machine.cpu().select_code_bank(0x8000, 0x4000, 0);
++		// Allocate blank instruction pages, not decoded instructions: no firmware time elapses.
++		auto& cpu = m_machine.cpu();
++		cpu.select_code_bank(0x8000, 0x4000, 0);
++		cpu.prepare_code_pages(0x1000, 0x7000);
++		for(size_t bank = 0; bank < m_control.size() / 0x4000; ++bank)
++		{
++			cpu.select_code_bank(0x8000, 0x4000, static_cast<uint32_t>(bank));
++			cpu.prepare_code_pages(0x8000, 0x4000);
++		}
++		cpu.select_code_bank(0x8000, 0x4000, 0);
++		m_lcdBuffer.reserve(256);
+--- a/source/ronaldo/88emu/88lib/boards/sc88.cpp
++++ b/source/ronaldo/88emu/88lib/boards/sc88.cpp
+@@ -128,0 +129 @@ namespace emu88Lib
++		m_midiInQueue.resize(512); // warm the per-device pool before audio starts
+--- a/source/ronaldo/88emu/88lib/boards/sc88.h
++++ b/source/ronaldo/88emu/88lib/boards/sc88.h
+@@ -6,0 +7 @@
++#include <memory_resource>
+@@ -403 +404,2 @@ namespace emu88Lib
+-		std::deque<MidiMessage> m_midiInQueue;
++		std::pmr::unsynchronized_pool_resource m_midiPool;
++		std::pmr::deque<MidiMessage> m_midiInQueue{&m_midiPool};
+--- a/source/ronaldo/88emu/88lib/boards/sc8850.h
++++ b/source/ronaldo/88emu/88lib/boards/sc8850.h
+@@ -140,0 +141 @@ namespace emu88Lib
++		void discardPhysicalMidiOut() { for(auto& bytes : m_midiOut) bytes.clear(); }
+--- a/source/ronaldo/88emu/88lib/boards/sc88pro.cpp
++++ b/source/ronaldo/88emu/88lib/boards/sc88pro.cpp
+@@ -146,0 +147 @@ namespace emu88Lib
++		m_midiInQueue.resize(512); // warm the per-device pool before audio starts
+--- a/source/ronaldo/88emu/88lib/boards/sc88pro.h
++++ b/source/ronaldo/88emu/88lib/boards/sc88pro.h
+@@ -5,0 +6 @@
++#include <memory_resource>
+@@ -298,0 +300 @@ namespace emu88Lib
++		void clearSerialOut() { for(auto& bytes : m_serialOut) bytes.clear(); }
+@@ -438 +440,2 @@ namespace emu88Lib
+-		std::deque<Sc88SubMcu::Record> m_midiInQueue;
++		std::pmr::unsynchronized_pool_resource m_midiPool;
++		std::pmr::deque<Sc88SubMcu::Record> m_midiInQueue{&m_midiPool};
+--- a/source/ronaldo/88emu/88lib/c_interface.cpp
++++ b/source/ronaldo/88emu/88lib/c_interface.cpp
+@@ -35,0 +36,3 @@
++	// Outlive the parsers, translator and board queues, including in-flight UART events.
++	static constexpr size_t SysexBytes = 8192; // same working set as MidiRateLimiter
++	std::pmr::unsynchronized_pool_resource sysexPool{{0, 4 * SysexBytes}}; // macOS 27 libc++ pools up to 1/4 of this option
+@@ -47,0 +51,2 @@
++	std::vector<uint8_t> reset;
++	std::vector<std::pair<uint8_t, uint8_t>> controllers;
+@@ -80 +85,3 @@
+-		resampler = std::make_unique<synthLib::Resampler>(in, out, synthLib::Resampler::Mode::MameHq);
++		auto next = std::make_unique<synthLib::Resampler>(in, out, synthLib::Resampler::Mode::MameHq);
++		next->prepareStereo();
++		resampler = std::move(next);
+@@ -122,0 +130 @@
++	try
+@@ -143,0 +152 @@
++	catch(...) { return EMU88_RC_FAILED; }
+@@ -155,0 +165 @@
++try
+@@ -162,0 +173 @@
++catch(...) { return EMU88_RC_FAILED; }
+@@ -164,0 +176 @@
++try
+@@ -171,0 +184 @@
++catch(...) { return EMU88_RC_FAILED; }
+@@ -173,0 +187 @@
++try
+@@ -176,0 +191 @@
++catch(...) { return; }
+@@ -210,0 +226 @@
++try
+@@ -214,0 +231 @@
++catch(...) { return 0; }
+@@ -228,0 +246 @@
++try
+@@ -242,0 +261 @@
++catch(...) { if(_buffer && _bufferSize) *_buffer = 0; return 0; }
+@@ -246,0 +266 @@
++try
+@@ -249,0 +270 @@
++catch(...) { return nullptr; }
+@@ -273,0 +295 @@
++try
+@@ -286,0 +309 @@
++catch(...) { return EMU88_RC_FAILED; }
+@@ -288,0 +312 @@
++try
+@@ -292 +316 @@
+-	_context->outputSamplerate = _samplerate > 0.0 ? _samplerate : 0.0;
++	_context->outputSamplerate = _samplerate >= 1.0 && _samplerate <= UINT32_MAX ? _samplerate : 0.0;
+@@ -294,0 +319 @@
++catch(...) { _context->outputSamplerate = 0; _context->resampler.reset(); }
+@@ -296,0 +322 @@
++try
+@@ -315,0 +342,22 @@
++	device->prepareEmbedded();
++	_context->midiIn.reserve(512);
++	_context->midiOut.reserve(16);
++	_context->parsed.reserve(16);
++	_context->left.reserve(4096);
++	_context->right.reserve(4096);
++	_context->reset = emu88Lib::deviceResetSysex(_context->model);
++	_context->controllers = emu88Lib::HardwareDevice::silenceControllers(_context->model);
++	// Warm libc++ size classes for queued packets plus their render-side copies.
++	// The pool grows normally beyond this working set; never split or trim a dump.
++	for(size_t n = 8; n <= emu88_data::SysexBytes; n *= 2)
++	{
++		std::vector<synthLib::SysexBuffer> warm;
++		const size_t count = 2 * std::min<size_t>(512, 2 * emu88_data::SysexBytes / n) + 2;
++		warm.reserve(count);
++		for(size_t i = 0; i < count; ++i) warm.emplace_back(n, &_context->sysexPool);
++	}
++	for(auto& parser : _context->parsers)
++	{
++		parser = synthLib::MidiBufferParser{synthLib::MidiEventSource::Host};
++		parser.prepareSysex(_context->sysexPool, emu88_data::SysexBytes);
++	}
+@@ -320,0 +369 @@
++catch(...) { emu88_close_synth(_context); return EMU88_RC_FAILED; }
+@@ -329,2 +377,0 @@
+-	for(auto& parser : _context->parsers)
+-		parser = synthLib::MidiBufferParser{synthLib::MidiEventSource::Host};
+@@ -394,0 +442 @@
++try
+@@ -400 +448 @@
+-	const auto reset = emu88Lib::deviceResetSysex(_context->model);
++	const auto& reset = _context->reset;
+@@ -405,0 +454 @@
++catch(...) { return EMU88_RC_FAILED; }
+@@ -407,0 +457 @@
++try
+@@ -413 +463 @@
+-	const auto controllers = emu88Lib::HardwareDevice::silenceControllers(_context->model);
++	const auto& controllers = _context->controllers;
+@@ -423,0 +474 @@
++catch(...) { return EMU88_RC_FAILED; }
+@@ -427,0 +479 @@
++try
+@@ -435,0 +488 @@
++catch(...) { return EMU88_RC_FAILED; }
+@@ -437,0 +491 @@
++try
+@@ -445,0 +500 @@
++catch(...) { return EMU88_RC_FAILED; }
+@@ -447,0 +503 @@
++try
+@@ -451 +507 @@
+-	return _context->device->displaySnapshot().leds;
++	return _context->device->embeddedDisplay().leds;
+@@ -452,0 +509 @@
++catch(...) { return 0; }
+@@ -454,0 +512 @@
++try
+@@ -459 +517 @@
+-		const auto snapshot = _context->device->displaySnapshot();
++		const auto& snapshot = _context->device->embeddedDisplay();
+@@ -474,0 +533 @@
++catch(...) { if(_buffer && _bufferSize) *_buffer = 0; return 0; }
+@@ -476,0 +536 @@
++try
+@@ -480 +540 @@
+-	return _context->device->displaySnapshot().screens[_screen].displayOn ? 1 : 0;
++	return _context->device->embeddedDisplay().screens[_screen].displayOn ? 1 : 0;
+@@ -481,0 +542 @@
++catch(...) { return 0; }
+@@ -485,0 +547 @@
++try
+@@ -500,0 +563 @@
++catch(...) { std::fill_n(_stream, static_cast<size_t>(_length) * 2, 0.0f); }
+@@ -502,0 +566 @@
++try
+@@ -521,0 +586 @@
++catch(...) { std::fill_n(_stream, static_cast<size_t>(_length) * 2, int16_t{}); }
+--- a/source/ronaldo/88emu/88lib/hardwareDevice.cpp
++++ b/source/ronaldo/88emu/88lib/hardwareDevice.cpp
+@@ -478,0 +479,5 @@ namespace emu88Lib
++			if(m_embedded)
++			{
++				m_sc88Pro->clearSerialOut();
++				return;
++			}
+@@ -502,0 +508 @@ namespace emu88Lib
++		{
+@@ -503,0 +510,2 @@ namespace emu88Lib
++			if(m_embedded) m_sc8850->discardPhysicalMidiOut();
++		}
+@@ -515,0 +524 @@ namespace emu88Lib
++			if(m_embedded) return;
+@@ -724 +733,3 @@ namespace emu88Lib
+-		std::stable_sort(m_midiIn.begin(), m_midiIn.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
++		const auto earlier = [](const auto& a, const auto& b) { return a.offset < b.offset; };
++		if(!std::is_sorted(m_midiIn.begin(), m_midiIn.end(), earlier))
++			std::stable_sort(m_midiIn.begin(), m_midiIn.end(), earlier);
+@@ -745,0 +757 @@ namespace emu88Lib
++				if(m_embedded) m_midiOut.clear(); // C API has no MIDI output consumer
+@@ -753 +765 @@ namespace emu88Lib
+-		if(_samples && isValid()) publishDisplaySnapshot();
++		if(!m_embedded && _samples && isValid()) publishDisplaySnapshot();
+--- a/source/ronaldo/88emu/88lib/hardwareDevice.h
++++ b/source/ronaldo/88emu/88lib/hardwareDevice.h
+@@ -114,0 +115,3 @@ namespace emu88Lib
++		// C contexts are single-threaded and only need a snapshot when queried.
++		void prepareEmbedded() { m_embedded = true; m_midiIn.reserve(512); m_midiOut.reserve(16); }
++		const DisplaySnapshot& embeddedDisplay() { publishDisplaySnapshot(); return m_display; }
+@@ -161,0 +165 @@ namespace emu88Lib
++		bool m_embedded = false;
+--- a/source/ronaldo/88emu/88lib/mcu/sc88_submcu.cpp
++++ b/source/ronaldo/88emu/88lib/mcu/sc88_submcu.cpp
+@@ -78,0 +79 @@
++		for(auto& source : m_sources) source.sysEx.reserve(MaxSysExBytes);
+@@ -381 +382 @@
+-		r.payload.assign(_sysEx.begin() + 1, _sysEx.end());
++		r.payload.assign(_sysEx.data() + 1, _sysEx.size() - 1);
+@@ -397 +398 @@
+-		record.payload.assign(_sysEx.begin() + 1, _sysEx.end());
++		record.payload.assign(_sysEx.data() + 1, _sysEx.size() - 1);
+@@ -513,4 +514,3 @@
+-		std::vector<uint8_t> staged;
+-		staged.reserve(len);
+-		staged.insert(staged.end(), HeaderBytes, uint8_t(0));
+-		staged.insert(staged.end(), _sysEx.begin() + DT1AddrOffset, _sysEx.end());
++		baseLib::HybridContainer<uint8_t, 0x8a + 7 - 1> staged;
++		staged.resize(len);
++		std::copy(_sysEx.begin() + DT1AddrOffset, _sysEx.end(), staged.begin() + HeaderBytes);
+@@ -520 +520 @@
+-			staged.back() = static_cast<uint8_t>((staged.back() + addressDelta) & 0x7f);
++			staged[len - 1] = static_cast<uint8_t>((staged.back() + addressDelta) & 0x7f);
+--- a/source/ronaldo/88emu/88lib/mcu/sc88_submcu.h
++++ b/source/ronaldo/88emu/88lib/mcu/sc88_submcu.h
+@@ -3,0 +4 @@
++#include "baseLib/hybridcontainer.h"
+@@ -58 +59 @@ namespace emu88Lib
+-			std::vector<uint8_t> payload;
++			baseLib::HybridContainer<uint8_t, 0x7f> payload;
+@@ -104 +105 @@ namespace emu88Lib
+-			std::vector<uint8_t> bytes;
++			baseLib::HybridContainer<uint8_t, 0x9c> bytes;
+--- a/source/ronaldo/88emu/88lib/mcu/sc8850_submcu.cpp
++++ b/source/ronaldo/88emu/88lib/mcu/sc8850_submcu.cpp
+@@ -12,0 +13,4 @@
++		// USB MIDI uses four mailbox bytes per three wire bytes.
++		constexpr size_t packets = (8192 + 2) / 3;
++		m_toHost.resize(4 * packets);
++		m_pendingPackets.resize(packets);
+@@ -17,0 +22 @@
++		m_midiOut.reserve(16);
+--- a/source/ronaldo/88emu/88lib/mcu/sc8850_submcu.h
++++ b/source/ronaldo/88emu/88lib/mcu/sc8850_submcu.h
+@@ -106,2 +106,3 @@
+-		std::deque<MailboxByte> m_toHost;
+-		std::deque<std::array<uint8_t, 4>> m_pendingPackets;
++		std::pmr::unsynchronized_pool_resource m_midiPool;
++		std::pmr::deque<MailboxByte> m_toHost{&m_midiPool};
++		std::pmr::deque<std::array<uint8_t, 4>> m_pendingPackets{&m_midiPool};

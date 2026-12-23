@@ -193,22 +193,24 @@ enum SongPreparer {
         // Standards that can actually sound during this load: initial
         // verdicts, a manual lock, and every reset marker in selected tracks.
         var usedStandards = Set(perSegmentSource.flatMap { $0 })
-        if let locked = lockedStandard { usedStandards.insert(locked) }
+        var hasNotes = false
         let selectedTracks: [Int] =
             switch (file.format, options.sequenceMode) {
             case (.type2, .single(let index)): [index]
             default: Array(file.tracks.indices)
             }
         for trackIndex in selectedTracks where file.tracks.indices.contains(trackIndex) {
-            for event in file.tracks[trackIndex].events
-            where event.kind == .sysEx {
-                guard let slice = event.payloadSlice,
+            for event in file.tracks[trackIndex].events {
+                if event.kind == .noteOn, event.data2 > 0 { hasNotes = true }
+                guard event.kind == .sysEx, let slice = event.payloadSlice,
                     let marker = ResetMarker.classify(file.arena[slice])
                 else { continue }
                 usedStandards.insert(marker.standard)
             }
         }
         if usedStandards.isEmpty { usedStandards.insert(.gm1) }
+        let detectedStandards = hasNotes ? usedStandards : []
+        if let locked = lockedStandard { usedStandards.insert(locked) }
         let hasFakeMT32 = backendFactory.hasInjectedMT32Emulator
         let detectedMT32 =
             !perSegmentSource.isEmpty
@@ -217,10 +219,36 @@ enum SongPreparer {
             hasFakeMT32
             || MT32ROMCoordinator.mt32ROMsAvailable(
                 directory: mt32ROMDirectory, machineID: mt32MachineID)
-        let target = initialBackend(
+        var target = initialBackend(
             selection, lockedStandard: lockedStandard, isPlay5: isPlay5,
             selectedVerdicts: selectedVerdicts, detectedMT32: detectedMT32,
             romsAvailable: romsAvailable, diagnostics: &diagnostics)
+        if selection == .automatic, target == .fluidsynth {
+            target = backendFactory.automaticGMGSBackend(
+                detected: detectedStandards, locked: lockedStandard, profile: profile,
+                explicit: options.soundFonts, embeddedDLS: embeddedDLS != nil)
+        }
+        // Preload needs the configured model's port count. Commit its timeline and
+        // budget only on success; a fallback may have a different port mapping.
+        func timeline(_ routing: PortRouting, budget: inout MemoryBudget) throws -> PreparedSong {
+            try PreparedSong.build(
+                file: file, mode: options.sequenceMode, routing: routing, standards: standards,
+                trimLeadingSilence: generation != 0 && options.trimLeadingSilence, budget: &budget)
+        }
+        var preloaded: PreparedSong?
+        let emu88 = try backendFactory.buildEmu88Candidate(
+            selection, target: &target, arena: file.arena, sourcePortCount: sourcePortCount,
+            requiresGM2: lockedStandard.map { $0 == .gm2 } ?? detectedStandards.contains(.gm2)
+        ) { backend in
+            var candidateBudget = budget
+            let candidateRouting = PortRouting.build(
+                sourcePortCount: sourcePortCount, sourceStandards: standards,
+                backends: [backend.supportedPortCount], policy: .fold)
+            let candidate = try timeline(candidateRouting, budget: &candidateBudget)
+            try backend.preload(song: candidate, arena: file.arena)
+            preloaded = candidate
+            budget = candidateBudget
+        }
         // Effective stacks per standard: resolve once, reuse for the
         // backend load, per-standard catalogs and the UI report.
         let resolved: ResolvedSoundFontStacks
@@ -255,7 +283,7 @@ enum SongPreparer {
             // render would race; MIDIPlayerEngine forbids it structurally).
             catalogs = liveCatalogs
         } else {
-            let built = try backendFactory.build(
+            let built = try emu88 ?? backendFactory.build(
                 target,
                 context: BackendBuildContext(
                     stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
@@ -306,10 +334,7 @@ enum SongPreparer {
         let perSegmentStandards: [[DestPortStandard]] = perSegmentSource.map {
             routing.initialStandards(for: $0)
         }
-        var prepared = try PreparedSong.build(
-            file: file, mode: options.sequenceMode, routing: routing, standards: standards,
-            trimLeadingSilence: generation != 0 && options.trimLeadingSilence, budget: &budget
-        )
+        var prepared = try preloaded ?? timeline(routing, budget: &budget)
         let originalSMF = file.format != .type2 && data.starts(with: "MThd".utf8) ? data : nil
         if let mu = backends.first as? MU2000Backend {
             try mu.prepare(prepared, file.arena, original: originalSMF, budget: &budget)
@@ -427,7 +452,7 @@ enum SongPreparer {
         let isMT32 = target == .mt32
         let loopData = buildLoopData(
             prepared: prepared, keyframes: keyframes, baseEngines: baseEngines,
-            backends: backends, isMT32: isMT32
+            backends: backends, isMT32: isMT32, arena: arena
         )
         let loopApplies = loopData.applies
         let loopNeedsPacing = loopData.needsPacing
@@ -479,7 +504,7 @@ enum SongPreparer {
             generation: generation, url: url, originalSMF: originalSMF, prepared: prepared,
             streams: streams,
             baseEngines: baseEngines, perSegmentStandards: perSegmentStandards,
-            perSegmentSource: perSegmentSource,
+            perSegmentSource: perSegmentSource, detectedStandards: detectedStandards,
             tracker: tracker, routing: routing, keyframes: keyframes,
             backends: backends, backendIDs: [liveID], stackPaths: wanted,
             embeddedDLS: embeddedDLS, auUnit: options.auUnit,

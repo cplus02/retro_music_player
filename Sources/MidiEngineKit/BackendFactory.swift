@@ -11,6 +11,8 @@ import MidiEngineCore
 
 /// One backend build's inputs (control-side only; never reaches the RT path).
 struct BackendBuildContext: Sendable {
+    var arena: PayloadArena?
+    var requiresGM2 = false
     var stackPaths: [String] = []
     var dls: Data?
     var auUnit: AudioUnitSelection = .default
@@ -44,7 +46,60 @@ protocol BackendFactory: Sendable {
     /// True when an injected MT-32 emulator stands in for the real lib
     /// (automatic resolution then accepts MT-32 without ROM files).
     var hasInjectedMT32Emulator: Bool { get }
+    var emu88Available: Bool { get }
+    var emu88SupportsGM2: Bool { get }
     func build(_ target: BackendID, context: BackendBuildContext) throws -> BuiltBackend
+}
+
+extension BackendFactory {
+    // Existing injected factories do not depend on ROMs installed on the host.
+    var emu88Available: Bool { false }
+    var emu88SupportsGM2: Bool { false }
+
+    /// Called only after automatic OPNA, XG and MT-32 selection. Their missing-ROM
+    /// fallback and unrecognized files must not be mistaken for GM/GS requests.
+    func automaticGMGSBackend(
+        detected: Set<MIDIStandard>, locked: MIDIStandard?, profile: SoundFontProfile,
+        explicit: [String]?, embeddedDLS: Bool
+    ) -> BackendID {
+        let standards = locked.map { Set([$0]) } ?? detected
+        guard !detected.isEmpty, standards.isSubset(of: [.gm1, .gm2, .gs]),
+            explicit == nil, !embeddedDLS,
+            profile.defaultStack.isEmpty || profile.isDefaultStack,
+            standards.allSatisfy({ profile.perStandard[$0] == nil }), emu88Available,
+            !standards.contains(.gm2) || emu88SupportsGM2
+        else { return .fluidsynth }
+        return .emu88
+    }
+
+    /// Configure and preload the candidate before resolving any FluidSynth stacks.
+    /// On failure the caller runs the normal FluidSynth path, including reuse,
+    /// catalog selection, preset pinning and reporting. Never persist the fallback.
+    func buildEmu88Candidate(
+        _ selection: BackendSelection, target: inout BackendID, arena: PayloadArena,
+        sourcePortCount: Int, requiresGM2: Bool, preload: (Emu88Backend) throws -> Void
+    ) throws -> BuiltBackend? {
+        guard target == .emu88 else { return nil }
+        do {
+            let built = try build(
+                .emu88, context: BackendBuildContext(arena: arena, requiresGM2: requiresGM2))
+            // Firmware sees the original port numbers during preload. Folding
+            // only the later events would initialize a different port.
+            guard sourcePortCount <= built.backend.supportedPortCount else {
+                throw EngineError.backendInitFailed("88emu: insufficient MIDI ports")
+            }
+            if let backend = built.backend as? Emu88Backend { try preload(backend) }
+            return built
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch EngineError.cancelled {
+            throw EngineError.cancelled
+        } catch {
+            guard selection == .automatic else { throw error }
+            target = .fluidsynth
+            return nil
+        }
+    }
 }
 
 /// The production factory. Carries the optional test emulator pair: a
@@ -62,12 +117,22 @@ struct LiveBackendFactory: BackendFactory {
         self.mt32EmulatorFactory = mt32EmulatorFactory
     }
 
+    var emu88Available: Bool { Emu88Backend.available }
+    var emu88SupportsGM2: Bool { Emu88Backend.supportsGM2 }
+
     var hasInjectedMT32Emulator: Bool {
         mt32Emulator != nil || mt32EmulatorFactory != nil
     }
 
     func build(_ target: BackendID, context: BackendBuildContext) throws -> BuiltBackend {
         switch target {
+        case .emu88:
+            let backend = Emu88Backend(requiresGM2: context.requiresGM2)
+            backend.setActiveArena(context.arena)
+            try backend.configure(sampleRate: 48_000)
+            return BuiltBackend(
+                backend: backend, catalogs: [:], mt32ROMSet: nil,
+                resolvedID: .emu88, fmNotice: nil)
         case .fluidsynth:
             let backend = FluidSynthBackend()
             // §5：App 一律走動態取樣載入（載歌時先 pin 歌用到的 preset）。

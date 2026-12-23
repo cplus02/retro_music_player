@@ -28,6 +28,8 @@ public enum BackendEvent: Sendable, Equatable {
     /// RPN 00 05（Catalog 後端高階事件）
     case modDepthRange(semitones: UInt8, cents: UInt8)
     case drumKeyParameter(key: UInt8, parameter: DrumKeyParameter, value: UInt8)
+    /// Forget this channel's overrides when leaving or changing a drum kit/map.
+    case clearChannelDrumKeyParameters
     /// RPN 00 03/00 04 (MIDI tuning program/bank): activate that tuning on the
     /// channel (`nativeSynthParameters` backends only).
     case tuningSelect(bank: UInt8, program: UInt8)
@@ -49,6 +51,8 @@ public struct TimedBackendEvent: Sendable, Equatable {
     public var sampleOffset: Int32
     public var port: UInt8
     public var channel: UInt8
+    /// Original NRPN key for a remapped drum Note On; nil uses the sounding key.
+    package var sourceDrumKey: UInt8? = nil
     public var event: BackendEvent
 
     public init(sampleOffset: Int32, port: UInt8, channel: UInt8, event: BackendEvent) {
@@ -77,9 +81,11 @@ public enum DrumKeyParameter: UInt8, Sendable, Equatable, CaseIterable {
     case pitchFine
     /// 1Ah: 127 = 0 dB gain scale.
     case level
-    /// 1Ch: 1...127 (64 center); 0 keeps default + diagnostic.
+    /// 1Ch: 1...127 (64 center); 0 = random.
     case pan
     case cutoff, resonance, attack, decay
+    /// 1Dh/1Eh/1Fh: per-key multiplier of the corresponding part send (0...127).
+    case reverbSend, chorusSend, delaySend
 }
 
 /// Normalized port effect state (TempoMap maps GS/XG macros into this; PresetResolver renders it).
@@ -106,7 +112,10 @@ public struct EffectParameters: Sendable, Equatable {
     /// Only GS 6/7 use the hardware timing and inverted feedback. A manually
     /// configured `.delay` keeps the independent, damped delay algorithm.
     public var gsReverbDelay = false
+    /// GS Macro 5 uses a calibrated return; GM2 Plate and manual Plate do not.
+    public var gsPlateMacro = false
     /// Keep GS registers across Character changes, even outside a delay.
+    public var gsReverbPreLPF: UInt8 = 0  // 0 bypass, 1...7 progressively darker input
     public var gsReverbLevel: UInt8?
     public var gsReverbTime: UInt8 = 64
     public var gsReverbFeedback: UInt8 = 0
@@ -121,11 +130,19 @@ public struct EffectParameters: Sendable, Equatable {
     public var insertionType: UInt16 = 0
     public var insertionParts: UInt16 = 0
     public var insertionValues = SIMD32<UInt8>(repeating: 0xFF)
+    /// Last matching MIDI input and the offsets actually heard. Keep both for
+    /// chase: writing a new depth doesn't immediately reapply the input.
+    package var insertionControlValues = SIMD2<Int8>.zero
+    package var insertionOffsets = SIMD2<Int8>.zero
+    package var insertionSelection: UInt32 = 0
     /// GS 40 01 50...5A. 0xFF means use the selected macro's preset value.
     public var gsDelay = SIMD16<UInt8>(repeating: 0xFF)
     /// Low frequency/gain, high frequency/gain (GS 40 02 00...03).
     public var gsEQ = SIMD4<UInt8>(0, 64, 0, 64)
     public var gsEQParts: UInt16 = .max
+    public var xg = XGEffectParameters()
+    /// Chase can cross a reset without replaying it. Restore the rack before CC sends.
+    package var chaseStandard: MIDIStandard?
     public var chorusRateHz: Float
     public var chorusDepthMs: Float
     /// 0...1 System Delay send level.
@@ -152,6 +169,29 @@ public struct EffectParameters: Sendable, Equatable {
 }
 
 extension EffectParameters {
+    /// Type changes restore the patch and sends but retain both controllers,
+    /// including their last values. A system reset replaces the whole snapshot.
+    mutating func selectInsertion(_ type: UInt16) {
+        insertionType = type
+        let old = insertionValues
+        insertionValues = .init(repeating: 0xFF)
+        for i in 0x1B...0x1E { insertionValues[i] = old[i] }
+        // A repeated selection settles a modulated rotary at its selected speed.
+        // Retain the old reload policy for songs without EFX controllers.
+        if old[0x1B] != 0xFF || old[0x1D] != 0xFF { insertionSelection &+= 1 }
+        refreshInsertionOffsets()
+    }
+
+    /// SpessaSynth DefaultGSInsertion: depth zero aliases one. Truncate
+    /// toward zero, then wrap to a signed byte (notably +128 becomes -128).
+    mutating func refreshInsertionOffsets() {
+        for slot in 0..<2 {
+            let depth = insertionValues[0x1C + slot * 2]
+            let amount = depth == 0xFF ? 0 : max(1, Int(depth)) - 64
+            insertionOffsets[slot] = Int8(truncatingIfNeeded: amount * Int(insertionControlValues[slot]) / 63)
+        }
+    }
+
     /// FluidSynth 2.6.4 native defaults (fluid_synth.h); levels are relative to native returns.
     public static var fluidSynthDefault: EffectParameters {
         EffectParameters(

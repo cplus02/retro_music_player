@@ -25,6 +25,7 @@ public final class PlayerControlService {
     let vm: PlayerViewModel
     let actions: AppCommandActions
     let jobs = ControlJobs()
+    var terminalLCD: (title: String, rows: [String])?
 
     public init(vm: PlayerViewModel, actions: AppCommandActions) {
         self.vm = vm

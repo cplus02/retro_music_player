@@ -148,12 +148,12 @@ public final class PortEffectsUnit: @unchecked Sendable {
             previousOutput = 0
         }
 
-        mutating func filter(_ input: Float) -> Float {
+        mutating func filter(_ input: Float) -> Double {
             let x = Double(input)
             let y = gain * x - gain * previousInput + pole * previousOutput
             previousInput = x
             previousOutput = abs(y) < 1e-30 ? 0 : y
-            return Float(previousOutput)
+            return previousOutput
         }
     }
 
@@ -202,6 +202,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
     private var delayLines: UnsafeMutablePointer<FeedbackDelayLine>?
     private var reverbEcho = FeedbackDelayLine()
     private var gsEcho = GSEcho()
+    private var reverbPreLPF = GSSendFilter()
     private var reverbEchoRight = FeedbackDelayLine()
     private var modLineCount = 0
     private var dryL: UnsafeMutablePointer<Float>?
@@ -369,6 +370,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         reverbDamp2 = 0.65
         reverbDelayTimeMs = 280
         gsEcho = GSEcho(sampleRate: sampleRate)
+        reverbPreLPF = GSSendFilter()
         boundReverbDelayFeedback = 0.35
         acceptsReverb = false
         acceptsChorus = false
@@ -479,6 +481,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
         resetDiffuseReverb()
         reverbEcho.reset()
         gsEcho.clear()
+        reverbPreLPF.clear()
         reverbEchoRight.reset()
         for i in 0..<modLineCount {
             chorusLines![i].idx = 0
@@ -531,10 +534,14 @@ public final class PortEffectsUnit: @unchecked Sendable {
         if usesReverbEcho && (!useEcho || panning != reverbDelayPanning || gsDelay != wasGS) {
             reverbEcho.reset(clearBuffer: true)
             gsEcho.clear()
+            reverbPreLPF.clear()
             if reverbDelayPanning && !wasGS { reverbEchoRight.reset(clearBuffer: true) }
         } else if useEcho && !usesReverbEcho {
             resetDiffuseReverb(clearBuffers: true)
+            reverbPreLPF.clear()
         }
+        reverbPreLPF.setPreLowPass(
+            params.gsReverbPreLPF <= 7 ? params.gsReverbPreLPF : 0, sampleRate: sampleRateValue)
         usesReverbEcho = useEcho
         reverbDelayPanning = panning
         if !gsDelay { gsEcho.period = 0 }
@@ -568,7 +575,10 @@ public final class PortEffectsUnit: @unchecked Sendable {
         acceptsReverb = reverb > 0
         acceptsChorus = chorus > 0
         acceptsDelay = delay > 0
-        apply(reverb, to: &wetReverb, snap: snap)
+        // GS Plate: median wet/dry excess +12.65 dB vs 88Emu (Scripts/gs-reference/reverb.md).
+        // Trim only the return, after Level, including live writes and restored state.
+        let plateTrim: Float = params.gsPlateMacro && params.reverbType == .plate ? 0.23 : 1
+        apply(reverb * plateTrim, to: &wetReverb, snap: snap)
         apply(chorus, to: &wetChorus, snap: snap)
         apply(min(10, max(0.05, params.chorusRateHz)), to: &chorusRate, snap: snap)
         apply(min(5, max(0, params.chorusDepthMs)), to: &chorusDepth, snap: snap)
@@ -681,7 +691,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
     /// after a `mix` zeroes the temps. RT-safe, zero-alloc.
     public func addChannelDry(
         channel: UInt8, left: UnsafePointer<Float>, right: UnsafePointer<Float>, count: Int,
-        sendOnly: Bool = false, reverbInputGain: Float = 1
+        sendOnly: Bool = false, reverbInputGain: Float = 1, preScaledReverb: Bool = false
     ) {
         guard channel < 16, let sendSmoothers else { return }
         precondition(count <= maxBlockValue, "block exceeds configure()d maxBlockFrames (E16 bug)")
@@ -700,7 +710,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
             accumulating = true
         }
         everFed = true
-        fedMask |= 1 << channel
+        if !preScaledReverb { fedMask |= 1 << channel }
         let base = Int(channel) * 3
         var blockPeak: Float = 0
         for i in 0..<count {
@@ -712,9 +722,9 @@ public final class PortEffectsUnit: @unchecked Sendable {
                 dryR[i] += r
             }
             // Advance send ramps even when an effect is bypassed.
-            let rs = sendSmoothers[base].next()
-            let cs = sendSmoothers[base + 1].next()
-            let ds = sendSmoothers[base + 2].next()
+            let rs: Float = preScaledReverb ? 1 : sendSmoothers[base].next()
+            let cs: Float = preScaledReverb ? 0 : sendSmoothers[base + 1].next()
+            let ds: Float = preScaledReverb ? 0 : sendSmoothers[base + 2].next()
             if acceptsReverb { revIn[i] += (l + r) * 0.5 * rs * reverbInputGain }
             if acceptsChorus {
                 choL[i] += l * cs
@@ -750,7 +760,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
             sendSmoothers[ch * 3 + 1].advance(by: count)
             sendSmoothers[ch * 3 + 2].advance(by: count)
         }
-        let hadInput = fedMask != 0
+        let hadInput = accumulating
         fedMask = 0
         accumulating = false
         if !hadInput {
@@ -789,12 +799,15 @@ public final class PortEffectsUnit: @unchecked Sendable {
             let cDepthSec = chorusDepth.next() / 1000
             let dOffset = delayTimeMs.next() * rate / 1000
             let dFb = delayFeedback.next()
+            // Filter the summed send once, after the GS echo DC blocker but
+            // before any reverb feedback. Dry audio and CC93/94 stay untouched.
+            let send = gsEcho.period > 0 ? gsEcho.filter(revIn[i]) : Double(revIn[i])
+            let input = Float(reverbPreLPF.process(send))
             let revL: Float
             let revR: Float
             if gsEcho.period > 0 {
                 revR = reverbEcho.line.read(frames: gsEcho.period)
                 revL = reverbDelayPanning ? reverbEcho.line.read(frames: gsEcho.leftTap) : revR
-                let input = gsEcho.filter(revIn[i])
                 reverbEcho.line.write(input + boundReverbDelayFeedback * revR)
             } else if reverbDelayPanning {
                 // Ping-pong approximation: inject on the left, then cross-feed
@@ -802,11 +815,11 @@ public final class PortEffectsUnit: @unchecked Sendable {
                 let feedback = reverbDelayFeedback.next()
                 revL = reverbEcho.readAndDamp(offset: echoOffset, damping: delayDamping)
                 revR = reverbEchoRight.readAndDamp(offset: echoOffset, damping: delayDamping)
-                reverbEcho.line.write(revIn[i] + reverbEchoRight.damped * feedback)
+                reverbEcho.line.write(input + reverbEchoRight.damped * feedback)
                 reverbEchoRight.line.write(reverbEcho.damped * feedback)
             } else if usesReverbEcho {
                 let echo = reverbEcho.sample(
-                    revIn[i], offset: echoOffset, feedback: reverbDelayFeedback.next(),
+                    input, offset: echoOffset, feedback: reverbDelayFeedback.next(),
                     damping: delayDamping)
                 revL = echo
                 revR = echo
@@ -815,7 +828,7 @@ public final class PortEffectsUnit: @unchecked Sendable {
                 var revSum: Float = 0
                 for c in 0..<combCount {
                     revSum += combs[c].sample(
-                        revIn[i], feedback: reverbFeedback, damp1: reverbDamp1, damp2: reverbDamp2)
+                        input, feedback: reverbFeedback, damp1: reverbDamp1, damp2: reverbDamp2)
                 }
                 revSum *= 1.0 / Float(max(1, combCount))
                 var left = revSum

@@ -1,5 +1,22 @@
 # GS 插入效果離線基準
 
+## 88emu SC-88Pro 音量與時間複測
+
+先建置 Release `midi-cli` 與自備 `88EmuCli`、SC-88Pro ROM（不隨附）。`coverage.ts` 從根目錄執行，輸出兩個 MIDI、各引擎 0／1 WAV 與 `results.json`：
+
+```sh
+out=$(mktemp -d)
+for kind in drums level keys efx; do
+  bun Scripts/gs-reference/coverage.ts "$out/$kind" "$emu" "$roms" "$kind"
+done
+```
+
+`drums`：11 個逐鍵 NRPN 各測 36／38／42 三鍵；`level`：這三鍵分別從 127 對照 16、32、48、64、80、96、112、127；`keys`：35–81 號標準鼓組力度 64／112；`efx`：64 型預設，PC 115 開關對照。探針順序見輸出 JSON。僅同一音源內做差，再比較各音源的相對值，不能視為實機或全音色驗證。
+
+`bun Scripts/gs-reference/timing.ts ROOT` 讀取單一引擎的 304 組配對，輸出左右聲道起音與峰值時間（ms）及雙聲道能量比（dB）。每個子目錄放 `0.wav` 和 `N.wav`（移除引擎前綴），立體聲 Float32。上述四項 N=1。`chorus.ts` 的 `c32/c64/c127` 用 PC 115、N=32/64/127，`c12` 用 PC 12、N=64；`reverb.ts` 的 `p0/repeat/p13/p75/p115` 用 PC 0/12/13/75/115、音高 72、N=127，`k0/k12/k115` 用 PC 0/12/115、音高 60、N=40。以相同 MIDI 分別重新渲染原參考與 RMP 校準前後，保留各自取樣率。起音按各聲道 −30 dB 相對峰值判定，濕聲忽略乾聲起音前的舊尾音。峰值可能因取樣或尾音不同而跳動；不可將模擬器開機的固定時間差當成需加入播放器的延遲。
+
+## 插入器軟體基準
+
 直接執行 [spessasus/spessasynth_core `4a6935c`](https://github.com/spessasus/spessasynth_core/tree/4a6935c3fedc48eb47b378d462e4bd26529c7779/src/synthesizer/audio_engine/effects/gs/implementation)（Apache-2.0）的獨立立體聲處理器。這是**軟體參考值**，不是 SC-88Pro 硬體錄音，也不含音源、系統效果、send、控制器或播放混音。僅供開發比對，不需 SwiftPM、npm install 或網路。
 
 ## 執行

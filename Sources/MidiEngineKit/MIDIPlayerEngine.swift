@@ -305,7 +305,9 @@ public actor MIDIPlayerEngine {
         // v1.7 A3: a Profile edit that saved while this candidate was still
         // preparing does not revoke the load; re-prepare once with the latest
         // saved profile, then commit.
-        if options.soundFonts == nil, song.backendIDs.first == .fluidsynth {
+        if options.soundFonts == nil,
+            song.backendIDs.first == .fluidsynth || song.backendIDs.first == .emu88
+        {
             var reattempts = 0
             do {
                 while song.soundFontProfileUsed != soundFontProfile, reattempts < 2 {
@@ -558,9 +560,24 @@ public actor MIDIPlayerEngine {
 
     private func handoffBackend(
         from old: ActiveSong, to candidate: inout ActiveSong,
-        pacingIsMT32: Bool, newRouting: PortRouting?, newTracker: ActiveNoteTracker?
+        pacingIsMT32: Bool, newRouting: PortRouting?, newTracker: ActiveNoteTracker?,
+        scSeek: (segment: Int, tick: UInt32, resume: Bool)? = nil
     ) async throws -> HandoffOutcome {
         let position = audio.core.currentTransportUpdate().position
+        let segment = scSeek?.segment ?? position.segment
+        let tick = scSeek?.tick ?? UInt32(max(0, position.tick))
+        let sc = candidate.backends.first as? Emu88Backend
+        let resumeSC = sc != nil && state == .playing && (scSeek?.resume ?? true)
+        if let sc {
+            guard let index = candidate.prepared.segments.firstIndex(where: { $0.index == segment })
+            else { throw EngineError.invalidSequenceIndex(segment) }
+            // Only stream zero omits its leading setup packets. A single-segment
+            // backend switch already preloaded them inside the fallback guard.
+            if index == 0, scSeek != nil || candidate.prepared.segments.count > 1 {
+                try sc.preload(song: candidate.prepared, arena: candidate.arena, forRestore: true)
+            }
+            try sc.restorePackets(candidate.streams[index], before: tick, arena: candidate.arena)
+        }
         // MT-32 fresh device: send the song's setup (custom timbres etc.) now,
         // silently and faster than real time, while the candidate is still
         // exclusive — exactly what `load` does. Left to the seek below, the
@@ -583,6 +600,8 @@ public actor MIDIPlayerEngine {
         var releasedOld = false
         var acquiredCandidate = false
         do {
+            // Freeze dispatch until the exact target cursor and the device are both installed.
+            if resumeSC { try runCommand(.pause) }
             for index in old.backends.indices {
                 try runCommand(.releaseBackend(index))
             }
@@ -593,13 +612,17 @@ public actor MIDIPlayerEngine {
             for backend in candidate.backends {
                 (backend as? ArenaConsumingBackend)?.setActiveArena(candidate.arena)
             }
-            try runCommand(.acquireBackend(0, backend: candidate.backends[0]))
-            acquiredCandidate = true
+            if sc == nil {
+                try runCommand(.acquireBackend(0, backend: candidate.backends[0]))
+                acquiredCandidate = true
+            }
             if pacingIsMT32, mt32HandoffFailure {
                 throw EngineError.backendInitFailed(
                     "injected MT-32 handoff failure")
             }
-            if let newRouting { try runCommand(.setRouting(newRouting)) }
+            if let newRouting {
+                try runCommand(.setRouting(newRouting, perSegmentStandards: candidate.perSegmentStandards))
+            }
             if let newTracker { try runCommand(.adoptTracker(newTracker)) }
             // Pre-seek: conservative false — the candidate backend is fresh
             // and must receive everything until its seek chase proves
@@ -611,9 +634,13 @@ public actor MIDIPlayerEngine {
                     setupSysExPreloaded: false
                 ))
             if pacingIsMT32 { adoptPacingGate(for: candidate.backends) }
-            try await seekToSegment(
-                position.segment, tick: UInt32(max(0, position.tick)), song: candidate
-            )
+            // applySeek parks the OLD pedals. Do that on the null slot, not on
+            // firmware whose CC64 and other controls have already been restored.
+            try await applySeekToSegment(segment, tick: tick, song: candidate)
+            if let sc {
+                try runCommand(.acquireBackend(0, backend: sc))
+                acquiredCandidate = true
+            }
             // Recomputed, never inherited. Written back to the candidate so
             // the committed ActiveSong mirrors the device (later
             // adoptLoopData sends and song rebuilds read it from there).
@@ -626,6 +653,7 @@ public actor MIDIPlayerEngine {
                     needsPacing: candidate.loopNeedsPacing,
                     setupSysExPreloaded: preloaded
                 ))
+            if resumeSC { try runCommand(.play) }
         } catch {
             // A concurrent load/unload committed while Chase was awaiting
             // pacing: the newer owner already replaced the audio core. Never
@@ -644,7 +672,8 @@ public actor MIDIPlayerEngine {
                 )
             }
             if newRouting != nil {
-                _ = try? runCommand(.setRouting(old.routing), timeout: 5)
+                _ = try? runCommand(
+                    .setRouting(old.routing, perSegmentStandards: old.perSegmentStandards), timeout: 5)
             }
             if newTracker != nil {
                 _ = try? runCommand(.adoptTracker(old.tracker), timeout: 5)
@@ -656,9 +685,10 @@ public actor MIDIPlayerEngine {
                 ), timeout: 5
             )
             adoptPacingGate(for: old.backends)
-            _ = try? await seekToSegment(
+            _ = try? await applySeekToSegment(
                 position.segment, tick: UInt32(max(0, position.tick)), song: old
             )
+            if resumeSC { try? runCommand(.play) }
             throw error
         }
         if let superseded = supersededHandoff(old: old) {
@@ -871,10 +901,28 @@ public actor MIDIPlayerEngine {
         guard let first = song.prepared.segments.first else {
             throw EngineError.invalidSequenceIndex(0)
         }
-        try await seekToSegment(first.index, tick: 0, song: song)
+        try await seekToSegment(first.index, tick: 0, song: song, resumeSC: false)
     }
 
-    private func seekToSegment(_ segment: Int, tick: UInt32, song: ActiveSong) async throws {
+    private func seekToSegment(
+        _ segment: Int, tick: UInt32, song: ActiveSong, resumeSC: Bool = true
+    ) async throws {
+        guard let sc = song.backends.first as? Emu88Backend else {
+            try await applySeekToSegment(segment, tick: tick, song: song)
+            return
+        }
+        guard let owner = current, owner.generation == song.generation,
+              owner.backends.first === sc else { throw EngineError.cancelled }
+        var candidate = song
+        candidate.backends = [try sc.freshCandidate()]
+        let result = try await handoffBackend(
+            from: owner, to: &candidate, pacingIsMT32: false, newRouting: nil, newTracker: nil,
+            scSeek: (segment, tick, resumeSC))
+        guard case .committed = result else { throw EngineError.cancelled }
+        current = candidate
+    }
+
+    private func applySeekToSegment(_ segment: Int, tick: UInt32, song: ActiveSong) async throws {
         guard
             let position = song.prepared.segments.firstIndex(where: { $0.index == segment })
         else {
@@ -916,6 +964,13 @@ public actor MIDIPlayerEngine {
             )
             engines.append(StateChaser.prepareEngine(base: base, target: target))
             let backend = song.backends[backendIndex]
+            if backend is Emu88Backend {
+                // Keep the CompatEngine mirror, but never synthesize default CCs
+                // over the original ordered firmware setup.
+                applies.append((events: [], calls: []))
+                pacingRestores.append(nil)
+                continue
+            }
             let apply = StateChaser.applyEvents(
                 target: target,
                 caps: [BackendCapabilities](
@@ -935,11 +990,7 @@ public actor MIDIPlayerEngine {
                 needsPacing = true
                 // MT-32 DT1 target rides in the package (command channel diffs on render —
                 // ordered, raceless, devices preserved).
-                writes =
-                    setupUnion[backendIndex]
-                    + target.pacingWrites.map {
-                        MT32TargetWrite(device: $0.device, address: $0.address, data: $0.data)
-                    }
+                writes = MT32ROMCoordinator.restoreWrites(setup: setupUnion[backendIndex], target: target)
                 // Chase shorts ride paced (after the diff — never under a
                 // reset, which would wipe them); drums stay immediate (no-op).
                 let split = MT32ROMCoordinator.splitMT32Chase(
@@ -1111,9 +1162,7 @@ public actor MIDIPlayerEngine {
         let romDirectory = song.mt32ROMOverrideDirectory ?? savedMT32ROMDirectory
         let romMachine = song.mt32ROMOverrideMachineID ?? savedMT32MachineID
         let target = resolveBackend(
-            savedSelection, standards: song.perSegmentSource.flatMap { $0 },
-            manualStandard: effectiveStandardOverride,
-            isPLAY5: song.metadata.container.isOPNA,
+            savedSelection, song: song, manualStandard: effectiveStandardOverride,
             mt32ROMDirectory: romDirectory, mt32MachineID: romMachine
         )
         // Relock-only keeps the loaded catalogs. A locked standard whose
@@ -1126,7 +1175,9 @@ public actor MIDIPlayerEngine {
             }
             return song.resolvedStacks[locked] == nil
         }()
-        if song.backendIDs.count == 1, song.backendIDs.first == target, !lockNeedsStack {
+        // A GM2 lock (or unlocking back to GM2) can require another 88 model.
+        let needsGM2 = effectiveStandardOverride.map { $0 == .gm2 } ?? song.detectedStandards.contains(.gm2)
+        if song.backendIDs == [target], !lockNeedsStack, !(target == .emu88 && needsGM2) {
             try await relockCurrentSong(standard: effectiveStandardOverride)
         } else {
             try await setBackend(savedSelection, force: true, persistSelection: false)
@@ -1137,6 +1188,15 @@ public actor MIDIPlayerEngine {
     /// to every port (song-wide override); no backend is swapped.
     private func relockCurrentSong(standard: MIDIStandard?) async throws {
         guard let song = current else { return }
+        backendEditGeneration &+= 1
+        let edit = backendEditGeneration
+        await hotSwapLock.acquire()
+        defer { hotSwapLock.release() }
+        func stillCurrent() -> Bool {
+            edit == backendEditGeneration && current?.generation == song.generation
+                && current?.backends.first === song.backends.first
+        }
+        guard stillCurrent() else { throw EngineError.cancelled }
         // Locks ride in engines wholesale: relock every segment's bases +
         // rebuild keyframes detached (~100 ms compute must not stall the
         // actor), rebuild the loop-start chase, submit it, then re-chase to
@@ -1168,31 +1228,36 @@ public actor MIDIPlayerEngine {
             }
             return RebuiltEngines(baseEngines: lockedBases, keyframes: keyframes)
         }.value
+        // A detached rebuild can finish after another load, seek or backend edit.
+        guard stillCurrent() else { throw EngineError.cancelled }
         var live = song
         live.baseEngines = rebuilt.baseEngines
         live.keyframes = rebuilt.keyframes
         let loopData = SongPreparer.buildLoopData(
             prepared: song.prepared, keyframes: live.keyframes, baseEngines: live.baseEngines,
-            backends: song.backends, isMT32: song.backendIDs.first == .mt32
+            backends: song.backends, isMT32: song.backendIDs.first == .mt32, arena: song.arena
         )
         live.loopApplies = loopData.applies
         live.loopNeedsPacing = loopData.needsPacing
-        // Submit the rebuilt loop-start chase: folds must chase with
-        // the override, not the stale pre-override snapshot. Backends are
-        // untouched, so the device keeps whatever setup it holds.
-        try runCommand(
-            .adoptLoopData(
-                applies: live.loopApplies, needsPacing: live.loopNeedsPacing,
-                setupSysExPreloaded: live.setupSysExPreloaded
-            )
-        )
-        current = live
-        await publisher.adoptSong(
-            generation: song.generation, enrichment: live.telemetryEnrichment()
-        )
+        // SC installs the new loop plan as part of its transactional handoff.
+        // Do not mutate the old song before the candidate is ready.
+        if !(live.backends.first is Emu88Backend) {
+            try runCommand(
+                .adoptLoopData(
+                    applies: live.loopApplies, needsPacing: live.loopNeedsPacing,
+                    setupSysExPreloaded: live.setupSysExPreloaded
+                ))
+        }
         let update = audio.core.currentTransportUpdate()
         try await seekToSegment(
             update.position.segment, tick: UInt32(max(0, update.position.tick)), song: live
+        )
+        guard current?.generation == song.generation else { throw EngineError.cancelled }
+        // SC seek already committed a fresh backend. Never replace it with the
+        // pre-seek instance, nor suspend on the publisher before the seek.
+        if !(live.backends.first is Emu88Backend) { current = live }
+        await publisher.adoptSong(
+            generation: song.generation, enrichment: live.telemetryEnrichment()
         )
     }
 
@@ -1212,10 +1277,8 @@ public actor MIDIPlayerEngine {
         // always read the latest saved ROM directory + machine.
         let romDirectory = song.mt32ROMOverrideDirectory ?? savedMT32ROMDirectory
         let romMachine = song.mt32ROMOverrideMachineID ?? savedMT32MachineID
-        let target = resolveBackend(
-            selection, standards: song.perSegmentSource.flatMap { $0 },
-            manualStandard: effectiveStandardOverride,
-            isPLAY5: song.metadata.container.isOPNA,
+        var target = resolveBackend(
+            selection, song: song, manualStandard: effectiveStandardOverride,
             mt32ROMDirectory: romDirectory, mt32MachineID: romMachine
         )
         if !force, song.backendIDs.count == 1, song.backendIDs.first == target {
@@ -1237,6 +1300,16 @@ public actor MIDIPlayerEngine {
                 {
                     return
                 }
+            }
+        }
+        let emu88 = try backendFactory.buildEmu88Candidate(
+            selection, target: &target, arena: song.arena, sourcePortCount: song.metadata.standards.count,
+            requiresGM2: effectiveStandardOverride.map { $0 == .gm2 } ?? song.detectedStandards.contains(.gm2)
+        ) { backend in
+            // A Type 2 song may change segments while keyframes are built.
+            // Defer its setup until handoff has the actual destination.
+            if song.prepared.segments.count == 1 {
+                try backend.preload(song: song.prepared, arena: song.arena)
             }
         }
         let resolved: ResolvedSoundFontStacks
@@ -1262,7 +1335,7 @@ public actor MIDIPlayerEngine {
         // Candidate first (control-side; any failure leaves the old backend
         // playing — nothing live was touched yet).
         let buildOplMode = savedOplMode
-        let built = try backendFactory.build(
+        let built = try emu88 ?? backendFactory.build(
             target,
             context: BackendBuildContext(
                 stackPaths: wantedStack, dls: song.embeddedDLS, auUnit: song.auUnit,
@@ -1297,10 +1370,11 @@ public actor MIDIPlayerEngine {
             dlsOnTop: song.embeddedDLS != nil
         )
         let locked = effectiveStandardOverride
+        let segmentStandards = song.perSegmentSource.map { newRouting.initialStandards(for: $0) }
         let rebuilt = try await Task<RebuiltEngines, Error>.detached {
-            let bases: [[CompatEngine]] = song.perSegmentSource.map { segTable in
+            let bases: [[CompatEngine]] = segmentStandards.map { initials in
                 var segRouting = newRouting
-                segRouting.initialStandards = newRouting.initialStandards(for: segTable)
+                segRouting.initialStandards = initials
                 return SongPreparer.buildEngines(
                     backends: [built.backend], catalogsByStandard: catalogsByStandard,
                     routing: segRouting, lockedStandard: locked
@@ -1356,6 +1430,7 @@ public actor MIDIPlayerEngine {
         live.mt32ROMSet = built.mt32ROMSet
         live.oplMode = buildOplMode
         live.routing = newRouting
+        live.perSegmentStandards = segmentStandards
         live.diagnostics += newRouting.diagnostics
         live.diagnostics += resolutionDiagnostics
         live.tracker = newTracker
@@ -1363,7 +1438,7 @@ public actor MIDIPlayerEngine {
         live.keyframes = rebuilt.keyframes
         let loopData = SongPreparer.buildLoopData(
             prepared: song.prepared, keyframes: live.keyframes, baseEngines: live.baseEngines,
-            backends: live.backends, isMT32: target == .mt32
+            backends: live.backends, isMT32: target == .mt32, arena: song.arena
         )
         live.loopApplies = loopData.applies
         live.loopNeedsPacing = loopData.needsPacing
@@ -1550,6 +1625,19 @@ public actor MIDIPlayerEngine {
 
     /// Backend actually sounding, after a load or a switch.
     public func liveBackendID() -> BackendID? { current?.backendIDs.first }
+
+    /// Read the adopted device, never the preferred model (which may have failed to load).
+    public func liveSourceName() -> String? {
+        guard let song = current, let id = song.backendIDs.first else { return nil }
+        switch id {
+        case .mt32:
+            return song.mt32ROMSet?.controlDescription.replacingOccurrences(of: " Control", with: "") ?? "MT-32"
+        case .opna: return "YM2203"
+        case .mu2000: return "MU-2000"
+        case .coremidi: return "MIDI OUT"
+        default: return song.backends.first?.displayName
+        }
+    }
 
     /// User-selected WOPL bank path for ymf262 (nil = bundled DMXOPL
     /// builtin, ymfmidi model; a selected file keeps the AIL model).
@@ -1741,7 +1829,7 @@ public actor MIDIPlayerEngine {
         }
         let loopData = SongPreparer.buildLoopData(
             prepared: stillLive.prepared, keyframes: keyframes, baseEngines: bases,
-            backends: [built.backend], isMT32: true
+            backends: [built.backend], isMT32: true, arena: stillLive.arena
         )
         var live = stillLive
         live.backends = [built.backend]
@@ -2173,20 +2261,17 @@ public actor MIDIPlayerEngine {
 
 extension MIDIPlayerEngine {
     /// Resolves a selection to one backend (Phase 1: single-backend songs).
-    /// Automatic picks the PLAY5 (OPNA) backend for PLAY5 containers —
-    /// mirroring the load path, where the container wins over any
-    /// standard read — MT-32 only when every selected port reads MT-32
-    /// AND a ROM set resolves for the effective directory + machine
-    ///; otherwise FluidSynth + §5.6 fallback.
+    /// Like load, automatic honors the container, then XG and MT-32, before
+    /// considering GM/GS emulation. FluidSynth handles unsupported sources.
     fileprivate func resolveBackend(
-        _ selection: BackendSelection, standards: [MIDIStandard],
-        manualStandard: MIDIStandard? = nil, isPLAY5: Bool = false,
+        _ selection: BackendSelection, song: ActiveSong, manualStandard: MIDIStandard? = nil,
         mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil
     ) -> BackendID {
         let hasFakeMT32 = backendFactory.hasInjectedMT32Emulator
         switch selection {
         case .automatic:
-            if isPLAY5 { return .opna }
+            if song.metadata.container.isOPNA { return .opna }
+            let standards = song.perSegmentSource.flatMap { $0 }
             if (manualStandard == .xg
                 || (manualStandard == nil && !standards.isEmpty
                     && standards.allSatisfy { $0 == .xg }))
@@ -2206,7 +2291,10 @@ extension MIDIPlayerEngine {
                 hasFakeMT32
                 || MT32ROMCoordinator.mt32ROMsAvailable(
                     directory: mt32ROMDirectory, machineID: mt32MachineID)
-            return wantsMT32 && available ? .mt32 : .fluidsynth
+            if wantsMT32 { return available ? .mt32 : .fluidsynth }
+            return backendFactory.automaticGMGSBackend(
+                detected: song.detectedStandards, locked: manualStandard, profile: soundFontProfile,
+                explicit: song.explicitSoundFontPaths, embeddedDLS: song.embeddedDLS != nil)
         case .fixed(let id):
             return id
         }

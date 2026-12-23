@@ -14,7 +14,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 畫面
 
-**[2.0.2](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.2)｜GS 效果與聲道檢閱。** FluidSynth 新增 64 種 GS 插入效果。總譜和終端播放器可查看自訂音色與已啟用的效果，待播佇列底部也會顯示總時長。
+**[2.1.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.1.0)｜整合 88emu。** Sound Canvas 與 MT-32／CM-32L 共用整合版 88emu，可選擇自備 ROM 對應的機型。另改善 FluidSynth 的 GS／XG 效果、GeneralUser 音色回退與點陣顯示。
 
 | 畫面 | 看點 |
 | :---: | --- |
@@ -65,15 +65,21 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 支援的曲目格式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5、DK4）。
 
+補充說明：[效果器與 MIDI 控制指令報告](docs/EFFECTS_AND_MIDI.md) 收錄各音源的處理方式、ProFX 備援範圍、未支援指令與 SC-88Pro 校準數據。
+
 ### XG 支援度
+
+**支援範圍：** 有 MU-2000 ROM 時優先使用 S-MU2000，不疊加 ProFX。沒有 ROM 時，FluidSynth 以 SoundFont 播放，ProFX 依曲目指令近似部分 XG 殘響、合唱與 Variation（系統傳送或單一聲部插入），包含延遲、調變、失真與等化。未指定效果時不額外套用音場。這不是完整 MU-2000 模擬，不涵蓋全部音色、獨立插入效果器或參數。
+
+**Roland ROM。** 在「設定 → ROM」選擇自備的 Sound Canvas 資料夾或 ZIP／7z，指定已辨識的機型或使用自動選擇（優先 SC-88Pro）。下次以自動模式載入 GM／GS 時優先使用 88emu；缺少可用 ROM 時回退至 FluidSynth。指定音色庫仍優先。MT-32／CM-32L 也使用 88emu，需備妥對應控制、PCM 與殘響 ROM。ProFX 僅處理 FluidSynth。
 
 XG 曲目在備妥 MU-2000 ROM 時會自動導流至 S-MU2000 模擬核心（BSD-3-Clause，著作權與第三方來源見 `THIRD_PARTY_LICENSES.md`）。程式不含 Yamaha ROM；使用者須自行合法取得並於「設定 → ROM」匯入。缺少 ROM 時會跳出提示並提供前往設定的入口，同時改以相容 SoundFont 備援播放（不含 XG 原廠效果層，聽感不等同 MU-2000）。
 
 | 項目 | 支援度 |
 |---|---|
 | 自動辨識、手動指定、介面顯示 | 完整 |
-| XG SysEx、音色與鼓組（含變化音色／SFX）、效果器（殘響／合唱／Variation／插入效果）與逐鍵鼓組參數 | 備妥 MU-2000 ROM 時由 S-MU2000 核心完整處理 |
-| 缺少 MU-2000 ROM 時的備援播放 | 以 GM/GS 相容 SoundFont 備援播放，並提示使用者前往設定匯入 ROM |
+| XG SysEx、音色與鼓組（含變化音色／SFX）、效果器（殘響／合唱／Variation／插入效果）與逐鍵鼓組參數 | 備妥 MU-2000 ROM 時由 S-MU2000 核心處理 |
+| 缺少 MU-2000 ROM 時的備援播放 | FluidSynth + 相容 SoundFont，ProFX 補充部分 XG 效果，並提示前往設定匯入 ROM |
 
 後續規劃：
 
@@ -169,7 +175,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### スクリーンショット
 
-**[2.0.2](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.2)｜GS エフェクトとチャンネル情報。** FluidSynth に 64 種類の GS インサーションエフェクトを追加しました。スコアと端末プレーヤーでカスタム音色と有効なエフェクトを確認でき、再生キューの下部に合計時間が表示されます。
+**[2.1.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.1.0)｜88emu を統合。** Sound Canvas と MT-32／CM-32L が共通の 88emu を使用し、お手持ちの ROM に対応する機種を選択できます。FluidSynth の GS／XG エフェクト、GeneralUser の代替音色、ドット表示も改善しました。
 
 | 画面 | 見どころ |
 | :---: | --- |
@@ -219,7 +225,13 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 対応する曲の形式：`.mid`、`.midi`、`.smf`、`.rmi`、`.kar`、`.m`（PLAY5、DK4）。
 
+補足資料：[エフェクトと MIDI 制御メッセージの対応レポート（繁体字中国語）](docs/EFFECTS_AND_MIDI.md) では、音源別の処理、ProFX による代替再生の範囲、未対応のメッセージ、SC-88Pro との比較測定結果を紹介しています。
+
 ### XG 対応状況
+
+**対応範囲：** MU-2000 ROM があれば S-MU2000 を優先し、ProFX は重ねません。ROM がない場合は FluidSynth と SoundFont で再生し、曲の指定に応じて ProFX が一部の XG リバーブ、コーラス、バリエーション（システム送信または単一パートへの挿入）を近似します。ディレイ、変調、歪み、EQ などが対象です。指定のない音場効果は追加しません。MU-2000 の全音色、独立したインサーションエフェクトや全パラメーターを再現するものではありません。
+
+**Roland ROM。** 「設定 → ROM」で Sound Canvas のフォルダまたは ZIP／7z を選び、検出された機種または自動（SC-88Pro 優先）を指定します。次回の GM／GS 自動読み込みでは 88emu を優先し、ROM 不足時は FluidSynth に戻ります。指定 SoundFont は優先されます。MT-32／CM-32L も 88emu を使用し、対応する制御、PCM、リバーブ ROM が必要です。ProFX は FluidSynth 専用です。
 
 MU-2000 ROM が設定されている場合、XG 曲は S-MU2000 シミュレーションコアへ自動的に振り分けます（BSD-3-Clause、著作権と第三者ソフトウェアの情報は `THIRD_PARTY_LICENSES.md` を参照）。Yamaha の ROM は同梱しません。利用者が適法に所有するハードウェアから取得し、「設定 → ROM」から読み込んでください。ROM がない場合は設定画面への案内付きで通知を表示し、互換 SoundFont によるフォールバック再生に切り替わります（MU-2000 と同じ音・エフェクトにはなりません）。
 
@@ -227,7 +239,7 @@ MU-2000 ROM が設定されている場合、XG 曲は S-MU2000 シミュレー�
 |---|---|
 | 自動認識、手動指定、画面表示 | 完全 |
 | XG SysEx、音色・ドラムキット（バリエーション／SFX を含む）、エフェクト（リバーブ／コーラス／バリエーション／インサーション）、キーごとのドラム制御 | MU-2000 ROM 導入時に S-MU2000 コアで処理 |
-| MU-2000 ROM 未導入時のフォールバック再生 | GM/GS 互換 SoundFont で再生し、ROM 設定への案内を表示 |
+| MU-2000 ROM 未導入時のフォールバック再生 | FluidSynth と互換 SoundFont、ProFX による一部 XG エフェクト。ROM 設定への案内を表示 |
 
 今後の予定：
 
@@ -321,7 +333,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Screenshots
 
-**[2.0.2](https://github.com/cplus02/retro_music_player/releases/tag/v2.0.2) | GS effects and channel details.** FluidSynth now supports 64 GS insertion effects. The score and terminal player show custom presets and active effects, and the queue footer shows total duration.
+**[2.1.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.1.0) | Integrated 88emu.** Sound Canvas and MT-32/CM-32L now share the integrated 88emu engine. Choose a model supported by your own ROMs. This release also improves GS/XG effects in FluidSynth, GeneralUser fallback voices and dot-matrix displays.
 
 | Screen | Highlights |
 | :---: | --- |
@@ -370,7 +382,13 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 Supported song formats: `.mid`, `.midi`, `.smf`, `.rmi`, `.kar`, `.m` (PLAY5, DK4).
 
+Further reading: [Effects and MIDI control report (Traditional Chinese)](docs/EFFECTS_AND_MIDI.md) covers each playback path, ProFX fallback behavior, unsupported messages, and SC-88Pro calibration measurements.
+
 ### XG Support
+
+**Scope:** With MU-2000 ROMs, RMP prefers S-MU2000 and does not layer ProFX on top. Without ROMs, FluidSynth plays the SoundFont and ProFX approximates selected XG reverb, chorus and Variation effects requested by the song. Variation supports system sends or insertion on one part, including delay, modulation, distortion and EQ. No extra ambience is added by default. This is not full MU-2000 emulation and does not reproduce all voices, separate insertion processors or every parameter.
+
+**Roland ROMs.** In Settings → ROM, choose your Sound Canvas folder or ZIP/7z, then a detected model or Automatic (SC-88Pro preferred). On the next automatic GM/GS load, RMP prefers 88emu and falls back to FluidSynth if ROMs are unavailable. Explicit SoundFonts take precedence. MT-32/CM-32L also use 88emu and require matching control, PCM and reverb ROMs. ProFX applies only to FluidSynth.
 
 When MU-2000 ROMs are configured, XG songs are routed automatically to the S-MU2000 emulation core (BSD-3-Clause; see `THIRD_PARTY_LICENSES.md` for copyright and upstream attribution). This project does not bundle Yamaha ROMs; obtain them legally from your own hardware and import them under **Settings → ROM**. When MU-2000 ROMs are missing, the app shows a prompt with a link to Settings and falls back to compatible SoundFont playback (without XG's original effect engine, so it does not sound identical to an MU-2000).
 
@@ -378,7 +396,7 @@ When MU-2000 ROMs are configured, XG songs are routed automatically to the S-MU2
 |---|---|
 | Auto-detection, manual selection, UI display | Full |
 | XG SysEx, voices & drum kits (including variations/SFX), effects (reverb/chorus/variation/insertion), per-key drum control | Handled by the S-MU2000 core when MU-2000 ROMs are supplied |
-| Fallback when MU-2000 ROMs are missing | Compatible GM/GS SoundFont playback with a Settings prompt to import ROMs |
+| Fallback when MU-2000 ROMs are missing | FluidSynth + compatible SoundFont with partial XG effects via ProFX and a Settings prompt to import ROMs |
 
 Planned for later:
 

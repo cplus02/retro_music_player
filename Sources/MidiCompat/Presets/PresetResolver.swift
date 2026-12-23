@@ -186,7 +186,14 @@ public struct PresetResolver: Sendable {
     /// remap tables. `CompatEngine.init` warms them via `PresetTables.warm()`.
     public func select(_ query: PresetQuery, in catalog: PresetCatalog) -> PresetSelection {
         let program = query.program & 0x7F
-        if isDrumQuery(query) {
+        let drum = isDrumQuery(query, generalUserOnly: catalog.generalUserOnly)
+        if catalog.generalUserOnly, let pc = GeneralUserMap.extendedProgram(query, drum: drum),
+            let hit = catalog.lookup(bank: 129, program: pc)
+        {
+            return selected(hit, bank: 129, program: pc, query: query, program: program,
+                            isDrum: drum, kind: .staticTableRemap)
+        }
+        if drum {
             return selectDrum(query, program: program, catalog: catalog)
         }
         switch query.standard {
@@ -203,6 +210,9 @@ public struct PresetResolver: Sendable {
             if query.cc0 == 121 {
                 let lsb = query.cc32 ?? 0
                 var candidates = Candidates()
+                if catalog.generalUserOnly, let bank = GeneralUserMap.gm2Bank(lsb, program) {
+                    candidates.append(bank: bank, program: program, kind: .staticTableRemap)
+                }
                 candidates.append(bank: lsb, program: program, kind: nil)
                 candidates.append(
                     bank: 0, program: program, kind: lsb == 0 ? nil : .variationToCapital
@@ -223,6 +233,18 @@ public struct PresetResolver: Sendable {
             let msb = query.cc0 ?? 0
             let sub = msb & 0x78  // S02 Spike 3: sub-capital retained.
             var candidates = Candidates()
+            if catalog.generalUserOnly, msb == 126 || msb == 127 {
+                let target = GeneralUserMap.cm(msb, program)
+                candidates.append(bank: target.bank, program: target.program, kind: .staticTableRemap)
+                if target.bank != 0 {
+                    candidates.append(bank: 0, program: target.program, kind: .variationToCapital)
+                }
+                // Never descend into GU bank 120 (percussion) on a melodic part.
+                return selectChain(
+                    candidates, query: query, program: program, isDrum: false,
+                    catalog: catalog, missReason: .missingMelodicPreset
+                )
+            }
             candidates.append(bank: msb, program: program, kind: nil)
             if sub != msb, sub != 0 {
                 candidates.append(bank: sub, program: program, kind: .variationToCapital)
@@ -236,7 +258,8 @@ public struct PresetResolver: Sendable {
             )
         case .xg:
             if catalog.generalUserOnly,
-                let target = GeneralUserMap.voice(query.cc0 ?? 0, query.cc32 ?? 0, program),
+                let target = GeneralUserMap.voice(query.cc0 ?? 0, query.cc32 ?? 0, program)
+                    ?? GeneralUserMap.extraXG(query.cc0 ?? 0, query.cc32 ?? 0, program),
                 let hit = catalog.lookup(bank: target.bank, program: target.program)
             {
                 return selected(
@@ -316,7 +339,7 @@ public struct PresetResolver: Sendable {
 
     // MARK: - Drums
 
-    private func isDrumQuery(_ query: PresetQuery) -> Bool {
+    private func isDrumQuery(_ query: PresetQuery, generalUserOnly: Bool) -> Bool {
         if query.isDrumPart { return true }
         switch query.standard {
         case .xg:
@@ -324,11 +347,8 @@ public struct PresetResolver: Sendable {
         case .gm2:
             return query.cc0 == 120
         case .gs:
-            // PreScanner interpretation: on SC hardware, selecting bank 127 makes any
-            // part a drum part. §5.4 lists no GS bank trigger, but routing
-            // (127, prog) through the melodic chain could sound a wrong kit as
-            // melodic; the drum chain is the musically safe route.
-            return query.cc0 == 127
+            // Preserve the legacy kit convention for third-party catalogs only.
+            return !generalUserOnly && query.cc0 == 127
         case .gm1, .mt32:
             return false
         }

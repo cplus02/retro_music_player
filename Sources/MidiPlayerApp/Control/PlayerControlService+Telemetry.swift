@@ -93,6 +93,15 @@ extension PlayerControlService {
 
     func telemetryDict() async -> [String: Any] {
         var dict = await statusDict()
+        let lcd = RetroLCDFormatting.lines(vm.retroLCDInput)
+        let title = vm.hasSong ? lcd.title : "RETRO MUSIC PLAYER"
+        if terminalLCD?.title != title {
+            terminalLCD = (title, LCDDotRun.terminalRows(title))
+        }
+        dict["lcdTitle"] = title
+        dict["lcdDots"] = terminalLCD?.rows ?? []
+        dict["lcdSource"] = lcd.source ?? ""
+        dict["lcdStandard"] = lcd.standard
         let playing = dict["isPlaying"] as? Bool == true
         let rawScore = vm.scoreSeconds(at: Date())
         let score = rawScore.isFinite ? max(rawScore, 0) : 0

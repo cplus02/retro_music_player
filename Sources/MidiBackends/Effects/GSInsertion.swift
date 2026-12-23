@@ -50,6 +50,8 @@ final class GSInsertion {
     private var current: (any GSInsertionProcessor)?
     private var type: UInt16 = 0
     private var parameters = SIMD32<UInt8>(repeating: 0xFF)
+    private var selection: UInt32 = 0
+    private var offsets = SIMD2<Int8>.zero
     private(set) var parts: UInt16 = 0
     private(set) var reverb: Float = 0
     private(set) var chorus: Float = 0
@@ -82,6 +84,8 @@ final class GSInsertion {
         parts = 0
         type = 0
         parameters = .init(repeating: 0xFF)
+        selection = 0
+        offsets = .zero
         reverb = 0
         chorus = 0
         delay = 0
@@ -112,15 +116,35 @@ final class GSInsertion {
             default: current = nil  // Thru or unknown: preserve all original part routing.
             }
         }
-        // A repeated type select can restore previously edited parameters.
-        let reload = changed || (3...22).contains { values[$0] == 0xFF && parameters[$0] != 0xFF }
+        // Compare the authored bytes for reselect, not the effective values:
+        // returning a controller to zero must not reset the DSP or its tails.
+        let reload = changed || selection != params.insertionSelection
+            || (3...22).contains { values[$0] == 0xFF && parameters[$0] != 0xFF }
         if reload { current?.setType(type) }
-        for i in 3...22 where values[i] < 128 && (reload || parameters[i] != values[i]) {
-            current?.setParameter(i - 3, value: values[i])
+        var previous = reload ? SIMD32<UInt8>(repeating: 0xFF) : parameters
+        var next = values
+        if params.insertionOffsets != .zero || offsets != .zero {
+            GSInsertionControl.apply(type, reload ? .zero : offsets, to: &previous)
+            if reload && params.insertionOffsets != .zero {
+                // The upstream reset settles rotors and initial 3D positions
+                // with control already applied, before any explicit edits.
+                var factory = SIMD32<UInt8>(repeating: 0xFF)
+                GSInsertionControl.apply(type, params.insertionOffsets, to: &factory)
+                applyChanges(factory, from: previous)
+                switch type {
+                case 0x0122, 0x0300, 0x1104, 0x1107, 0x0170, 0x0171: current?.reset()
+                default: break
+                }
+                previous = factory
+            }
+            GSInsertionControl.apply(type, params.insertionOffsets, to: &next)
         }
+        applyChanges(next, from: previous)
         if parts != 0 && params.insertionParts == 0 { current?.reset() }
         parts = current == nil ? 0 : params.insertionParts
         parameters = values
+        selection = params.insertionSelection
+        offsets = params.insertionOffsets
         // SC-88Pro 40 03 17: assigned parts use one EFX return, not their
         // individual CC91 sends. Only an unwritten byte takes the default.
         func gain(_ i: Int, initial: UInt8 = 0) -> Float {
@@ -130,6 +154,12 @@ final class GSInsertion {
         reverb = gain(0x17, initial: gsMode ? 40 : 0)
         chorus = gain(0x18)
         delay = gain(0x19)
+    }
+
+    private func applyChanges(_ next: SIMD32<UInt8>, from previous: SIMD32<UInt8>) {
+        for i in 3...22 where next[i] < 128 && previous[i] != next[i] {
+            current?.setParameter(i - 3, value: next[i])
+        }
     }
 
     /// Reuse the first assigned part's stereo pair for the single EFX return.

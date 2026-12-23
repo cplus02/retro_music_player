@@ -1,35 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// MT-32 backend — libmt32emu (BYOR) behind the MT32Emulator seam with
-// sample-count SysEx pacing and shadow-diff state restore (§6.3/§6.4).
-//
-// Design notes (all verified against the vendored munt sources):
-// - Short messages go straight to play_msg (never play_msg_now, which loses
-//   note-ons that need a poly abort) when the pacer is idle, and queue behind
-//   any pending paced traffic in FIFO wire order whenever the pacer is
-//   non-empty. That preserves zero-latency steady playback while preventing
-//   live shorts from overtaking an in-flight reset (DT1 + CC7/CC10 defaults)
-//   or mid-song SysEx timbre uploads. Ordering guard: send() pops already-due
-//   paced messages before every event so anything due at the current clock
-//   lands first.
-// - reset() restores §5.5 CC7=100/CC10=64 as paced shorts because the
-//   All-Parameters-Reset restores the device's own patch level and pan.
-//   The DT1 itself resets expression and pitch bend (munt Part.cpp).
-//   Bend range stays timbre-owned; sending RPN would clobber it.
-// - allNotesOff uses the library's native CC123; allSoundOff adds tracked
-//   per-note offs (state-preserving; one-shot partials decay naturally).
-// - render() order per block: diff-step (enqueue from block-start clock) →
-//   advance clock → pop due + deliver + record shadow → synth render →
-//   5 ms port gain + pre-gain peak.
+// MT-32 / CM-32L: 88emu runs the board firmware, DAC and reverb. Queue
+// uploads and subsequent shorts in wire order, rendering up to each due
+// sample. The last packet must finish on the emulated UART before play.
 
-import CMT32Emu
 import MidiCompat
 import MidiEngineCore
 import Synchronization
 
-// MARK: - DAC mode (ticket: Clean / Accurate)
-
-/// DAC input mode: clean (double-volume NICE, no bit tricks) or accurate
-/// (generation-matched bit reordering for the loaded ROM family).
+/// Legacy configuration retained for injected emulators. The actual LA
+/// board determines its DAC generation and partial count in 88emu.
 public enum MT32DACMode: Sendable, Equatable {
     case clean
     case accurate
@@ -37,10 +16,12 @@ public enum MT32DACMode: Sendable, Equatable {
 
 // MARK: - Emulator seam (real lib + test fake)
 
-/// The synth behind MT32Backend: the real libmt32emu engine or a test fake.
+/// The synth behind MT32Backend: the 88emu LA board or a test fake.
 /// Lets unit tests verify pacing frames, shadow diffs, gating and ready
 /// seeks end to end with zero copyrighted bytes anywhere.
 public protocol MT32Emulator: AnyObject, Sendable {
+    var listeningTrimDB: Float { get }
+    var waitsForWire: Bool { get }
     var isOpen: Bool { get }
     var actualSampleRate: Double { get }
     func loadROMs(_ set: MT32ROMSet) throws
@@ -55,146 +36,55 @@ public protocol MT32Emulator: AnyObject, Sendable {
 }
 
 extension MT32Emulator {
+    public var listeningTrimDB: Float { 0 }
+    public var waitsForWire: Bool { false }
     public func memoryByte(atLinear address: UInt32) -> UInt8? { nil }
 }
 
-/// Real libmt32emu engine (48 kHz Float32 stereo via the bundled resampler).
-public final class LibMT32EmuEngine: MT32Emulator, @unchecked Sendable {
-    private var context: MT32EmulatorContext?
-
-    /// Emulator-side attenuation (−6 dB) applied before the DAC clip; undone
-    /// exactly (×2, a power of two) in `renderFloat`.
-    private static let headroomGain: Float = 0.5
-
-    public init() {}
-
-    deinit {
-        if let context {
-            mt32emu_close_synth(context)
-            mt32emu_free_context(context)
+private final class Emu88MT32Engine: MT32Emulator, @unchecked Sendable {
+    private var roms: MT32ROMSet?
+    private var synth: Emu88Synth?
+    // The measured calibration belongs to the physical LA board, not injected synths.
+    var listeningTrimDB: Float {
+        guard let roms else { return -7.7 }
+        switch MT32ROMManager.deviceKey(for: roms) {
+        case "cm32l": return -7.8
+        case "mt322x": return -7.7
+        default: return 0
         }
     }
+    let waitsForWire = true
+    var isOpen: Bool { synth != nil }
+    private(set) var actualSampleRate: Double = 0
 
-    public var isOpen: Bool {
-        guard let context else { return false }
-        return mt32emu_is_open(context).rawValue != MT32EMU_BOOL_FALSE.rawValue
+    func loadROMs(_ set: MT32ROMSet) throws {
+        roms = set
     }
 
-    public var actualSampleRate: Double {
-        guard let context else { return 0 }
-        return Double(mt32emu_get_actual_stereo_output_samplerate(context))
-    }
-
-    public func loadROMs(_ set: MT32ROMSet) throws {
-        let context = try ensureContext()
-        guard MT32ROMManager.load(set: set, into: context) else {
-            throw EngineError.romUnavailable
+    func open(sampleRate: Double, partials: Int, dacGeneration: Int) throws {
+        guard let roms else { throw EngineError.romUnavailable }
+        synth = try MT32ROMManager.withROMDirectory(for: roms) { directory in
+            try Emu88Synth(
+                directory: directory, deviceKey: MT32ROMManager.deviceKey(for: roms),
+                sampleRate: sampleRate)
         }
+        actualSampleRate = sampleRate
     }
 
-    public func open(sampleRate: Double, partials: Int, dacGeneration: Int) throws {
-        let context = try ensureContext()
-        mt32emu_set_partial_count(context, UInt32(clamping: partials))
-        // Headroom: the 16-bit renderer hard-clips at the DAC (±32767), which
-        // crackles on loud passages (runs of rail-pinned samples). Run the
-        // emulator `headroomGain` quieter and restore the level in float
-        // (`renderFloat`), so overs reach the output limiter unclipped.
-        mt32emu_set_output_gain(context, mt32emu_get_output_gain(context) * Self.headroomGain)
-        mt32emu_set_reverb_output_gain(
-            context, mt32emu_get_reverb_output_gain(context) * Self.headroomGain
-        )
-        mt32emu_set_dac_input_mode(context, dacConstant(generation: dacGeneration))
-        mt32emu_set_analog_output_mode(
-            context, mt32emu_get_best_analog_output_mode(sampleRate)
-        )
-        mt32emu_set_stereo_output_samplerate(context, sampleRate)
-        mt32emu_set_midi_delay_mode(context, MT32EMU_MDM_IMMEDIATE)
-        // Sized for seek/restore bursts (hundreds of shorts + paced SysEx
-        // per block); the queue is drained by every render call.
-        _ = mt32emu_set_midi_event_queue_size(context, 8192)
-        mt32emu_configure_midi_event_queue_sysex_storage(context, 65536)
-        mt32emu_preallocate_reverb_memory(context, MT32EMU_BOOL_TRUE)
-        let rc = mt32emu_open_synth(context).rawValue
-        if rc == MT32EMU_RC_MISSING_ROMS.rawValue {
-            throw EngineError.romUnavailable
-        }
-        guard rc == MT32EMU_RC_OK.rawValue else {
-            throw EngineError.backendInitFailed("mt32emu_open_synth failed (rc=\(rc))")
-        }
-        let actual = mt32emu_get_actual_stereo_output_samplerate(context)
-        guard Double(actual) == sampleRate else {
-            mt32emu_close_synth(context)
-            throw EngineError.backendInitFailed(
-                "MT-32 actual rate \(actual) != requested \(sampleRate)"
-            )
-        }
+    func close() {
+        synth = nil
+        actualSampleRate = 0
     }
 
-    public func close() {
-        if let context {
-            mt32emu_close_synth(context)
+    func playMessage(_ packed: UInt32) { synth?.message(packed) }
+    func playSysexNow(_ bytes: UnsafeBufferPointer<UInt8>) { synth?.sysex(bytes) }
+
+    func renderFloat(interleavedInto stream: UnsafeMutablePointer<Float>, frameCount: Int) {
+        guard let synth else {
+            stream.initialize(repeating: 0, count: frameCount * 2)
+            return
         }
-    }
-
-    /// Messages go through libmt32emu's MIDI event queue (stamped "now"),
-    /// never `play_*_now`: a note-on whose key still sounds (single-assign
-    /// parts) first aborts the old poly, and the synth then has to replay the
-    /// note-on once the abort finishes. Only the render-driven queue can do
-    /// that; a direct `_now` call silently loses the note — and every
-    /// note-on arriving during the abort — which is the "notes vanish at a
-    /// regular pattern" bug on every MT-32 song. `_now` stays as the
-    /// fallback for a full queue (degraded, never worse than before).
-    public func memoryByte(atLinear address: UInt32) -> UInt8? {
-        guard let context else { return nil }
-        // Munt leaves the destination untouched when closed or unmapped.
-        var byte: UInt8 = 0xFF
-        mt32emu_read_memory(context, address, 1, &byte)
-        return byte == 0xFF ? nil : byte
-    }
-
-    public func playMessage(_ packed: UInt32) {
-        guard let context, isOpen else { return }
-        if mt32emu_play_msg(context, packed).rawValue != MT32EMU_RC_OK.rawValue {
-            mt32emu_play_msg_now(context, packed)
-        }
-    }
-
-    public func playSysexNow(_ bytes: UnsafeBufferPointer<UInt8>) {
-        guard let context, isOpen, let base = bytes.baseAddress else { return }
-        let count = UInt32(clamping: bytes.count)
-        if mt32emu_play_sysex(context, base, count).rawValue != MT32EMU_RC_OK.rawValue {
-            mt32emu_play_sysex_now(context, base, count)
-        }
-    }
-
-    public func renderFloat(
-        interleavedInto stream: UnsafeMutablePointer<Float>, frameCount: Int
-    ) {
-        guard let context, isOpen, frameCount > 0 else { return }
-        mt32emu_render_float(context, stream, UInt32(clamping: frameCount))
-        let makeup = 1 / Self.headroomGain
-        for i in 0..<(frameCount * 2) { stream[i] *= makeup }
-    }
-
-    private func ensureContext() throws -> MT32EmulatorContext {
-        if let context { return context }
-        guard
-            let created = mt32emu_create_context(
-                MT32ROMManager.nullReportHandler(), nil
-            )
-        else {
-            throw EngineError.backendInitFailed("mt32emu_create_context failed")
-        }
-        context = created
-        return created
-    }
-
-    private func dacConstant(generation: Int) -> mt32emu_dac_input_mode {
-        switch generation {
-        case 1: return MT32EMU_DAC_GENERATION1
-        case 2: return MT32EMU_DAC_GENERATION2
-        default: return MT32EMU_DAC_NICE
-        }
+        synth.render(stream, frames: frameCount)
     }
 }
 
@@ -202,8 +92,8 @@ public final class LibMT32EmuEngine: MT32Emulator, @unchecked Sendable {
 
 /// MT-32 backend: single 16-channel port, native MIDI in, paced SysEx.
 /// Control-side: init/loadROMs/configure/setActiveArena/beginDiff are
-/// called pre-adopt or through RT commands (never raced). RT: send/render/
-/// reset/allNotesOff/allSoundOff/setMasterVolume are zero-alloc, lock-free.
+/// called pre-adopt or through RT commands (never raced). The Swift pacer
+/// and render buffers are allocated up front; 88emu owns its internal queues.
 public final class MT32Backend: PeakReportingBackend, PacingBackend,
     ArenaConsumingBackend, @unchecked Sendable
 {
@@ -226,7 +116,7 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
     private static let maxPopSpins = 8
 
     public let id = "mt32"
-    public let listeningTrimDB: Float = -3.3
+    public var listeningTrimDB: Float { emulator.listeningTrimDB }
     public let displayName = "MT-32"
     public let supportedPortCount = 1
     public let capabilities: BackendCapabilities = [.masterVolume, .rawSysEx, .nativeSustainPedal]
@@ -239,7 +129,8 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
 
     private var arena: PayloadArena?
     private var shadow = MT32ShadowMemory()
-    private var pacer = MT32SysExPacer()
+    private var pacer: MT32SysExPacer
+    private var groupMParts: UInt8 = 0
     private var differ = MT32ShadowDiffer()
     private var chaseShorts: [MT32ChaseShort] = []
     private var chaseIndex = 0
@@ -261,10 +152,7 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
     private var mixPeak: (l: Float, r: Float) = (0, 0)
     private var activeCounts = [UInt8](repeating: 0, count: 16)
     private var sounding = [UInt64](repeating: 0, count: 128)
-    /// Per-channel CC64 hold-pedal state and pedal-held note count (munt
-    /// transitions Note Off under CC64 into POLY_Held; tracking this keeps
-    /// peak gating truthful during sustain and lets allSoundOff release held
-    /// notes before CC123, since munt's CC123 respects holdpedal).
+    /// Keep peaks active under CC64 and release held notes before CC123.
     private var sustainMask: UInt16 = 0
     private var sustainHeldCounts = [UInt8](repeating: 0, count: 16)
     /// All-Parameters-Reset DT1 (checksum 0x00; read-only, shared, RT-safe).
@@ -287,7 +175,8 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
         accelerateLoopRestore: Bool = false
     ) {
         self.accelerateLoopRestore = accelerateLoopRestore
-        self.emulator = emulator ?? LibMT32EmuEngine()
+        self.emulator = emulator ?? Emu88MT32Engine()
+        pacer = MT32SysExPacer(waitsForWire: self.emulator.waitsForWire)
         self.partialCount = min(256, max(1, partialCount))
         self.dacMode = dacMode
         interleaved.reserveCapacity(Self.maxRenderFrames * 2)
@@ -433,16 +322,14 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
 
     public func reset(port: UInt8, standard: MIDIStandard) {
         guard port == 0 else { return }
-        // Upstream parity (munt Synth.cpp): the device only resets on its own
+        // The device only resets on its own
         // Roland MT-32 All-Parameters-Reset DT1 (7F 00 00); GM/GS/XG/GM2
         // reset requests are dropped there, so they must not wipe custom
         // timbres / patch memory or re-send CC defaults here either. Only our
         // software tracking below (master gain) follows the generic reset;
         // note tracking stays truthful because the device keeps its notes.
         if standard == .mt32 {
-            // Keep §5.5 volume/pan behind the DT1 in wire order. Munt's
-            // Part::resetAllControllers already restores CC11=127 and
-            // centered bend; replaying them later overwrites live values.
+            // Order volume/pan behind the reset; do not overwrite live expression or bend.
             let hadPending = pacer.pendingCount > 0
             Self.resetDT1.withUnsafeBufferPointer { _ = pacer.enqueue($0) }
             for channel in 0..<16 {
@@ -499,7 +386,7 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
                 break  // Rhythm routing lives in the device's channel map.
             case .selectPreset, .pitchBendRange, .channelFineTuning,
                 .channelCoarseTuning, .modDepthRange,
-                .drumKeyParameter, .tuningSelect, .sf2Generator, .awe32Parameter,
+                .drumKeyParameter, .clearChannelDrumKeyParameters, .tuningSelect, .sf2Generator, .awe32Parameter,
                 .nativeParametersClear:
                 break  // Unreachable: caps exclude catalog/MTS paths.
             }
@@ -536,9 +423,7 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
     public func allSoundOff(port: UInt8?) {
         guard port == nil || port == 0 else { return }
         pacer.suppressPendingNoteOns()
-        // Maximally quiet, state-preserving: release active sustain pedals so
-        // munt's CC123 does not leave POLY_Held notes ringing, then send
-        // tracked offs + native CC123.
+        // Release active sustain pedals before tracked offs and CC123.
         for channel in 0..<16 {
             if sustainMask & (1 << UInt16(channel)) != 0 {
                 emulator.playMessage(pack(UInt8(0xB0 | channel), 64, 0))
@@ -667,10 +552,15 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
         // Read the applied patch, not queued SysEx or an unselected patch-bank entry.
         // Multiple melodic parts can share a channel; rhythm chooses by key instead.
         for part in UInt32(0)..<8 {
-            guard emulator.memoryByte(atLinear: MT32ShadowMemory.chanAssignBase + part) == channel
-            else { continue }
+            let assignment = emulator.memoryByte(atLinear: MT32ShadowMemory.chanAssignBase + part)
+                ?? assignedChannel(part)
+            guard assignment == channel else { continue }
             let patch = MT32ShadowMemory.patchTempBase + part * MT32ShadowMemory.patchTempStride
-            if emulator.memoryByte(atLinear: patch) == 2 { return true }  // Group M
+            if let group = emulator.memoryByte(atLinear: patch) {
+                if group == 2 { return true }
+            } else if groupMParts & (1 << part) != 0 {
+                return true
+            }
         }
         return false
     }
@@ -797,11 +687,20 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
                         sustainHeldCounts[Int(ch)] = 0
                     }
                 case 121, 124, 125, 126, 127:
-                    // Munt Synth.cpp: CC121 and CC124–127 release hold pedal.
+                    // CC121 and CC124–127 release the hold pedal.
                     sustainMask &= ~bit
                     sustainHeldCounts[Int(ch)] = 0
                 default:
                     break
+                }
+            }
+            if kind == 0xC0 {
+                // A PC copies the selected patch to each assigned part. Later bank
+                // edits do not change that part until the next program change.
+                let patch = MT32ShadowMemory.linearAddress(0x050000) + UInt32(data1) * 8
+                let group = shadow.image.value(atLinear: patch)
+                for part in UInt32(0)..<8 where assignedChannel(part) == ch {
+                    setGroupM(part, group == 2)
                 }
             }
             shadow.noteShort(status: status, data1: data1)
@@ -882,6 +781,16 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
         }
     }
 
+    // 88emu exposes MIDI, not a realtime board-memory read API.
+    private func assignedChannel(_ part: UInt32) -> UInt8 {
+        shadow.image.value(atLinear: MT32ShadowMemory.chanAssignBase + part) ?? UInt8(part + 1)
+    }
+
+    private func setGroupM(_ part: UInt32, _ enabled: Bool) {
+        let bit = UInt8(1) << part
+        if enabled { groupMParts |= bit } else { groupMParts &= ~bit }
+    }
+
     private func recordShadow(_ bytes: UnsafeBufferPointer<UInt8>) {
         guard bytes.count >= 11, bytes[1] == 0x41, bytes[3] == 0x16,
             bytes[4] == 0x12, bytes[bytes.count - 1] == 0xF7
@@ -890,6 +799,14 @@ public final class MT32Backend: PeakReportingBackend, PacingBackend,
             UInt32(bytes[5]) << 16 | UInt32(bytes[6]) << 8 | UInt32(bytes[7])
         if MT32ShadowMemory.isResetAddress(address) {
             clearVoices(resetSustain: true)
+            groupMParts = 0
+        } else if bytes[2] >= 0x10, bytes[5] == 0x03 {
+            let start = MT32ShadowMemory.linearAddress(address)
+            for part in UInt32(0)..<8 {
+                let patch = MT32ShadowMemory.patchTempBase + part * MT32ShadowMemory.patchTempStride
+                guard patch >= start, Int(patch - start) < bytes.count - 10 else { continue }
+                setGroupM(part, bytes[8 + Int(patch - start)] == 2)
+            }
         }
         shadow.noteSent(
             address: address, device: bytes[2],

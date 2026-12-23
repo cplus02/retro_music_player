@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CROMArchive
+import CryptoKit
+import MidiEngineKit
 import Foundation
 
 /// Owns temporary archive entries until preview is cancelled or committed.
@@ -10,7 +12,34 @@ final class ROMSource: Sendable {
 
     deinit { try? FileManager.default.removeItem(at: scratch) }
 
-    init(_ url: URL, mu: Bool) throws {
+    /// Use folders in place. Only promote a bounded, link-free archive after firmware
+    /// validation. Identical content reuses its private directory across imports.
+    static func resolveRoland(_ url: URL, into root: URL) throws -> (URL, [String]) {
+        let info = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard info.isSymbolicLink != true, url.standardizedFileURL.path != "/" else { throw CocoaError(.fileReadInvalidFileName) }
+        if info.isDirectory == true { return (url, RolandROM.scan(url)) }
+        let source = try ROMSource(url, mu: false, roland: true)
+        return try withExtendedLifetime(source) {
+            guard !source.files.isEmpty else { return (url, []) }
+            let models = RolandROM.scan(source.scratch)
+            guard !models.isEmpty else { return (url, []) }
+            var digest = SHA256()
+            for file in source.files {
+                try Task.checkCancellation()
+                digest.update(data: try Data(contentsOf: file, options: .mappedIfSafe))
+            }
+            let id = digest.finalize().map { String(format: "%02x", $0) }.joined()
+            let destination = root.appendingPathComponent(id, isDirectory: true)
+            let fm = FileManager.default
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            if !fm.fileExists(atPath: destination.path) {
+                try fm.moveItem(at: source.scratch, to: destination)
+            }
+            return (destination, RolandROM.scan(destination))
+        }
+    }
+
+    init(_ url: URL, mu: Bool, roland: Bool = false) throws {
         let fm = FileManager.default
         let root = scratch
         var result = [URL]()
@@ -18,6 +47,7 @@ final class ROMSource: Sendable {
         var entries = 50000
         let sizes: Set<Int> = mu ? [59369, 4583144, 2097152, 4194304, 8388608]
                                  : [32768, 65536, 131072, 262144, 524288, 1048576]
+        let accepted = roland ? sizes.union([2097152, 4194304, 8388608, 16777216, 33554432]) : sizes
         let invalid = CocoaError(.fileReadCorruptFile)
         func countEntry() throws {
             try Task.checkCancellation()
@@ -38,7 +68,7 @@ final class ROMSource: Sendable {
                 try countEntry()
                 let size = Int(archive_entry_size(entry))
                 guard archive_entry_filetype(entry) == S_IFREG, archive_entry_hardlink(entry) == nil,
-                      sizes.contains(size), let raw = archive_entry_pathname(entry) else { continue }
+                      accepted.contains(size), let raw = archive_entry_pathname(entry) else { continue }
                 let path = String(cString: raw)
                 let name = (path as NSString).lastPathComponent
                 guard !path.hasPrefix("/"), !path.split(separator: "/").contains(".."),
@@ -69,7 +99,7 @@ final class ROMSource: Sendable {
                     result.removeSubrange(start...)
                     if file == url || entries < 0 || Task.isCancelled { throw error }
                 }
-            } else if let size = info.fileSize, sizes.contains(size) {
+            } else if let size = info.fileSize, accepted.contains(size) {
                 guard size <= remaining else { throw invalid }
                 remaining -= size
                 result.append(file)

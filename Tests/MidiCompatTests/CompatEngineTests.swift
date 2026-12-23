@@ -215,6 +215,59 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     #expect(engine.channelState(port: 1, channel: 0)?.effectiveReverbSend == 85)
 }
 
+@Test func xgFallbackRejectsForeignGSEffectEdits() {
+    let caps: BackendCapabilities = [.nativeSynthParameters, .gsSystemEffects, .xgSystemEffects, .supplementalReverb, .reverb]
+    var engine = makeEngine(standard: .xg, caps: caps)
+    var arena = PayloadArena(), output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: caps)
+    for item: DecodedSysEx in [.gsRhythmPart(channel: 9, isDrum: true, map: 1),
+                               .gsDrumKey(map: 1, key: 36, parameter: .level, value: 0),
+                               .effect(.gsReverbMacro(5)), .gsInsertionType(0x0173),
+                               .gsPartSend(channel: 2, controller: 91, value: 100)] {
+        run(&engine, sysEx(item, arena: &arena), backend: backend, output: &output)
+    }
+    #expect(backend.calls.isEmpty && backend.events.isEmpty)
+    #expect(engine.portState(port: 0)?.effectParams == .fluidSynthDefault)
+    #expect(engine.channelState(port: 0, channel: 2)?.effectiveReverbSend == 0)
+}
+
+@Test func xgEffectsAreScopedAndRestored() throws {
+    for (standard, caps): (MIDIStandard, BackendCapabilities) in [
+        (.xg, [.nativeSynthParameters, .xgSystemEffects]), (.gs, [.xgSystemEffects]),
+        (.xg, []), (.xg, [.firmwareSysEx]), (.xg, [.gsSystemEffects]),
+    ] {
+        var engine = makeEngine(standard: standard, caps: caps)
+        var arena = PayloadArena()
+        let backend = RecordingBackend(supportedPortCount: 4, capabilities: caps)
+        var output = CompatOutput()
+        func apply(_ message: DecodedSysEx) {
+            run(&engine, sysEx(message, arena: &arena), backend: backend, output: &output)
+        }
+        apply(.xgEffect(address: 0x42, value: 1, low: 2))
+        apply(.xgEffect(address: 0x70, value: 12, low: nil))
+        apply(.xgEffect(address: 0x56, value: 33, low: nil))
+        apply(.xgEffect(address: 0x40, value: 5, low: 0))
+        apply(.xgPartEffect(channel: 3, address: 0x11, value: 65))
+        apply(.xgPartEffect(channel: 3, address: 0x13, value: 75))
+        guard standard == .xg, caps.contains(.xgSystemEffects) else {
+            #expect(backend.calls.isEmpty && backend.events.isEmpty)
+            continue
+        }
+        let params = try #require(engine.portState(port: 0)?.effectParams.xg)
+        #expect(params[0x42] == 255 && params[0x43] == 255 && params[0x70] == 255)
+        #expect(params[0x56] == 33 && params.dry[3] == 65 && params.dry[2] == 127)
+        #expect(engine.channelState(port: 0, channel: 3)?.effectiveReverbSend == 75)
+        run(&engine, cc(3, 94, 75), backend: backend, output: &output)
+        #expect(engine.channelState(port: 0, channel: 3)?.controllers[94] == 0)
+        apply(.xgEffect(address: 0x5A, value: 1, low: nil))
+        run(&engine, cc(3, 94, 83), backend: backend, output: &output)
+        #expect(engine.channelState(port: 0, channel: 3)?.controllers[94] == 83)
+        apply(.reset(.xg))
+        #expect(engine.portState(port: 0)?.effectParams.xg == XGEffectParameters())
+        #expect(engine.channelState(port: 0, channel: 3)?.controllers[94] == 0)
+    }
+}
+
 @Test func gsSystemEffectsStayOnSeparateBuses() {
     let caps: BackendCapabilities = [.nativeSynthParameters, .reverb, .chorus, .gsSystemEffects]
     var engine = makeEngine(standard: .gs, caps: caps)
@@ -272,12 +325,15 @@ private func runBackend(_ engine: inout CompatEngine, _ inputs: [CompatInput]) -
     #expect(engine.portState(port: 0)?.effectParams.reverbType == .delay)
     #expect(engine.channelState(port: 0, channel: 0)?.controllers[91] == 40)
     #expect(engine.channelState(port: 0, channel: 0)?.effectiveReverbSend == 40)
+    apply(.gsReverbPreLPF(6))
+    #expect(output.callCount == 1 && engine.portState(port: 0)?.effectParams.gsReverbPreLPF == 6)
     apply(.gsReverbDelayFeedback(0))
     #expect(engine.portState(port: 0)?.effectParams.reverbDelayFeedback == 0)
     apply(.gsReverbLevel(32))
     #expect(engine.portState(port: 0)?.effectParams.reverbLevel == 0.5)
     apply(.gsReverbCharacter(7))
     #expect(engine.portState(port: 0)?.effectParams.reverbDelayTimeMs == 112.40625)  // Character keeps Time 32
+    #expect(engine.portState(port: 0)?.effectParams.gsReverbPreLPF == 6)
     apply(.gsReverbMacro(5))
     #expect(engine.portState(port: 0)?.effectParams.reverbType == .plate)
     apply(.gsReverbMacro(3))
@@ -859,14 +915,78 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
     #expect(output.diagnostic == nil)
 }
 
-@Test func drumPanZeroKeepsDefault() {
-    var engine = makeEngine()
-    var output = CompatOutput()
-    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
-    for input in [cc(9, 99, 0x1C), cc(9, 98, 60), cc(9, 6, 0)] as [CompatInput] {
-        run(&engine, input, backend: backend, output: &output)
-    }
-    #expect(output.eventCount == 0 && output.diagnostic == .unsupportedDrumKeyParameter)
+@Test func drumPanZeroAndIndependentXGSends() {
+    var engine = makeEngine(standard: .xg)
+    let backend = runBackend(&engine, [
+        cc(9, 99, 0x1C), cc(9, 98, 127), cc(9, 6, 0),
+        cc(9, 99, 0x1D), cc(9, 98, 127), cc(9, 6, 10), cc(9, 38, 42),
+        cc(9, 99, 0x1E), cc(9, 98, 127), cc(9, 6, 20),
+        cc(9, 99, 0x1F), cc(9, 98, 127), cc(9, 6, 30),
+    ])
+    #expect(backend.events.map(\.event) == [
+        .drumKeyParameter(key: 127, parameter: .pan, value: 0),
+        .drumKeyParameter(key: 127, parameter: .reverbSend, value: 10),
+        .drumKeyParameter(key: 127, parameter: .chorusSend, value: 20),
+        .drumKeyParameter(key: 127, parameter: .delaySend, value: 30),
+    ])
+    #expect(engine.channelState(port: 0, channel: 9)?.drumEntries.count == 4)
+}
+
+@Test func gsDrumSetupTargetsAssignedPartsAndResetsOnMapOrKitChange() {
+    var engine = makeEngine(standard: .gs)
+    var arena = PayloadArena()
+    let map1 = sysEx(.gsDrumKey(map: 1, key: 36, parameter: .level, value: 90), arena: &arena)
+    let map2 = sysEx(.gsDrumKey(map: 2, key: 36, parameter: .pan, value: 20), arena: &arena)
+    let assign = sysEx(.gsRhythmPart(channel: 0, isDrum: true, map: 1), arena: &arena)
+    _ = runBackend(&engine, [assign])
+    let writes = runBackend(&engine, [map1, map2])
+    #expect(writes.events.map(\.channel) == [0, 9])
+    let change = sysEx(.gsRhythmPart(channel: 0, isDrum: true, map: 2), arena: &arena)
+    let changed = runBackend(&engine, [change, map2, cc(0, 121, 0)])
+    #expect(changed.events.first?.event == .clearChannelDrumKeyParameters)
+    #expect(engine.channelState(port: 0, channel: 0)?.drumEntries.count == 1)
+    #expect(engine.channelState(port: 0, channel: 0)?.drumValue(key: 36, parameter: .pan) == 20)
+    let kit = runBackend(&engine, [voice(.programChange, channel: 0, data1: 8)])
+    #expect(kit.events.first?.event == .clearChannelDrumKeyParameters)
+    #expect(engine.channelState(port: 0, channel: 0)?.drumEntries.isEmpty == true)
+    #expect(engine.channelState(port: 0, channel: 9)?.drumValue(key: 36, parameter: .level) == 90)
+    _ = runBackend(&engine, [sysEx(.reset(.gs), arena: &arena)])
+    #expect(engine.channelState(port: 0, channel: 9)?.drumEntries.isEmpty == true)
+    let resetWrites = runBackend(&engine, [map1])
+    #expect(resetWrites.events.map(\.channel) == [9])
+    var native = makeEngine(standard: .gs, caps: nativeCaps)
+    #expect(runBackend(&native, [map1]).events.isEmpty)
+    #expect(native.channelState(port: 0, channel: 9)?.drumEntries.isEmpty == true)
+}
+
+@Test func gsDrumChorusAndDelayLastWriteWinsAcrossSysExAndNRPN() {
+    var engine = makeEngine(standard: .gs)
+    var arena = PayloadArena()
+    let delay = sysEx(.gsDrumKey(map: 1, key: 40, parameter: .delaySend, value: 77), arena: &arena)
+    let sent = runBackend(&engine, [delay, cc(9, 99, 0x1E), cc(9, 98, 40), cc(9, 6, 80)])
+    #expect(sent.events.map(\.event) == [
+        .drumKeyParameter(key: 40, parameter: .chorusSend, value: 0),
+        .drumKeyParameter(key: 40, parameter: .delaySend, value: 77),
+        .drumKeyParameter(key: 40, parameter: .delaySend, value: 0),
+        .drumKeyParameter(key: 40, parameter: .chorusSend, value: 80),
+    ])
+    #expect(engine.channelState(port: 0, channel: 9)?.drumValue(key: 40, parameter: .delaySend) == 0)
+}
+
+@Test func gsDrumSendNativeOnlyForwardsOriginalCCs() {
+    var native = makeEngine(standard: .gs, caps: nativeCaps)
+    let backend = runBackend(&native, [
+        cc(9, 99, 0x1F), cc(9, 98, 40), cc(9, 6, 90),
+        cc(9, 99, 0x1E), cc(9, 98, 40), cc(9, 6, 20),
+    ])
+    #expect(backend.events.map(\.event) == [
+        .controlChange(controller: 99, value: 0x1F), .controlChange(controller: 98, value: 40),
+        .controlChange(controller: 6, value: 90), .controlChange(controller: 99, value: 0x1E),
+        .controlChange(controller: 98, value: 40), .controlChange(controller: 6, value: 20),
+    ])
+    let entries = native.channelState(port: 0, channel: 9)?.drumEntries
+    #expect(entries?.count == 1)
+    #expect(entries?.first?.parameter == .chorusSend)
 }
 
 @Test func drumNRPNMelodicIgnoredCatalogForwardedNative() {
@@ -918,6 +1038,32 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
         &engine, sysEx(.gsRhythmPart(channel: 9, isDrum: true, map: 1), arena: &arena),
         backend: backend, output: &output)
     #expect(backend.events.isEmpty)
+}
+
+@Test func gsGeneralUserRhythmSwitchWaitsForProgramChange() {
+    let src = PresetSourceID(rawValue: 1)
+    let catalog = PresetCatalog(entries: [
+        PresetEntry(source: src, bank: 0, program: 43, name: "Bass", isGeneralUser: true),
+        PresetEntry(source: src, bank: 0, program: 56, name: "Trumpet", isGeneralUser: true),
+        PresetEntry(source: src, bank: 128, program: 56, name: "SFX", isGeneralUser: true),
+    ])
+    var engine = makeEngine(standard: .gs, catalogs: [.gs: catalog])
+    var output = CompatOutput()
+    var arena = PayloadArena()
+    let backend = RecordingBackend(supportedPortCount: 4, capabilities: fullCaps)
+    func send(_ input: CompatInput) {
+        run(&engine, input, backend: backend, output: &output)
+    }
+    send(cc(0, 0, 127))
+    send(voice(.programChange, channel: 0, data1: 56))
+    #expect(backend.events.last?.event == .selectPreset(source: src, bank: 0, program: 43))
+    send(cc(0, 0, 0))
+    send(sysEx(.gsRhythmPart(channel: 0, isDrum: true, map: 1), arena: &arena))
+    #expect(backend.events.last?.event == .selectPreset(source: src, bank: 128, program: 56))
+    send(sysEx(.gsRhythmPart(channel: 0, isDrum: false, map: 0), arena: &arena))
+    #expect(backend.events.last?.event == .selectPreset(source: src, bank: 0, program: 43))
+    send(voice(.programChange, channel: 0, data1: 56))
+    #expect(backend.events.last?.event == .selectPreset(source: src, bank: 0, program: 56))
 }
 
 @Test func gsRhythmPartFlipUsesStoredNonZeroProgram() {

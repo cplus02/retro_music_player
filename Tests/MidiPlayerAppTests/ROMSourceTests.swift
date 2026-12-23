@@ -5,6 +5,24 @@ import MidiEngineKit
 import Testing
 
 @Suite struct ROMSourceTests {
+    @Test func rolandArchiveValidatesAndPersistsOnlyCompleteSets() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let bad = root.appendingPathComponent("bad.zip")
+        try Data([0, 1, 2]).write(to: bad)
+        let target = root.appendingPathComponent("import")
+        #expect(throws: Error.self) { try ROMSource.resolveRoland(bad, into: target) }
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        guard let input = ProcessInfo.processInfo.environment["RMP_ROLAND_ARCHIVE"] else { return }
+        let archive = URL(fileURLWithPath: input)
+        let (url, keys) = try ROMSource.resolveRoland(archive, into: target)
+        #expect(!keys.isEmpty)
+        #expect(RolandROM.scan(url) == keys)
+        #expect(try ROMSource.resolveRoland(archive, into: target).0 == url)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).count == 1)
+    }
+
     @Test func nestedFolderAndArchive() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -1,5 +1,5 @@
+import CEmu88
 import CFluidSynth
-import CMT32Emu
 import CYMFM
 import Foundation
 import MidiCompat
@@ -15,10 +15,12 @@ import Testing
     #expect(!v.isEmpty)
 }
 
-@Test func mt32emuVersion() {
-    let v = String(cString: mt32emu_get_library_version_string())
-    print("MT32Emu:", v)
-    #expect(!v.isEmpty)
+@Test func emu88VersionAndDevices() {
+    let version = String(cString: emu88_get_library_version_string())
+    print("88emu:", version)
+    #expect(!version.isEmpty)
+    #expect(emu88_get_device_count() > 0)
+    #expect(emu88_get_device_midi_port_count(emu88_device_id(EMU88_DEVICE_SC88)) == 2)
 }
 
 @Test func ymfm262NativeRate() {

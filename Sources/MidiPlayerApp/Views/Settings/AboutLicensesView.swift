@@ -26,6 +26,9 @@ public enum LicenseTextLoader {
     /// The full tech stack, mirroring THIRD_PARTY_LICENSES.md.
     public static let components: [LicenseComponent] = [
         LicenseComponent(
+            name: "RMP LCD CJK", version: "16.0.04", license: "OFL-1.1",
+            note: "GNU Unifont · © 1998–2025 Roman Czyborra, Paul Hardy et al."),
+        LicenseComponent(
             name: "FluidSynth", version: "2.6.4", license: "LGPL-2.1-or-later",
             note: L10n.tr("ui.7d358b2ae3")),
         LicenseComponent(
@@ -58,14 +61,11 @@ public enum LicenseTextLoader {
             name: "DMXOPL3 (dmxopl.wopl)", license: "MIT",
             note: "by Sneakernets · https://github.com/sneakernets/DMXOPL"),
         LicenseComponent(
-            name: "libmt32emu (munt)", version: "2.8.6", license: "LGPL-2.1-or-later",
-            note: L10n.tr("ui.253376341b")),
+            name: "88emu (Gearmulator)", version: "2.2.30", license: "GPL-3.0",
+            note: "https://github.com/dsp56300/gearmulator"),
         LicenseComponent(
             name: "S-MU2000", license: "BSD-3-Clause",
             note: "© 2026 tarboh · https://github.com/tarboh/S-MU2000"),
-        LicenseComponent(
-            name: "libsoxr", version: "0.1.3", license: "LGPL-2.1-or-later",
-            note: L10n.tr("ui.92058f51e3")),
         LicenseComponent(
             name: "libsndfile", version: "1.2.2", license: "LGPL-2.1-or-later",
             note: L10n.tr("ui.e625b0348e")),

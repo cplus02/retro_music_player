@@ -36,6 +36,22 @@ import Testing
 
     // Float32 impulse samples recorded from spessasus/spessasynth_core 4a6935c3
     // DefaultGSChorus at 48 kHz, level 64, mono input 1. Frames are zero-based.
+    @Test func gsStaticDelaysUseLongTapOnBothSides() {
+        let unit = GSChorusUnit()
+        unit.configure(sampleRate: 48_000)
+        for macro: UInt8 in [6, 7] {
+            unit.setMacro(macro, rateHz: 0, depthMs: 20, soundCanvas: true)
+            let explicit = impulse(unit, count: 2200)
+            #expect(explicit[1143].x > 0.9)
+            unit.reset()
+            unit.setMacro(macro, rateHz: 0, depthMs: 40, soundCanvas: true)
+            let wet = impulse(unit, count: 4400)
+            #expect(wet.firstIndex { $0 != .zero } == 2103)
+            #expect(wet.allSatisfy { $0.x == $0.y })
+            #expect((wet[4207].x > 0.5) == (macro == 7))
+        }
+    }
+
     @Test func macrosMatchReferenceTapsAndFeedbackWithMapperDefaults() {
         let unit = GSChorusUnit()
         unit.configure(sampleRate: 48_000)

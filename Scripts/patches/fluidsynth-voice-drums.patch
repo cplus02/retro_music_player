@@ -1,0 +1,346 @@
+Subject: [PATCH] Apply GS/XG drum NRPN controls per channel and note-on key
+
+Apply after fluidsynth-port-effects.patch. Keep SoundFont, modulator and
+channel generator values intact. Native sends scale the combined voice send;
+separate RMP output taps use the per-key multipliers and channel routing mask.
+
+--- a/include/fluidsynth/synth.h
++++ b/include/fluidsynth/synth.h
+@@ -101,6 +101,16 @@
+ FLUIDSYNTH_API int fluid_synth_set_gen(fluid_synth_t *synth, int chan,
+                                        int param, float value);
+ FLUIDSYNTH_API float fluid_synth_get_gen(fluid_synth_t *synth, int chan, int param);
++
++/* RMP: GS/XG drum NRPN MSB 0x14..0x1a or 0x1c..0x1f, raw data MSB
++ * 0..127 (-1 removes one override). Serialize with fluid_synth_process(). */
++FLUIDSYNTH_API int fluid_synth_set_drum_key(fluid_synth_t *synth, int chan, int key,
++        int msb, int value);
++FLUIDSYNTH_API int fluid_synth_clear_drum_keys(fluid_synth_t *synth, int chan);
++FLUIDSYNTH_API int fluid_synth_noteon_mapped(fluid_synth_t *synth, int chan, int key, int vel, int source);
++FLUIDSYNTH_API int fluid_synth_set_insert_taps(fluid_synth_t *synth, int chan, int enabled);
++/* Only at channel reset, after silencing the voices. */
++FLUIDSYNTH_API int fluid_synth_set_gs_drum_level(fluid_synth_t *synth, int chan, int enabled);
+ /** @} MIDI Channel Messages */
+ 
+ 
+--- a/src/synth/fluid_chan.c
++++ b/src/synth/fluid_chan.c
+@@ -69,6 +69,10 @@
+     int i, prognum, banknum;
+ 
+     chan->sostenuto_orderid = 0;
++    FLUID_MEMSET(chan->drum_keys, 0, sizeof(chan->drum_keys));
++    chan->drum_send_mask = 0;
++    chan->gs_drum_level = 0;
++    chan->insert_taps = chan->source_key_plus_one = 0;
+     /*--- Init poly/mono modes variables --------------------------------------*/
+     chan->mode = 0;
+     chan->mode_val = 0;
+--- a/src/synth/fluid_chan.h
++++ b/src/synth/fluid_chan.h
+@@ -142,6 +142,12 @@
+         enum fluid_gen_flags flags;
+         fluid_real_t val;
+     } override_gen_default[GEN_LAST];
++
++    /* RMP: [note-on key][NRPN MSB - 0x14], 0 = unset, 1..128 = value + 1. */
++    unsigned char drum_keys[128][12];
++    unsigned char gs_drum_level, insert_taps, source_key_plus_one;
++    /* Isolate the insertion part from other parts sharing the same sends. */
++    unsigned int drum_send_mask; /* bit (MSB - 0x1d) if any key specifies this send */
+ };
+ 
+ fluid_channel_t *new_fluid_channel(fluid_synth_t *synth, int num);
+--- a/src/synth/fluid_synth.c
++++ b/src/synth/fluid_synth.c
+@@ -7874,6 +7874,122 @@
+     FLUID_API_RETURN(FLUID_OK);
+ }
+ 
++/* RMP: update only affected voices, including sustained/releasing layers.
++ * Changing the set of routed sends also moves the other keys on this part. */
++static void
++fluid_synth_update_drum_keys_LOCAL(fluid_synth_t *synth, int chan, int key, int msb, int value)
++{
++    fluid_channel_t *channel = synth->channel[chan];
++    unsigned int old_mask = channel->drum_send_mask;
++    unsigned char previous[128][12];
++    int i, routing_changed;
++
++    if(key < 0)
++    {
++        FLUID_MEMCPY(previous, channel->drum_keys, sizeof(previous));
++        FLUID_MEMSET(channel->drum_keys, 0, sizeof(channel->drum_keys));
++        channel->drum_send_mask = 0;
++    }
++    else
++    {
++        int index = msb - 0x14;
++        if(channel->drum_keys[key][index] == value + 1)
++        {
++            return;
++        }
++        FLUID_MEMCPY(previous[key], channel->drum_keys[key], sizeof(previous[key]));
++        channel->drum_keys[key][index] = (unsigned char)(value + 1);
++        if(msb >= 0x1d)
++        {
++            unsigned int bit = 1u << (msb - 0x1d);
++            if(value >= 0)
++            {
++                channel->drum_send_mask |= bit;
++            }
++            else
++            {
++                /* Removing the last override restores the unmodified bus. */
++                for(i = 0; i < 128 && !channel->drum_keys[i][index]; i++) {}
++                if(i == 128)
++                {
++                    channel->drum_send_mask &= ~bit;
++                }
++            }
++        }
++    }
++
++    routing_changed = old_mask != channel->drum_send_mask;
++    for(i = 0; i < synth->polyphony; i++)
++    {
++        fluid_voice_t *voice = synth->voice[i];
++        if(voice->channel != channel || !fluid_voice_is_playing(voice))
++        {
++            continue;
++        }
++        if(key < 0 || voice->drum_key == key)
++        {
++            fluid_voice_update_drum_key(voice, previous[voice->drum_key], routing_changed);
++        }
++        else if(routing_changed)
++        {
++            fluid_voice_update_param(voice, GEN_PAN);
++        }
++    }
++}
++
++int fluid_synth_set_drum_key(fluid_synth_t *synth, int chan, int key, int msb, int value)
++{
++    if(key < 0 || key > 127 || msb < 0x14 || msb == 0x1b || msb > 0x1f
++            || value < -1 || value > 127)
++    {
++        return FLUID_FAILED;
++    }
++    FLUID_API_ENTRY_CHAN(FLUID_FAILED);
++    fluid_synth_update_drum_keys_LOCAL(synth, chan, key, msb, value);
++    FLUID_API_RETURN(FLUID_OK);
++}
++
++/* The host serializes note-on and render. Each voice retains its own source
++ * key; two source notes may select the same sample without sharing NRPNs. */
++int fluid_synth_noteon_mapped(fluid_synth_t *synth, int chan, int key, int vel, int source)
++{
++    int status;
++    if(!synth || chan < 0 || chan >= synth->midi_channels || source < 0 || source > 127)
++        return FLUID_FAILED;
++    synth->channel[chan]->source_key_plus_one = source + 1;
++    status = fluid_synth_noteon(synth, chan, key, vel);
++    synth->channel[chan]->source_key_plus_one = 0;
++    return status;
++}
++
++int fluid_synth_set_insert_taps(fluid_synth_t *synth, int chan, int enabled)
++{
++    int i;
++    FLUID_API_ENTRY_CHAN(FLUID_FAILED);
++    synth->channel[chan]->insert_taps = enabled != 0;
++    for(i = 0; i < synth->polyphony; i++)
++    {
++        fluid_voice_t *v = synth->voice[i];
++        if(v->channel == synth->channel[chan] && fluid_voice_is_playing(v))
++            fluid_voice_update_param(v, GEN_PAN);
++    }
++    FLUID_API_RETURN(FLUID_OK);
++}
++
++int fluid_synth_set_gs_drum_level(fluid_synth_t *synth, int chan, int enabled)
++{
++    FLUID_API_ENTRY_CHAN(FLUID_FAILED);
++    synth->channel[chan]->gs_drum_level = enabled != 0;
++    FLUID_API_RETURN(FLUID_OK);
++}
++
++int fluid_synth_clear_drum_keys(fluid_synth_t *synth, int chan)
++{
++    FLUID_API_ENTRY_CHAN(FLUID_FAILED);
++    fluid_synth_update_drum_keys_LOCAL(synth, chan, -1, 0, 0);
++    FLUID_API_RETURN(FLUID_OK);
++}
++
+ /* Synthesis thread local set gen function */
+ static void
+ fluid_synth_set_gen_LOCAL(fluid_synth_t *synth, int chan, int param, float value)
+--- a/src/synth/fluid_voice.c
++++ b/src/synth/fluid_voice.c
+@@ -317,6 +317,7 @@
+     voice->id = id;
+     voice->chan = fluid_channel_get_num(channel);
+     voice->key = (unsigned char) key;
++    voice->drum_key = channel->source_key_plus_one ? channel->source_key_plus_one - 1 : key;
+     voice->vel = (unsigned char) vel;
+     voice->channel = channel;
+     voice->mod_count = 0;
+@@ -437,9 +437,61 @@
+     return voice->gen[gen].val;
+ }
+ 
++/* RMP: use the triggering note, not a SoundFont's forced playback key.
++ * Do not bake offsets into the preset, modulators or channel NRPN state. */
++static FLUID_INLINE int fluid_voice_drum_value(const fluid_voice_t *voice, int msb)
++{
++    return voice->channel->drum_keys[voice->drum_key][msb - 0x14] - 1;
++}
++
++/* Per-key multiplier for the native and separate RMP effect buses. */
++static FLUID_INLINE fluid_real_t fluid_voice_drum_send(const fluid_voice_t *voice, int msb)
++{
++    int value = fluid_voice_drum_value(voice, msb);
++    return value < 0 ? 1.0f : value / 127.0f;
++}
++
+ fluid_real_t fluid_voice_gen_value(const fluid_voice_t *voice, int num)
+ {
+-    return (fluid_real_t)(voice->gen[num].val + voice->gen[num].mod + voice->gen[num].nrpn);
++    fluid_real_t base = (fluid_real_t)(voice->gen[num].val + voice->gen[num].mod + voice->gen[num].nrpn);
++    int value;
++    fluid_real_t scale;
++
++    if(!voice->channel)
++    {
++        return base;
++    }
++    /* Match RMP's CC74/71/73/75 shaping ranges; tuning is in semitones/cents. */
++    switch(num)
++    {
++    case GEN_FILTERFC:     value = fluid_voice_drum_value(voice, 0x14); scale = 9600.0f / 64; break;
++    case GEN_FILTERQ:      value = fluid_voice_drum_value(voice, 0x15); scale = 200.0f / 64; break;
++    case GEN_VOLENVATTACK: value = fluid_voice_drum_value(voice, 0x16); scale = 3600.0f / 64; break;
++    case GEN_VOLENVDECAY:  value = fluid_voice_drum_value(voice, 0x17); scale = 3600.0f / 64; break;
++    case GEN_COARSETUNE:   value = fluid_voice_drum_value(voice, 0x18); scale = 1.0f; break;
++    case GEN_FINETUNE:     value = fluid_voice_drum_value(voice, 0x19); scale = 1.0f; break;
++    case GEN_PAN:
++        value = fluid_voice_drum_value(voice, 0x1c);
++        if(value < 0)
++        {
++            return base;
++        }
++        if(value == 0)
++        {
++            /* A note-on id is shared by all layers. Keep pan stable across
++             * CC changes and gain updates without allocating or using rand(). */
++            unsigned int x = voice->id + 1u;
++            x ^= x << 13;
++            x ^= x >> 17;
++            x ^= x << 5;
++            value = 1 + (int)(x % 127u);
++        }
++        /* Absolute kit pan; retain channel pan modulation and NRPN offsets. */
++        return (value - 64) * (500.0f / 63) + voice->gen[num].mod + voice->gen[num].nrpn;
++    default:
++        return base;
++    }
++    return value < 0 ? base : base + (value - 64) * scale;
+ }
+ 
+ /*
+@@ -476,6 +528,13 @@
+     /* we use 24bit samples in fluid_rvoice_dsp. in order to normalize float
+      * samples to [0.0;1.0] divide samples by the max. value of an int24 and
+      * amplify them with the gain */
++    int level = fluid_voice_drum_value(voice, 0x1a);
++    if(level >= 0)
++    {
++        /* SC-88Pro NRPN 1A: 127 -> 64 measures -11.91 dB, not -5.95. */
++        fluid_real_t ratio = level / 127.0f;
++        gain *= voice->channel->gs_drum_level ? ratio * ratio : ratio;
++    }
+     return gain * voice->synth_gain / (INT24_MAX * 1.0f);
+ }
+ 
+@@ -837,6 +894,7 @@
+         /* The generator unit is 'tenths of a percent'. */
+         voice->reverb_send = x / 1000.0f;
+         fluid_clip(voice->reverb_send, 0.f, 1.f);
++        voice->reverb_send *= fluid_voice_drum_send(voice, 0x1d);
+         UPDATE_RVOICE_BUFFERS_AMP(fluid_rvoice_buffers_set_amp, 2, fluid_voice_calculate_gain_amplitude(voice, voice->reverb_send));
+         break;
+ 
+@@ -844,6 +902,7 @@
+         /* The generator unit is 'tenths of a percent'. */
+         voice->chorus_send = x / 1000.0f;
+         fluid_clip(voice->chorus_send, 0.f, 1.f);
++        voice->chorus_send *= fluid_voice_drum_send(voice, 0x1e);
+         UPDATE_RVOICE_BUFFERS_AMP(fluid_rvoice_buffers_set_amp, 3, fluid_voice_calculate_gain_amplitude(voice, voice->chorus_send));
+         break;
+ 
+@@ -1309,6 +1368,28 @@
+     UPDATE_RVOICE_GENERIC_IR(fluid_rvoice_set_portamento, voice->rvoice, countinc, pitchoffset);
+ }
+ 
++/* Refresh only the parameters affected by this edit, clear or key change.
++ * GEN_PAN updates stereo output, including the separate RMP send taps. */
++void fluid_voice_update_drum_key(fluid_voice_t *voice, const unsigned char *previous,
++                                 int routing_changed)
++{
++    const unsigned char *current = voice->channel->drum_keys[voice->drum_key];
++#define DRUM_CHANGED(msb) (previous[(msb) - 0x14] != current[(msb) - 0x14])
++    if(DRUM_CHANGED(0x14)) fluid_voice_update_param(voice, GEN_FILTERFC);
++    if(DRUM_CHANGED(0x15)) fluid_voice_update_param(voice, GEN_FILTERQ);
++    if(DRUM_CHANGED(0x16)) fluid_voice_update_param(voice, GEN_VOLENVATTACK);
++    if(DRUM_CHANGED(0x17)) fluid_voice_update_param(voice, GEN_VOLENVDECAY);
++    if(DRUM_CHANGED(0x18) || DRUM_CHANGED(0x19)) fluid_voice_update_param(voice, GEN_PITCH);
++    if(DRUM_CHANGED(0x1a) || DRUM_CHANGED(0x1d)) fluid_voice_update_param(voice, GEN_REVERBSEND);
++    if(DRUM_CHANGED(0x1a) || DRUM_CHANGED(0x1e)) fluid_voice_update_param(voice, GEN_CHORUSSEND);
++    if(routing_changed || DRUM_CHANGED(0x1a) || DRUM_CHANGED(0x1c)
++            || DRUM_CHANGED(0x1d) || DRUM_CHANGED(0x1e) || DRUM_CHANGED(0x1f))
++    {
++        fluid_voice_update_param(voice, GEN_PAN);
++    }
++#undef DRUM_CHANGED
++}
++
+ /*---------------------------------------------------------------*/
+ /*legato mode 1: multi_retrigger
+  *
+@@ -1322,6 +1403,8 @@
+ void fluid_voice_update_multi_retrigger_attack(fluid_voice_t *voice,
+         int tokey, int vel)
+ {
++    const unsigned char *previous = voice->channel->drum_keys[voice->drum_key];
+     voice->key = tokey;  /* new note */
++    voice->drum_key = voice->channel->source_key_plus_one ? voice->channel->source_key_plus_one - 1 : tokey;
+     voice->vel = vel; /* new velocity */
+     /* Updates generators dependent of velocity */
+@@ -1338,6 +1420,8 @@
+     /* Updates pitch generator  */
+     fluid_voice_calculate_gen_pitch(voice);
+     fluid_voice_update_param(voice, GEN_PITCH);
++
++    fluid_voice_update_drum_key(voice, previous, FALSE);
+ 
+     /* updates adsr generator */
+     UPDATE_RVOICE0(fluid_rvoice_multi_retrigger_attack);
+--- a/src/synth/fluid_voice.h
++++ b/src/synth/fluid_voice.h
+@@ -70,5 +70,6 @@
+     unsigned char can_access_overflow_rvoice; /* False if overflow_rvoice is being rendered in separate thread */
+     unsigned char chan;             /* the channel number, quick access for channel messages */
+     unsigned char key;              /* the key of the noteon event, quick access for noteoff */
++    unsigned char drum_key;         /* source key before SoundFont fallback mapping */
+     unsigned char vel;              /* the velocity of the noteon event */
+     unsigned char has_noteoff; /* Flag set when noteoff has been sent */
+@@ -153,6 +154,8 @@
+     already operating voice.  Most applications will not need this
+     function.*/
+ void fluid_voice_update_param(fluid_voice_t *voice, int gen);
++void fluid_voice_update_drum_key(fluid_voice_t *voice, const unsigned char *previous,
++                                 int routing_changed);
+ 
+ /** legato modes */
+ /* force in the attack section for legato mode multi_retrigger: 1 */

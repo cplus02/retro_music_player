@@ -15,7 +15,7 @@ extension SongPreparer {
     /// current state).
     static func buildLoopData(
         prepared: PreparedSong, keyframes: [[KeyframeIndex]], baseEngines: [[CompatEngine]],
-        backends: [any AudioSynthBackend], isMT32: Bool
+        backends: [any AudioSynthBackend], isMT32: Bool, arena: PayloadArena
     ) -> (applies: [[LoopApply]], needsPacing: [Bool]) {
         var loopApplies: [[LoopApply]] = []
         var loopNeedsPacing: [Bool] = []
@@ -26,6 +26,17 @@ extension SongPreparer {
                     let startState = keyframes[position][backendIndex].loopStartState
                 {
                     let backend = backends[backendIndex]
+                    if backend.capabilities.contains(.firmwareSysEx) {
+                        let restore = firmwareLoopRestore(
+                            start: startState, index: keyframes[position][backendIndex],
+                            base: baseEngines[position][backendIndex], events: segment.events,
+                            loop: segment.loop, arena: arena,
+                            setup: position == 0 ? Emu88Backend.setupOffsets(prepared) : [])
+                        perEngine.append(LoopApply(
+                            events: [], calls: [], restorePorts: startState.ports,
+                            firmwareRestore: restore.events, firmwareReset: restore.reset))
+                        continue
+                    }
                     let applied = StateChaser.applyEvents(
                         target: startState,
                         caps: [BackendCapabilities](
@@ -63,12 +74,8 @@ extension SongPreparer {
                             segments: prepared.segments, segmentIndex: position,
                             backendCount: backends.count
                         )
-                        foldWrites =
-                            foldSetup[backendIndex]
-                            + startState.pacingWrites.map {
-                                MT32TargetWrite(
-                                    device: $0.device, address: $0.address, data: $0.data)
-                            }
+                        foldWrites = MT32ROMCoordinator.restoreWrites(
+                            setup: foldSetup[backendIndex], target: startState)
                         let split = MT32ROMCoordinator.splitMT32Chase(
                             applied.events,
                             explicitLevels: MT32ROMCoordinator.explicitMT32LevelControllers(
@@ -87,7 +94,7 @@ extension SongPreparer {
                                     isCleanFold: cleanPlan != nil,
                                     cleanNeedsPreload: cleanPlan?.needsPreload ?? false,
                                     cleanEvents: cleanPlan?.events ?? [])
-                                : nil))
+                                : nil, restorePorts: startState.ports))
                 } else {
                     perEngine.append(LoopApply(events: [], calls: []))
                 }
@@ -112,6 +119,7 @@ extension SongPreparer {
         var scratch = PayloadArena()
         let dummyHandle = SysExHandle(slice: scratch.append([0xF0, 0xF7] as [UInt8]))
         let decoder = SysExDecoder()
+        let setup = Emu88Backend.setupOffsets(prepared)
         return try prepared.segments.enumerated().map { position, segment in
             // Synthetic resets use the SEGMENT's own initial standards;
             // callers without per-segment tables get the shared mapping.
@@ -168,7 +176,7 @@ extension SongPreparer {
                         tick: 0,
                         input: .sysEx(
                             port: port, decoded: .reset(marker), handle: dummyHandle
-                        )
+                        ), syntheticReset: true
                     ))
             }
             // First-note tick for the segment-0 setup mark (same scan shape
@@ -200,23 +208,28 @@ extension SongPreparer {
                 case .sysEx:
                     guard let slice = event.payloadSlice else { continue }
                     let handle = SysExHandle(slice: slice)
-                    // Keep score percussion and LCD metadata. Audio parameters go to firmware.
+                    let packet = position == 0 && setup.contains(slice.offset) ? nil : handle
+                    // Preserve XG effect edits for FluidSynth, including a backend switch.
+                    // Only the fallback advertises xgSystemEffects; MU reads the original song.
                     let isXG = ResetMarker.isXGSysEx(arena[slice])
                     let decoded = decoder.decode(arena[slice]).events.filter { item in
                         switch item {
-                        case .reset, .hardwareDisplay, .xgPartMode: return true
+                        case .reset, .hardwareDisplay, .xgPartMode, .xgEffect, .xgPartEffect: return true
                         default: return !isXG
                         }
                     }
+                    let driverDT1 = arena[slice].count >= 11 && ResetMarker.isGSSysEx(arena[slice])
+                        && ResetMarker.classify(arena[slice]) == nil
                     if decoded.isEmpty {
                         stream.append(
                             ScheduledEvent(
                                 tick: event.tick,
                                 input: .sysExRaw(port: event.port, handle: handle),
-                                isPreloadedSetupSysEx: isSetupDT1
+                                isPreloadedSetupSysEx: isSetupDT1, firmwarePacket: packet,
+                                originalDriverDT1: driverDT1
                             ))
                     } else {
-                        for item in decoded {
+                        for (index, item) in decoded.enumerated() {
                             // MTS Device ID 正規化：解碼器已把 ID 改寫為 All Call 落在 item 資料；
                             // 播放串流必須用改寫後的 handle，否則後端收到原始 ID（FluidSynth 只認 All Call）。
                             // 已是 0x7F 者沿用原 handle（arena 不增生）。
@@ -235,7 +248,8 @@ extension SongPreparer {
                                     input: .sysEx(
                                         port: event.port, decoded: item, handle: itemHandle
                                     ),
-                                    isPreloadedSetupSysEx: isSetupDT1
+                                    isPreloadedSetupSysEx: isSetupDT1, firmwarePacket: index == 0 ? packet : nil,
+                                    originalDriverDT1: index == 0 && driverDT1
                                 ))
                         }
                     }

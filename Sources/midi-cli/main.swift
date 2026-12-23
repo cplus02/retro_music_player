@@ -45,14 +45,14 @@ import MidiSequencer
             midi-cli — MidiEngineKit acceptance tool
             Usage:
               midi-cli inspect <file.mid>
-              midi-cli play <file.mid> [--backend auto|fluidsynth|ymf262|mt32|au|mu2000|opna]
+              midi-cli play <file.mid> [--backend auto|fluidsynth|emu88|ymf262|mt32|au|mu2000|opna]
                 [--sf2 <path[|path...]>] [--standard auto|gm|gm2|gs|xg|mt32] [--au <name>]
                 [--mt32-rom <dir>] [--mt32-machine <id>]
                 [--sequence <index>|all] [--transpose N] [--tempo X]
                 [--loop-count N] [--fade-out S]
               midi-cli render <file.mid> -o out.wav [--format pcm16|pcm24|float32] [--raw]
                 [--loop-count N] [--fade-out S] [--max-seconds S] [--sequence <index>|all]
-                [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|ymf262|mt32|au|mu2000|opna]
+                [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|emu88|ymf262|mt32|au|mu2000|opna]
                 [--sf2 <path[|path...]>] [--au <name>] [--mt32-rom <dir>] [--mt32-machine <id>]
               midi-cli fuzz-one <inspect|loadseek|render> <file> [--backend X] [--out wav]
               midi-cli fuzz-batch <inspect|loadseek|render> <listfile> [--backend X]  (dev fuzz, batch 4)
@@ -100,6 +100,7 @@ enum CLIFlags {
         case "fluidsynth": return .fixed(.fluidsynth)
         case "ymf262": return .fixed(.ymf262)
         case "mt32": return .fixed(.mt32)
+        case "emu88": return .fixed(.emu88)
         case "mu2000": return .fixed(.mu2000)
         case "opna": return .fixed(.opna)
         case "au": return .fixed(.audiounit)

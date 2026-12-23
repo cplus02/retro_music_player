@@ -277,25 +277,33 @@
         }
       }
     },
+    "rom.experimentalLA": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "%@（實驗性，部分曲目可能無聲）" } },
+        "en": { "stringUnit": { "state": "translated", "value": "%@ (Experimental, some songs may be silent)" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@（実験的、一部の曲では無音）" } }
+      }
+    },
     "rom.mtTip": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "選擇資料夾、ZIP 或 7z，會一併搜尋子資料夾。確認預覽後才複製到音源庫。Control 和 PCM 可分次匯入。"
+            "value": "選擇資料夾、ZIP 或 7z，會一併搜尋子資料夾。確認預覽後才複製到音源庫。Control、PCM 和殘響 ROM 可分次匯入。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose a folder, ZIP or 7z. Subfolders are included. Confirm the preview to copy ROMs. Control and PCM can be imported separately."
+            "value": "Choose a folder, ZIP or 7z. Subfolders are included. Confirm the preview to copy ROMs. Control, PCM and reverb ROMs can be imported separately."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "フォルダ、ZIP、7z の中とサブフォルダを検索します。プレビューを確認するとコピーします。Control と PCM は個別に追加できます。"
+            "value": "フォルダ、ZIP、7z の中とサブフォルダを検索します。プレビューを確認するとコピーします。Control、PCM、リバーブ ROM は個別に追加できます。"
           }
         }
       }
@@ -306,19 +314,19 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "找不到可辨識的 Control 或 PCM ROM。請檢查來源。"
+            "value": "找不到可辨識的 Control、PCM 或殘響 ROM。請檢查來源。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No recognized Control or PCM ROMs. Check your source."
+            "value": "No recognized Control, PCM or reverb ROMs. Check your source."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "認識できる Control または PCM ROM が見つかりません。"
+            "value": "認識できる Control、PCM、リバーブ ROM が見つかりません。"
           }
         }
       }
@@ -342,6 +350,98 @@
           "stringUnit": {
             "state": "translated",
             "value": "読み込み元"
+          }
+        }
+      }
+    },
+    "rom.rolandAuto": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動（優先 SC-88Pro）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic (prefer SC-88Pro)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動（SC-88Pro 優先）"
+          }
+        }
+      }
+    },
+    "rom.rolandTip": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇 Roland ROM 資料夾或 ZIP／7z。資料夾請保留原位，壓縮檔會另存副本。下次載入 GM／GS 樂曲時生效。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a Roland ROM folder or ZIP/7z archive. Keep folders in place; archive contents are copied. Applies on the next GM/GS load."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Roland ROM フォルダまたは ZIP／7z を選択してください。フォルダは移動しないでください。圧縮ファイルの内容はコピーされ、次の GM／GS 曲から適用されます。"
+          }
+        }
+      }
+    },
+    "rom.rolandInvalid": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到完整的 Sound Canvas ROM 組。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No complete Sound Canvas ROM set found."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完全な Sound Canvas ROM セットが見つかりません。"
+          }
+        }
+      }
+    },
+    "rom.rolandMissing": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定機型缺少 ROM，自動播放將改用 FluidSynth。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROMs for this model are missing. Automatic playback will use FluidSynth."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定機種の ROM が不足しています。自動再生では FluidSynth を使用します。"
           }
         }
       }

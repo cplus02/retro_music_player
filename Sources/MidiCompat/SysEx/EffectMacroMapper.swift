@@ -7,6 +7,7 @@ import MidiEngineCore
 public enum EffectMacroEvent: Sendable, Equatable {
     case gsReverbMacro(UInt8)  // 40 01 30, 0-7: type + time preset.
     case gsReverbCharacter(UInt8)  // 40 01 31, 0-7: type only.
+    case gsReverbPreLPF(UInt8)  // 40 01 32, 0-7: reverb input filter.
     case gsReverbLevel(UInt8)  // 40 01 33.
     case gsReverbTime(UInt8)  // 40 01 34.
     case gsReverbDelayFeedback(UInt8)  // 40 01 35.
@@ -39,9 +40,19 @@ public struct EffectMacroMapper: Sendable {
     {
         switch event {
         case .gsReverbMacro(let macro):
-            return (mapGSReverbType(macro, onto: current, presetTime: true), nil)
+            guard macro <= 7 else { return (current, nil) }
+            var next = mapGSReverbType(macro, onto: current, presetTime: true)
+            next.gsPlateMacro = macro == 5
+            // SC-8850 pp. 80–81, 235. Character and GM2 Type aren't GS Macro writes.
+            next.gsReverbPreLPF = SIMD8<UInt8>(3, 4, 0, 4, 0, 0, 0, 0)[Int(macro)]
+            return (next, nil)
         case .gsReverbCharacter(let character):
             return (mapGSReverbType(character, onto: current, presetTime: false), nil)
+        case .gsReverbPreLPF(let value):
+            guard value <= 7 else { return (current, nil) }
+            var next = current
+            next.gsReverbPreLPF = value
+            return (next, nil)
         case .gsReverbLevel(let value):
             var next = current
             next.gsReverbLevel = min(value, 127)
@@ -141,6 +152,8 @@ public struct EffectMacroMapper: Sendable {
         default:
             return current  // Invalid macro: silent no-op.
         }
+        // A repeated Plate Character keeps the active macro. GM2 Type selects a new preset.
+        if presetTime || macro != 5 { next.gsPlateMacro = false }
         next.gsReverbDelay = next.reverbType == .delay
         next.reverbDelayPanning = macro == 7
         if presetTime {

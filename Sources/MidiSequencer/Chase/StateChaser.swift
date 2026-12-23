@@ -62,6 +62,9 @@ public enum StateChaser {
         case .sysEx:
             guard let slice = event.payloadSlice else { return }
             let bytes = arena[slice]
+            if ResetMarker.isGSSysEx(bytes), bytes.count >= 11, ResetMarker.classify(bytes) == nil {
+                for port in destPorts(ofSource: event.port, routing: routing) { engine.noteOriginalGS(port: port) }
+            }
             for decoded in SysExDecoder().decode(bytes).events {
                 switch decoded {
                 case .mtsPassthrough:
@@ -167,7 +170,11 @@ public enum StateChaser {
     }
     public static func prepareEngine(base: CompatEngine, target: ChaseTargetState) -> CompatEngine {
         var engine = base
-        engine.adoptPorts(target.ports)
+        // A seek may share its target with a keyframe. Detach channel tables
+        // here, never on the first control edit after playback resumes.
+        var independent = target.ports
+        for i in independent.indices { independent[i].channels = target.ports[i].channels.map { $0 } }
+        engine.adoptPorts(independent)
         return engine
     }
 
@@ -211,7 +218,7 @@ public enum StateChaser {
             // execute before any chase event is sent. Other backends
             // keep the existing chase (no reset call).
             if caps[port].contains(.ymfmidi) {
-                calls.append(.reset(port: UInt8(port), standard: state.activeStandard))
+                calls.append(.reset(port: UInt8(port), standard: state.originalDriverGS ? .gs : state.activeStandard))
             }
             if caps[port].contains(.masterVolume) {
                 calls.append(.setMasterVolume(port: UInt8(port), gain: state.masterVolume))
@@ -230,9 +237,11 @@ public enum StateChaser {
             }
             let fxOK =
                 caps[port].contains(.reverb) || caps[port].contains(.chorus)
-                || caps[port].contains(.variationEffect)
+                || caps[port].contains(.variationEffect) || caps[port].contains(.gsSystemEffects)
             if fxOK {
-                calls.append(.setEffectParameters(port: UInt8(port), params: state.effectParams))
+                var params = state.effectParams
+                if caps[port].contains(.xgSystemEffects) { params.chaseStandard = state.activeStandard }
+                calls.append(.setEffectParameters(port: UInt8(port), params: params))
             }
             for channel in 0..<16 {
                 let channelState = state.channels[channel]
@@ -373,7 +382,8 @@ public enum StateChaser {
             }
         }
         // Drum table (catalog: translated; native: raw NRPN replay).
-        for entry in state.drumEntries {
+        let drumEntries = state.isPercussion ? state.drumEntries : []
+        for entry in drumEntries {
             if catalog {
                 if caps.contains(.drumKeyParameters) {
                     emit(
@@ -392,13 +402,16 @@ public enum StateChaser {
                     case .pitchFine: 0x19
                     case .level: 0x1A
                     case .pan: 0x1C
+                    case .reverbSend: 0x1D
+                    case .chorusSend: 0x1E
+                    case .delaySend: 0x1F
                     }
                 emit(.controlChange(controller: 99, value: msb))
                 emit(.controlChange(controller: 98, value: entry.key))
                 emit(.controlChange(controller: 6, value: entry.value))
             }
         }
-        if !catalog, caps.contains(.ymfmidi), !state.drumEntries.isEmpty {
+        if !catalog, caps.contains(.ymfmidi), !drumEntries.isEmpty {
             // Drum NRPN replay above re-selects CC99/98 per entry; restore
             // the target selector last so following data entry lands right.
             emitSelectorRestore()
@@ -415,6 +428,11 @@ public enum StateChaser {
                 // 120/123-127 would cut notes. Reset-style effects are
                 // already in the tracked values above.
                 break
+            case 91...94 where caps.contains(.firmwareSysEx):
+                // Never overwrite a firmware DT1 with a synthetic CC default.
+                if state.firmwareSendCCs & (1 << (controller - 91)) != 0 {
+                    emit(.controlChange(controller: UInt8(controller), value: value))
+                }
             case 91 where caps.contains(.nativeSynthParameters):
                 // Restore the effective send even before the first CC91: GS starts at 40, others at 0.
                 emit(.controlChange(controller: 91, value: state.effectiveReverbSend))

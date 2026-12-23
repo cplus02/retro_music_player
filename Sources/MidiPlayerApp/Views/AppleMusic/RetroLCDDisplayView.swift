@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Retro backlit hardware LCD for the Now Playing stage: one inset screen
-// with music facts only on the left (status, song standard, meter, title,
+// with music facts on the left (status, song standard, meter, source, title,
 // tempo / bar / voices cards) and the full-height segmented spectrum on
 // the right. The 60 fps spectrum (RetroSpectrumView) reads the
 // SpectrumAnalyzer directly; this view itself only depends on slow-moving
-// PlayerViewModel state (never on frames). No engine names, sound-source
-// kinds or SoundFont file names appear here.
+// PlayerViewModel state (never on frames). No SoundFont file names appear here.
 
 import AppKit
 import SwiftUI
@@ -59,12 +58,9 @@ struct RetroLCDDisplayView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             topRow(lines: lines, telemetry: telemetry, tint: tint, narrow: narrow)
-            LCDMainText(
-                text: lines.title, tint: tint, size: 26, minScaleSize: 18, tracking: 2.5,
-                scaleToFit: false
-            )
-            .shadow(color: tint.opacity(0.45), radius: 6)
-            .padding(.top, 6)
+            LCDDotText(text: lines.title, tint: tint)
+                .equatable()
+                .padding(.top, 6)
             Spacer(minLength: 4)
             telemetryCards(telemetry, tint: tint, narrow: narrow)
         }
@@ -99,6 +95,11 @@ struct RetroLCDDisplayView: View {
                     .minimumScaleFactor(0.65)
             }
             Spacer(minLength: 0)
+            if let source = lines.source {
+                LCDDotText(text: source, tint: tint, compact: true)
+                    .equatable()
+                    .help(source)
+            }
         }
     }
 
@@ -198,6 +199,7 @@ struct RetroLCDDisplayView: View {
             L10n.tr("ui.8616af35f6", "\(telemetry.bar)"),
             L10n.tr("ui.e6b6d7e2ea", "\(telemetry.voices.trimmingCharacters(in: .whitespaces))"),
         ]
+        if let source = lines.source { parts.append(source) }
         if telemetry.isMT32CustomTimbres {
             parts.append(L10n.tr("ui.87eb3a54d8"))
         }

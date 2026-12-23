@@ -306,7 +306,7 @@ public actor TelemetryPublisher {
                     let peak = peakBuffer[index]
                     // A dedicated SFX kit remains active across pending Bank Selects.
                     let xgSFXKit = live.xgKitBank == 126
-                    let bank = xgSFXKit ? 126 : (live.lastFallback?.appliedBank ?? live.bankMSB)
+                    let bank = xgSFXKit ? 126 : (live.appliedBank ?? live.lastFallback?.appliedBank ?? live.bankMSB)
                     let program = live.lastFallback?.appliedProgram ?? live.program
                     let presetKey = (Int(bank) << 8 | Int(program)) << 1 | (xgSFXKit ? 1 : 0)
                     if index < presetKeyCache.count,

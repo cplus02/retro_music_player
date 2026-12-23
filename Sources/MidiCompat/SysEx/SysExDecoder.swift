@@ -44,6 +44,7 @@ public enum DecodedSysEx: Sendable, Equatable {
     case reset(ResetMarker)
     /// GS `USE FOR RHYTHM PART` (map 1-2 when drum, 0 when melodic).
     case gsRhythmPart(channel: UInt8, isDrum: Bool, map: UInt8)
+    case gsDrumKey(map: UInt8, key: UInt8, parameter: DrumKeyParameter, value: UInt8)
     case xgPartMode(channel: UInt8, mode: XGPartMode)
     /// Normalized 0...1 linear gain (port-scoped; backend smooths 5 ms).
     case masterVolume(level: Float)
@@ -52,6 +53,8 @@ public enum DecodedSysEx: Sendable, Equatable {
     /// GS `40 1p 16` / XG `08 pp 08` Part Key Shift (semitones, ±24).
     case partCoarseTuning(channel: UInt8, semitones: Int8)
     case xgPartPan(channel: UInt8, value: UInt8)
+    case xgEffect(address: UInt8, value: UInt8, low: UInt8?)
+    case xgPartEffect(channel: UInt8, address: UInt8, value: UInt8)
     case effect(EffectMacroEvent)
     case gsChorusParameter(address: UInt8, value: UInt8)
     case gsInsertionType(UInt16)
@@ -224,6 +227,31 @@ public struct SysExDecoder: Sendable {
     }
 
     private func decodeGS(addr: Int, data: ArraySlice<UInt8>, events: inout [DecodedSysEx]) {
+        // SC-8850 p.240: 41 mP rr. DT1 addresses carry at 128, not 256.
+        if addr >> 16 == 0x41 {
+            let start = ((addr >> 8) & 0xFF) * 128 + (addr & 0xFF)
+            guard addr & 0x8080 == 0 else { return }
+            for (offset, byte) in data.enumerated() where byte < 128 {
+                let address = start + offset
+                guard address < 0x20 * 128 else { break }
+                let parameter: DrumKeyParameter
+                switch (address >> 7) & 0x0F {
+                case 1: parameter = .pitchCoarse
+                case 2: parameter = .level
+                case 4: parameter = .pan
+                case 5: parameter = .reverbSend
+                case 6: parameter = .chorusSend
+                case 9: parameter = .delaySend
+                default: continue
+                }
+                // PLAY NOTE NUMBER is centred on C4 (60), unlike NRPN 18h (64).
+                let value = parameter == .pitchCoarse ? min(127, byte + 4) : byte
+                events.append(.gsDrumKey(
+                    map: UInt8(address >> 11) + 1, key: UInt8(address & 127),
+                    parameter: parameter, value: value))
+            }
+            return
+        }
         // Master Volume (single byte; first of a block wins).
         if addr == 0x40_0004, let first = data.first {
             events.append(.masterVolume(level: Float(first) / 127))
@@ -268,6 +296,7 @@ public struct SysExDecoder: Sendable {
             switch a {
             case 0x40_0130: events.append(.effect(.gsReverbMacro(value)))
             case 0x40_0131: events.append(.effect(.gsReverbCharacter(value)))
+            case 0x40_0132 where value <= 7: events.append(.effect(.gsReverbPreLPF(value)))
             case 0x40_0133: events.append(.effect(.gsReverbLevel(value)))
             case 0x40_0134: events.append(.effect(.gsReverbTime(value)))
             case 0x40_0135: events.append(.effect(.gsReverbDelayFeedback(value)))
@@ -277,7 +306,8 @@ public struct SysExDecoder: Sendable {
             case 0x40_013A: events.append(.effect(.gsChorusLevel(value)))
             case 0x40_0139 where value <= 7, 0x40_013B...0x40_0140:
                 events.append(.gsChorusParameter(address: UInt8(a & 0xFF), value: value))
-            case 0x40_0303...0x40_0319:
+            // SC-8850 p. 237: 1A is unused; 1B...1E are Source/Depth 1 and 2.
+            case 0x40_0303...0x40_0319, 0x40_031B...0x40_031E:
                 events.append(.gsInsertionParameter(address: UInt8(a & 0xFF), value: value))
             case 0x40_031F where value <= 1:
                 events.append(.gsInsertionParameter(address: 0x1F, value: value))
@@ -399,6 +429,28 @@ public struct SysExDecoder: Sendable {
         let addr = Int(at(message, 4)) << 16 | Int(at(message, 5)) << 8 | Int(at(message, 6))
         let data = message[(base + 7)..<(base + n - 1)]
         var events: [DecodedSysEx] = []
+        // MU1000/2000 Data List pp. 94, 99–101, 106. Parameter Change
+        // carries exactly one parameter; a truncated pair is not an MSB edit.
+        if addr >> 8 == 0x0201 {
+            let a = UInt8(addr & 0xFF)
+            guard let value = data.first, value < 128 else { return .init() }
+            switch a {
+            case 0, 0x20, 0x40...0x55:
+                guard a.isMultiple(of: 2), data.count == 2, let low = data.last, low < 128 else { return .init() }
+                return .init(events: [.xgEffect(address: a, value: value, low: low)])
+            case 2...0x0D, 0x10...0x15, 0x22...0x2E, 0x30...0x35, 0x56...0x5B, 0x70...0x75:
+                guard data.count == 1, a != 0x5A || value <= 1,
+                      a != 0x5B || value <= 65 || value == 127,
+                      value != 0 || (a != 0x0D && a != 0x2D && a != 0x57) else { return .init() }
+                return .init(events: [.xgEffect(address: a, value: value, low: nil)])
+            default: return .init()
+            }
+        }
+        if addr >> 12 == 0x080, (0x11...0x14).contains(addr & 0xFF),
+           data.count == 1, let value = data.first, value < 128 {
+            return .init(events: [.xgPartEffect(channel: UInt8((addr >> 8) & 15),
+                                                address: UInt8(addr & 0xFF), value: value)])
+        }
         // MU128 System, All Parameter Reset (receive only).
         if addr == 0x00_007F, data.count == 1, data.first == 0 {
             return SysExDecodeResult(events: [.reset(.xg)])

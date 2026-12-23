@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // MT-32 ROM preflight for the App layer (v1.8 A3).
 //
-// Uses libmt32emu through MT32ROMManager (App never imports MidiBackends),
+// Uses the 88emu inventory through MT32ROMManager (App never imports MidiBackends),
 // never writes the managed library, and never touches engine state.
 
 import Foundation
@@ -65,7 +65,8 @@ enum MT32ROMInspector {
                     machineID: set.machineID,
                     family: family(set.family),
                     hasControl: set.hasControl,
-                    hasPCM: set.hasPCM
+                    hasPCM: set.hasPCM,
+                    hasReverb: set.hasReverb
                 )
             },
             identifiedFiles: identified,

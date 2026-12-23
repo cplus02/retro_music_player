@@ -139,7 +139,7 @@ import Testing
         let names = LicenseTextLoader.components.map(\.name)
         for expected in [
             "FluidSynth", "ymfm", "ymfmidi", "DMXOPL3 (dmxopl.wopl)",
-            "libsoxr", "libsndfile", "GeneralUser GS",
+            "88emu (Gearmulator)", "libsndfile", "GeneralUser GS",
         ] {
             #expect(names.contains(expected))
         }

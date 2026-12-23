@@ -31,12 +31,12 @@ public struct ChannelEffectsSnapshot: Sendable, Equatable {
 }
 
 extension PortState {
-    /// Mirror FluidSynth's GSSystemEffects routing without exporting effect registers
-    /// or inferring the internal effects of opaque SysEx/other synth backends.
+    /// Report decoded routing, not measured DSP activity inside the firmware.
     package func channelEffects(_ channel: Int, capabilities: BackendCapabilities) -> ChannelEffectsSnapshot {
-        guard capabilities.contains(.nativeSynthParameters) else { return .init() }
+        let firmware = capabilities.contains(.firmwareSysEx)
+        guard firmware || capabilities.contains(.nativeSynthParameters) else { return .init() }
         let fx = effectParams
-        let system = capabilities.contains(.gsSystemEffects)
+        let system = firmware || capabilities.contains(.gsSystemEffects)
         let mask = UInt16(1) << channel
         let inserted = system && fx.insertionParts & mask != 0
             && GSInsertionProgram.isSupported(fx.insertionType)
@@ -46,13 +46,18 @@ extension PortState {
         func setting(_ value: UInt8, fallback: UInt8 = 0) -> UInt8 {
             value == 0xFF ? fallback : value
         }
+        func partSend(_ cc: Int) -> UInt8 {
+            let value = cc == 91 ? channels[channel].effectiveReverbSend : channels[channel].controllers[cc]
+            guard firmware else { return value }
+            return setting(channels[channel].firmwarePartSends[cc - 91], fallback: value)
+        }
         let gs = activeStandard == .gs
         var reverb = inserted ? setting(fx.insertionValues[0x17], fallback: gs ? 40 : 0)
-            : channels[channel].effectiveReverbSend
-        let chorus = !capabilities.contains(.chorus) ? 0
-            : inserted ? setting(fx.insertionValues[0x18]) : channels[channel].controllers[93]
+            : partSend(91)
+        let chorus = !firmware && !capabilities.contains(.chorus) ? 0
+            : inserted ? setting(fx.insertionValues[0x18]) : partSend(93)
         var delay = inserted ? setting(fx.insertionValues[0x19])
-            : system && gs ? channels[channel].controllers[94] : 0
+            : system && gs ? partSend(94) : 0
 
         // Chorus and delay cross-sends precede their own return faders. Delay
         // macro 8 alone has a nonzero preset send (GSSystemDelayUnit).
@@ -75,7 +80,7 @@ extension PortState {
             }
         }
         var type: ChannelEffectsSnapshot.ReverbType = .off
-        if reverb > 0 && fx.reverbLevel > 0 && capabilities.contains(.reverb) {
+        if reverb > 0 && fx.reverbLevel > 0 && (firmware || capabilities.contains(.reverb)) {
             switch fx.reverbType {
             case .off: break
             case .room: type = .room

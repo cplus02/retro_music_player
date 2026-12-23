@@ -44,51 +44,32 @@ private struct MonNote {
     var end: Double
 }
 
-// 5x7 dot-matrix glyphs: 7 rows of 5-bit patterns, bit 4 = leftmost.
-private let monGlyphs: [Character: [UInt8]] = [
-    "A": [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-    "B": [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-    "C": [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-    "D": [0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E],
-    "E": [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-    "F": [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-    "G": [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-    "H": [0x11, 0x11, 0x1F, 0x11, 0x11, 0x11, 0x11],
-    "I": [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-    "J": [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
-    "K": [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-    "L": [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-    "M": [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-    "N": [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-    "O": [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-    "P": [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-    "Q": [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
-    "R": [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-    "S": [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-    "T": [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-    "U": [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-    "V": [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
-    "W": [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-    "X": [0x11, 0x0A, 0x04, 0x04, 0x04, 0x0A, 0x11],
-    "Y": [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
-    "Z": [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
-    "0": [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-    "1": [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-    "2": [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
-    "3": [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
-    "4": [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-    "5": [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-    "6": [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
-    "7": [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-    "8": [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-    "9": [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-    " ": [0, 0, 0, 0, 0, 0, 0], "-": [0, 0, 0, 0x1F, 0, 0, 0],
-    ".": [0, 0, 0, 0, 0, 0, 0x04], ":": [0, 0x04, 0, 0, 0, 0x04, 0],
-    "/": [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10], "_": [0, 0, 0, 0, 0, 0, 0x1F],
-    "'": [0x04, 0x04, 0x08, 0, 0, 0, 0], "(": [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
-    ")": [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
-    "+": [0, 0x04, 0x04, 0x1F, 0x04, 0x04, 0],
-]
+/// Braille packs two columns and four dot rows into one terminal cell.
+/// The analyzer has already applied the attack, release and peak hold.
+struct LCDSpectrumBand {
+    private let level, peak: Int
+
+    init(level: Double, peak: Double, height: Int) {
+        func dots(_ value: Double) -> Int {
+            guard value.isFinite else { return 0 }
+            return Int((min(1, max(0, value)) * Double(height * 4)).rounded())
+        }
+        self.level = dots(level)
+        self.peak = dots(peak)
+    }
+
+    func cell(fromBottom row: Int) -> (glyph: String, ink: Ink) {
+        // Braille dot pairs from the bottom: 7+8, 3+6, 2+5, 1+4.
+        let base = row * 4
+        let count = min(4, max(0, level - base))
+        var mask = [0, 0xC0, 0xE4, 0xF6, 0xFF][count]
+        let cap = peak - 1 - base
+        let held = peak > level && (0..<4).contains(cap)
+        if held { mask |= [0xC0, 0x24, 0x12, 0x09][cap] }
+        if mask == 0 { return ("⠂", .muted) }
+        return (String(UnicodeScalar(0x2800 + mask)!), held ? .yellow : .green)
+    }
+}
 
 extension Session {
     private var monNow: Double {
@@ -759,45 +740,38 @@ extension Session {
         }
     }
 
-    // Compress each 5×7 glyph into three columns and two rows of Braille cells.
-    private func dotTitle(_ title: String, in box: Box) -> Bool {
-        guard box.h >= 5, title.utf8.count * 3 <= box.w else { return false }
-        let chars = title.uppercased()
-        guard chars.allSatisfy({ monGlyphs[$0] != nil }) else { return false }
-        let dots = [1, 2, 4, 64, 8, 16, 32, 128]
-        for y in 0..<2 {
-            var line = ""
-            for ch in chars {
-                guard let glyph = monGlyphs[ch] else { continue }
-                for x in 0..<3 {
-                    var bits = 0
-                    for col in 0...1 where x * 2 + col < 5 {
-                        for row in 0..<4 where y * 4 + row < 7 {
-                            if glyph[y * 4 + row] & (1 << (4 - x * 2 - col)) != 0 {
-                                bits |= dots[4 * col + row]
-                            }
-                        }
-                    }
-                    line.unicodeScalars.append(UnicodeScalar(0x2800 + bits)!)
-                }
-            }
-            put(box.x, box.y + (box.h - 2) / 2 + y, line, .green, width: box.w, bold: true)
+    private func dotTitle(_ rows: [String], in box: Box) -> Bool {
+        guard let first = rows.first, !first.isEmpty, rows.count + 2 <= box.h, box.w > 0 else { return false }
+        let width = first.unicodeScalars.count
+        let elapsed = ProcessInfo.processInfo.systemUptime - lcdStart
+        let travel = width + 5
+        let phase = elapsed.truncatingRemainder(dividingBy: 2 + Double(travel) / 6)
+        let offset = width > box.w ? Int(max(0, phase - 2) * 6) : 0
+        for (i, row) in rows.enumerated() {
+            let y = box.y + (box.h - rows.count) / 2 + i
+            let line = offset == 0 ? row : String((row + "     " + row).unicodeScalars.dropFirst(offset).prefix(box.w))
+            put(box.x, y, line, .green, width: box.w, bold: true)
         }
         return true
     }
 
     func drawLCD(_ box: Box) {
         let bands = spectrum.count
-        let specW = box.w >= 43 ? min(box.w / 2, bands * 3) : 0
+        let rows = status["lcdDots"] as? [String] ?? []
+        let source = str(status, "lcdSource")
+        let model = source.isEmpty && flag(status, "hasSong") ? currentSourceLabel(status) : source
+        let specW = box.w >= 43 ? min(box.w / 2, bands * 3, max(0, box.w - 34)) : 0
         let left = Box(box.x + 1, box.y, box.w - specW - 2, box.h)
-        let title = flag(status, "hasSong") ? str(status, "title") : "RETRO MUSIC PLAYER"
-        let state =
-            "● \(monStateText())  \(currentSourceLabel(status).uppercased())  \(str(status, "meter"))"
-        put(
-            left.x, left.y, state + (flag(status, "customTimbre") ? "  自訂音色" : ""), .green,
-            width: left.w)
-        if !dotTitle(title, in: left) {
-            put(left.x, left.y + left.h / 2, title, .green, width: left.w, bold: true)
+        let title = str(status, "lcdTitle")
+        let standard = str(status, "lcdStandard")
+        let state = "● \(monStateText())  \(standard)  \(str(status, "meter"))"
+        let sourceW = min(max(0, left.w - 10), model.count)
+        put(left.x, left.y, state + (flag(status, "customTimbre") ? "  自訂音色" : ""), .green,
+            width: left.w - sourceW - 1)
+        put(left.right - sourceW, left.y, model, .green, width: sourceW, bold: true)
+        if !dotTitle(rows, in: left) {
+            let fallback = flag(status, "hasSong") ? str(status, "title") : "RETRO MUSIC PLAYER"
+            put(left.x, left.y + left.h / 2, title.isEmpty ? fallback : title, .green, width: left.w, bold: true)
         }
         let bpm = Int(num(status, "bpm").rounded())
         let info =
@@ -808,20 +782,16 @@ extension Session {
         guard specW > 0 else { return }
         let sx = box.right - specW
         let height = box.h - (box.h >= 5 ? 1 : 0)
-        let bars = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
         // GUI bands are already logarithmic and have a 300 ms peak hold.
         for i in 0..<bands {
             let x = sx + i * specW / bands
             let width = max(1, sx + (i + 1) * specW / bands - x - (specW >= bands * 2 ? 1 : 0))
-            let value = Int((spectrum[i] * Double(height * 8)).rounded())
-            let peak = peaks.indices.contains(i) ? Int(ceil(peaks[i] * Double(height))) - 1 : -1
+            let band = LCDSpectrumBand(
+                level: spectrum[i], peak: peaks.indices.contains(i) ? peaks[i] : 0, height: height)
             for r in 0..<height {
-                let cell = min(8, max(0, value - 8 * r))
-                let held = r == peak && cell == 0
-                let glyph = held ? "━" : cell == 0 ? "·" : bars[cell]
-                put(
-                    x, box.y + height - 1 - r, String(repeating: glyph, count: width),
-                    held ? .yellow : cell == 0 ? .muted : .green, width: width)
+                let cell = band.cell(fromBottom: r)
+                put(x, box.y + height - 1 - r, String(repeating: cell.glyph, count: width),
+                    cell.ink, width: width)
             }
         }
         if height < box.h {

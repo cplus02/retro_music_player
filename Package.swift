@@ -33,14 +33,14 @@ let package = Package(
                 .headerSearchPath("src"), .headerSearchPath("src/compat"),
                 .unsafeFlags(["-std=c++20", "-O3"]),
             ]),
-        // S01 vendored dynamic libraries.
+        // S01 vendored libraries (FluidSynth dynamic, Emu88 and YMFM static).
         .binaryTarget(
             name: "FluidSynth",
             path: "Vendor/Frameworks/FluidSynth.xcframework"
         ),
         .binaryTarget(
-            name: "MT32Emu",
-            path: "Vendor/Frameworks/MT32Emu.xcframework"
+            name: "Emu88",
+            path: "Vendor/Frameworks/Emu88.xcframework"
         ),
         .binaryTarget(
             name: "YMFM",
@@ -53,9 +53,10 @@ let package = Package(
             publicHeadersPath: "."
         ),
         .target(
-            name: "CMT32Emu",
-            dependencies: ["MT32Emu"],
-            publicHeadersPath: "."
+            name: "CEmu88",
+            dependencies: ["Emu88"],
+            publicHeadersPath: ".",
+            linkerSettings: [.linkedLibrary("c++"), .linkedFramework("CoreAudio")]
         ),
         .target(
             name: "CYMFM",
@@ -76,8 +77,8 @@ let package = Package(
         .target(
             name: "MidiBackends",
             dependencies: [
-                "MidiEngineCore", "MidiCompat", "MidiAudio",
-                "CFluidSynth", "CMT32Emu", "CYMFM",
+                "MidiEngineCore", "MidiCompat", "MidiAudio", "MidiSequencer",
+                "CFluidSynth", "CEmu88", "CYMFM",
             ],
             resources: [
                 .copy("YMFM262/dmxopl.wopl")
@@ -133,7 +134,7 @@ let package = Package(
         .testTarget(
             name: "MidiCompatTests",
             dependencies: [
-                "MidiCompat", "MidiEngineCore", "MidiBackends", "CFluidSynth", "CMT32Emu",
+                "MidiCompat", "MidiEngineCore", "MidiBackends", "CFluidSynth", "CEmu88",
             ]
         ),
         .testTarget(

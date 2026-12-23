@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Retro segmented-LCD spectrum: 16 bands x 12 stacked cells, peak-hold caps
-// and a small frequency ruler. Only the lamp Canvas subscribes to the
+// Dot-matrix LCD spectrum: 16 log bands, peak-hold dots and a frequency
+// ruler. Only the dot Canvas subscribes to the
 // SpectrumAnalyzer (like DotMatrixView) so 60 fps frames never redraw
 // NowPlayingStage or PlayerViewModel. Decorative for VoiceOver.
 
@@ -11,10 +11,10 @@ public struct RetroSpectrumView: View {
     private let tint: Color
 
     static let bands = SpectrumDSP.bandCount
-    static let segments = 12
+    static let levels = SpectrumDSP.cellsPerBand
+    @Environment(\.displayScale) private var displayScale
     static let maxBarWidth: CGFloat = 20
     static let barGap: CGFloat = 3
-    static let cellGap: CGFloat = 2
     static let rulerHeight: CGFloat = 12
     /// Ruler labels at their real log-band edge positions (0...16).
     static let ruler: [(label: String, hz: Double)] = [
@@ -26,11 +26,46 @@ public struct RetroSpectrumView: View {
         self.tint = tint
     }
 
-    /// 0...16 analyzer cells → 0...12 lamp count.
-    static func lamps(forCells cells: Int) -> Int {
-        let clamped = min(max(cells, 0), SpectrumDSP.cellsPerBand)
-        return Int(
-            (Double(clamped) * Double(segments) / Double(SpectrumDSP.cellsPerBand)).rounded())
+    /// Reuse one level's worth of square dots for all bands. Match the LCD
+    /// text's physical pitch, leaving one device pixel between neighbours.
+    @MainActor struct DotGrid {
+        let dots: Path
+        let peakRow: Path
+        let levelHeight: CGFloat
+        private let scale, firstX, strideX, top: CGFloat
+
+        init?(size: CGSize, scale: CGFloat) {
+            let height = size.height - rulerHeight
+            guard scale > 0, size.width > 0, height > 0 else { return nil }
+            let layout = RetroSpectrumView.layout(width: size.width)
+            let pitch = max(2, Int((1.5 * scale).rounded()))
+            let columns = (Int(layout.barWidth * scale) + 1) / pitch
+            let rows = (Int(height * scale) + 1) / pitch / levels
+            guard columns > 0, rows > 0 else { return nil }
+            self.scale = scale
+            levelHeight = CGFloat(rows * pitch) / scale
+            strideX = layout.barWidth + barGap
+            firstX = layout.originX + (layout.barWidth - CGFloat(columns * pitch - 1) / scale) / 2
+            top = ((height * scale - CGFloat(rows * pitch * levels - 1)) / 2).rounded() / scale
+
+            let side = CGFloat(pitch - 1) / scale
+            var line = Path()
+            for x in 0..<columns {
+                line.addRect(CGRect(x: CGFloat(x * pitch) / scale, y: 0, width: side, height: side))
+            }
+            peakRow = line
+            var block = Path()
+            for y in 0..<rows {
+                block.addPath(line, transform: .init(translationX: 0, y: CGFloat(y * pitch) / scale))
+            }
+            dots = block
+        }
+
+        /// Both indices are zero-based; level zero sits just above the ruler.
+        func origin(band: Int, level: Int) -> CGPoint {
+            CGPoint(x: ((firstX + CGFloat(band) * strideX) * scale).rounded() / scale,
+                    y: top + CGFloat(levels - 1 - level) * levelHeight)
+        }
     }
 
     /// Band-edge position (0...16) of a frequency on the analyzer's log scale.
@@ -49,36 +84,27 @@ public struct RetroSpectrumView: View {
     public var body: some View {
         Canvas { context, size in
             let frame = analyzer.frame
-            let bars = Self.bands
-            let barsHeight = max(0, size.height - Self.rulerHeight)
-            guard size.width > 0, barsHeight > 0 else { return }
-            let layout = Self.layout(width: size.width)
-            let barWidth = layout.barWidth
-            let originX = layout.originX
-            let segs = Self.segments
-            let cellHeight = max(
-                1, (barsHeight - Self.cellGap * CGFloat(segs - 1)) / CGFloat(segs))
+            guard let grid = DotGrid(size: size, scale: displayScale) else { return }
             let unlit = GraphicsContext.Shading.color(tint.opacity(0.09))
-            let litShade = GraphicsContext.Shading.color(tint.opacity(0.90))
-            let topShade = GraphicsContext.Shading.color(tint)
+            let lit = GraphicsContext.Shading.color(tint.opacity(0.90))
+            let top = GraphicsContext.Shading.color(tint)
             let sheen = GraphicsContext.Shading.color(Color.white.opacity(0.22))
-            let capShade = GraphicsContext.Shading.color(tint.opacity(0.88))
-            for band in 0..<bars {
-                let x = originX + CGFloat(band) * (barWidth + Self.barGap)
-                let level = Self.lamps(forCells: band < frame.cells.count ? frame.cells[band] : 0)
-                let peak = Self.lamps(forCells: band < frame.peaks.count ? frame.peaks[band] : 0)
-                for seg in 0..<segs {
-                    // seg 0 = bottom lamp.
-                    let y = barsHeight - CGFloat(seg + 1) * cellHeight - CGFloat(seg) * Self.cellGap
-                    let rect = CGRect(x: x, y: y, width: barWidth, height: cellHeight)
-                    let shape = Path(roundedRect: rect, cornerRadius: 1)
-                    context.fill(shape, with: unlit)
-                    if seg < level {
-                        let isTop = seg >= segs - 3
-                        context.fill(shape, with: isTop ? topShade : litShade)
-                        if isTop { context.fill(shape, with: sheen) }
-                    } else if peak > level, seg == peak - 1 {
-                        context.fill(shape, with: capShade)
+            let held = GraphicsContext.Shading.color(tint.opacity(0.88))
+            let style = FillStyle(antialiased: false)
+            for band in 0..<Self.bands {
+                let level = frame.cells.indices.contains(band) ? frame.cells[band] : 0
+                let peak = frame.peaks.indices.contains(band) ? frame.peaks[band] : 0
+                for row in 0..<Self.levels {
+                    let origin = grid.origin(band: band, level: row)
+                    var cell = context
+                    cell.translateBy(x: origin.x, y: origin.y)
+                    if row < level {
+                        let high = row >= Self.levels * 3 / 4
+                        cell.fill(grid.dots, with: high ? top : lit, style: style)
+                        if high { cell.fill(grid.dots, with: sheen, style: style) }
+                    } else {
+                        cell.fill(grid.dots, with: unlit, style: style)
+                        if peak == row + 1 { cell.fill(grid.peakRow, with: held, style: style) }
                     }
                 }
             }

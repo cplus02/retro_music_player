@@ -22,6 +22,7 @@ struct MT32ROMSettingsView: View {
     @AppStorage("MU2000ROMDirectory") private var mu2000ROMDirectory = ""
     var body: some View {
         Form {
+            RolandROMSection()
             Section {
                 ROMFolderRow(
                     title: L10n.tr("rom.folder"),
@@ -72,7 +73,9 @@ struct MT32ROMSettingsView: View {
                 ) {
                     Text(L10n.tr("ui.8b9680ce5f")).tag("auto")
                     ForEach(player.romLibrary.inspection.complete, id: \.machineID) { set in
-                        Text(set.controlDescription).tag(set.machineID)
+                        Text(set.machineID.hasPrefix("cm32ln_")
+                            ? L10n.tr("rom.experimentalLA", set.controlDescription)
+                            : set.controlDescription).tag(set.machineID)
                     }
                 }
             } header: {
@@ -86,7 +89,10 @@ struct MT32ROMSettingsView: View {
                     ForEach(player.romLibrary.inspection.complete, id: \.machineID) { set in
                         ROMSetRow(set: set, active: player.activeROMReport) {
                             removal = ROMRemoval(
-                                machineID: set.machineID, hashes: [set.controlSHA1, set.pcmSHA1])
+                                machineID: set.machineID,
+                                hashes: player.romLibrary.inspection.identifiedFiles.filter {
+                                    $0.matchedMachineIDs.contains(set.machineID)
+                                }.map(\.sha1))
                         }
                     }
                 }
@@ -96,7 +102,7 @@ struct MT32ROMSettingsView: View {
                     ForEach(player.romLibrary.inspection.incomplete, id: \.machineID) { set in
                         HStack {
                             Text(
-                                L10n.tr("ui.bf00c5700a", "\(set.machineID)", "\(set.missing == .pcm ? "PCM" : "Control")")
+                                L10n.tr("ui.bf00c5700a", "\(set.machineID)", "\(set.missing == .pcm ? "PCM" : set.missing.rawValue.capitalized)")
                             ).font(.caption)
                             Spacer()
                             Button(L10n.tr("copy.remove")) {
@@ -125,7 +131,7 @@ struct MT32ROMSettingsView: View {
                         ForEach(player.romLibrary.preview?.incomplete ?? [], id: \.machineID) {
                             set in
                             Text(
-                                L10n.tr("ui.bf00c5700a", "\(set.machineID)", "\(set.missing == .pcm ? "PCM" : "Control")"))
+                                L10n.tr("ui.bf00c5700a", "\(set.machineID)", "\(set.missing == .pcm ? "PCM" : set.missing.rawValue.capitalized)"))
                         }
                         Text(L10n.tr("ui.7c86341832")).font(.subheadline.bold())
                         ForEach(player.romLibrary.preview?.unrecognized ?? [], id: \.self) { url in
@@ -215,7 +221,7 @@ struct MT32ROMSettingsView: View {
             }
             for file in files {
                 if otherSets.contains(where: {
-                    $0.controlSHA1 == file.sha1 || $0.pcmSHA1 == file.sha1
+                    file.matchedMachineIDs.contains($0.machineID)
                 }) {
                     continue
                 }
@@ -252,6 +258,64 @@ struct MT32ROMSettingsView: View {
     }
 }
 
+private struct RolandROMSection: View {
+    @AppStorage("RolandROMDirectory") private var path = ""
+    @AppStorage("RolandROMModel") private var model = ""
+    @State private var available: [String] = []
+    @State private var checking = false
+    @State private var invalid = false
+
+    var body: some View {
+        Section {
+            ROMFolderRow(title: L10n.tr("rom.folder"), path: path,
+                tip: L10n.tr("rom.rolandTip")) { url in
+                    await inspect(url, replacing: true)
+                }
+            if checking {
+                ProgressView().controlSize(.small)
+            } else if invalid {
+                Label(L10n.tr("rom.rolandInvalid"), systemImage: "exclamationmark.triangle").font(.caption)
+            }
+            if !path.isEmpty {
+                Picker(L10n.tr("ui.285afb528f"), selection: $model) {
+                    Text(L10n.tr("rom.rolandAuto")).tag("")
+                    ForEach(available.sorted(), id: \.self) { key in
+                        Text(verbatim: RolandROM.name(key)).tag(key)
+                    }
+                    if !model.isEmpty && !available.contains(model) {
+                        Text(verbatim: RolandROM.name(model)).tag(model)
+                    }
+                }
+                if !checking && !model.isEmpty && !available.contains(model) {
+                    Label(L10n.tr("rom.rolandMissing"), systemImage: "exclamationmark.triangle").font(.caption)
+                }
+                Button(L10n.tr("rom.reset")) { path = ""; model = ""; available = []; invalid = false }
+            }
+        } header: {
+            Text("Roland Sound Canvas · GS/GM")
+        } footer: {
+            Text(L10n.tr("rom.rolandTip"))
+        }
+        .disabled(checking)
+        .task { if !path.isEmpty { await inspect(URL(fileURLWithPath: path), replacing: false) } }
+    }
+
+    private func inspect(_ directory: URL, replacing: Bool) async {
+        guard !checking else { return }
+        checking = true
+        defer { checking = false }
+        let root = AppPaths.applicationSupportDirectory.appendingPathComponent("Retro Music Player/Roland/Imported")
+        let (resolved, keys) = await Task.detached(priority: .userInitiated) {
+            (try? ROMSource.resolveRoland(directory, into: root)) ?? (directory, [String]())
+        }.value
+        guard !Task.isCancelled else { return }
+        invalid = keys.isEmpty
+        if replacing && invalid { return }
+        available = keys
+        if replacing { path = resolved.path }
+    }
+}
+
 private struct ROMFolderRow: View {
     let title: String
     let path: String
@@ -279,6 +343,8 @@ private struct ROMFolderRow: View {
                     guard !panelOpen, let window = NSApp.keyWindow else { return }
                     panelOpen = true
                     let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = true
                     panel.allowedContentTypes = [.folder, .zip] + [UTType(filenameExtension: "7z")].compactMap { $0 }
                     panel.allowsMultipleSelection = false
                     panel.canCreateDirectories = false

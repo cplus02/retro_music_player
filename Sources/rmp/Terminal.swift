@@ -68,6 +68,7 @@ enum Terminal {
 @MainActor
 final class Session {
     var status: Row = [:]
+    var lcdStart = ProcessInfo.processInfo.systemUptime
     var shortSkip: Row { status["shortTrackSkip"] as? Row ?? [:] }
     var channels: [Row] = []
     var notes: [Row] = []
@@ -124,6 +125,7 @@ final class Session {
         guard let row = try await RMP.call(["telemetry"], launch: launch) as? Row else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        if str(status, "lcdTitle") != str(row, "lcdTitle") { lcdStart = ProcessInfo.processInfo.systemUptime }
         status = row
         if let draft = loopDraft, draft.path != str(row, "path") {
             loopDraft = nil

@@ -208,7 +208,12 @@ INSTALLER="$RES/RMPInstaller"
 mkdir -p "$INSTALLER/retro-music-player"
 cp "$REPO/Scripts/install-rmp.sh" "$INSTALLER/install.sh"
 cp "$REPO/Skills/retro-music-player/SKILL.md" "$INSTALLER/retro-music-player/"
-cp "$REPO/Vendor/SoundFonts/GeneralUser-GS.sf2" "$RES/GeneralUser-GS.sf2"
+if [ "${MIDI_PLAYER_GU4:-0}" = 1 ]; then
+    python3 "$REPO/Scripts/gu-voices.py" "$RES/GeneralUser-GS.sf2"
+    echo "155fa704e355e14622bb2507fa6f9d509ad8b2e4a0afc1e53a440a92e193ab95  $RES/GeneralUser-GS.sf2" | shasum -a 256 -c -
+else
+    cp "$REPO/Vendor/SoundFonts/GeneralUser-GS.sf2" "$RES/GeneralUser-GS.sf2"
+fi
 cp "$REPO/THIRD_PARTY_LICENSES.md" "$RES/THIRD_PARTY_LICENSES.md"
 cp "$REPO/LICENSE" "$RES/LICENSE.txt"
 # SwiftPM resource bundles (Bundle.module), e.g. YMFM262 dmxopl.wopl.
@@ -221,11 +226,9 @@ done
 # Vendor/Frameworks, or stale cached dependencies would be bundled by
 # accident). Clear $FW first so dylibs from a previous bundle cannot linger.
 rm -rf "$FW"; mkdir -p "$FW"
-for fw in FluidSynth MT32Emu; do
-    for f in "$REPO"/Vendor/Frameworks/$fw.xcframework/macos-arm64/*.dylib; do
-        test -f "$f" || { echo "missing dylib for $fw: $f" >&2; exit 1; }
-        cp "$f" "$FW/"
-    done
+for f in "$REPO"/Vendor/Frameworks/FluidSynth.xcframework/macos-arm64/*.dylib; do
+    test -f "$f" || { echo "missing FluidSynth dylib: $f" >&2; exit 1; }
+    cp "$f" "$FW/"
 done
 # install_name_tool: point the executable + dylibs at the bundled Frameworks.
 for d in "$FW"/*.dylib; do

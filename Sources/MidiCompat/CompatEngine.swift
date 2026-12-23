@@ -139,10 +139,6 @@ public struct CompatEngine: Sendable {
     private static let diagTuning: UInt8 = 0x20
     private static let diagDrum: UInt8 = 0x40
 
-    /// XG drum NRPN MSBs defined but out of Phase 1 scope (per-key
-    /// send levels): diagnose once, never reinterpret as channel shaping.
-    private static let unsupportedDrumMSBs: Set<UInt8> = [0x1D, 0x1E, 0x1F]
-
     private var ports: [PortState]
     private var configs: [PortConfig]
     private let resolver = PresetResolver()
@@ -222,6 +218,10 @@ public struct CompatEngine: Sendable {
                 event: .polyPressure(note: event.data1, pressure: event.data2)
             )
         case .controlChange:
+            // MU Data List p. 88: CC94 isn't received in Insertion mode. In
+            // particular, do not cache a rejected controller for a later seek.
+            if event.data1 == 94, configs[port].caps.contains(.xgSystemEffects),
+               ports[port].activeStandard == .xg, ports[port].effectParams.xg[0x5A] != 1 { return }
             processCC(
                 port: port, channel: channel, controller: event.data1, value: event.data2,
                 into: &output
@@ -241,6 +241,44 @@ public struct CompatEngine: Sendable {
             )
         case .sysEx, .escape, .meta:
             break  // PortRouting routes SysEx as .sysEx inputs; meta/escape never reach us.
+        }
+        // Only real MIDI input drives the shared port EFX, never the synthetic
+        // CC/pressure/bend events used for CC121, part sends or chase replay.
+        if ports[port].effectParams.insertionParts & (1 << channel) != 0,
+            configs[port].caps.contains(.gsSystemEffects) {
+            processInsertionControl(event, port: port, into: &output)
+        }
+    }
+
+    private mutating func processInsertionControl(
+        _ event: RawMIDIEvent, port: Int, into output: inout CompatOutput
+    ) {
+        let source: UInt8
+        let value: Int8
+        switch event.kind {
+        case .controlChange where (1...95).contains(event.data1):
+            source = event.data1
+            value = Int8(truncatingIfNeeded: event.data2)
+        case .channelPressure:
+            source = 0x70
+            value = Int8(truncatingIfNeeded: event.data1)
+        case .pitchBend:
+            source = 0x71
+            let bend = Int(event.data1) | Int(event.data2) << 7
+            value = Int8(truncatingIfNeeded: (bend - 8192) >> 6)
+        default: return
+        }
+        var params = ports[port].effectParams
+        let first = source == params.insertionValues[0x1B]
+        let second = source == params.insertionValues[0x1D]
+        guard first || second else { return }
+        if first { params.insertionControlValues.x = value }
+        if second { params.insertionControlValues.y = value }
+        let previous = params.insertionOffsets
+        params.refreshInsertionOffsets()
+        ports[port].effectParams = params
+        if params.insertionOffsets != previous {
+            output.appendCall(.setEffectParameters(port: event.port, params: params))
         }
     }
 
@@ -321,14 +359,27 @@ public struct CompatEngine: Sendable {
         port: Int, channel: Int, controller: UInt8, value: UInt8, into output: inout CompatOutput
     ) {
         ports[port].channels[channel].controllers[Int(controller)] = value
+        if configs[port].caps.contains(.firmwareSysEx), (91...94).contains(controller) {
+            ports[port].channels[channel].firmwareSendCCs |= 1 << (controller - 91)
+            ports[port].channels[channel].firmwarePartSends[Int(controller) - 91] = 0xFF
+        }
         if controller == 91 {
             ports[port].channels[channel].reverbSendEnabled = value > 0
+        }
+        // Roland firmware owns RP-015. Update the seek mirror but send only
+        // the original reset, never the software synth's compensation burst.
+        let caps = configs[port].caps
+        if controller == 121, caps.contains(.rawSysEx), caps.contains(.nativeSustainPedal),
+           !caps.contains(.presetSelection) {
+            ports[port].channels[channel].resetControllersRP015()
+            forwardCC(port: port, channel: channel, controller: controller, value: value, into: &output)
+            return
         }
         // ymfmidi original driver ignores CC121 outright: forward the raw
         // message and touch nothing — no RP-015 reset of tracked state, no
         // compensation events (a centred pitch-bend would reach the driver
         // and audibly cancel bends the song left in place).
-        if controller == 121, configs[port].caps.contains(.ymfmidi) {
+        if controller == 121, caps.contains(.ymfmidi) {
             forwardCC(port: port, channel: channel, controller: 121, value: value, into: &output)
             return
         }
@@ -694,7 +745,7 @@ public struct CompatEngine: Sendable {
             }
             return
         }
-        // Drum NRPN (MSB 14-1F per XG; GS uses the 18/19/1A/1C subset).
+        // Drum NRPN (MSB 14-1F per XG; GS uses 18/1A/1C...1F).
         if msbReg >= 0x14, msbReg <= 0x1F {
             // Real devices ignore drum NRPN on melodic parts; mirror that.
             guard ports[port].channels[channel].isPercussion else {
@@ -729,12 +780,7 @@ public struct CompatEngine: Sendable {
         let rawController: UInt8 =
             if let delta { delta > 0 ? 96 : 97 } else { dataMSB ? 6 : 38 }
         guard let param = drumParameter(msb) else {
-            // Defined-but-unsupported (1D/1E/1F): diagnose once.
-            if catalog, Self.unsupportedDrumMSBs.contains(msb) {
-                dedupEmit(
-                    port: port, bit: Self.diagDrum, code: .unsupportedDrumKeyParameter,
-                    into: &output)
-            } else if !catalog {
+            if !catalog {
                 forwardCC(
                     port: port, channel: channel, controller: rawController,
                     value: delta == nil ? value : 0, into: &output
@@ -757,20 +803,57 @@ public struct CompatEngine: Sendable {
             } else {
                 value
             }
-        ports[port].channels[channel].setDrumValue(key: key, parameter: param, value: resolved)
         if !catalog {
+            // Native chase replays raw NRPN: sending a synthetic zero last would
+            // select the wrong GS bus. Remember only the actual winning write.
+            if ports[port].activeStandard == .gs, param == .chorusSend || param == .delaySend {
+                ports[port].channels[channel].unsetDrumValue(
+                    key: key, parameter: param == .chorusSend ? .delaySend : .chorusSend)
+            }
+            ports[port].channels[channel].setDrumValue(key: key, parameter: param, value: resolved)
             forwardCC(
                 port: port, channel: channel, controller: rawController,
                 value: delta == nil ? value : 0, into: &output
             )
             return
         }
-        // Pan value 0 (XG Random) is unsupported: keep default + diagnose.
-        if param == .pan, resolved == 0 {
-            dedupEmit(
-                port: port, bit: Self.diagDrum, code: .unsupportedDrumKeyParameter, into: &output)
-            return
+        applyDrumKey(
+            port: port, channel: channel, key: key, parameter: param, value: resolved,
+            gs: ports[port].activeStandard == .gs, into: &output)
+    }
+
+    private mutating func applyDrumKey(
+        port: Int, channel: Int, key: UInt8, parameter: DrumKeyParameter, value: UInt8,
+        gs: Bool, into output: inout CompatOutput
+    ) {
+        // SC-8850 p.72: editing either send disables the other on this key.
+        // Store the zero too, so seek restores the same mix regardless of replay order.
+        if gs, parameter == .chorusSend || parameter == .delaySend {
+            storeDrumKey(
+                port: port, channel: channel, key: key,
+                parameter: parameter == .chorusSend ? .delaySend : .chorusSend,
+                value: 0, into: &output)
         }
+        storeDrumKey(
+            port: port, channel: channel, key: key, parameter: parameter, value: value, into: &output)
+    }
+
+    private mutating func clearChannelDrums(port: Int, channel: Int, into output: inout CompatOutput) {
+        guard ports[port].channels[channel].hasDrumOverrides else { return }
+        ports[port].channels[channel].clearDrums()
+        if configs[port].caps.contains(.presetSelection),
+            configs[port].caps.contains(.drumKeyParameters)
+        {
+            output.appendEvent(
+                port: UInt8(port), channel: UInt8(channel), event: .clearChannelDrumKeyParameters)
+        }
+    }
+
+    private mutating func storeDrumKey(
+        port: Int, channel: Int, key: UInt8, parameter param: DrumKeyParameter, value resolved: UInt8,
+        into output: inout CompatOutput
+    ) {
+        ports[port].channels[channel].setDrumValue(key: key, parameter: param, value: resolved)
         if configs[port].caps.contains(.drumKeyParameters) {
             output.appendEvent(
                 port: UInt8(port), channel: UInt8(channel),
@@ -808,6 +891,9 @@ public struct CompatEngine: Sendable {
         case 0x19: .pitchFine
         case 0x1A: .level
         case 0x1C: .pan
+        case 0x1D: .reverbSend
+        case 0x1E: .chorusSend
+        case 0x1F: .delaySend
         default: nil
         }
     }
@@ -817,6 +903,17 @@ public struct CompatEngine: Sendable {
     private mutating func processPC(
         port: Int, channel: Int, program: UInt8, into output: inout CompatOutput
     ) {
+        // SC-8850 p.240: initialize drum setup on kit change, not on pending CC0/32.
+        let msb = ports[port].channels[channel].bankMSB ?? 0
+        let lsb = ports[port].channels[channel].bankLSB ?? 0
+        let bank = UInt16(msb) << 7 | UInt16(lsb)
+        if ports[port].channels[channel].isPercussion,
+            (ports[port].channels[channel].program ?? 0) != program
+                || ports[port].channels[channel].kitBank != bank
+        {
+            clearChannelDrums(port: port, channel: channel, into: &output)
+        }
+        ports[port].channels[channel].kitBank = bank
         ports[port].channels[channel].program = program
         if configs[port].caps.contains(.presetSelection) {
             processCatalogPC(port: port, channel: channel, program: program, into: &output)
@@ -841,9 +938,9 @@ public struct CompatEngine: Sendable {
     }
 
     private mutating func processCatalogPC(
-        port: Int, channel: Int, program: UInt8, into output: inout CompatOutput
+        port: Int, channel: Int, program: UInt8, reselect: Bool = false, into output: inout CompatOutput
     ) {
-        commitXGKitBank(port: port, channel: channel)
+        if !reselect { commitXGKitBank(port: port, channel: channel) }
         let standard = ports[port].activeStandard
         let isDrum = ports[port].channels[channel].isDrum
         var queryProgram = program
@@ -864,9 +961,13 @@ public struct CompatEngine: Sendable {
             )
             return
         }
+        // A rhythm-mode flip is not a Program Change. Pending CC0/32 must wait.
+        let bank = ports[port].channels[channel].kitBank
         let query = PresetQuery(
-            standard: standard, cc0: ports[port].channels[channel].bankMSB,
-            cc32: ports[port].channels[channel].bankLSB, program: queryProgram, isDrumPart: isDrum
+            standard: standard,
+            cc0: reselect ? UInt8(bank >> 7) : ports[port].channels[channel].bankMSB,
+            cc32: reselect ? UInt8(bank & 127) : ports[port].channels[channel].bankLSB,
+            program: queryProgram, isDrumPart: isDrum
         )
         let selection = resolver.select(query, in: catalog)
         if let reason = selection.unresolved {
@@ -913,6 +1014,16 @@ public struct CompatEngine: Sendable {
     private mutating func processSysEx(
         port: Int, decoded: DecodedSysEx, handle: SysExHandle, into output: inout CompatOutput
     ) {
+        // An XG lock can coexist with embedded GS setup blocks. Don't let
+        // foreign GS drum maps, sends or effects take over the XG rack.
+        if ports[port].activeStandard == .xg, configs[port].caps.contains(.xgSystemEffects) {
+            switch decoded {
+            case .gsDrumKey, .gsRhythmPart, .gsPartSend, .gsDelayParameter, .gsEQParameter,
+                 .gsPartEQ, .gsChorusParameter, .gsInsertionType, .gsInsertionParameter,
+                 .gsPartInsertion, .effect: return
+            default: break
+            }
+        }
         switch decoded {
         case .reset(let marker):
             var effective = ports[port].lockedStandard ?? marker.standard
@@ -922,15 +1033,58 @@ public struct CompatEngine: Sendable {
                 effective = protected  // setup-window conflict: keep the pre-scan verdict
             }
             resetState(port: port, standard: effective, into: &output)
+        case .gsDrumKey(let map, let key, let parameter, let value):
+            guard configs[port].caps.contains(.presetSelection), key < 128, (1...2).contains(map)
+            else { return }
+            for c in 0..<16 where ports[port].channels[c].isDrum
+                && ports[port].channels[c].gsDrumMap == map
+            {
+                applyDrumKey(
+                    port: port, channel: c, key: key, parameter: parameter, value: value,
+                    gs: true, into: &output)
+            }
         case .gsRhythmPart(let channel, let isDrum, let map):
+            if ports[port].channels[Int(channel)].gsDrumMap != map {
+                clearChannelDrums(port: port, channel: Int(channel), into: &output)
+            }
             ports[port].channels[Int(channel)].gsDrumMap = isDrum ? map : 0
             setDrum(
                 port: port, channel: Int(channel), isDrum: isDrum, reselect: true, into: &output)
         case .xgPartMode(let channel, let mode):
+            if ports[port].channels[Int(channel)].xgPartMode != mode {
+                clearChannelDrums(port: port, channel: Int(channel), into: &output)
+            }
             ports[port].channels[Int(channel)].xgPartMode = mode
             setDrum(
                 port: port, channel: Int(channel), isDrum: mode.isDrum, reselect: true,
                 into: &output)
+        case .xgEffect, .xgPartEffect:
+            let caps = configs[port].caps
+            guard caps.contains(.xgSystemEffects) else {
+                // These packets used to take the undecoded raw path. Firmware
+                // has its own exactly-once dispatch in the sequencer.
+                if !caps.contains(.firmwareSysEx), caps.contains(.rawSysEx) || caps.contains(.ymfmidi) {
+                    output.appendEvent(port: UInt8(port), channel: 0, event: .sysEx(handle))
+                }
+                return
+            }
+            guard ports[port].activeStandard == .xg else { return }
+            switch decoded {
+            case .xgEffect(let address, let value, let low):
+                guard address < 127, value < 128, (low ?? 0) < 128 else { return }
+                ports[port].effectParams.xg.write(address: address, value: value, low: low)
+            case .xgPartEffect(let channel, let address, let value):
+                guard channel < 16, value < 128, (0x11...0x14).contains(address) else { return }
+                if address == 0x11 {
+                    ports[port].effectParams.xg.dry[Int(channel)] = value
+                } else {
+                    let controller: UInt8 = address == 0x12 ? 93 : address == 0x13 ? 91 : 94
+                    processCC(port: port, channel: Int(channel), controller: controller, value: value, into: &output)
+                    return
+                }
+            default: return
+            }
+            output.appendCall(.setEffectParameters(port: UInt8(port), params: ports[port].effectParams))
         case .xgPartPan(let channel, let value):
             processCC(
                 port: port, channel: Int(channel), controller: 10, value: value, into: &output)
@@ -955,18 +1109,31 @@ public struct CompatEngine: Sendable {
             ports[port].masterCoarseSemitones = semitones
             emitMasterTuning(port: port, into: &output)
         case .gsPartSend(let channel, let controller, let value):
+            if configs[port].caps.contains(.firmwareSysEx) {
+                guard channel < 16, (91...94).contains(controller) else { return }
+                ports[port].channels[Int(channel)].firmwareSendCCs &= ~(1 << (controller - 91))
+                ports[port].channels[Int(channel)].firmwarePartSends[Int(controller) - 91] = value
+                return
+            }
             guard configs[port].caps.contains(.gsSystemEffects) else { return }
             processCC(port: port, channel: Int(channel), controller: controller, value: value, into: &output)
         case .gsDelayParameter, .gsEQParameter, .gsPartEQ, .gsChorusParameter,
             .gsInsertionType, .gsInsertionParameter, .gsPartInsertion:
-            guard configs[port].caps.contains(.gsSystemEffects) else { return }
+            let caps = configs[port].caps
+            guard caps.contains(.gsSystemEffects) || caps.contains(.firmwareSysEx) else { return }
             var params = ports[port].effectParams
             switch decoded {
             case .gsInsertionType(let type):
-                params.insertionType = type
-                params.insertionValues = .init(repeating: 0xFF)
+                params.selectInsertion(type)
             case .gsInsertionParameter(let address, let value):
-                guard address < 32 else { return }
+                guard address < 32, address != 0x1A, value < 128 else { return }
+                // Invalid edits must not replace the base of a controlled parameter.
+                switch (params.insertionType, address) {
+                case (0x0103, 5): guard value <= 4 else { return }
+                case (0x0160, 3), (0x0160, 7), (0x0161, 3): guard (40...76).contains(value) else { return }
+                case (0x0170, 6): guard value <= 1 else { return }
+                default: break
+                }
                 params.insertionValues[Int(address)] = value
             case .gsPartInsertion(let channel, let enabled):
                 let mask = UInt16(1) << channel
@@ -989,7 +1156,9 @@ public struct CompatEngine: Sendable {
             default: return
             }
             ports[port].effectParams = params
-            output.appendCall(.setEffectParameters(port: UInt8(port), params: params))
+            if caps.contains(.gsSystemEffects) {
+                output.appendCall(.setEffectParameters(port: UInt8(port), params: params))
+            }
         case .effect(let macro):
             processEffectMacro(port: port, macro: macro, into: &output)
         case .mtsPassthrough:
@@ -1042,6 +1211,7 @@ public struct CompatEngine: Sendable {
         into output: inout CompatOutput
     ) {
         if ports[port].channels[channel].isDrum != isDrum {
+            if !isDrum { clearChannelDrums(port: port, channel: channel, into: &output) }
             ports[port].channels[channel].isDrum = isDrum
             output.appendEvent(
                 port: UInt8(port), channel: UInt8(channel), event: .setDrumChannel(isDrum)
@@ -1058,7 +1228,7 @@ public struct CompatEngine: Sendable {
             if reselect, configs[port].caps.contains(.presetSelection) {
                 processCatalogPC(
                     port: port, channel: channel,
-                    program: ports[port].channels[channel].program ?? 0, into: &output
+                    program: ports[port].channels[channel].program ?? 0, reselect: true, into: &output
                 )
             }
         }
@@ -1084,7 +1254,8 @@ public struct CompatEngine: Sendable {
     ) {
         let caps = configs[port].caps
         let supplemental = caps.contains(.supplementalReverb)
-        let gsEffects = caps.contains(.gsSystemEffects)
+        let firmware = caps.contains(.firmwareSysEx)
+        let gsEffects = caps.contains(.gsSystemEffects) || firmware
         if case .gm2ChorusType(let value) = macro, value > 5 { return }
         if caps.contains(.nativeSynthParameters) {
             switch macro {
@@ -1107,7 +1278,7 @@ public struct CompatEngine: Sendable {
                 (m == 6 || m == 7) ? echo : .reverb
             case .gsReverbLevel:
                 ports[port].effectParams.reverbType == .delay ? echo : .reverb
-            case .gsReverbTime, .gsReverbDelayFeedback:
+            case .gsReverbPreLPF, .gsReverbTime, .gsReverbDelayFeedback:
                 .reverb
             case .gsChorusMacro(let m):
                 (m == 6 || m == 7) ? (gsEffects ? .gsSystemEffects : .variationEffect) : .chorus
@@ -1119,7 +1290,7 @@ public struct CompatEngine: Sendable {
                 .gm2ChorusModDepth:
                 .chorus
             }
-        guard configs[port].caps.contains(required) else {
+        guard firmware || caps.contains(required) else {
             dedupEmit(
                 port: port, bit: diagBit(for: required), code: .unsupportedEffect, into: &output)
             return
@@ -1149,6 +1320,7 @@ public struct CompatEngine: Sendable {
             }
         }
         ports[port].effectParams = params
+        guard !firmware else { return }  // Firmware receives the original packet, not host DSP calls.
         output.appendCall(.setEffectParameters(port: UInt8(port), params: params))
         if let code {
             dedupEmit(port: port, bit: diagBit(for: required), code: code, into: &output)
@@ -1227,11 +1399,20 @@ public struct CompatEngine: Sendable {
         let j = Int(channel)
         guard i < ports.count, j < 16, note < 128, ports[i].activeStandard == .xg,
             ports[i].channels[j].isPercussion, configs[i].caps.contains(.presetSelection),
-            case .catalog(_, 128, _) = ports[i].channels[j].selection,
+            case .catalog(_, let bank, let pc) = ports[i].channels[j].selection,
+            bank == 128 || (bank == 129 && pc == 120),
             configs[i].catalogs[.xg]?.generalUserOnly == true,
             let kit = GeneralUserMap.kit(
                 ports[i].channels[j].xgKitBank, ports[i].channels[j].program ?? 0)
         else { return nil }
+        if bank == 129 {
+            switch (kit, note) {
+            case (128, 41): return 90
+            case (129, 60): return 91
+            case (129, 63): return 92
+            default: break
+            }
+        }
         return GeneralUserMap.notes[kit * 128 + Int(note)]
     }
 
@@ -1282,6 +1463,40 @@ public struct CompatEngine: Sendable {
     public mutating func setLockedStandard(port: UInt8, standard: MIDIStandard?) {
         guard Int(port) < ports.count else { return }
         ports[Int(port)].lockedStandard = standard
+    }
+
+    /// Keep the original driver's bank interpretation separate from the
+    /// song standard (the latter also drives the other synth profiles).
+    package mutating func noteOriginalGS(port: UInt8) {
+        let p = Int(port)
+        guard p < ports.count, configs[p].caps.contains(.ymfmidi), !ports[p].originalDriverGS else { return }
+        ports[p].originalDriverGS = true
+        let previous = ports[p].activeStandard
+        guard previous != .gs else { return }
+        for c in 0..<16 {
+            // The driver keeps its bank across mode changes. A previous XG
+            // CC0 was a percussion switch, never a GS bank selection.
+            let bank = previous == .xg || previous == .gm2 ? ports[p].channels[c].bankLSB : nil
+            ports[p].channels[c].bankMSB = bank
+            ports[p].channels[c].bankLSB = nil
+            if let program = ports[p].channels[c].program {
+                ports[p].channels[c].selection = .native(bankMSB: bank, bankLSB: nil, program: program)
+            }
+        }
+    }
+
+    /// Restore the logical state alongside the backend chase. Keep the live
+    /// channel buffers unique; adopting the saved arrays would allocate on
+    /// the first CC of each subsequent round.
+    package mutating func restoreLoopPorts(_ snapshot: [PortState]) {
+        guard snapshot.count == ports.count else { return }
+        for p in ports.indices {
+            var restored = snapshot[p]
+            restored.diagnosedCaps |= ports[p].diagnosedCaps
+            swap(&restored.channels, &ports[p].channels)
+            for c in 0..<16 { restored.channels[c] = snapshot[p].channels[c] }
+            ports[p] = restored
+        }
     }
 
     /// Control-side state adoption (seek/Chase preparation): MIDIPlayerEngine calls this

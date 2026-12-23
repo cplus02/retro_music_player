@@ -270,6 +270,60 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
 }
 
 @Suite(.serialized) struct RealtimeZeroAllocTests {
+    @Test func xgLoopRestoresSystemBeforeNextSendWithoutAllocating() throws {
+        let caps: BackendCapabilities = [.nativeSynthParameters, .xgSystemEffects]
+        var engine = CompatEngine(profiles: [(.xg, caps, [:])])
+        var arena = PayloadArena(), output = CompatOutput()
+        let handle = SysExHandle(slice: arena.append([0xF0, 0xF7] as [UInt8]))
+        func connection(_ value: UInt8) -> CompatInput {
+            .sysEx(port: 0, decoded: .xgEffect(address: 0x5A, value: value, low: nil), handle: handle)
+        }
+        engine.process(connection(1), into: &output)
+        let snapshot = [try #require(engine.portState(port: 0))]
+        let insert = connection(0)
+        let send = CompatInput.voice(voice(.controlChange, tick: 10, channel: 0, data1: 94, data2: 77))
+        engine.process(send, into: &output) // Simulate first-round playback on private state.
+        var delivered = 0
+        let count = measureRTAllocations {
+            for _ in 0..<100 {
+                engine.process(insert, into: &output)
+                engine.restoreLoopPorts(snapshot)
+                engine.process(send, into: &output)
+                delivered += output.eventCount
+            }
+        }
+        #expect(delivered == 100 && count == 0)
+        #expect(snapshot[0].channels[0].controllers[94] == 0)
+    }
+
+    @Test func drumSetupZeroAlloc() {
+        var engine = CompatEngine(profiles: [
+            (standard: .gs, caps: [.presetSelection, .drumKeyParameters], catalogs: [:])
+        ])
+        var arena = PayloadArena()
+        let handle = SysExHandle(slice: arena.append([0xF0, 0xF7] as [UInt8]))
+        let setup = CompatInput.sysEx(
+            port: 0, decoded: .gsDrumKey(map: 1, key: 127, parameter: .delaySend, value: 80),
+            handle: handle)
+        let select = CompatInput.voice(voice(.controlChange, tick: 0, channel: 9, data1: 99, data2: 0x1E))
+        let key = CompatInput.voice(voice(.controlChange, tick: 0, channel: 9, data1: 98, data2: 127))
+        let data = CompatInput.voice(voice(.controlChange, tick: 0, channel: 9, data1: 6, data2: 50))
+        var output = CompatOutput()
+        var total = 0
+        RTAllocHook_begin()
+        for _ in 0..<1000 {
+            engine.process(setup, into: &output)
+            total += output.eventCount
+            engine.process(select, into: &output)
+            engine.process(key, into: &output)
+            engine.process(data, into: &output)
+            total += output.eventCount
+        }
+        let counted = RTAllocHook_end()
+        #expect(total == 4000)
+        #expect(counted == 0)
+    }
+
     @Test func generalUserZeroAlloc() {
         let catalog = PresetCatalog(
             entries: [UInt8(0), 56].map {
@@ -300,7 +354,18 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         send(.controlChange, 0, 126)
         send(.programChange, 0)
         #expect(mapped(36) == 48)
-        #expect(mapped(90) == 255)
+        #expect(mapped(90) == 59)  // Ghost: GU4 selection.
+        #expect(mapped(92) == 255)  // Unassigned keys stay silent.
+        var extended = catalog
+        extended.append(PresetEntry(source: PresetSourceID(rawValue: 1), bank: 129,
+                                    program: 120, name: "XG SFX GU", isGeneralUser: true))
+        engine.setBackendCaps(port: 0, caps: [.presetSelection], catalogs: [.xg: extended])
+        send(.programChange, 0)
+        #expect(mapped(41) == 90)
+        #expect(mapped(90) == 59)
+        send(.programChange, 1)
+        #expect(mapped(60) == 91)
+        #expect(mapped(63) == 92)
         var total = 0
         RTAllocHook_begin()
         for _ in 0..<1000 {
@@ -686,6 +751,9 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         let events = [
             BackendEvent.selectPreset(source: PresetSourceID(rawValue: 1), bank: 0, program: 0),
             .controlChange(controller: 93, value: 80), .controlChange(controller: 94, value: 85),
+            .drumKeyParameter(key: 60, parameter: .delaySend, value: 75),
+            .drumKeyParameter(key: 60, parameter: .chorusSend, value: 90),
+            .drumKeyParameter(key: 60, parameter: .reverbSend, value: 55),
             .noteOn(note: 60, velocity: 100),
         ].map { TimedBackendEvent(sampleOffset: 0, port: 0, channel: 0, event: $0) }
         var left = [Float](repeating: 0, count: 512)
@@ -702,6 +770,8 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
             params.gsChorus[7] = 24
             params.insertionType = insertion
             params.insertionParts = 1
+            params.insertionOffsets = SIMD2(72, -64)
+            params.gsReverbPreLPF = 5
             params.insertionValues[0x17] = 48
             params.insertionValues[0x18] = 40
             params.insertionValues[0x19] = 60
@@ -723,6 +793,34 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
         }
         #expect(count == 0)
         #expect(left.contains { abs($0) > 0.0001 })
+    }
+
+    @Test func xgFluidFirstActivationAndEditsZeroAlloc() throws {
+        let (backend, _) = try e21Fluid()
+        let events = [91, 93, 94].map { cc in TimedBackendEvent(sampleOffset: 0, port: 0, channel: 0,
+            event: .controlChange(controller: UInt8(cc), value: 90)) }
+        var left = [Float](repeating: 0, count: 512), right = left
+        right[0] = 1
+        backend.reset(port: 0, standard: .gm1)
+        var params = EffectParameters.fluidSynthDefault
+        params.xg[0] = 1; params.xg[1] = 0
+        params.xg[0x20] = 0x41; params.xg[0x21] = 0
+        params.xg[0x5A] = 1; params.xg[0x41] = 0
+        let count = measureRTAllocations {
+            backend.reset(port: 0, standard: .xg)
+            events.withUnsafeBufferPointer { backend.send($0) }
+            for program: UInt8 in 0...0x52 {
+                params.xg[0x40] = program
+                params.xg[0x2C] = program
+                backend.setEffectParameters(port: 0, params)
+                left.withUnsafeMutableBufferPointer { l in
+                    right.withUnsafeMutableBufferPointer { r in
+                        backend.render(left: l.baseAddress!, right: r.baseAddress!, frameCount: 512)
+                    }
+                }
+            }
+        }
+        #expect(count == 0)
     }
 
     @Test func fluidFallbackReverbZeroAlloc() throws {
@@ -898,6 +996,21 @@ private final class R4NullEmulator: MT32Emulator, @unchecked Sendable {
             e21Drive(core, blocks: 12, frames: 512, l: &l, r: &r)
             let acquire = RTAllocHook_end()
             _ = core.commands.receiveCompletion(timeout: 5)
+
+            let routing = PortRouting.build(
+                sourcePortCount: 1, sourceStandards: [.gm1],
+                backends: [second.supportedPortCount], policy: .fold)
+            let standards = [routing.initialStandards]
+            #expect(
+                core.commands.post(
+                    .setRouting(routing, perSegmentStandards: standards), generation: 0, timeout: 5
+                ) != nil)
+            RTAllocHook_begin()
+            e21Drive(core, blocks: 12, frames: 512, l: &l, r: &r)
+            let route = RTAllocHook_end()
+            _ = core.commands.receiveCompletion(timeout: 5)
+            #expect(route == 0)
+            withExtendedLifetime(standards) {}
 
             #expect(
                 core.commands.post(

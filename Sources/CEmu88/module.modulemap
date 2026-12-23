@@ -1,4 +1,4 @@
-module CMT32Emu {
+module CEmu88 {
     umbrella header "shim.h"
     export *
 }

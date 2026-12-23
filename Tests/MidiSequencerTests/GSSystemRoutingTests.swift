@@ -60,6 +60,25 @@ import Testing
         #expect(impulse(fx, cc94: 127, reset: true) == silence)
     }
 
+    @Test func gsReverbPreLPFFiltersCrossSendsOnce() throws {
+        var fx = EffectParameters.fluidSynthDefault
+        fx.chorusLevel = 0
+        fx.gsChorus[6] = 96
+        fx.gsDelay[0] = 3
+        fx.gsDelay[8] = 0
+        fx.gsDelay[10] = 96
+        for cc93: UInt8 in [0, 127] {
+            let cc94: UInt8 = cc93 == 0 ? 127 : 0
+            fx.gsReverbPreLPF = 0
+            let plain = impulse(fx, cc93: cc93, cc94: cc94)
+            fx.gsReverbPreLPF = 7
+            let filtered = impulse(fx, cc93: cc93, cc94: cc94, block: 127)
+            let onset = try #require(plain.firstIndex { $0 != 0 })
+            // First coefficient at 48 kHz. Applying twice would square this ratio.
+            #expect(abs(filtered[onset] / plain[onset] - 5.0 / 47) < 1e-6)
+        }
+    }
+
     @Test func gsInsertionUsesFactoryReverbUnlessOverridden() {
         var fx = EffectParameters.fluidSynthDefault
         fx.insertionType = 0x0111

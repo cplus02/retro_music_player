@@ -80,6 +80,7 @@ public struct ChannelTelemetry: Sendable, Equatable {
     public var channel: UInt8
     public var program: UInt8
     public var appliedSource: PresetSourceID?
+    package var appliedBank: UInt8?
     public var customTimbre: Bool
     public var bankMSB: UInt8
     public var bankLSB: UInt8
@@ -105,13 +106,14 @@ public struct ChannelTelemetry: Sendable, Equatable {
         pan: UInt8 = 64, reverbSend: UInt8 = 40, chorusSend: UInt8 = 0,
         appliedSource: PresetSourceID? = nil, customTimbre: Bool = false,
         pitchBend: UInt16 = 8192, lastFallback: PresetFallbackInfo? = nil,
-        xgKitBank: UInt8? = nil, effects: ChannelEffectsSnapshot = .init()
+        xgKitBank: UInt8? = nil, appliedBank: UInt8? = nil, effects: ChannelEffectsSnapshot = .init()
     ) {
         self.backend = backend
         self.port = port
         self.channel = channel
         self.program = program
         self.appliedSource = appliedSource
+        self.appliedBank = appliedBank
         self.customTimbre = customTimbre
         self.bankMSB = bankMSB
         self.bankLSB = bankLSB
@@ -142,7 +144,20 @@ public struct ScheduledEvent: Sendable, Equatable {
     /// re-send would clobber just-applied programs.
     public var isPreloadedSetupSysEx: Bool = false
 
-    public init(tick: UInt32, input: CompatInput, isPreloadedSetupSysEx: Bool = false) {
+    /// Original packet only on the first decoded item. Nil for synthetic resets and
+    /// firmware setup already applied off-thread. Indexes stay stable across live swaps.
+    public var firmwarePacket: SysExHandle?
+    /// A decoded GS DT1 still selects GS mode in the original OPL3 driver.
+    /// Unlike 88emu it does not preload setup packets.
+    public var originalDriverDT1 = false
+    public var syntheticReset: Bool
+
+    public init(tick: UInt32, input: CompatInput, isPreloadedSetupSysEx: Bool = false,
+                firmwarePacket: SysExHandle? = nil, originalDriverDT1: Bool = false,
+                syntheticReset: Bool = false) {
+        self.syntheticReset = syntheticReset
+        self.originalDriverDT1 = originalDriverDT1
+        self.firmwarePacket = firmwarePacket
         self.tick = tick
         self.input = input
         self.isPreloadedSetupSysEx = isPreloadedSetupSysEx
@@ -193,11 +208,18 @@ public struct LoopApply: Sendable, Equatable {
     public var calls: [CompatBackendCall]
     /// Pacing restore for this backend; nil for non-pacing backends.
     public var pacingRestore: PacingRestorePlan?
+    public var restorePorts: [PortState]
+    public var firmwareRestore: [CompatEvent]
+    public var firmwareReset: Bool
 
     public init(
         events: [CompatEvent], calls: [CompatBackendCall],
-        pacingRestore: PacingRestorePlan? = nil
+        pacingRestore: PacingRestorePlan? = nil, restorePorts: [PortState] = [],
+        firmwareRestore: [CompatEvent] = [], firmwareReset: Bool = false
     ) {
+        self.firmwareReset = firmwareReset
+        self.restorePorts = restorePorts
+        self.firmwareRestore = firmwareRestore
         self.events = events
         self.calls = calls
         self.pacingRestore = pacingRestore
@@ -392,6 +414,8 @@ public final class SequencerEngine: @unchecked Sendable {
     package var isEndPadding: Bool { songEnded }
     private var awaitingPacing = false
     private var pendingFold = false
+    private var firmwareCursor = -1
+    private var firmwareWait = 0
     /// Strictly monotonic fold-freeze counter (never reset across songs/seeks).
     private var pacingFreezeID: UInt64 = 0
 
@@ -508,6 +532,7 @@ public final class SequencerEngine: @unchecked Sendable {
         songEnded = false
         awaitingPacing = false
         pendingFold = false
+        firmwareCursor = -1
         heldCount = 0
         sostCount = 0
         pausedSnapshot = false
@@ -562,6 +587,7 @@ public final class SequencerEngine: @unchecked Sendable {
         songEnded = false
         awaitingPacing = false
         pendingFold = false
+        firmwareCursor = -1
         heldCount = 0
         sostCount = 0
         pausedSnapshot = false
@@ -600,6 +626,7 @@ public final class SequencerEngine: @unchecked Sendable {
         heldCount = 0
         pausedSnapshot = false
         pendingFold = false
+        firmwareCursor = -1
         awaitingPacing = false
     }
 
@@ -613,6 +640,12 @@ public final class SequencerEngine: @unchecked Sendable {
         trackerUnseenDiagnosed = false
     }
 
+    /// Replace the control-side table wholesale: mutating a shared row here
+    /// would copy its storage on the render thread.
+    public func adoptSegmentStandards(_ standards: [[DestPortStandard]]) {
+        song?.perSegmentStandards = standards
+    }
+
     /// Loop-data change (at a block start): adopts rebuilt loop-start
     /// applies + pacing flags (the facade recomputes after backend or
     /// standard changes; the walk reads them at the next fold). Also syncs
@@ -621,6 +654,7 @@ public final class SequencerEngine: @unchecked Sendable {
     public func adoptLoopData(
         applies: [[LoopApply]], needsPacing: [Bool], setupSysExPreloaded: Bool
     ) {
+        firmwareCursor = -1
         song?.loopApplies = applies
         song?.loopNeedsPacing = needsPacing
         song?.setupSysExPreloaded = setupSysExPreloaded
@@ -648,6 +682,16 @@ public final class SequencerEngine: @unchecked Sendable {
                     )
                 )
             }
+            // Fresh SC seeks run on the null slot and already have the wire
+            // history. Only rollback chases a still-attached firmware device:
+            // release parked its pedals, but left all other settings intact.
+            if b < engines.count, backends[b].capabilities.contains(.firmwareSysEx) {
+                for p in 0..<engines[b].portCount {
+                    for c: UInt8 in 0..<16 where !isMuted(sourcePort: UInt8(p), sourceChannel: c) {
+                        restorePedals(backend: b, port: UInt8(p), channel: c)
+                    }
+                }
+            }
             // Pacing diffs begin on RT (ordered with the chase application,
             // never raced from control-side): the target rides in the package.
             if b < package.pacingRestores.count,
@@ -670,6 +714,7 @@ public final class SequencerEngine: @unchecked Sendable {
         songEnded = false
         awaitingPacing = false
         pendingFold = false
+        firmwareCursor = -1
         if package.segment < lyricCount {
             lyricCursors[package.segment] = firstLyricIndex(
                 segPos: package.segment, tick: package.tick
@@ -951,6 +996,7 @@ public final class SequencerEngine: @unchecked Sendable {
         if let expectedFreezeID, expectedFreezeID != pacingFreezeID { return }
         awaitingPacing = false
         pendingFold = false
+        firmwareCursor = -1
         hardBoundaryCount &+= 1
         performFold(clean: false)
         flushApplySends()
@@ -1033,7 +1079,7 @@ public final class SequencerEngine: @unchecked Sendable {
         // Renders [from, to): executes pending sends, renders audio, advances
         // song time (frozen while pacing), delivers lyrics, checks the tail,
         // and sweeps telemetry. May set songEnded (tail completion).
-        func flush(from: Int, to: Int) {
+        func flush(from: Int, to: Int, restoring: Bool = false) {
             for b in 0..<backends.count {
                 if !sendBuffers[b].isEmpty {
                     if let hw = backends.hardware(b),
@@ -1065,7 +1111,7 @@ public final class SequencerEngine: @unchecked Sendable {
                 clock.synchronize(seconds: songNow, secondsPerFrame: spf)
             }
             let rms = renderBlock(frames, gain(at: w0 + Int64(from)), gain(at: w0 + Int64(to)))
-            if !awaitingPacing {
+            if !awaitingPacing && !restoring {
                 songNow = min(songNow + Double(frames) * spf, totalSeconds)
                 deliverLyrics(
                     song: song, upToTick: interpTick(song: song), segPos: segPos
@@ -1146,6 +1192,54 @@ public final class SequencerEngine: @unchecked Sendable {
         var reachedEnd = false
 
         walk: while o < n {
+            // The Sound Canvas has a finite serial input queue. Clock its
+            // precomputed loop edits through the normal render callback instead
+            // of dumping a whole chase into the first note of the next round.
+            // Automatic SC is always the sole backend. Never borrow another
+            // backend's event list during handoff.
+            if firmwareCursor >= 0 {
+                guard segPos < song.loopApplies.count, let plan = song.loopApplies[segPos].first,
+                      backends[0].capabilities.contains(.firmwareSysEx) else {
+                    firmwareCursor = -1
+                    continue walk
+                }
+                if firmwareWait < 0 {
+                    flushApplySends() // parked pedals and note-offs precede the reset
+                    backends[0].resetFirmwareForLoop()
+                    firmwareWait = Int((rate * 0.21).rounded(.up))
+                }
+                if firmwareWait == 0 {
+                    guard firmwareCursor < plan.firmwareRestore.count else {
+                        firmwareCursor = -1
+                        continue walk
+                    }
+                    let edit = plan.firmwareRestore[firmwareCursor]
+                    firmwareCursor += 1
+                    sendBuffers[0].append(TimedBackendEvent(sampleOffset: 0, port: edit.port,
+                                                           channel: edit.channel, event: edit.event))
+                    let seconds: Double
+                    if case .sysEx(let packet) = edit.event {
+                        seconds = Double(packet.slice.length) / 3125 + backends[0].firmwareSettleSeconds(for: packet)
+                    } else {
+                        seconds = 3.0 / 3125
+                    }
+                    firmwareWait = max(1, Int((rate * seconds).rounded(.up)))
+                }
+                let untilEnd = fading ? max(0, Int(fadeStartAbs + fadeTotalFrames - w0) - o) : Int.max
+                let step = min(n - o, firmwareWait, untilEnd)
+                if step == untilEnd {
+                    if step > 0 { flush(from: o, to: o + step, restoring: true); o += step }
+                    firmwareCursor = -1
+                    songEnded = true
+                    hardBoundaryCount &+= 1
+                    reachedEnd = true
+                    break walk
+                }
+                flush(from: o, to: o + step, restoring: true)
+                firmwareWait -= step
+                o += step
+                continue walk
+            }
             let stream = song.streams[segPos]
             // Candidates; ties break fade > fold > event > EOT (truncate wins,
             // fold preempts endpoint-tick events, EOT events dispatch first).
@@ -1281,13 +1375,16 @@ public final class SequencerEngine: @unchecked Sendable {
             )
         case .sysEx(let port, let decoded, let handle):
             fanOutSysEx(
-                srcPort: port, router: router, skipSetupSend: skipSetupSend(song: song, sev: sev)
+                srcPort: port, router: router, firmwarePacket: sev.firmwarePacket,
+                driverPacket: sev.originalDriverDT1 ? handle : nil, syntheticReset: sev.syntheticReset,
+                skipSetupSend: skipSetupSend(song: song, sev: sev)
             ) {
                 .sysEx(port: $0, decoded: decoded, handle: handle)
             }
         case .sysExRaw(let port, let handle):
             fanOutSysEx(
-                srcPort: port, router: router, skipSetupSend: skipSetupSend(song: song, sev: sev)
+                srcPort: port, router: router, firmwarePacket: sev.firmwarePacket,
+                rawDriverDT1: sev.originalDriverDT1, skipSetupSend: skipSetupSend(song: song, sev: sev)
             ) {
                 .sysExRaw(port: $0, handle: handle)
             }
@@ -1303,7 +1400,8 @@ public final class SequencerEngine: @unchecked Sendable {
 
     /// Port-level fan-out (§7.1.1): one SysEx per distinct destination.
     private func fanOutSysEx(
-        srcPort: UInt8, router: PortRouting, skipSetupSend: Bool,
+        srcPort: UInt8, router: PortRouting, firmwarePacket: SysExHandle?,
+        driverPacket: SysExHandle? = nil, rawDriverDT1: Bool = false, syntheticReset: Bool = false, skipSetupSend: Bool,
         makeInput: (UInt8) -> CompatInput
     ) {
         var seen = InlineArray<16, UInt16>(repeating: 0xFFFF)
@@ -1324,7 +1422,27 @@ public final class SequencerEngine: @unchecked Sendable {
             let b = Int(dest.backend)
             guard b < engines.count, b < backends.count else { continue }
             compatOutput.clear()
+            // Streams outlive a backend swap. Never clear a freshly paced MT-32
+            // bank with the reset synthesized for the previous SoundFont backend.
+            if syntheticReset, backends.pacing(b) != nil { continue }
             engines[b].process(makeInput(dest.port), into: &compatOutput)
+            // Raw DT1 already travels via CompatOutput. Mirror its mode change
+            // just like a decoded packet, without writing a second copy.
+            if rawDriverDT1 || driverPacket != nil { engines[b].noteOriginalGS(port: dest.port) }
+            if let driverPacket, backends[b].capabilities.contains(.ymfmidi) {
+                sendBuffers[b].append(TimedBackendEvent(sampleOffset: 0, port: dest.port,
+                    channel: 0, event: .sysEx(driverPacket)))
+            }
+            if backends[b].capabilities.contains(.firmwareSysEx) {
+                // Preserve display and channel state, but never apply host DSP or emit
+                // multiple packets for a single multi-parameter DT1.
+                if let display = compatOutput.display { onDisplay(display) }
+                if let packet = firmwarePacket {
+                    sendBuffers[b].append(TimedBackendEvent(sampleOffset: 0, port: dest.port,
+                        channel: 0, event: .sysEx(packet)))
+                }
+                continue
+            }
             handleOutput(
                 backend: b, output: compatOutput,
                 srcPort: srcPort, srcChannel: UInt8(ch), sourceKey: 0, pre66: 0,
@@ -1369,6 +1487,14 @@ public final class SequencerEngine: @unchecked Sendable {
                     outputPitch: note, velocity: velocity,
                     sourceKey: sourceKey, muted: muted
                 )
+            case .controlChange(121, _) where hasNativeSustainPedal(backend: b):
+                // Firmware releases the pedal itself. Forget held notes so a
+                // later pause/resume cannot replay them after the reset.
+                releaseHeld(backend: b, port: cev.port, channel: cev.channel, sustain: true)
+                if !muted {
+                    sendBuffers[b].append(TimedBackendEvent(sampleOffset: 0, port: cev.port,
+                        channel: cev.channel, event: cev.event))
+                }
             case .controlChange(let controller, let value)
             where controller == 64 || controller == 66 || controller == 69:
                 handlePedalCC(
@@ -1603,12 +1729,12 @@ public final class SequencerEngine: @unchecked Sendable {
         }
         // Percussion is one-shot (velocity 0 = never re-struck after a pause).
         record(packed, Int8(pitched), mappedDrum: mapped != nil, velocity: drum ? 0 : velocity)
-        sendBuffers[b].append(
-            TimedBackendEvent(
-                sampleOffset: 0, port: destPort, channel: destChannel,
-                event: .noteOn(note: UInt8(pitched), velocity: velocity)
-            )
+        var timed = TimedBackendEvent(
+            sampleOffset: 0, port: destPort, channel: destChannel,
+            event: .noteOn(note: UInt8(pitched), velocity: velocity)
         )
+        if let mapped, mapped != sourceKey { timed.sourceDrumKey = sourceKey }
+        sendBuffers[b].append(timed)
     }
 
     /// Backends declaring `nativeSustainPedal` handle CC64 (Hold Pedal)
@@ -1752,6 +1878,14 @@ public final class SequencerEngine: @unchecked Sendable {
         if let song, segPos < song.loopApplies.count {
             let applies = song.loopApplies[segPos]
             for b in 0..<min(backends.count, applies.count) {
+                if b < engines.count, !applies[b].restorePorts.isEmpty {
+                    engines[b].restoreLoopPorts(applies[b].restorePorts)
+                }
+                if b == 0, applies[b].firmwareReset || !applies[b].firmwareRestore.isEmpty,
+                   backends[b].capabilities.contains(.firmwareSysEx) {
+                    firmwareCursor = 0
+                    firmwareWait = applies[b].firmwareReset ? -1 : 0
+                }
                 for call in applies[b].calls {
                     executeCall(backend: b, call: call)
                 }
@@ -2222,10 +2356,13 @@ public final class SequencerEngine: @unchecked Sendable {
                 for c in 0..<16 {
                     let state = port.channels[c]
                     let source: PresetSourceID?
-                    if !state.unresolved, case .catalog(let id, _, _) = state.selection {
+                    let appliedBank: UInt8?
+                    if !state.unresolved, case .catalog(let id, let bank, _) = state.selection {
                         source = id
+                        appliedBank = UInt8(exactly: bank)
                     } else {
                         source = nil
+                        appliedBank = nil
                     }
                     let idx = ((b * Self.bucketPorts) + p) * 16 + c
                     onTelemetry(
@@ -2245,7 +2382,7 @@ public final class SequencerEngine: @unchecked Sendable {
                             customTimbre: backends[b].usesCustomTimbre(port: UInt8(p), channel: UInt8(c)),
                             pitchBend: state.pitchBend,
                             lastFallback: state.lastFallback,
-                            xgKitBank: state.xgKitBank,
+                            xgKitBank: state.xgKitBank, appliedBank: appliedBank,
                             effects: port.channelEffects(c, capabilities: capabilities)
                         )
                     )

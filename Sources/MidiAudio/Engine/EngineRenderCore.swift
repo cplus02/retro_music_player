@@ -97,7 +97,7 @@ public enum AudioCommand: Sendable {
     /// meaning of `key` belongs to the conforming backend (see
     /// `BackendParameterConfigurable`).
     case setBackendParameter(key: UInt8, value: Float)
-    case setRouting(PortRouting)
+    case setRouting(PortRouting, perSegmentStandards: [[DestPortStandard]]? = nil)
     /// Route/table change (MIDIPlayerEngine re-routed): SequencerEngine drains, then adopts the
     /// rescanned tracker (command channel 1:1 completion when applied).
     case adoptTracker(ActiveNoteTracker)
@@ -799,8 +799,11 @@ public final class EngineRenderCore: @unchecked Sendable {
             case .setBackendParameter(let key, let value):
                 applyBackendParameter(key: key, value: value)
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
-            case .setRouting(let routing):
+            case .setRouting(let routing, let perSegmentStandards):
                 router = routing
+                if let perSegmentStandards {
+                    sequencer.adoptSegmentStandards(perSegmentStandards)
+                }
                 complete(.done, seq: cmd.sequence, gen: cmd.generation)
             case .adoptTracker(let tracker):
                 sequencer.adoptTracker(tracker)

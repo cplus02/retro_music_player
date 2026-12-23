@@ -675,6 +675,16 @@ private func wavRMS16(_ url: URL) throws -> Float {
         #expect(!shorts.contains { isCC($0.packed, 10) && ($0.packed >> 16) & 0xFF == 64 })
     }
 
+    @Test func mt32SetupAndSeekPrefixesNeverDoubleRawWrites() {
+        let setup = MT32TargetWrite(device: 2, address: 0x000010, data: [1])
+        let later = MT32TargetWrite(device: 2, address: 0x000010, data: [2])
+        for prefix in [[], [setup], [setup, later], [setup, setup, later]] {
+            let target = ChaseTargetState(ports: [], pacingWrites: prefix.map { ($0.device, $0.address, $0.data) })
+            let plan = MT32ROMCoordinator.restoreWrites(setup: [setup], target: target)
+            #expect(plan == (prefix.isEmpty ? [setup] : prefix))
+        }
+    }
+
     @Test func seekToZeroUnionsSetupSilently() async throws {
         // Review fix (c-i): MT32 seeks always gate, and the target unions
         // setup — seek-to-restart neither hangs nor pointlessly resets a

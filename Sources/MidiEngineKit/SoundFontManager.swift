@@ -273,7 +273,7 @@ enum SoundFontManager {
         }
         let loopData = SongPreparer.buildLoopData(
             prepared: song.prepared, keyframes: keyframes, baseEngines: bases,
-            backends: [built.backend], isMT32: false
+            backends: [built.backend], isMT32: false, arena: song.arena
         )
         let report = soundFontReport(
             routing: song.routing, resolved: resolved,

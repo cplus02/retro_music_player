@@ -790,7 +790,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 applyPolyPressure(ch, note: note, pressure: pressure)
             case .selectPreset, .channelFineTuning,
                 .channelCoarseTuning, .modDepthRange,
-                .drumKeyParameter, .sysEx,
+                .drumKeyParameter, .clearChannelDrumKeyParameters, .sysEx,
                 .tuningSelect, .sf2Generator, .awe32Parameter, .nativeParametersClear:
                 break  // Tuning/sysex events remain ignored by design.
             }
@@ -845,7 +845,7 @@ public final class YMF262Backend: PeakReportingBackend, DroppedVoiceCountingBack
                 }
             case .selectPreset, .channelPressure, .polyPressure,
                 .channelFineTuning, .channelCoarseTuning, .modDepthRange,
-                .drumKeyParameter, .tuningSelect, .sf2Generator,
+                .drumKeyParameter, .clearChannelDrumKeyParameters, .tuningSelect, .sf2Generator,
                 .awe32Parameter, .nativeParametersClear:
                 break
             }

@@ -8,6 +8,74 @@ import Testing
 
 @testable import MidiPlayerAppKit
 
+@Suite struct LCDDotRunTests {
+    @Test func terminalSharesGlyphsAndPreservesCase() {
+        let title = LCDDotRun.terminalRows("11 Guitar EFX Menu")
+        #expect(title.count == 2)
+        #expect(title.allSatisfy { $0.count == 54 })
+        #expect(title != LCDDotRun.terminalRows("11 GUITAR EFX MENU"))
+        #expect(LCDDotRun.terminalRows("g").count == 3)
+        let mixed = LCDDotRun.terminalRows("音源測試 夜の街 SC-88Pro")
+        #expect(mixed.count == 4)
+        #expect(mixed.allSatisfy { $0.count == 120 })
+        let count = mixed.flatMap(\.unicodeScalars).reduce(0) { $0 + ($1.value - 0x2800).nonzeroBitCount }
+        #expect(count == 878)
+        #expect(LCDDotRun.terminalRows("🎵").isEmpty)
+    }
+
+    @Test func mixedGlyphsUseOnePhysicalGrid() throws {
+        for scale: CGFloat in [1, 2] {
+            let run = try #require(LCDDotRun("音源測試 夜の街 SC-88Pro", scale: scale))
+            let box = run.path.boundingRect
+            #expect(box.maxY <= run.height)
+            #expect(box.maxX <= run.width)
+            let pitch = scale == 2 ? 3 : 2
+            var count = 0
+            run.path.forEach { element in
+                if case .move(let point) = element {
+                    count += 1
+                    #expect(Int(point.x * scale) % pitch == 0)
+                    #expect(Int(point.y * scale) % pitch == 0)
+                }
+            }
+            #expect(count > 500)
+        }
+    }
+
+    @Test func addingCJKDoesNotChangeEnglishPixels() throws {
+        for scale: CGFloat in [1, 2] {
+            let english = try #require(LCDDotRun("SC-88Pro", scale: scale))
+            let mixed = try #require(LCDDotRun("SC-88Pro 夜の街", scale: scale))
+            #expect(english.height == mixed.height)
+            func vertices(_ run: LCDDotRun) -> [CGPoint] {
+                var result: [CGPoint] = []
+                run.path.forEach { element in
+                    switch element {
+                    case .move(let p), .line(let p):
+                        if p.x < english.width { result.append(p) }
+                    default: break
+                    }
+                }
+                return result
+            }
+            let original = vertices(english)
+            #expect(!original.isEmpty)
+            #expect(original == vertices(mixed))
+        }
+    }
+
+    @Test func hardwareASCIIAndFallback() throws {
+        let title = try #require(LCDDotRun("11 Guitar EFX Menu", scale: 2))
+        #expect(title.width == 324)
+        #expect(LCDDotRun("SC-88Pro", scale: 2, compact: true)?.width == 72)
+        for code in 32...126 {
+            #expect(LCDDotRun(String(UnicodeScalar(code)!), scale: 2) != nil)
+        }
+        #expect(LCDDotRun("音楽🎵", scale: 2) == nil)
+        #expect(LCDDotRun(String(repeating: "x", count: 769), scale: 2) == nil)
+    }
+}
+
 @Suite(TraditionalChinese()) struct BPMLookupTests {
     private func snapshot(_ tempos: [TempoMap.TempoSegment]) -> ScoreTimelineSnapshot {
         let timeline = ScoreTimeline(
@@ -135,6 +203,19 @@ import Testing
         i.romReport = .fallbackMapping(requestedMachineID: nil)
         #expect(RetroLCDFormatting.secondaryInfo(i) == "4/4 · 降級映射")
         #expect(RetroLCDFormatting.lines(i).standard == "MT-32")
+    }
+
+    @Test func sourceTracksDeviceWithoutChangingSongStandard() {
+        var i = song()
+        for name in ["SC-88Pro", "SC-8850", "FluidSynth"] {
+            i.source = name
+            let lines = RetroLCDFormatting.lines(i)
+            #expect(lines.standard == "GS")
+            #expect(lines.source == name)
+            #expect(lines.secondary == "4/4")
+        }
+        i.hasSong = false
+        #expect(RetroLCDFormatting.lines(i).source == nil)
     }
 
     @Test func noEngineOrSoundFontNamesLeak() {

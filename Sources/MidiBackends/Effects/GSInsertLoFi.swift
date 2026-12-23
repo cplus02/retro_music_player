@@ -145,13 +145,17 @@ final class GSInsertLoFi {
 
     private func shaper(_ l: Double, _ r: Double) -> (Float, Float) {
         let bed = noise.process()
-        var modulator = 0.0, radio = 0.0
+        // Immutable captures avoid two heap boxes per frame in render().
+        let modulator: Double, radio: Double
         if p[3] >= 125 {
             phase += radioStep
             if phase >= 1 { phase -= 1 }
             seed = seed &* 1_664_525 &+ 1_013_904_223
             radio = 0.078 * radioFilter.process(spread * (Double(seed) / 2_147_483_648) - 0.27)
             modulator = 0.156 * sin(2 * .pi * phase)
+        } else {
+            modulator = 0
+            radio = 0
         }
         let detune = Double(p[3]) / 128
         func render(_ channel: inout Channel, _ input: Double) -> Double {

@@ -81,7 +81,7 @@ enum MT32ROMCoordinator {
             }
             throw EngineError.romUnavailable
         }
-        if let best = scan.complete.first {
+        if let best = scan.automaticSet {
             return best
         }
         throw EngineError.romUnavailable
@@ -133,6 +133,16 @@ enum MT32ROMCoordinator {
             }
         }
     }
+
+    /// Both sets are prefixes of the same ordered pacingLog. Concatenating
+    /// them replays setup twice for channel-specific (raw) writes.
+    static func restoreWrites(setup: [MT32TargetWrite], target: ChaseTargetState) -> [MT32TargetWrite] {
+        guard target.pacingWrites.count > setup.count else { return setup }
+        return target.pacingWrites.map {
+            MT32TargetWrite(device: $0.device, address: $0.address, data: $0.data)
+        }
+    }
+
     /// Splits an MT-32 chase application: shorts pack for the pacer (the
     /// backend releases them strictly after its diff); everything else
     /// (drum flags + defensive others) stays immediate. Ports collapse:

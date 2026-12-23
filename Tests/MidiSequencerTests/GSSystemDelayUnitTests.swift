@@ -18,6 +18,21 @@ import Testing
         }
     }
 
+    @Test func gsPresetTapTimingAndExplicitOverrides() {
+        let unit = GSSystemDelayUnit()
+        unit.configure(sampleRate: 48_000)
+        unit.setMacro(8, soundCanvas: true)
+        let wet = impulse(unit, through: 16_632)
+        #expect(wet.firstIndex { $0.x != 0 } == 16_632)
+        let preset = unit.reverbOutput
+        unit.reset()
+        unit.setParameter(0x53, value: 12)
+        unit.setParameter(0x5A, value: 36)
+        let custom = impulse(unit, through: 16_800)
+        #expect(custom.firstIndex { $0.x != 0 } == 16_800)
+        #expect(abs(unit.reverbOutput - 4 * preset) < 1e-6)
+    }
+
     @Test func defaultIsWetOnlyAt340msAndFeedbackUsesThePreviousCenter() {
         let unit = GSSystemDelayUnit()
         let reference: [(rate: Int, first: Float, next: Float, second: Float, third: Float)] = [

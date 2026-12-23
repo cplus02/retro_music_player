@@ -19,35 +19,15 @@ public enum VoiceSelection: Sendable, Equatable {
     case catalog(source: PresetSourceID, bank: UInt16, program: UInt8)
 }
 
-/// Drum-table slot (key x parameter), packed `key * 8 + parameter`.
+/// 128 keys × 11 parameters; the raw values are dense in declaration order.
+private let drumStride = 11
+
 public func drumSlot(key: UInt8, parameter: DrumKeyParameter) -> Int {
-    let p: Int =
-        switch parameter {
-        case .pitchCoarse: 0
-        case .pitchFine: 1
-        case .level: 2
-        case .pan: 3
-        case .cutoff: 4
-        case .resonance: 5
-        case .attack: 6
-        case .decay: 7
-        }
-    return Int(key) * 8 + p
+    Int(key) * drumStride + Int(parameter.rawValue)
 }
 
 public func drumSlotKey(_ slot: Int) -> (key: UInt8, parameter: DrumKeyParameter) {
-    let parameter: DrumKeyParameter =
-        switch slot % 8 {
-        case 0: .pitchCoarse
-        case 1: .pitchFine
-        case 2: .level
-        case 3: .pan
-        case 4: .cutoff
-        case 5: .resonance
-        case 6: .attack
-        default: .decay
-        }
-    return (UInt8(slot / 8), parameter)
+    (UInt8(slot / drumStride), DrumKeyParameter(rawValue: UInt8(slot % drumStride))!)
 }
 
 /// One destination channel's full compatibility state.
@@ -68,6 +48,8 @@ public struct ChannelState: Sendable, Equatable {
     public var isPercussion: Bool { isDrum || xgKitBank != nil }
     /// GS Drum Map (0 = melodic/unknown, 1-2 = map).
     public var gsDrumMap: UInt8
+    /// Committed CC0/32 pair for detecting a kit change on Program Change.
+    var kitBank: UInt16 = 0
     public var xgPartMode: XGPartMode
     public var channelPressure: UInt8 = 0
     /// Last received value of every CC (concrete; reset fills §5.5 defaults).
@@ -82,6 +64,11 @@ public struct ChannelState: Sendable, Equatable {
     /// CC121 preserves both the value and this gate.
     public internal(set) var reverbSendEnabled = false
     public var effectiveReverbSend: UInt8 { reverbSendEnabled ? controllers[91] : 0 }
+
+    // Display-only GS DT1 sends. Don't put these in the CC table: seek/loop replay
+    // would then emit additional messages to firmware. A subsequent real CC wins.
+    package var firmwareSendCCs: UInt8 = 0
+    var firmwarePartSends = SIMD4<UInt8>(repeating: 0xFF)  // indexed by CC - 91
     /// 0...16383, center 8192.
     public var pitchBend: UInt16
     public var selectorMode: SelectorMode
@@ -100,12 +87,12 @@ public struct ChannelState: Sendable, Equatable {
     public var modDepthSemitones: UInt8
     public var modDepthCents: UInt8
     /// Per-key override values by `drumSlot` (meaningful where `drumSet`).
-    public var drumValues: InlineArray<1024, UInt8>
+    public var drumValues: InlineArray<1408, UInt8>
     /// Last catalog-PC fallback trace (nil = direct hit); MIDIPlayerEngine surfaces it
     /// on the UI float bar. Cleared by System Reset and native PCs.
     public var lastFallback: PresetFallbackInfo?
     /// Presence bits for `drumValues` (slot s = word s/64, bit s%64).
-    public var drumSet: InlineArray<16, UInt64>
+    public var drumSet: InlineArray<22, UInt64>
     /// GS/XG scale tuning (zeros = equal temperament).
     public var octaveTuning: OctaveTuning
     /// GS `40 1p 16` / XG `08 pp 08` Part Key Shift in semitones (−24...+24).
@@ -228,6 +215,16 @@ public struct ChannelState: Sendable, Equatable {
         drumSet[slot / 64] |= 1 << (slot % 64)
     }
 
+    mutating func unsetDrumValue(key: UInt8, parameter: DrumKeyParameter) {
+        let slot = drumSlot(key: key, parameter: parameter)
+        drumSet[slot / 64] &= ~(1 << (slot % 64))
+    }
+
+    var hasDrumOverrides: Bool {
+        for i in 0..<drumSet.count where drumSet[i] != 0 { return true }
+        return false
+    }
+
     public mutating func clearDrums() {
         drumSet = InlineArray(repeating: 0)
     }
@@ -235,7 +232,7 @@ public struct ChannelState: Sendable, Equatable {
     /// Set entries for Chase restoration (control-side allocation OK).
     public var drumEntries: [(key: UInt8, parameter: DrumKeyParameter, value: UInt8)] {
         var out: [(UInt8, DrumKeyParameter, UInt8)] = []
-        for word in 0..<16 {
+        for word in 0..<drumSet.count {
             var bits = drumSet[word]
             while bits != 0 {
                 let slot = word * 64 + bits.trailingZeroBitCount
@@ -253,8 +250,10 @@ public struct ChannelState: Sendable, Equatable {
             lhs.unresolved == rhs.unresolved, lhs.isDrum == rhs.isDrum,
             lhs.xgKitBank == rhs.xgKitBank,
             lhs.gsDrumMap == rhs.gsDrumMap, lhs.xgPartMode == rhs.xgPartMode,
+            lhs.kitBank == rhs.kitBank,
             lhs.channelPressure == rhs.channelPressure,
             lhs.reverbSendEnabled == rhs.reverbSendEnabled,
+            lhs.firmwarePartSends == rhs.firmwarePartSends, lhs.firmwareSendCCs == rhs.firmwareSendCCs,
             lhs.pitchBend == rhs.pitchBend, lhs.selectorMode == rhs.selectorMode,
             lhs.rpnMSB == rhs.rpnMSB, lhs.rpnLSB == rhs.rpnLSB,
             lhs.nrpnMSB == rhs.nrpnMSB, lhs.nrpnLSB == rhs.nrpnLSB,
@@ -280,10 +279,10 @@ public struct ChannelState: Sendable, Equatable {
         for i in 0..<128 {
             if lhs.controllers[i] != rhs.controllers[i] { return false }
         }
-        for i in 0..<1024 {
+        for i in 0..<lhs.drumValues.count {
             if lhs.drumValues[i] != rhs.drumValues[i] { return false }
         }
-        for i in 0..<16 {
+        for i in 0..<lhs.drumSet.count {
             if lhs.drumSet[i] != rhs.drumSet[i] { return false }
         }
         return true
@@ -294,6 +293,8 @@ public struct ChannelState: Sendable, Equatable {
 public struct PortState: Sendable, Equatable {
     public var channels: [ChannelState]
     public var activeStandard: MIDIStandard
+    /// ymfmidi switches mode on any valid GS DT1, not just a reset.
+    package var originalDriverGS = false
     /// User override: event-stream resets keep this profile (§9.2).
     public var lockedStandard: MIDIStandard?
     /// Setup-window protection: while non-nil (until this port's first
@@ -335,6 +336,7 @@ public struct PortState: Sendable, Equatable {
     /// System Reset (event-stream or load): state to §5.5 defaults under the
     /// effective standard. Never clears locks or song-scoped dedup bits.
     public mutating func systemReset(standard: MIDIStandard) {
+        originalDriverGS = false
         activeStandard = standard
         masterVolume = 1.0
         masterFineCents = 0
@@ -353,13 +355,14 @@ public struct PortState: Sendable, Equatable {
                     c == 9
                 }
             channels[c].systemReset(pbRangeSemitones: pbRange, isDrum: drum)
+            if drum, standard == .gs { channels[c].gsDrumMap = 1 }
             channels[c].reverbSendEnabled = ChannelState.initialReverbSend(for: standard) > 0
         }
     }
 
     public static func == (lhs: PortState, rhs: PortState) -> Bool {
         guard lhs.channels == rhs.channels,
-            lhs.activeStandard == rhs.activeStandard,
+            lhs.activeStandard == rhs.activeStandard, lhs.originalDriverGS == rhs.originalDriverGS,
             lhs.lockedStandard == rhs.lockedStandard,
             lhs.masterVolume == rhs.masterVolume,
             lhs.masterFineCents == rhs.masterFineCents,

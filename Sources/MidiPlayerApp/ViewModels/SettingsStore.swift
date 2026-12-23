@@ -340,7 +340,8 @@ public final class SettingsStore {
             if !entries.isEmpty { perStandard[standard] = resolved }
         }
         perStandardEntries = overrides
-        return SoundFontProfile(defaultStack: defaultStack, perStandard: perStandard)
+        return SoundFontProfile(defaultStack: defaultStack, perStandard: perStandard,
+            isDefaultStack: !defaultsEntries.contains { $0.isEnabled && !$0.isBundled })
     }
 
     public var mt32ROMDirectory: URL? {

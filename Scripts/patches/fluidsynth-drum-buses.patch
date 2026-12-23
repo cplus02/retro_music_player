@@ -1,0 +1,95 @@
+Subject: [PATCH] Route key-weighted stereo sends to RMP auxiliary outputs
+
+Apply after voice-drums. All extra buffers are opt-in, per voice and port.
+
+--- a/src/rvoice/fluid_rvoice.h
++++ b/src/rvoice/fluid_rvoice.h
+@@ -140,7 +140,7 @@
+
+ /* Currently left, right, reverb, chorus. To be changed if we
+    ever add surround positioning, or stereo reverb/chorus */
+-#define FLUID_RVOICE_MAX_BUFS (4)
++#define FLUID_RVOICE_MAX_BUFS (10) /* dry, native FX, three stereo drum sends */
+
+ /*
+  * rvoice mixer-related parameters
+--- a/src/synth/fluid_voice.c
++++ b/src/synth/fluid_voice.c
+@@ -810,6 +810,49 @@
+     rvoice->buffers.bufs[2].target_amp = 0.0f;
+ }
+
++/* Copy pan/gain after the dry updates, in the same render event queue.
++ * A voice reset sets count to zero. Clearing a kit removes all extra taps. */
++static DECLARE_FLUID_RVOICE_FUNCTION(fluid_rvoice_drum_taps)
++{
++    fluid_rvoice_buffers_t *b = obj;
++    int i;
++    if(param[0].i < 0)
++    {
++        if(b->count > 4) b->count = 4;
++        return;
++    }
++    for(i = 0; i < 6; i++)
++    {
++        fluid_real_t scale = param[1 + i / 2].real;
++        b->bufs[4 + i].mapping = param[0].i + i;
++        b->bufs[4 + i].target_amp = scale * b->bufs[i % 2].target_amp;
++        if(b->count < 10 || scale == 0) b->bufs[4 + i].current_amp = 0;
++    }
++    b->count = 10;
++}
++
++static void fluid_voice_drum_taps(fluid_voice_t *voice)
++{
++    static const int cc[] = {91, 93, 94};
++    fluid_channel_t *channel = voice->channel;
++    fluid_synth_t *synth = channel->synth;
++    fluid_rvoice_param_t param[MAX_EVENT_PARAMS] = {0};
++    int i, bus = synth->midi_channels + 3 * (voice->chan / synth->effects_group_size);
++    if(channel->insert_taps) bus += 3 * synth->effects_groups;
++    if(bus + 3 > synth->audio_groups) return;
++    param[0].i = channel->drum_send_mask ? 2 * bus : -1;
++    for(i = 0; i < 3; i++)
++    {
++        if(channel->drum_send_mask & (1u << i))
++        {
++            param[1+i].real = fluid_voice_drum_send(voice, 0x1d + i)
++                              * fluid_channel_get_cc(channel, cc[i]) / 127.0f;
++        }
++    }
++    fluid_rvoice_eventhandler_push(voice->eventhandler, fluid_rvoice_drum_taps,
++                                   &voice->rvoice->buffers, param);
++}
++
+ /*
+  * The value of a generator (gen) has changed.  (The different
+  * generators are listed in fluidsynth.h, or in SF2.01 page 48-49)
+@@ -858,6 +900,7 @@
+         UPDATE_RVOICE_BUFFERS_AMP(fluid_rvoice_buffers_set_amp, 1,
+                                   fluid_voice_calculate_gain_amplitude(voice,
+                                           fluid_pan(voice->pan, 0) * fluid_balance(voice->balance, 0)));
++        fluid_voice_drum_taps(voice);
+         break;
+
+     case GEN_ATTENUATION:
+@@ -1314,6 +1357,10 @@
+         }
+     }
+
++    if(cc && voice->channel->drum_send_mask && (ctrl == 91 || ctrl == 93 || ctrl == 94))
++    {
++        fluid_voice_drum_taps(voice);
++    }
+     /* RMP: a SoundFont can override the default CC91 modulator. */
+     if(cc && ctrl == EFFECTS_DEPTH1 && !is_gen_updated(updated_gen_bit, GEN_REVERBSEND))
+     {
+@@ -2020,6 +2067,7 @@
+     UPDATE_RVOICE_BUFFERS_AMP(fluid_rvoice_buffers_set_amp, 1, right);
+     UPDATE_RVOICE_BUFFERS_AMP(fluid_rvoice_buffers_set_amp, 2, reverb);
+     UPDATE_RVOICE_BUFFERS_AMP(fluid_rvoice_buffers_set_amp, 3, chorus);
++    fluid_voice_drum_taps(voice);
+
+     return FLUID_OK;
+ }
+
