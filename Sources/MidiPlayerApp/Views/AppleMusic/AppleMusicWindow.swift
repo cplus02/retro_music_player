@@ -375,6 +375,7 @@ public struct AppleMusicWindow: View {
                 query: query, documents: searchDocuments,
                 categoryOf: { shell.synthCategory(for: $0) },
                 durationOf: shell.library.durationLookup(),
+                missingIDs: shell.playlistStore.missingIDs,
                 onSelectPlaylist: { id in
                     searchText = ""
                     selection = .playlist(id)

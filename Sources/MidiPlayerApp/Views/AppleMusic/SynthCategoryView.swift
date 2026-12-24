@@ -156,5 +156,10 @@ struct SynthCategoryView: View {
             items: picked.map(\.item), targets: shell.playlistStore.summaries,
             onAdd: { shell.queueCoordinator.addItemsToPlaylist($0, listID: $1) },
             onCreate: onBeginCreate)
+        if !picked.isEmpty {
+            Divider()
+            RevealTracksInFinderButton(
+                items: picked.map(\.item), missingIDs: shell.playlistStore.missingIDs)
+        }
     }
 }

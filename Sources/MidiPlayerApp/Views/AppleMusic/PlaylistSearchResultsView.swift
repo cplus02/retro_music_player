@@ -11,6 +11,9 @@ struct PlaylistSearchResultsView: View {
     /// Library-scan duration lookup (same fallback the playlist detail
     /// and queue rows use; stored items often carry no durationSec).
     let durationOf: (PlaylistItem) -> Double?
+    /// Missing item ids from the playlist store; disables Finder reveal when
+    /// the track's file cannot be resolved.
+    let missingIDs: Set<UUID>
     let onSelectPlaylist: (UUID) -> Void
     let onSelectTrack: (UUID, UUID) -> Void
 
@@ -113,6 +116,10 @@ struct PlaylistSearchResultsView: View {
                                     L10n.tr(
                                         "ui.130f7890c5", "\(match.item.title)",
                                         "\(match.playlistName)"))
+                                .contextMenu {
+                                    RevealTracksInFinderButton(
+                                        items: [match.item], missingIDs: missingIDs)
+                                }
                             }
                         }
                     }

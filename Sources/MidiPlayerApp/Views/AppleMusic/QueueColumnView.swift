@@ -174,6 +174,11 @@ struct QueueColumnView: View {
                         values: picked.map { shell.standardOverride(for: $0) },
                         onSelect: { std in shell.setStandardOverride(std, for: picked) }
                     )
+                    if !picked.isEmpty {
+                        Divider()
+                        RevealTracksInFinderButton(
+                            items: picked, missingIDs: shell.playlistStore.missingIDs)
+                    }
                     Divider()
                     Button(L10n.tr("ui.f4cfb1e90c"), role: .destructive) {
                         let offsets = IndexSet(

@@ -266,6 +266,8 @@ struct PlaylistDetailView<ManageItems: View>: View {
                 Button(L10n.tr("ui.d562a674af", Int64(picked.count))) { onExportItems(picked) }
             }
             Divider()
+            RevealTracksInFinderButton(items: picked, missingIDs: shell.playlistStore.missingIDs)
+            Divider()
             Button(L10n.tr("ui.aa020eea7e"), role: .destructive) {
                 shell.queueCoordinator.removeItemsFromPlaylist(
                     ids: Set(picked.map(\.id)), listID: doc.id)

@@ -535,3 +535,67 @@ private func loadedCoordinator(count: Int, name: String = "L") -> (
         assertMatchesFreshScan(store, dir)
     }
 }
+
+@Suite struct TrackFileRevealTests {
+    @Test func emptyAndMissingYieldNoURLs() {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let missing = makeItem(named: "gone.mid", in: dir, createFile: false)
+        let deleted = makeItem(named: "deleted.mid", in: dir)
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("deleted.mid"))
+        let blank = PlaylistItem(
+            title: "blank", bookmark: Data(),
+            fallbackPath: dir.appendingPathComponent("nope.mid").path)
+        #expect(TrackFileReveal.urls(for: []).isEmpty)
+        #expect(TrackFileReveal.urls(for: [missing, deleted, blank]).isEmpty)
+    }
+
+    @Test func mixedSelectionDedupesPreservingOrder() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let first = makeItem(named: "first.mid", in: dir)
+        let second = makeItem(named: "second.mid", in: dir)
+        let missing = makeItem(named: "gone.mid", in: dir, createFile: false)
+        let duplicate = PlaylistItem(
+            id: UUID(), title: "again", bookmark: first.bookmark, fallbackPath: first.fallbackPath)
+        let urls = TrackFileReveal.urls(for: [missing, first, second, duplicate, first])
+        let expected = [
+            try #require(BookmarkResolver.resolve(first).url).standardizedFileURL,
+            try #require(BookmarkResolver.resolve(second).url).standardizedFileURL,
+        ]
+        #expect(urls.map { $0.standardizedFileURL } == expected)
+    }
+
+    @Test func sameNameInDifferentFoldersKeepsBothIncludingSpecialCharacters() throws {
+        let leftDir = tempDir()
+        let rightDir = tempDir()
+        defer {
+            try? FileManager.default.removeItem(at: leftDir)
+            try? FileManager.default.removeItem(at: rightDir)
+        }
+        let name = "曲目 (live) #1.mid"
+        let left = makeItem(named: name, in: leftDir)
+        let right = makeItem(named: name, in: rightDir)
+        let urls = TrackFileReveal.urls(for: [left, right, left])
+        #expect(urls.map { $0.lastPathComponent } == [name, name])
+        #expect(urls.map { $0.standardizedFileURL } == [
+            try #require(BookmarkResolver.resolve(left).url).standardizedFileURL,
+            try #require(BookmarkResolver.resolve(right).url).standardizedFileURL,
+        ])
+    }
+
+    @Test func bookmarkWinsOverDifferentFallback() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let book = dir.appendingPathComponent("book.mid")
+        let fall = dir.appendingPathComponent("fall.mid")
+        try Data("book".utf8).write(to: book)
+        try Data("fall".utf8).write(to: fall)
+        let item = PlaylistItem(
+            title: "picked", bookmark: try BookmarkResolver.makeBookmark(for: book),
+            fallbackPath: fall.path)
+        let got = try #require(TrackFileReveal.urls(for: [item]).first).standardizedFileURL
+        #expect(got == book.standardizedFileURL)
+        #expect(got != fall.standardizedFileURL)
+    }
+}
