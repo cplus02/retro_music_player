@@ -299,24 +299,7 @@ private struct PlaylistTrackRow: View {
                 .lineLimit(1)
                 .trackPathHelp(item.fallbackPath)
             Spacer(minLength: DesignTokens.space4)
-            HStack(spacing: 3) {
-                if chosenStandard != nil {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 8))
-                        .accessibilityHidden(true)
-                }
-                Label(category.title, systemImage: category.symbolName)
-                    .labelStyle(.titleAndIcon)
-            }
-            .font(DesignTokens.auxFont)
-            .foregroundStyle(
-                chosenStandard == nil
-                    ? Color.secondary : DesignTokens.accentAmber
-            )
-            .help(
-                chosenStandard.map {
-                    L10n.tr("ui.1310a8bff3", "\(displayName(for: $0))")
-                } ?? category.detail)
+            TrackFormatBadge(category: category, chosenStandard: chosenStandard)
             Text(durationText)
                 .font(DesignTokens.auxFont)
                 .monospacedDigit()

@@ -197,6 +197,17 @@ import Testing
             }
         }
     }
+
+    @MainActor @Test func queueColumnSizingReservesMainColumnAndClampsDrag() {
+        #expect(QueueColumnSizing.width(preferred: 550, available: 1440) == 550)
+        #expect(QueueColumnSizing.width(preferred: 550, available: 900) == 419)
+        // 壓縮後向右拉 30pt，必須從畫面上的 419pt 開始，而非儲存的 550pt。
+        #expect(QueueColumnSizing.width(preferred: 550, available: 900, translation: 30) == 389)
+        #expect(QueueColumnSizing.width(preferred: 550, available: 900, translation: -30) == 419)
+        #expect(QueueColumnSizing.width(preferred: 550, available: 600) == 300)
+        #expect(QueueColumnSizing.width(preferred: 550, available: 1440, translation: -100) == 600)
+        #expect(QueueColumnSizing.width(preferred: 550, available: 1440, translation: 300) == 300)
+    }
 }
 
 struct TraditionalChinese: SuiteTrait, TestTrait, TestScoping {

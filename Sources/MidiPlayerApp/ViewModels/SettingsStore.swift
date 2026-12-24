@@ -60,6 +60,7 @@ public final class SettingsStore {
         static let scoreZoom = "scoreZoom"
         static let queueAutoSort = "queueAutoSort"
         static let queueColumnVisible = "queueColumnVisible"
+        static let queueColumnWidth = "queueColumnWidth"
         static let mixerSettings = "mixerSettingsV1"
         static let updateAutoCheck = "updateAutoCheckEnabled"
         static let updateLastSuccessAt = "updateLastSuccessAt"
@@ -394,6 +395,35 @@ public final class SettingsStore {
                 defaults.set(newValue, forKey: Key.queueColumnVisible)
             }
         }
+    }
+
+    /// 待播清單欄寬的可接受範圍（與下列持久化偏好共用，避免重複常數）。
+    public static let queueColumnWidthRange: ClosedRange<Double> = 300...600
+    /// 未設定或數值不可用時的欄寬預設值（point）。
+    public static let defaultQueueColumnWidth: Double = 360
+
+    /// Width of the right-hand queue column (points, default 360). Read and
+    /// write both clamp to `queueColumnWidthRange`; NaN/infinite falls back to
+    /// the default so a corrupt value cannot poison layout.
+    public var queueColumnWidth: Double {
+        get {
+            access(keyPath: \.queueColumnWidth)
+            let raw =
+                defaults.object(forKey: Key.queueColumnWidth) as? Double
+                ?? Self.defaultQueueColumnWidth
+            return Self.clampedQueueColumnWidth(raw)
+        }
+        set {
+            withMutation(keyPath: \.queueColumnWidth) {
+                defaults.set(Self.clampedQueueColumnWidth(newValue), forKey: Key.queueColumnWidth)
+            }
+        }
+    }
+
+    /// Finite values clamp into `queueColumnWidthRange`; NaN/inf → default.
+    public static func clampedQueueColumnWidth(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultQueueColumnWidth }
+        return min(max(value, queueColumnWidthRange.lowerBound), queueColumnWidthRange.upperBound)
     }
 
     public var trimLeadingSilence: Bool {

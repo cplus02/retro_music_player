@@ -14,7 +14,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 畫面
 
-**[2.2.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.0)｜查看曲目檔案路徑。** 在「設定 → 一般」開啟路徑提示後，將滑鼠停在曲名上就能查看完整檔案路徑。預設關閉。
+**[2.2.1](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.1)｜待播清單顯示曲目格式。** 拖曳待播清單左側的分隔線即可調整欄寬，下次開啟時會沿用你的設定。
 
 | 畫面 | 看點 |
 | :---: | --- |
@@ -175,7 +175,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### スクリーンショット
 
-**[2.2.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.0)｜曲のファイルパスを確認。** 「設定 → 一般」でパスの表示を有効にすると、曲名にポインタを合わせてフルパスを確認できます。初期設定はオフです。
+**[2.2.1](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.1)｜再生キューに曲の形式を表示。** 再生キューの左端をドラッグして幅を調整できます。次回の起動時にも設定した幅が復元されます。
 
 | 画面 | 見どころ |
 | :---: | --- |
@@ -333,7 +333,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Screenshots
 
-**[2.2.0](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.0) | See where a track is stored.** Enable file path tooltips in Settings → General, then hover over a track title to see its full path. Off by default.
+**[2.2.1](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.1) | See track formats in Up Next.** Drag the queue’s left edge to resize it. The app remembers your preferred width the next time you open it.
 
 | Screen | Highlights |
 | :---: | --- |

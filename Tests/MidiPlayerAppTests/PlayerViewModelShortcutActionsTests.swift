@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Master-volume keyboard steps, mute toggle and queue-column visibility:
-// exercises the view-model logic against a silent (no-audio) engine.
+// Master-volume keyboard steps, mute toggle, queue-column visibility and the
+// compact transport capsule's layout budget: exercises the view-model logic
+// against a silent (no-audio) engine plus one hosted SwiftUI measurement.
 
 import Foundation
 import MidiEngineKit
+import SwiftUI
 import Testing
 
 @testable import MidiPlayerAppKit
@@ -116,5 +118,45 @@ private final class Harness {
         #expect(reread.queueColumnVisible == false)
         reread.queueColumnVisible = true
         #expect(SettingsStore(defaults: defaults).queueColumnVisible == true)
+    }
+
+    @Test @MainActor func queueColumnWidthDefaultsPersistsAndClamps() throws {
+        let suite = "midi-queue-width-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = SettingsStore(defaults: defaults)
+        #expect(store.queueColumnWidth == 360)
+        store.queueColumnWidth = 417.5
+        store.queueColumnVisible = false
+        let reread = SettingsStore(defaults: defaults)
+        #expect(reread.queueColumnWidth == 417.5)
+        reread.queueColumnVisible = true
+        #expect(reread.queueColumnWidth == 417.5)
+
+        // 分別驗證寫進偏好的原值，以及讀到異常值的處理。
+        let cases: [(Double, Double)] = [(120, 300), (900, 600), (.nan, 360), (.infinity, 360)]
+        for (input, expected) in cases {
+            store.queueColumnWidth = input
+            #expect(defaults.double(forKey: "queueColumnWidth") == expected)
+            defaults.set(input, forKey: "queueColumnWidth")
+            #expect(store.queueColumnWidth == expected)
+        }
+    }
+
+    @Test @MainActor func compactCapsuleFitsNarrowMainColumn() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        // 960pt 視窗扣掉左右欄各 300、分隔線 1 與膠囊外距 16。
+        let available: CGFloat = 343
+        h.player.queueCoordinator.setShortTrackSkipThreshold(600)
+        for enabled in [false, true] {
+            h.player.queueCoordinator.setShortTrackSkipEnabled(enabled)
+            let host = NSHostingController(
+                rootView: TransportCapsule(compact: true) {}.environment(h.player))
+            let size = host.sizeThatFits(in: CGSize(width: available, height: 100))
+            #expect(size.width > 0 && size.width <= available)
+            #expect(size.height > 0 && size.height <= 54)
+        }
     }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Queue row: slot number (the queue is a real sequence), title, duration on
-// the right; a missing-file warning on a quiet second line only when present.
+// Queue row: slot number (the queue is a real sequence), title, then the
+// synth category badge and duration on the right; a missing-file warning on
+// a quiet second line only when present.
 // Current track gets an amber bar + speaker in place of its number.
 
 import MidiEngineKit
@@ -13,22 +14,25 @@ public struct QueueRow: View {
     let isMissing: Bool
     /// 曲庫背景掃描得到的時長；項目本身沒有時長時用它顯示。
     let scannedDuration: Double?
-    /// Per-song standard override pin (nil = automatic). Shown in a
-    /// fixed slot so the duration never shifts when it appears.
+    /// 背景掃描得到的合成器種類，交給共用的 `TrackFormatBadge` 顯示。
+    let category: SynthCategory
+    /// Per-song standard override (nil = automatic). Non-nil pins the
+    /// category badge amber; the badge itself is always visible.
     let standardOverride: MIDIStandard?
     /// 啟用「跳過短曲」時被標記的短曲整列輕微淡化（目前播放中不淡化）。
     let isSkippedShort: Bool
 
     public init(
         item: PlaylistItem, index: Int, isCurrent: Bool, isMissing: Bool = false,
-        scannedDuration: Double? = nil, standardOverride: MIDIStandard? = nil,
-        isSkippedShort: Bool = false
+        scannedDuration: Double? = nil, category: SynthCategory = .unidentified,
+        standardOverride: MIDIStandard? = nil, isSkippedShort: Bool = false
     ) {
         self.scannedDuration = scannedDuration
         self.item = item
         self.index = index
         self.isCurrent = isCurrent
         self.isMissing = isMissing
+        self.category = category
         self.standardOverride = standardOverride
         self.isSkippedShort = isSkippedShort
     }
@@ -65,14 +69,7 @@ public struct QueueRow: View {
                 }
             }
             Spacer(minLength: DesignTokens.space4)
-            // Fixed 12pt slot (invisible while automatic) so the
-            // duration at the trailing edge never shifts.
-            Image(systemName: "pin.fill")
-                .font(.system(size: 8))
-                .foregroundStyle(DesignTokens.accentAmber)
-                .accessibilityHidden(true)
-                .frame(width: 12)
-                .opacity(standardOverride != nil ? 1 : 0)
+            TrackFormatBadge(category: category, chosenStandard: standardOverride)
             Text(
                 (item.durationSec ?? scannedDuration).flatMap {
                     $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil
@@ -97,7 +94,7 @@ public struct QueueRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
-            "\(item.title)\(isMissing ? L10n.tr("ui.f8152136f3") : "")\(isCurrent ? L10n.tr("ui.a559b048aa") : "")"
+            "\(item.title)\(L10n.tr("format.separator"))\(category.title)\(isMissing ? L10n.tr("ui.f8152136f3") : "")\(isCurrent ? L10n.tr("ui.a559b048aa") : "")"
         )
         .helpIfNotEmpty(missingTip)
     }

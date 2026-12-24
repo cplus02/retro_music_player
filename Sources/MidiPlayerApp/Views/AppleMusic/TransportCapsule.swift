@@ -10,13 +10,16 @@ struct TransportCapsule: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    /// 窄版排版：主視窗主欄寬度不足時由呼叫端傳入。只調內距／按鈕尺寸／
+    /// 群組間距並隱藏分隔線，不另建一份 View；播放行為完全不變。
+    var compact: Bool = false
     let showNowPlaying: () -> Void
 
     var body: some View {
         let dark = colorScheme == .dark
         if reduceTransparency {
             capsuleContent
-                .padding(.horizontal, DesignTokens.space16)
+                .padding(.horizontal, horizontalPadding)
                 .padding(.vertical, DesignTokens.space8)
                 .frame(height: 54)
                 .background(
@@ -29,7 +32,7 @@ struct TransportCapsule: View {
                 .shadow(color: .black.opacity(dark ? 0.22 : 0.08), radius: 14, y: 4)
         } else {
             capsuleContent
-                .padding(.horizontal, DesignTokens.space16)
+                .padding(.horizontal, horizontalPadding)
                 .padding(.vertical, DesignTokens.space8)
                 .frame(height: 54)
                 .glassEffect(
@@ -43,6 +46,16 @@ struct TransportCapsule: View {
         }
     }
 
+    /// 膠囊內側水平 padding：一般 16pt，窄版 8pt。
+    private var horizontalPadding: CGFloat {
+        compact ? DesignTokens.space8 : DesignTokens.space16
+    }
+
+    /// 六顆按鈕寬度：一般 28pt（觸控熱區），窄版 24pt（總寬收在 343pt 內）。
+    private var buttonWidth: CGFloat {
+        compact ? 24 : DesignTokens.minHeatSize
+    }
+
     /// Soft transport glyph colours (never full-strength black/white).
     private var transportTint: Color {
         Color.primary.opacity(colorScheme == .dark ? 0.86 : 0.68)
@@ -50,9 +63,10 @@ struct TransportCapsule: View {
 
     /// Single clean row: transport | mini spectrum + title/progress | volume.
     /// No nested .buttonStyle(.glass) inside (plain + hover only).
+    /// compact（窄版）：群組間距 4、按鈕 24×間距 2、無分隔線、曲名區改單一圖示。
     private var capsuleContent: some View {
-        HStack(spacing: DesignTokens.space12) {
-            HStack(spacing: DesignTokens.space4) {
+        HStack(spacing: compact ? DesignTokens.space4 : DesignTokens.space12) {
+            HStack(spacing: compact ? 2 : DesignTokens.space4) {
                 capsuleButton(
                     icon: "shuffle", selected: shell.queueCoordinator.queue.shuffleEnabled,
                     label: L10n.tr("ui.96f8065ea8")
@@ -69,7 +83,7 @@ struct TransportCapsule: View {
                 } label: {
                     Image(systemName: shell.transport.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: DesignTokens.secondaryGlyphSize, weight: .semibold))
-                        .frame(width: DesignTokens.minHeatSize, height: DesignTokens.minHeatSize)
+                        .frame(width: buttonWidth, height: DesignTokens.minHeatSize)
                         .foregroundStyle(transportTint)
                         .contentShape(Circle())
                 }
@@ -99,70 +113,87 @@ struct TransportCapsule: View {
             Button {
                 showNowPlaying()
             } label: {
-                HStack(spacing: DesignTokens.space8) {
-                    if shell.hasSong {
-                        VStack(alignment: .leading, spacing: 2) {
-                            MarqueeLabel(
-                                text: shell.songTitle ?? L10n.tr("ui.e6f221f665"),
-                                font: DesignTokens.bodyFont.weight(.semibold)
-                            )
-                            .trackPathHelp(shell.songMetadata?.url?.path ?? "")
-                            Text(
-                                shell.exports.exportBatchStatus
-                                    ?? DesignTokens.Copy.timeLine(
-                                        position: shell.displaySeconds,
-                                        duration: shell.durationSeconds)
-                            )
-                            .font(DesignTokens.auxFont)
-                            .foregroundStyle(Color.secondary)
-                            .monospacedDigit()
-                        }
-                        .frame(maxWidth: 220, alignment: .leading)
-                        if shell.exports.exportProgress != nil {
-                            ProgressView(value: shell.exports.exportProgress)
-                                .frame(width: 56)
-                                .controlSize(.small)
-                                .accessibilityLabel(L10n.tr("ui.7452e6573b"))
-                        }
-                    } else if shell.exports.exportProgress != nil {
-                        // Background batch export with no song loaded (item: 膠囊進度).
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(
-                                L10n.tr(
-                                    "ui.432c8afe40",
-                                    "\(shell.exports.exportFormatLabel ?? L10n.tr("ui.88d5a44c8e"))"
-                                )
-                            )
-                            .font(DesignTokens.bodyFont)
-                            .fontWeight(.semibold)
-                            .lineLimit(1)
-                            Text(shell.exports.exportBatchStatus ?? "")
-                                .font(DesignTokens.auxFont)
-                                .foregroundStyle(Color.secondary)
-                                .monospacedDigit()
-                        }
-                        .frame(maxWidth: 220, alignment: .leading)
-                        ProgressView(value: shell.exports.exportProgress)
-                            .frame(width: 56)
-                            .controlSize(.small)
-                            .accessibilityLabel(L10n.tr("ui.7452e6573b"))
-                    } else {
-                        Image(systemName: "music.note")
-                            .foregroundStyle(Color.secondary)
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-                .frame(minWidth: 120, maxWidth: 300)
-                .contentShape(Rectangle())
+                nowPlayingLabel
             }
             .buttonStyle(.plain)
             .keyboardShortcut("1", modifiers: .command)
             .accessibilityLabel(L10n.tr("ui.bab50c8735"))
-            ShortSkipControl()
-            Divider()
-                .frame(height: 18)
-                .opacity(0.5)
-            CapsuleVolumeControl()
+            ShortSkipControl(compact: compact)
+            if !compact {
+                Divider()
+                    .frame(height: 18)
+                    .opacity(0.5)
+            }
+            CapsuleVolumeControl(compact: compact)
+        }
+    }
+
+    /// 「正在播放」點擊區的內容。一般模式保留曲名／時間／匯出進度；
+    /// 窄版只留 20pt 音符圖示（寬度固定，不隨曲名長度撐開膠囊）。
+    @ViewBuilder
+    private var nowPlayingLabel: some View {
+        if compact {
+            Image(systemName: "music.note")
+                .font(.system(size: 20))
+                .foregroundStyle(Color.primary.opacity(0.6))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        } else {
+            HStack(spacing: DesignTokens.space8) {
+                if shell.hasSong {
+                    VStack(alignment: .leading, spacing: 2) {
+                        MarqueeLabel(
+                            text: shell.songTitle ?? L10n.tr("ui.e6f221f665"),
+                            font: DesignTokens.bodyFont.weight(.semibold)
+                        )
+                        .trackPathHelp(shell.songMetadata?.url?.path ?? "")
+                        Text(
+                            shell.exports.exportBatchStatus
+                                ?? DesignTokens.Copy.timeLine(
+                                    position: shell.displaySeconds,
+                                    duration: shell.durationSeconds)
+                        )
+                        .font(DesignTokens.auxFont)
+                        .foregroundStyle(Color.secondary)
+                        .monospacedDigit()
+                    }
+                    .frame(maxWidth: 220, alignment: .leading)
+                    if shell.exports.exportProgress != nil {
+                        ProgressView(value: shell.exports.exportProgress)
+                            .frame(width: 56)
+                            .controlSize(.small)
+                            .accessibilityLabel(L10n.tr("ui.7452e6573b"))
+                    }
+                } else if shell.exports.exportProgress != nil {
+                    // Background batch export with no song loaded (item: 膠囊進度).
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(
+                            L10n.tr(
+                                "ui.432c8afe40",
+                                "\(shell.exports.exportFormatLabel ?? L10n.tr("ui.88d5a44c8e"))"
+                            )
+                        )
+                        .font(DesignTokens.bodyFont)
+                        .fontWeight(.semibold)
+                        .lineLimit(1)
+                        Text(shell.exports.exportBatchStatus ?? "")
+                            .font(DesignTokens.auxFont)
+                            .foregroundStyle(Color.secondary)
+                            .monospacedDigit()
+                    }
+                    .frame(maxWidth: 220, alignment: .leading)
+                    ProgressView(value: shell.exports.exportProgress)
+                        .frame(width: 56)
+                        .controlSize(.small)
+                        .accessibilityLabel(L10n.tr("ui.7452e6573b"))
+                } else {
+                    Image(systemName: "music.note")
+                        .foregroundStyle(Color.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .frame(minWidth: 120, maxWidth: 300)
+            .contentShape(Rectangle())
         }
     }
 
@@ -176,7 +207,7 @@ struct TransportCapsule: View {
                 .foregroundStyle(
                     selected ? DesignTokens.accentAmber : (tint ?? Color.primary.opacity(0.45))
                 )
-                .frame(width: DesignTokens.minHeatSize, height: DesignTokens.minHeatSize)
+                .frame(width: buttonWidth, height: DesignTokens.minHeatSize)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -189,6 +220,8 @@ struct TransportCapsule: View {
 struct CapsuleVolumeControl: View {
     @Environment(PlayerViewModel.self) private var shell
     @State private var gain = 0.0
+    /// 窄版（膠囊排版緊縮）：slider 由 72pt 收成 44pt，其餘不變。
+    var compact: Bool = false
 
     var body: some View {
         HStack(spacing: 4) {
@@ -209,7 +242,7 @@ struct CapsuleVolumeControl: View {
             .accessibilityLabel(shell.isMasterMuted ? L10n.tr("copy.unmute") : L10n.tr("copy.mute"))
             .help(shell.isMasterMuted ? L10n.tr("ui.7064e18221") : L10n.tr("ui.dd92e13d3d"))
             Slider(value: $gain, in: -60...6)
-                .frame(width: 72)
+                .frame(width: compact ? 44 : 72)
                 .controlSize(.small)
                 .accessibilityLabel(L10n.tr("ui.1aa999a596"))
         }

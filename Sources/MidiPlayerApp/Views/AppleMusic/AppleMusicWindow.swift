@@ -67,6 +67,8 @@ public struct AppleMusicWindow: View {
     @State private var highlightClearTask: Task<Void, Never>?
     @State private var preserveSelectionOnNextNav = false
     @State private var searchDocuments: [PlaylistDocument] = []
+    /// 拖曳中的水平位移（放手才寫入偏好寬度）。
+    @GestureState private var queueResizeTranslation: CGFloat = 0
     @Environment(\.openSettings) private var openSettings
 
     public init() {}
@@ -88,21 +90,17 @@ public struct AppleMusicWindow: View {
 
     private var mainBody: some View {
         NavigationSplitView {
+            // 側欄寬度限制掛在側欄內容上，才對應到實際的 sidebar 欄位。
             sidebar
+                .navigationSplitViewColumnWidth(
+                    min: 200, ideal: AppleMusicTokens.sidebarWidth, max: 300)
         } detail: {
-            HStack(spacing: 0) {
-                mainColumn
-                if shell.settings.queueColumnVisible {
-                    Divider()
-                    QueueColumnView(
-                        selectedIDs: $queueSelectedIDs, onSaveQueue: { beginSaveQueue() },
-                        onExportItems: { prepareExport(items: $0) },
-                        onBeginCreate: { beginCreate(items: $0) })
-                }
+            // 量出 detail 寬度：待播欄寬度＝偏好寬度再受主欄 480pt 下限壓縮。
+            GeometryReader { geometry in
+                detailColumns(available: geometry.size.width)
             }
         }
         .environment(\.midiUIActive, shell.uiActive)
-        .navigationSplitViewColumnWidth(min: 200, ideal: AppleMusicTokens.sidebarWidth, max: 300)
         .toolbar { toolbar }
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .searchable(
@@ -338,7 +336,79 @@ public struct AppleMusicWindow: View {
             libraryRevision: shell.library.revision)
     }
 
-    // MARK: - Detail (main content + permanent queue)
+    // MARK: - Detail (main content + resizable permanent queue)
+
+    /// 主欄＋可調整寬度的待播欄；分隔線本身是拖曳把手。
+    private func detailColumns(available: Double) -> some View {
+        let queueVisible = shell.settings.queueColumnVisible
+        // 待播欄實佔寬度（含手勢位移、不含分隔線），主欄寬度由剩餘空間決定。
+        let queueWidth =
+            queueVisible
+            ? QueueColumnSizing.width(
+                preferred: shell.settings.queueColumnWidth, available: available,
+                translation: Double(queueResizeTranslation))
+            : 0
+        let mainWidth = available - queueWidth - (queueVisible ? 1 : 0)
+        let compact = mainWidth < 550
+        return HStack(spacing: 0) {
+            // 讓主欄自己縮，膠囊就不會把待播欄推出視窗。
+            mainColumn(compact: compact)
+                .frame(minWidth: 0, maxWidth: .infinity)
+            if queueVisible {
+                queueSplitter(available: available)
+                    .zIndex(1)
+                QueueColumnView(
+                    selectedIDs: $queueSelectedIDs, onSaveQueue: { beginSaveQueue() },
+                    onExportItems: { prepareExport(items: $0) },
+                    onBeginCreate: { beginCreate(items: $0) })
+                .frame(width: queueWidth)
+            }
+        }
+    }
+
+    /// 視覺上維持細分隔線，兩側合計提供 9pt 的拖曳範圍。
+    private func queueSplitter(available: Double) -> some View {
+        Divider()
+            .overlay {
+                Color.clear
+                    .frame(width: 9)
+                    .contentShape(Rectangle())
+                    .pointerStyle(.columnResize)
+                    .gesture(queueResizeGesture(available: available))
+                    .accessibilityElement()
+                    .accessibilityLabel(L10n.tr("copy.queueSourceName"))
+                    .accessibilityValue(Text(QueueColumnSizing.width(
+                        preferred: shell.settings.queueColumnWidth, available: available), format: .number))
+                    .accessibilityAdjustableAction { direction in
+                        switch direction {
+                        case .increment: adjustQueueWidth(by: 20, available: available)
+                        case .decrement: adjustQueueWidth(by: -20, available: available)
+                        @unknown default: break
+                        }
+                    }
+            }
+    }
+
+    /// 用 global 座標：欄寬拖曳時視圖會跟著動，local 座標會造成回饋抖動。
+    private func queueResizeGesture(available: Double) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .updating($queueResizeTranslation) { value, state, _ in
+                state = value.translation.width
+            }
+            .onEnded { value in
+                adjustQueueWidth(by: -Double(value.translation.width), available: available)
+            }
+    }
+
+    /// 負位移＝向左＝欄變寬；沒有實際變化就不寫入偏好。
+    private func adjustQueueWidth(by delta: Double, available: Double) {
+        let current = QueueColumnSizing.width(
+            preferred: shell.settings.queueColumnWidth, available: available)
+        let target = QueueColumnSizing.width(
+            preferred: shell.settings.queueColumnWidth, available: available, translation: -delta)
+        guard abs(target - current) > 0.5 else { return }
+        shell.settings.queueColumnWidth = target
+    }
 
     private var pageTitle: String {
         switch selection ?? .nowPlaying {
@@ -349,12 +419,13 @@ public struct AppleMusicWindow: View {
         }
     }
 
-    private var mainColumn: some View {
+    /// 主欄小於 550pt 時走窄版（膠囊左右留白縮小）。
+    private func mainColumn(compact: Bool) -> some View {
         ZStack(alignment: .bottom) {
             mainList
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            bottomCapsule
-                .padding(.horizontal, 18)
+            TransportCapsule(compact: compact) { selection = .nowPlaying }
+                .padding(.horizontal, compact ? 8 : 18)
                 .padding(.bottom, 13)
         }
         .overlay(alignment: .bottomTrailing) {
@@ -696,14 +767,6 @@ public struct AppleMusicWindow: View {
     }
 
     // MARK: - Floating Liquid Glass transport capsule
-
-    /// Apple-Music-style translucent capsule: light tinted glass, a thin
-    /// white rim and a soft shadow; never a solid black block. With
-    /// "Reduce transparency" it falls back to a solid system fill.
-    @ViewBuilder
-    private var bottomCapsule: some View {
-        TransportCapsule { selection = .nowPlaying }
-    }
 
     private var fileSheetBinding: Binding<Bool> {
         Binding(

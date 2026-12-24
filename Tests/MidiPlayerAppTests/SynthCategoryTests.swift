@@ -2,9 +2,11 @@
 // 合成器種類: category parsing, playlist + queue aggregation, and the
 // library scan hooks it depends on (reinspect / scan-generation upgrade).
 
+import AppKit
 import Foundation
 import MidiEngineCore
 import MidiEngineKit
+import SwiftUI
 import Testing
 
 @testable import MidiPlayerAppKit
@@ -170,6 +172,66 @@ private func scanned(
         #expect(
             SynthTrackCatalog.category(
                 for: a, inspected: inspected, standardOverride: .mt32) == .mt32)
+    }
+
+    // MARK: Row layout
+
+    /// 長曲名在 270pt 的待播清單欄（扣列表邊距後約 230pt）不得折行或超出欄寬。
+    @Test(arguments: ["zh-Hant", "ja", "en"])
+    @MainActor func queueRowFitsLongTitleWithoutWrapping(language: String) throws {
+        let long = item(
+            "A Much Longer Song Title Than The Queue Column Can Hold In One Piece (Extended Mix)",
+            path: "/m/long.mid", duration: 240)
+        let column: CGFloat = 230  // 270pt 欄寬扣掉列表左右邊距
+        // (自動辨識, 手動指定) 兩種徽章狀態
+        let states: [(SynthCategory, MIDIStandard?)] = [(.unidentified, nil), (.mt32, .mt32)]
+        let resources = try #require(Bundle.module.resourceURL)
+        let bundle = try #require(Bundle(url: resources.appendingPathComponent(language + ".lproj")))
+        L10n.$bundle.withValue(bundle) {
+            for (category, override) in states {
+                let host = NSHostingController(
+                    rootView: QueueRow(
+                        item: long, index: 0, isCurrent: false, category: category,
+                        standardOverride: override))
+                let narrow = host.sizeThatFits(in: CGSize(width: column, height: 400))
+                let wide = host.sizeThatFits(in: CGSize(width: 1200, height: 400))
+                #expect(narrow.width <= column, "\(category): 超出欄寬 \(narrow.width)")
+                #expect(abs(narrow.height - wide.height) < 0.5, "\(category): 折行")
+            }
+        }
+    }
+
+    /// 徽章只比右端時間左側的一小段：同一首短曲、同樣時間與寬度下，GM／GS 與
+    /// 自動／手動 GS 必須渲染不同；把徽章移除時兩兩相同，測試就會失敗。
+    @Test @MainActor func queueRowBadgeTracksStandardAndOverride() throws {
+        func render(_ category: SynthCategory, _ standard: MIDIStandard?) throws -> Data {
+            let width: CGFloat = 240, scale: CGFloat = 2, band: CGFloat = 64
+            let renderer = ImageRenderer(
+                content: QueueRow(
+                    item: item("Tiny", path: "/m/t.mid", duration: 3), index: 0,
+                    isCurrent: false, category: category, standardOverride: standard
+                )
+                .frame(width: width)
+                .environment(\.colorScheme, .light))
+            renderer.scale = scale
+            renderer.proposedSize = ProposedViewSize(width: width, height: nil)
+            let full = try #require(renderer.cgImage, "ImageRenderer 沒有輸出 CGImage")
+            // 從右端往左：列尾內距 space4、時間欄 44、間距 space8，左邊就是徽章帶。
+            let box = CGRect(
+                x: (width - 4 - 44 - 8 - band) * scale, y: 0, width: band * scale,
+                height: CGFloat(full.height))
+            let crop = try #require(full.cropping(to: box.integral), "徽章帶裁切失敗")
+            let bitmap = NSBitmapImageRep(cgImage: crop)
+            return try #require(
+                bitmap.representation(using: .png, properties: [:]), "PNG 編碼失敗")
+        }
+        let gm = try render(.gm, nil)
+        let gs = try render(.gs, nil)
+        let manualGS = try render(.gs, .gs)
+        let again = try render(.gs, nil)
+        try #require(again == gs, "ImageRenderer 不穩定，比較不可靠")
+        #expect(gm != gs, "GM 與 GS 的徽章帶相同")
+        #expect(gs != manualGS, "自動與手動 GS 的徽章帶相同")
     }
 }
 

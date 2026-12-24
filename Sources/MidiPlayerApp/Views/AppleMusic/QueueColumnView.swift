@@ -120,6 +120,7 @@ struct QueueColumnView: View {
                             isCurrent: shell.queueCoordinator.queue.currentIndex == index,
                             isMissing: shell.playlistStore.isMissing(item),
                             scannedDuration: durationOf(item),
+                            category: shell.synthCategory(for: item),
                             standardOverride: shell.standardOverride(for: item),
                             isSkippedShort: index != shell.queueCoordinator.queue.currentIndex
                                 && skipPref.shouldSkip(durationSeconds: knownDuration)
@@ -200,7 +201,6 @@ struct QueueColumnView: View {
                 .padding(.horizontal, DesignTokens.space12)
                 .padding(.vertical, DesignTokens.space8)
         }
-        .frame(width: 270)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             Task {
                 let urls = await MIDIFileIntake.urls(from: providers)
