@@ -1271,6 +1271,61 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         #expect(jump < 0.6)  // pre-fix 1.261; see the independent DAC experiment
     }
 
+    // Same local fixture as cm32lCleanDAC. The file opens with the Roland
+    // All-Parameters-Reset DT1 (F0 41 10 16 12 7F 00 00 01 00 F7), so a live
+    // device reset must leave the host-side clean DAC flag untouched.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RMP_DANCING_MEGALOPOLIS"] != nil))
+    func cm32lCleanDACSurvivesDeviceReset() throws {
+        let env = ProcessInfo.processInfo.environment
+        let file = try #require(env["RMP_DANCING_MEGALOPOLIS"])
+        let roms = try #require(env["MIDI_PLAYER_MT32_ROM"])
+        let song = try SongPreparer.prepareSong(
+            url: URL(fileURLWithPath: file), options: LoadOptions(), selection: .fixed(.mt32),
+            lockedStandard: .mt32, generation: 0, profile: SoundFontProfile(defaultStack: []),
+            liveBackends: nil, liveIDs: nil, liveStacks: nil, liveCatalogs: nil, liveDLS: nil,
+            mt32ROMDirectory: URL(fileURLWithPath: roms), mt32MachineID: "cm32l_1_02")
+        try #require(song.backendIDs == [.mt32] && song.mt32ROMSet?.machineID == "cm32l_1_02")
+        for backend in song.backends {
+            (backend as? ArenaConsumingBackend)?.setActiveArena(song.arena)
+        }
+        let backend = try #require(song.backends.first as? MT32Backend)
+        let p = song.makeCommitPayload()
+        let core = EngineRenderCore(output: .raw)
+        core.loadSongStopped(
+            p.song, backends: song.backends, engines: p.engines, tracker: p.tracker, router: p.router)
+        _ = core.commands.post(.play, generation: 0, timeout: 5)
+        var left = [Float](repeating: 0, count: 512)
+        var right = left
+        var frame = 0
+        var previous: Float = 0
+        var window = 38 * 48_000..<40 * 48_000
+        var maxStep: Float = 0
+        func renderTo(_ endFrame: Int) {
+            while frame < endFrame {
+                core.render(intoLeft: &left, intoRight: &right, frameCount: 512)
+                for (i, sample) in left.enumerated() {
+                    let position = frame + i
+                    if window.contains(position) {
+                        maxStep = max(maxStep, abs(sample - previous))
+                    }
+                    previous = sample
+                }
+                frame += 512
+            }
+        }
+        // Let the song run so its own reset DT1 lands, then issue a live device reset
+        // through the backend's MIDI path and keep playing into the loud passage.
+        renderTo(2 * 48_000)
+        backend.reset(port: 0, standard: .mt32)
+        renderTo(4 * 48_000)  // let the reset and its volume edits land
+        maxStep = 0
+        renderTo(40 * 48_000)
+        let after = maxStep
+        print("CM-32L DAC reset probe: loud passage after a live device reset max step=\(after)")
+        // Without the clean DAC this passage wraps (independent experiment: 1.261).
+        #expect(after < 0.6)
+    }
+
     @Test func realFileDoesNotResendSetup() async throws {
         // Optional real-file check: point MT32_REAL_MIDI at a local MT-32
         // MIDI file (read-only; never copied into the repo).

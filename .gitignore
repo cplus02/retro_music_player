@@ -15,3 +15,7 @@
 
 # Python caches
 __pycache__/
+
+# 本機 agent 工具目錄
+.pi/
+.serena/

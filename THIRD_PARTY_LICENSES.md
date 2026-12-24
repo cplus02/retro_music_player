@@ -2168,7 +2168,7 @@ is patched to preserve floating-point peaks before limiting. libebur128 1.2.6
 is compiled into the same target and left unmodified: SharedMixer serialises
 its calls because `ebur128_init` rewrites shared gate tables. Its meter API
 reports EBU R128 loudness and true peak for offline analysis; the app does not
-enable track loudness levelling. The STFX header carries a separate Boost
+enable track loudness levelling. Upstream: <https://github.com/jiixyj/libebur128> tag v1.2.6 (source tarball SHA-256 `baa7fc293a3d4651e244d8022ad03ab797ca3c2ad8442c43199afe8059faa613`); the three vendored files `ebur128.c`, `ebur128.h` and `COPYING` were byte-compared against that tag on 2026-12-24 and are covered by the SharedMixer tree hash in `Scripts/deps.lock`. The STFX header carries a separate Boost
 license, not the Basics MIT license.
 
 ### shared_mixer (MIT)
