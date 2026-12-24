@@ -73,6 +73,30 @@ import Testing
         }
         #expect(LCDDotRun("音楽🎵", scale: 2) == nil)
         #expect(LCDDotRun(String(repeating: "x", count: 769), scale: 2) == nil)
+        // Apply the byte limit before NFC, even when composition would halve the size.
+        let oversized = String(repeating: "カ\u{3099}", count: 129)
+        #expect(LCDDotRun(oversized, scale: 2) == nil)
+        #expect(LCDDotRun.terminalRows(oversized).isEmpty)
+    }
+
+    @Test(arguments: [
+        ("09 カミガミノヤマ", "09 カミカ\u{3099}ミノヤマ"),
+        ("音源測試 パ SC-88Pro", "音源測試 ハ\u{309A} SC-88Pro"),
+        (String(repeating: "ガ", count: 48), String(repeating: "カ\u{3099}", count: 48)),
+    ])
+    func canonicalKatakanaUsesIdenticalDots(composed: String, decomposed: String) throws {
+        #expect(!composed.utf8.elementsEqual(decomposed.utf8))
+        let rows = LCDDotRun.terminalRows(composed)
+        #expect(!rows.isEmpty)
+        #expect(rows == LCDDotRun.terminalRows(decomposed))
+        for scale: CGFloat in [1, 2] {
+            let lhs = try #require(LCDDotRun(composed, scale: scale))
+            let rhs = try #require(LCDDotRun(decomposed, scale: scale))
+            #expect(!lhs.path.isEmpty)
+            #expect(lhs.path == rhs.path)
+            #expect(lhs.width == rhs.width)
+            #expect(lhs.height == rhs.height)
+        }
     }
 }
 

@@ -76,7 +76,8 @@ struct LCDDotRun {
         let pitch = compact ? 1 : 2
         let baseline = compact ? 6 : 13
         var pen = 0
-        for c in text {
+        // Compose kana and their voicing marks (e.g. カ + U+3099 → ガ) for single-scalar lookup.
+        for c in text.precomposedStringWithCanonicalMapping {
             let step: Int, columns: Int, top: Int, rows: [Int]
             if let pattern = alphabet[c] {
                 step = pitch

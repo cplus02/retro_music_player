@@ -14,7 +14,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 畫面
 
-**[2.2.1](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.1)｜待播清單顯示曲目格式。** 拖曳待播清單左側的分隔線即可調整欄寬，下次開啟時會沿用你的設定。
+**[2.2.2](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.2)｜修正 LCD 點陣顯示。** 日文曲名中的濁點或半濁點即使分開編碼，也能正常顯示為點陣字。
 
 | 畫面 | 看點 |
 | :---: | --- |
@@ -175,7 +175,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### スクリーンショット
 
-**[2.2.1](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.1)｜再生キューに曲の形式を表示。** 再生キューの左端をドラッグして幅を調整できます。次回の起動時にも設定した幅が復元されます。
+**[2.2.2](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.2)｜LCD のドット表示を修正。** 曲名の濁点や半濁点が仮名と別々に記録されていても、ドット文字で表示されるようになりました。
 
 | 画面 | 見どころ |
 | :---: | --- |
@@ -333,7 +333,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Screenshots
 
-**[2.2.1](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.1) | See track formats in Up Next.** Drag the queue’s left edge to resize it. The app remembers your preferred width the next time you open it.
+**[2.2.2](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.2) | Fixed LCD dot-matrix text.** Japanese track titles now retain their dot-matrix lettering even when voicing marks are encoded separately from the kana.
 
 | Screen | Highlights |
 | :---: | --- |
