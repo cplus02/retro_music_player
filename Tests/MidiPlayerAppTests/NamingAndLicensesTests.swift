@@ -140,13 +140,16 @@ import Testing
         for expected in [
             "FluidSynth", "ymfm", "ymfmidi", "DMXOPL3 (dmxopl.wopl)",
             "88emu (Gearmulator)", "libsndfile", "GeneralUser GS",
+            "libebur128",
         ] {
             #expect(names.contains(expected))
         }
         #expect(!names.contains("libADLMIDI"))
         let byName = Dictionary(
             uniqueKeysWithValues: LicenseTextLoader.components.map { ($0.name, $0.license) })
-        for component in ["SharedMixer", "Signalsmith Basics", "Signalsmith DSP", "libbs2b"] {
+        for component in [
+            "SharedMixer", "Signalsmith Basics", "Signalsmith DSP", "libbs2b", "libebur128",
+        ] {
             #expect(byName[component] == "MIT")
         }
         #expect(byName["SpessaSynth Core"] == "Apache-2.0")
@@ -154,6 +157,11 @@ import Testing
         #expect(byName["ymfm"] == "BSD-3-Clause")
         #expect(byName["ymfmidi"] == "BSD-3-Clause")
         #expect(byName["DMXOPL3 (dmxopl.wopl)"] == "MIT")
+        let sharedMixer = LicenseTextLoader.components.first { $0.name == "SharedMixer" }
+        #expect(sharedMixer?.version == "1.2.0")
+        let ebur128 = LicenseTextLoader.components.first { $0.name == "libebur128" }
+        #expect(ebur128?.version == "1.2.6")
+        #expect(ebur128?.note.contains("Jan Kokemüller") == true)
         #expect(
             LicenseTextLoader.components.first { $0.name == "ymfmidi" }?.note
                 .contains("Devin Acker") == true)
@@ -166,6 +174,24 @@ import Testing
         #expect(!names.contains("In-house OPL3"))
         #expect(
             LicenseTextLoader.components.allSatisfy { !$0.license.isEmpty && !$0.note.isEmpty })
+    }
+
+    /// The bundled notice has to stay in sync with the component list.
+    @Test func bundledNoticeDocumentsMixerAndEBUR128() throws {
+        let notice =
+            URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // MidiPlayerAppTests
+            .deletingLastPathComponent()  // Tests
+            .deletingLastPathComponent()  // repo root
+            .appendingPathComponent(LicenseTextLoader.thirdPartyFileName)
+        let text = try String(contentsOf: notice, encoding: .utf8)
+        #expect(text.contains("## SharedMixer 1.2.0 (C API v1)"))
+        #expect(text.contains("### libebur128 1.2.6 (MIT)"))
+        #expect(text.contains("Copyright (c) 2011 Jan Kokemüller"))
+        let copying = notice.deletingLastPathComponent()
+            .appendingPathComponent("Packages/SharedMixer/Core/deps/libebur128/COPYING")
+        let original = try String(contentsOf: copying, encoding: .utf8)
+        #expect(text.contains(original.trimmingCharacters(in: .whitespacesAndNewlines)))
     }
 
     @Test func loaderNeverCrashesWhenFilesMissing() throws {

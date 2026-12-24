@@ -14,7 +14,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 畫面
 
-**[2.2.2](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.2)｜修正 LCD 點陣顯示。** 日文曲名中的濁點或半濁點即使分開編碼，也能正常顯示為點陣字。
+**[2.2.3](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.3)｜減少強音爆裂聲，曲末殘響期間仍可調整音量與音場。** CM-32L 與 MT-32 2.x 改用 Clean DAC，重音不再因硬體數位折返而爆裂；曲末殘響尚未消失時，主音量與音場仍可即時調整。
 
 | 畫面 | 看點 |
 | :---: | --- |
@@ -48,7 +48,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 - **音源電平。** [量測方法與各音源補償值](TestData/Licensed/README.md)以 −27 LUFS 為參考。FluidSynth、專業版 YMF262、S-MU2000、MT-32、Apple DLS、OPNA 的 PLAY5 和 DK4 各用固定增益，不逐曲調整。不同曲目與音色庫仍會有音量差異。
 
-- **播放。** 首次使用及重設時，EQ 平坦、殘響 0%、立體寬度 100%、耳機交叉混音關閉。升級保留已儲存的設定。音場關閉時仍保留音源支援的作品效果、電平補償與限幅保護。
+- **播放。** 首次使用及重設時，EQ 平坦、殘響 0%、立體寬度 100%、耳機交叉混音關閉。升級保留已儲存的設定。曲末殘響尚未消失時，仍可調整主音量與音場；關閉殘響會讓尾音提早淡出。音場關閉時仍保留音源支援的作品效果、電平補償與限幅保護。
 
 - **後期混音。**「一般」不含交叉混音，「耳機版」包含交叉混音；「原音」略過電平補償、SharedMixer 與限幅。三種匯出都不套用播放器主音量。要保留超過 0 dBFS 的原音峰值，請用 32 位元浮點 WAV。
 
@@ -71,7 +71,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 **支援範圍：** 有 MU-2000 ROM 時優先使用 S-MU2000，不疊加 ProFX。沒有 ROM 時，FluidSynth 以 SoundFont 播放，ProFX 依曲目指令近似部分 XG 殘響、合唱與 Variation（系統傳送或單一聲部插入），包含延遲、調變、失真與等化。未指定效果時不額外套用音場。這不是完整 MU-2000 模擬，不涵蓋全部音色、獨立插入效果器或參數。
 
-**Roland ROM。** 在「設定 → ROM」選擇自備的 Sound Canvas 資料夾或 ZIP／7z，指定已辨識的機型或使用自動選擇（優先 SC-88Pro）。下次以自動模式載入 GM／GS 時優先使用 88emu；缺少可用 ROM 時回退至 FluidSynth。指定音色庫仍優先。MT-32／CM-32L 也使用 88emu，需備妥對應控制、PCM 與殘響 ROM。ProFX 僅處理 FluidSynth。
+**Roland ROM。** 在「設定 → ROM」選擇自備的 Sound Canvas 資料夾或 ZIP／7z，指定已辨識的機型或使用自動選擇（優先 SC-88Pro）。下次以自動模式載入 GM／GS 時優先使用 88emu；缺少可用 ROM 時回退至 FluidSynth。指定音色庫仍優先。MT-32／CM-32L 也使用 88emu，需備妥對應控制、PCM 與殘響 ROM。為減少強音爆裂聲，CM-32L 與 MT-32 2.x 採用 Clean DAC，不重現硬體的數位折返；MT-32 1.x 維持原樣。ProFX 僅處理 FluidSynth。
 
 XG 曲目在備妥 MU-2000 ROM 時會自動導流至 S-MU2000 模擬核心（BSD-3-Clause，著作權與第三方來源見 `THIRD_PARTY_LICENSES.md`）。程式不含 Yamaha ROM；使用者須自行合法取得並於「設定 → ROM」匯入。缺少 ROM 時會跳出提示並提供前往設定的入口，同時改以相容 SoundFont 備援播放（不含 XG 原廠效果層，聽感不等同 MU-2000）。
 
@@ -155,7 +155,7 @@ sh Scripts/bundle-app.sh
 
 ### 授權
 
-Retro Music Player 自有原始碼採 [GPL-3.0-or-later](LICENSE)，整合 88emu 的執行檔依 GPL 第 3 版散布。[第三方授權與修改聲明](THIRD_PARTY_LICENSES.md)也收錄於「設定 → 關於與授權」。[SharedMixer](Packages/SharedMixer)、Signalsmith Basics、Signalsmith DSP 與 libbs2b 採 MIT，STFX 採 Boost Software License 1.0。GeneralUser GS 依獨立授權隨 App 提供。[校準 MIDI](TestData/Licensed/generated/calibration/output_level.mid) 採 [CC0-1.0](docs/TEST_DATA_LICENSES.md)。
+Retro Music Player 自有原始碼採 [GPL-3.0-or-later](LICENSE)，整合 88emu 的執行檔依 GPL 第 3 版散布。[第三方授權與修改聲明](THIRD_PARTY_LICENSES.md)也收錄於「設定 → 關於與授權」。SharedMixer 1.2.0（[Packages/SharedMixer](Packages/SharedMixer)）、Signalsmith Basics、Signalsmith DSP、libbs2b 與 libebur128 1.2.6 採 MIT，STFX 採 Boost Software License 1.0。GeneralUser GS 依獨立授權隨 App 提供。[校準 MIDI](TestData/Licensed/generated/calibration/output_level.mid) 採 [CC0-1.0](docs/TEST_DATA_LICENSES.md)。
 
 [各版發布頁](https://github.com/cplus02/retro_music_player/releases)提供對應的應用程式原始碼（含 SharedMixer）、第三方原始碼包及還原說明。畫面中的曲名、商標及上方比較影片不因本專案的 GPL 而取得授權。
 
@@ -175,7 +175,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### スクリーンショット
 
-**[2.2.2](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.2)｜LCD のドット表示を修正。** 曲名の濁点や半濁点が仮名と別々に記録されていても、ドット文字で表示されるようになりました。
+**[2.2.3](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.3)｜強音時のノイズを抑え、曲末の余韻が残る間も音量と音場を調整できます。** CM-32L と MT-32 2.x は Clean DAC によりハードウェアのデジタル折り返しを再現せず、曲末のリバーブが残っている間もマスター音量と音場を操作できます。
 
 | 画面 | 見どころ |
 | :---: | --- |
@@ -208,7 +208,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 - **音源別の補正。** [測定方法と補正値](TestData/Licensed/README.md)の基準は −27 LUFS です。FluidSynth、プロフェッショナル版 YMF262、S-MU2000、MT-32、Apple DLS、OPNA の PLAY5 と DK4 に個別の固定ゲインを適用します。曲ごとの正規化は行わないため、曲や音色バンクによって音量は異なります。
 
-- **再生。** 初回とリセット時は EQ がフラット、リバーブ 0%、ステレオ幅 100%、クロスフィードはオフです。更新時は保存済みの設定を維持します。音場オフでも音源が対応する曲指定のエフェクト、レベル補正、リミッターは有効です。
+- **再生。** 初回とリセット時は EQ がフラット、リバーブ 0%、ステレオ幅 100%、クロスフィードはオフです。更新時は保存済みの設定を維持します。曲末の余韻が残っている間もマスター音量と音場を調整できます。リバーブをオフにすると余韻が早めにフェードアウトします。音場オフでも音源が対応する曲指定のエフェクト、レベル補正、リミッターは有効です。
 
 - **出力ミックス。** 「標準」はクロスフィードなし、「ヘッドホン用」はあり、「原音」はレベル補正・SharedMixer・リミッターを通しません。いずれもマスター音量は反映されません。0 dBFS を超える原音のピークを保持するには 32 ビット浮動小数点 WAV を選択してください。
 
@@ -231,7 +231,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 **対応範囲：** MU-2000 ROM があれば S-MU2000 を優先し、ProFX は重ねません。ROM がない場合は FluidSynth と SoundFont で再生し、曲の指定に応じて ProFX が一部の XG リバーブ、コーラス、バリエーション（システム送信または単一パートへの挿入）を近似します。ディレイ、変調、歪み、EQ などが対象です。指定のない音場効果は追加しません。MU-2000 の全音色、独立したインサーションエフェクトや全パラメーターを再現するものではありません。
 
-**Roland ROM。** 「設定 → ROM」で Sound Canvas のフォルダまたは ZIP／7z を選び、検出された機種または自動（SC-88Pro 優先）を指定します。次回の GM／GS 自動読み込みでは 88emu を優先し、ROM 不足時は FluidSynth に戻ります。指定 SoundFont は優先されます。MT-32／CM-32L も 88emu を使用し、対応する制御、PCM、リバーブ ROM が必要です。ProFX は FluidSynth 専用です。
+**Roland ROM。** 「設定 → ROM」で Sound Canvas のフォルダまたは ZIP／7z を選び、検出された機種または自動（SC-88Pro 優先）を指定します。次回の GM／GS 自動読み込みでは 88emu を優先し、ROM 不足時は FluidSynth に戻ります。指定 SoundFont は優先されます。MT-32／CM-32L も 88emu を使用し、対応する制御、PCM、リバーブ ROM が必要です。CM-32L と MT-32 2.x では強音時のノイズを抑えるため、ハードウェアのデジタル信号の折り返しを再現しない Clean DAC を使用します。MT-32 1.x は従来どおりです。ProFX は FluidSynth 専用です。
 
 MU-2000 ROM が設定されている場合、XG 曲は S-MU2000 シミュレーションコアへ自動的に振り分けます（BSD-3-Clause、著作権と第三者ソフトウェアの情報は `THIRD_PARTY_LICENSES.md` を参照）。Yamaha の ROM は同梱しません。利用者が適法に所有するハードウェアから取得し、「設定 → ROM」から読み込んでください。ROM がない場合は設定画面への案内付きで通知を表示し、互換 SoundFont によるフォールバック再生に切り替わります（MU-2000 と同じ音・エフェクトにはなりません）。
 
@@ -313,7 +313,7 @@ Xcode と Swift 6 が必要です。ネイティブ依存の xcframework は `Sc
 
 ### ライセンス
 
-Retro Music Player 独自のソースコードは [GPL-3.0-or-later](LICENSE)、88emu を統合した実行ファイルは GPL 第 3 版で配布します。[第三者ライセンスと変更点](THIRD_PARTY_LICENSES.md)は「設定 → 情報」でも確認できます。[SharedMixer](Packages/SharedMixer)、Signalsmith Basics、Signalsmith DSP、libbs2b は MIT、STFX は Boost Software License 1.0 です。GeneralUser GS は独自ライセンスでアプリに同梱されます。[校正用 MIDI](TestData/Licensed/generated/calibration/output_level.mid) は [CC0-1.0](docs/TEST_DATA_LICENSES.md) です。
+Retro Music Player 独自のソースコードは [GPL-3.0-or-later](LICENSE)、88emu を統合した実行ファイルは GPL 第 3 版で配布します。[第三者ライセンスと変更点](THIRD_PARTY_LICENSES.md)は「設定 → 情報」でも確認できます。SharedMixer 1.2.0（[Packages/SharedMixer](Packages/SharedMixer)）、Signalsmith Basics、Signalsmith DSP、libbs2b、libebur128 1.2.6 は MIT、STFX は Boost Software License 1.0 です。GeneralUser GS は独自ライセンスでアプリに同梱されます。[校正用 MIDI](TestData/Licensed/generated/calibration/output_level.mid) は [CC0-1.0](docs/TEST_DATA_LICENSES.md) です。
 
 [各リリース](https://github.com/cplus02/retro_music_player/releases)から対応するアプリのソース（SharedMixer を含む）、第三者ソースのアーカイブ、復元手順を入手できます。画面内の曲名・商標や上の比較動画に対する権利は、本プロジェクトの GPL では許諾されません。
 
@@ -333,7 +333,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Screenshots
 
-**[2.2.2](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.2) | Fixed LCD dot-matrix text.** Japanese track titles now retain their dot-matrix lettering even when voicing marks are encoded separately from the kana.
+**[2.2.3](https://github.com/cplus02/retro_music_player/releases/tag/v2.2.3) | Fewer crackles on loud notes, and volume and sound stage stay adjustable while the closing reverb decays.** CM-32L and MT-32 2.x now use a Clean DAC, so loud passages no longer wrap the hardware's digital output; master volume and sound stage remain live while the final reverb tail is still ringing.
 
 | Screen | Highlights |
 | :---: | --- |
@@ -365,7 +365,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 - **Calibration.** The [measurements and offsets](TestData/Licensed/README.md) use −27 LUFS as a reference. FluidSynth, YMF262 Professional, S-MU2000, MT-32, Apple DLS and the PLAY5 and DK4 drivers for OPNA each get a fixed gain adjustment. Tracks are not individually normalized, so levels still vary with the music and sound bank.
 
-- **Playback.** First launch and reset use flat EQ, 0% reverb, 100% stereo width and no crossfeed. Upgrades retain saved settings. Turning off soundstage effects leaves supported song-authored effects, level compensation and peak limiting intact.
+- **Playback.** First launch and reset use flat EQ, 0% reverb, 100% stereo width and no crossfeed. Upgrades retain saved settings. You can adjust volume and soundstage while the reverb tail is still audible. Turning reverb off fades the tail out early. Turning off soundstage effects leaves supported song-authored effects, level compensation and peak limiting intact.
 
 - **Listening Mix.** Standard excludes crossfeed, Headphones includes it, and Raw bypasses level compensation, SharedMixer and the limiter. All three ignore playback volume. Use 32-bit float WAV to retain raw peaks above 0 dBFS.
 
@@ -388,7 +388,7 @@ Further reading: [Effects and MIDI control report (Traditional Chinese)](docs/EF
 
 **Scope:** With MU-2000 ROMs, RMP prefers S-MU2000 and does not layer ProFX on top. Without ROMs, FluidSynth plays the SoundFont and ProFX approximates selected XG reverb, chorus and Variation effects requested by the song. Variation supports system sends or insertion on one part, including delay, modulation, distortion and EQ. No extra ambience is added by default. This is not full MU-2000 emulation and does not reproduce all voices, separate insertion processors or every parameter.
 
-**Roland ROMs.** In Settings → ROM, choose your Sound Canvas folder or ZIP/7z, then a detected model or Automatic (SC-88Pro preferred). On the next automatic GM/GS load, RMP prefers 88emu and falls back to FluidSynth if ROMs are unavailable. Explicit SoundFonts take precedence. MT-32/CM-32L also use 88emu and require matching control, PCM and reverb ROMs. ProFX applies only to FluidSynth.
+**Roland ROMs.** In Settings → ROM, choose your Sound Canvas folder or ZIP/7z, then a detected model or Automatic (SC-88Pro preferred). On the next automatic GM/GS load, RMP prefers 88emu and falls back to FluidSynth if ROMs are unavailable. Explicit SoundFonts take precedence. MT-32/CM-32L also use 88emu and require matching control, PCM and reverb ROMs. To reduce pops on loud passages, CM-32L and MT-32 2.x use Clean DAC instead of reproducing hardware foldback. MT-32 1.x is unchanged. ProFX applies only to FluidSynth.
 
 When MU-2000 ROMs are configured, XG songs are routed automatically to the S-MU2000 emulation core (BSD-3-Clause; see `THIRD_PARTY_LICENSES.md` for copyright and upstream attribution). This project does not bundle Yamaha ROMs; obtain them legally from your own hardware and import them under **Settings → ROM**. When MU-2000 ROMs are missing, the app shows a prompt with a link to Settings and falls back to compatible SoundFont playback (without XG's original effect engine, so it does not sound identical to an MU-2000).
 
@@ -470,7 +470,7 @@ Requires Xcode and Swift 6. Native dependency xcframeworks come from `Scripts/fe
 
 ### License
 
-Retro Music Player’s own source is licensed under [GPL-3.0-or-later](LICENSE). The combined executable with 88emu is distributed under GPL version 3. [Third-party notices and modifications](THIRD_PARTY_LICENSES.md) are also available in Settings → About. [SharedMixer](Packages/SharedMixer), Signalsmith Basics, Signalsmith DSP and libbs2b use the MIT license; STFX uses the Boost Software License 1.0. GeneralUser GS ships with the app under its own license. The [calibration MIDI](TestData/Licensed/generated/calibration/output_level.mid) is [CC0-1.0](docs/TEST_DATA_LICENSES.md).
+Retro Music Player’s own source is licensed under [GPL-3.0-or-later](LICENSE). The combined executable with 88emu is distributed under GPL version 3. [Third-party notices and modifications](THIRD_PARTY_LICENSES.md) are also available in Settings → About. SharedMixer 1.2.0 ([Packages/SharedMixer](Packages/SharedMixer)), Signalsmith Basics, Signalsmith DSP, libbs2b and libebur128 1.2.6 use the MIT license; STFX uses the Boost Software License 1.0. GeneralUser GS ships with the app under its own license. The [calibration MIDI](TestData/Licensed/generated/calibration/output_level.mid) is [CC0-1.0](docs/TEST_DATA_LICENSES.md).
 
 [Release pages](https://github.com/cplus02/retro_music_player/releases) provide the corresponding application source (including SharedMixer), third-party source archive and restore instructions. The project’s GPL does not grant rights to track titles or trademarks shown in screenshots or to the comparison videos above.
 

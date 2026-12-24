@@ -25,10 +25,11 @@ See **GPL/LGPL corresponding source** below for source downloads and rebuild ste
 | libADLMIDI (algorithm provenance only) | upstream master (reference, 2026-12-20) | MIT for `src/models/model_ail.c` & `src/wopl/wopl_file.h`; GPL-3.0-or-later for `src/adlmidi_opl3.cpp` (`do_ops`, rhythm map) | AIL volume model, scale flags & rhythm assignment followed by the Swift driver for user WOPL banks; no libADLMIDI code linked (see below) |
 | GeneralUser GS | 2.0.3 rev.6 | Custom permissive (see below) | Default bundled SoundFont |
 | S-MU2000 (including MAME device code) | `Sources/CMU` | BSD-3-Clause | XG emulation; no Yamaha ROMs included |
-| SharedMixer | C API v1, `Packages/SharedMixer` | MIT | Playback and offline audio processing |
+| SharedMixer | 1.2.0 (C API v1), `Packages/SharedMixer` | MIT | Playback and offline audio processing |
 | Signalsmith Basics / Signalsmith DSP | Revisions below | MIT | Reverb and limiter, with DSP headers |
 | STFX | Header included with Basics | BSL-1.0 (Boost Software License) | Effect framework |
 | libbs2b | 3.1.0 | MIT | Headphone crossfeed |
+| libebur128 | 1.2.6 | MIT | EBU R128 loudness and true-peak measurement for offline analysis inside SharedMixer (static, unmodified) |
 
 The app uses macOS libarchive and the `rmp` CLI uses macOS ncurses; neither
 system library is bundled. The Fat Man bank (`Tests/Fixtures/fatman.wopl`,
@@ -478,7 +479,7 @@ Carsten Bormann
 
 ### 88emu / Gearmulator 2.2.30 — GPL version 3
 
-RMP links the native 88emu_bundle from [Gearmulator](https://github.com/dsp56300/gearmulator/tree/451e71abb1bd4c7edb35d7fc7d514456270c7218), with the CPU dependencies pinned in `Scripts/deps.lock`. The combined executable is distributed under GPL version 3; see `LICENSE`. The app's own source remains GPL-3.0-or-later. See `Scripts/emu88`, `Scripts/patches` and `Scripts/fetch-deps.sh` for the headless build and local real-time audio changes. No ROMs or device firmware are distributed. Roland, Sound Canvas and GS are trademarks of Roland Corporation; there is no affiliation or endorsement.
+RMP links the native 88emu_bundle from [Gearmulator](https://github.com/dsp56300/gearmulator/tree/451e71abb1bd4c7edb35d7fc7d514456270c7218), with the CPU dependencies pinned in `Scripts/deps.lock`. The combined executable is distributed under GPL version 3; see `LICENSE`. The app's own source remains GPL-3.0-or-later. See `Scripts/emu88`, `Scripts/patches` and `Scripts/fetch-deps.sh` for the headless build and local real-time audio changes. The local `emu88-clean-dac.patch` adds an opt-in boot flag to saturate new-type LA bus overdrive before the reverb and DAC instead of reproducing hardware foldback. No ROMs or device firmware are distributed. Roland, Sound Canvas and GS are trademarks of Roland Corporation; there is no affiliation or endorsement.
 
 Derived components credited by upstream in `doc/88emu_readme.md`:
 
@@ -2156,12 +2157,19 @@ ASIO-enabled standalone binaries without that agreement are distributed under
 GPLv3: https://www.gnu.org/licenses/gpl-3.0.html. This does not change the BSD
 license of the original S-MU2000 source or the licenses of non-ASIO builds.
 
-## SharedMixer (C API v1) — playback and offline audio processing
+## SharedMixer 1.2.0 (C API v1) — playback and offline audio processing
 
-The SwiftPM source export in `Packages/SharedMixer` includes the following
-components and notices. Signalsmith Basics is patched to reset the fourth
-reverb delay; libbs2b is patched to preserve floating-point peaks before limiting.
-The STFX header carries a separate Boost license, not the Basics MIT license.
+The SwiftPM source export in `Packages/SharedMixer` (SharedMixer 1.2.0,
+C API v1) includes the following components and notices. Signalsmith Basics is
+patched to reset the fourth reverb delay and to cache the reverb decay and
+input gains until the decay time or room size changes, so a fixed setting no
+longer repeats the same exponentials and powers on every audio block; libbs2b
+is patched to preserve floating-point peaks before limiting. libebur128 1.2.6
+is compiled into the same target and left unmodified: SharedMixer serialises
+its calls because `ebur128_init` rewrites shared gate tables. Its meter API
+reports EBU R128 loudness and true peak for offline analysis; the app does not
+enable track loudness levelling. The STFX header carries a separate Boost
+license, not the Basics MIT license.
 
 ### shared_mixer (MIT)
 
@@ -2250,6 +2258,34 @@ IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
 CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### libebur128 1.2.6 (MIT)
+
+`Core/deps/libebur128` in `Packages/SharedMixer`; the version comes from
+`ebur128.h` (`EBUR128_VERSION_MAJOR`/`MINOR`/`PATCH`). The source copy is
+unmodified; the upstream `COPYING` text is reproduced here.
+
+```text
+Copyright (c) 2011 Jan Kokemüller
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ```
 
 ### STFX (Copyright 2021–2022 Geraint Luff / Signalsmith Audio Ltd)

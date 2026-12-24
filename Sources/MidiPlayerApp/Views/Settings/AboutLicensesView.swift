@@ -4,6 +4,7 @@
 // plain language only (GM/GS 音源、FM 音源…).
 
 import Foundation
+import MidiAudio
 import SwiftUI
 
 /// One open-source component in the app's tech stack.
@@ -35,8 +36,8 @@ public enum LicenseTextLoader {
             name: "SpessaSynth Core", version: "4.4.16", license: "Apache-2.0",
             note: "GS DSP · © 2026 Spessasus"),
         LicenseComponent(
-            name: "SharedMixer", version: "C API v1", license: "MIT",
-            note: "© 2026 shared_mixer contributors"),
+            name: "SharedMixer", version: MixerSettings.libraryVersionString, license: "MIT",
+            note: "C API v1 · © 2026 shared_mixer contributors"),
         LicenseComponent(
             name: "Signalsmith Basics", license: "MIT",
             note: "© 2022–2025 Signalsmith Audio / Geraint Luff"),
@@ -49,6 +50,9 @@ public enum LicenseTextLoader {
         LicenseComponent(
             name: "libbs2b", version: "3.1.0", license: "MIT",
             note: "© 2005 Boris Mikhaylov"),
+        LicenseComponent(
+            name: "libebur128", version: "1.2.6", license: "MIT",
+            note: "© 2011 Jan Kokemüller · offline EBU R128 measurement"),
         LicenseComponent(
             name: "ymfm", license: "BSD-3-Clause",
             note: L10n.tr("ui.4ff0202b37")),

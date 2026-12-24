@@ -12,6 +12,12 @@ public struct MixerSettings: Codable, Equatable, Sendable {
 
     public init() {}
 
+    /// Runtime `SM_LIBRARY_VERSION` as `major.minor.patch`, decoded from 0x00MMmmpp.
+    public static var libraryVersionString: String {
+        let version = sm_library_version()
+        return "\((version >> 16) & 0xFF).\((version >> 8) & 0xFF).\(version & 0xFF)"
+    }
+
     public func sanitized() -> Self {
         guard version == SM_SETTINGS_VERSION else { return Self() }
         var result = self
@@ -45,7 +51,6 @@ final class ListeningMixer {
     private let handle: OpaquePointer?
     private var target = MixerSnapshot(MixerSettings()).value
     private let fault = Atomic<Bool>(false)
-    private var draining = false
     private var remaining = 0
     let delay: Int
     let tailLimit: Int
@@ -53,7 +58,9 @@ final class ListeningMixer {
 
     init(sampleRate: Double, capacity: Int) {
         var instance: OpaquePointer?
-        if let rate = UInt32(exactly: sampleRate),
+        // A stale binary would report a different library version than the header we built against.
+        if sm_library_version() == SM_LIBRARY_VERSION,
+            let rate = UInt32(exactly: sampleRate),
             sm_create(SM_API_VERSION, rate, UInt32(capacity), 0, &target, &instance) == SM_OK,
             let instance
         {
@@ -83,18 +90,19 @@ final class ListeningMixer {
     }
 
     private func apply() {
-        // Once drain begins the API accepts only drain/reset. Keep the latest target for reset.
-        guard let handle, !draining, !failed else { return }
-        if sm_set_settings(handle, &target) != SM_OK { fault.store(true, ordering: .releasing) }
+        // Retargets are accepted mid-drain, so the latest target always reaches the mixer.
+        guard let handle, !failed else { return }
+        if sm_update_settings(handle, &target) != SM_OK { fault.store(true, ordering: .releasing) }
     }
 
     func reset() {
         guard let handle else { return }
-        let mustReapply = draining || failed
-        draining = false
+        // Recovery from a fault can leave the target unapplied: reset to clear the fault,
+        // retarget, then reset again to settle ramps and filter history.
+        let mustReapply = failed
         var ok = sm_reset(handle) == SM_OK
         if ok && mustReapply {
-            ok = sm_set_settings(handle, &target) == SM_OK && sm_reset(handle) == SM_OK
+            ok = sm_update_settings(handle, &target) == SM_OK && sm_reset(handle) == SM_OK
         }
         fault.store(!ok, ordering: .releasing)
     }
@@ -108,7 +116,6 @@ final class ListeningMixer {
 
     /// The song release and listening effects share one tail budget. Always flush the delay.
     func beginDrain(sourceTail: Int64) {
-        draining = true
         remaining = delay + max(0, tailLimit - max(0, Int(sourceTail)))
     }
 

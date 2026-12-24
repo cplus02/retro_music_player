@@ -1,6 +1,7 @@
 // Run via check-rt.sh. Measure only allocations on the calling audio thread,
 // not ROM scanning, boot, UI snapshots or asynchronous JIT compilation.
 #include "c_interface.h"
+#include "88lib/boards/laBoard.h"
 #include "synthLib/midiBufferParser.h"
 #include "synthLib/midiRateLimiter.h"
 #include "synthLib/midiTranslator.h"
@@ -37,6 +38,19 @@ static void require(bool ok, const char* what) {
 
 // The C ABI has no MIDI output. Check the linked parser -> translator -> UART
 // separately, including a dump larger than the prewarmed working set.
+static void checkLaDac() {
+    using emu88Lib::LaBoard;
+    require(LaBoard::rotateNewBoardBus(16384) == 1 && LaBoard::rotateNewBoardBus(-16385) == -2,
+            "accurate mode must retain the hardware fold");
+    for (int word = -32768; word <= 32767; ++word) {
+        // In range, bit 14 matches the sign and becomes the low output bit.
+        const int expected = std::clamp(2 * word + (word < 0), -32768, 32767);
+        require(LaBoard::cleanNewBoardBus(word) == expected, "new-board clean DAC transfer");
+        if (word >= -16384 && word <= 16383)
+            require(LaBoard::rotateNewBoardBus(word) == expected, "normal DAC bits changed");
+    }
+}
+
 static void checkSysexBytes() {
     using namespace synthLib;
     std::pmr::unsynchronized_pool_resource pool;
@@ -72,10 +86,14 @@ static void checkSysexBytes() {
     require(wire == expected, "queued SysEx must reach the wire byte-for-byte");
 }
 
-static bool probe(emu88_device_id id) {
+// clean=true opts the context into the RMP LA-DAC saturation boot flag before
+// open; it only affects the new-type LA boards and leaves other paths untouched.
+static bool probe(emu88_device_id id, bool clean = false) {
+    const char* mode = clean ? "clean" : "stock";
     auto ctx = emu88_create_context();
     require(ctx && emu88_select_device(ctx, id) == EMU88_RC_OK, "select device");
     emu88_set_stereo_output_samplerate(ctx, 48000);
+    if (clean) emu88_set_boot_flags(ctx, EMU88_BOOT_DEFAULT | EMU88_BOOT_CLEAN_LA_DAC);
     require(emu88_open_synth(ctx) == EMU88_RC_OK, emu88_get_device_key(id));
     const auto ch = emu88_get_device_first_midi_channel(id);
     const bool la = id == EMU88_DEVICE_CM32L || id == EMU88_DEVICE_MT32_OLD || id == EMU88_DEVICE_MT32_NEW;
@@ -130,7 +148,7 @@ static bool probe(emu88_device_id id) {
     emu88_render_float(ctx, stereo, 4097);
     require(!failNextNew && std::all_of(stereo, stereo + 4097 * 2, [](float v){return v == 0;}), "render failure must silence output");
     emu88_free_context(ctx);
-    std::printf("%s: msg=%llu sysex=%llu render=%llu peak=%.5f\n", emu88_get_device_key(id), msg, sysex, render, peak);
+    std::printf("%s[%s]: msg=%llu sysex=%llu render=%llu peak=%.5f\n", emu88_get_device_key(id), mode, msg, sysex, render, peak);
     return !(msg || sysex || render) && peak > 0.001f && std::isfinite(peak);
 }
 
@@ -146,6 +164,7 @@ int main(int argc, char** argv) {
     const auto pmrCount = RTAllocHook_end();
     upstream->deallocate(block, 266);
     require(pmrCount > 0, "allocation hook must also see PMR upstream allocations");
+    checkLaDac();
     checkSysexBytes();
     failNextNew = true;
     require(!emu88_create_context() && !failNextNew, "C boundary must catch allocation failure");
@@ -157,6 +176,10 @@ int main(int argc, char** argv) {
         if (!emu88_is_device_available(id)) { std::printf("SKIP %s (ROMs)\n", emu88_get_device_key(id)); continue; }
         ran = true;
         if (!probe(id)) ok = false;
+        // Only the LA boards consume the clean-DAC boot flag; re-test them with it.
+        if (id == EMU88_DEVICE_CM32L || id == EMU88_DEVICE_MT32_NEW || id == EMU88_DEVICE_MT32_OLD) {
+            if (!probe(id, true)) ok = false;
+        }
     }
     require(ran, "no supported ROM sets found");
     return ok ? 0 : 1;

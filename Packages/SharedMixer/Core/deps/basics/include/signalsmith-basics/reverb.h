@@ -166,18 +166,27 @@ struct ReverbSTFX : public BaseEffect {
 		auto smoothedWetGain = block.smooth(wet.from(), wet.to());
 
 		using stfx::units::dbToGain;
-		double decayGainFrom = dbToGain(getDecayDb(rt20.from(), roomMs.from()));
-		double decayGainTo = dbToGain(getDecayDb(rt20.to(), roomMs.to()));
-		auto smoothedDecayGain = block.smooth(decayGainFrom, decayGainTo);
-		auto smoothedInputGain = block.smooth( // scale according to the number of expected echoes in the first 100ms
-			2*scalingFactor*std::sqrt((1 - decayGainFrom)/(1 - std::pow(decayGainFrom, 100/roomMs.from()))),
-			2*scalingFactor*std::sqrt((1 - decayGainTo)/(1 - std::pow(decayGainTo, 100/roomMs.to())))
-		);
+		std::array<double, 4> decayKey = {rt20.from(), rt20.to(), roomMs.from(), roomMs.to()};
+		if (!decayCached || decayKey != cachedDecayKey) {
+			double decayGainFrom = dbToGain(getDecayDb(rt20.from(), roomMs.from()));
+			double decayGainTo = dbToGain(getDecayDb(rt20.to(), roomMs.to()));
+			cachedDecayGains = {
+				decayGainFrom,
+				decayGainTo,
+				// scale according to the number of expected echoes in the first 100ms
+				2*scalingFactor*std::sqrt((1 - decayGainFrom)/(1 - std::pow(decayGainFrom, 100/roomMs.from()))),
+				2*scalingFactor*std::sqrt((1 - decayGainTo)/(1 - std::pow(decayGainTo, 100/roomMs.to())))
+			};
+			cachedDecayKey = decayKey;
+			decayCached = true;
+		}
+		auto smoothedDecayGain = block.smooth(cachedDecayGains[0], cachedDecayGains[1]);
+		auto smoothedInputGain = block.smooth(cachedDecayGains[2], cachedDecayGains[3]);
 		auto smoothedEarlyGain = block.smooth(early, [&](double g) {
 			return g*0.35; // tuned by ear
 		});
 
-		updateFilters(decayGainTo);
+		updateFilters(cachedDecayGains[1]);
 		
 		// Detuning LFO rate
 		double detuneCentsPerLoop = detune*std::sqrt(roomMs*0.001);
@@ -282,7 +291,17 @@ private:
 	std::array<Filter, 2> lowCutFilters, highCutFilters;
 	std::array<Filter, 8> lowDampFilters, highDampFilters;
 	
+	// Derived values are reused while their inputs are unchanged.
+	bool filtersCached = false, decayCached = false;
+	std::array<double, 6> cachedFilterKey;
+	std::array<double, 4> cachedDecayKey, cachedDecayGains;
+	
 	void updateFilters(double feedbackGain) {
+		std::array<double, 6> filterKey = {feedbackGain, sampleRate, double(lowCutHz), double(highCutHz), double(lowDampRate), double(highDampRate)};
+		if (filtersCached && filterKey == cachedFilterKey) return;
+		cachedFilterKey = filterKey;
+		filtersCached = true;
+		
 		for (auto &f : lowCutFilters) f.highpassQ(lowCutHz/sampleRate, 0.5);
 		for (auto &f : highCutFilters) f.lowpassQ(highCutHz/sampleRate, 0.5);
 

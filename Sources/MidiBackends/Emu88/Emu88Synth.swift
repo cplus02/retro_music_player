@@ -38,7 +38,8 @@ final class Emu88Synth: @unchecked Sendable {
         }
     }
 
-    init(directory: URL, deviceKey: String, sampleRate: Double) throws {
+    /// Clean LA mode saturates new-board bus overdrive before both reverb and DAC.
+    init(directory: URL, deviceKey: String, sampleRate: Double, cleanLaDAC: Bool = false) throws {
         guard sampleRate.isFinite, (8000...192000).contains(sampleRate),
             let id = Self.device(deviceKey), let ctx = emu88_create_context()
         else {
@@ -53,6 +54,10 @@ final class Emu88Synth: @unchecked Sendable {
                 else { throw EngineError.romUnavailable }
                 emu88_set_stereo_output_samplerate(ctx, sampleRate)
                 // The default includes factory reset and ten seconds of offline boot.
+                if cleanLaDAC {
+                    emu88_set_boot_flags(
+                        ctx, UInt32(EMU88_BOOT_DEFAULT | EMU88_BOOT_CLEAN_LA_DAC))
+                }
                 guard emu88_open_synth(ctx) == EMU88_RC_OK,
                     Double(emu88_get_actual_stereo_output_samplerate(ctx)) == sampleRate
                 else {

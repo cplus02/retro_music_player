@@ -80,7 +80,7 @@ lock_hash() {
   if [ "$1" = fluidsynth ]; then
     (cd "$SCRIPT_DIR" && shasum -a 256 deps.lock patches/fluidsynth-*.patch) | shasum -a 256 | cut -d' ' -f1
   elif [ "$1" = emu88 ]; then
-    (cd "$SCRIPT_DIR" && shasum -a 256 deps.lock emu88/CMakeLists.txt patches/emu88-rt.patch) | shasum -a 256 | cut -d' ' -f1
+    (cd "$SCRIPT_DIR" && shasum -a 256 deps.lock emu88/CMakeLists.txt patches/emu88-rt.patch patches/emu88-clean-dac.patch) | shasum -a 256 | cut -d' ' -f1
   else
     shasum -a 256 "$LOCK" | cut -d' ' -f1
   fi
@@ -280,6 +280,7 @@ build_emu88() {
   fetch_emu88_submodule dsp56300 "$DSP56300_GIT_COMMIT" "$DSP56300_SHA256" "$cpu/dsp56300"
   fetch_emu88_submodule asmjit "$ASMJIT_GIT_COMMIT" "$ASMJIT_SHA256" "$cpu/dsp56300/source/asmjit"
   (cd "$src" && patch -p1 --forward < "$SCRIPT_DIR/patches/emu88-rt.patch")
+  (cd "$src" && patch -p1 --forward < "$SCRIPT_DIR/patches/emu88-clean-dac.patch")
 
   cmake -S "$SCRIPT_DIR/emu88" -B "$build" $(cmake_common) \
     -DGEARMULATOR="$src" -DGEARMULATOR_VERSION="$GEARMULATOR_VERSION"

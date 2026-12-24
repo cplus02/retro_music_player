@@ -5,9 +5,11 @@
 #include <atomic>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <new>
 
 #include <bs2b.h>
+#include <ebur128.h>
 #include <signalsmith-basics/reverb.h>
 #include <signalsmith-basics/limiter.h>
 
@@ -93,6 +95,7 @@ struct sm_mixer {
     uint32_t drained, pending, roomHold;
     Band bands[10];
     Ramp wet, width, feed, gain;
+    Ramp track{1, 1};
     signalsmith::basics::ReverbDouble room;
     signalsmith::basics::LimiterDouble limiter;
     std::unique_ptr<t_bs2bd, decltype(&bs2b_close)> phones{bs2b_open(), bs2b_close};
@@ -140,7 +143,7 @@ struct sm_mixer {
             b.configure();
             for (auto &f : b.filter) f.reset();
         }
-        for (Ramp *r : {&wet, &width, &feed, &gain}) r->set(r->target, 0);
+        for (Ramp *r : {&wet, &width, &feed, &gain, &track}) r->set(r->target, 0);
         room.reset();
         bs2b_clear(phones.get());
         // PeakHold::reset preserves its current length. Normalize before
@@ -178,9 +181,9 @@ struct sm_mixer {
         Stereo crossed = x;
         bs2b_cross_feed_d(phones.get(), crossed.data(), 1);
         feed.tick();
-        gain.tick();
+        const double level = gain.tick()*track.tick();
         for (int c = 0; c < 2; ++c) {
-            x[c] = (x[c]*(1 - feed.value) + crossed[c]*feed.value)*gain.value;
+            x[c] = (x[c]*(1 - feed.value) + crossed[c]*feed.value)*level;
             if (!std::isfinite(x[c])) return false;
         }
         // Future non-silent effects enter the lookahead line before the last
@@ -203,13 +206,158 @@ struct sm_mixer {
     }
 };
 
+static bool supportedRate(uint32_t rate) {
+    return rate == 44100 || rate == 48000 || rate == 96000;
+}
+
+namespace {
+// libebur128 1.2.6 rewrites shared gate tables in ebur128_init and reads them
+// while adding and gating, so every libebur128 call holds this lock.
+// Offline only; rendering never takes it.
+std::mutex ebur128Lock;
+
+sm_status meterStatus(int status) {
+    if (status == EBUR128_SUCCESS) return SM_OK;
+    return status == EBUR128_ERROR_NOMEM ? SM_ERR_MEMORY : SM_ERR_FAULT;
+}
+} // namespace
+
+struct sm_meter {
+    ebur128_state *state = nullptr;
+    bool failed = false;
+
+    sm_meter() = default;
+    sm_meter(const sm_meter &) = delete;
+    sm_meter &operator=(const sm_meter &) = delete;
+    ~sm_meter() {
+        if (!state) return;
+        try {
+            std::lock_guard<std::mutex> lock(ebur128Lock);
+            ebur128_destroy(&state);
+        } catch (...) {}
+    }
+
+    sm_status open(uint32_t rate, int mode) {
+        std::lock_guard<std::mutex> lock(ebur128Lock);
+        state = ebur128_init(2, rate, mode);
+        return state ? SM_OK : SM_ERR_MEMORY;
+    }
+
+    sm_status add(const float *lr, uint32_t frames) {
+        std::array<float, 2048> block;
+        while (frames) {
+            const auto n = std::min(frames, 1024u);
+            for (uint32_t i = 0; i < 2*n; ++i) block[i] = clean(*lr++);
+            // One block per lock, so concurrent measurements interleave.
+            std::lock_guard<std::mutex> lock(ebur128Lock);
+            const int status = ebur128_add_frames_float(state, block.data(), n);
+            if (status != EBUR128_SUCCESS) return meterStatus(status);
+            frames -= n;
+        }
+        return SM_OK;
+    }
+
+    sm_status loudness(float *lufs) const {
+        std::lock_guard<std::mutex> lock(ebur128Lock);
+        double result = 0;
+        const int status = ebur128_loudness_global(state, &result);
+        if (status == EBUR128_SUCCESS) *lufs = static_cast<float>(result);
+        return meterStatus(status);
+    }
+
+    sm_status truePeak(float *dbtp) const {
+        std::lock_guard<std::mutex> lock(ebur128Lock);
+        double highest = 0;
+        for (unsigned c = 0; c < 2; ++c) {
+            double value = 0;
+            const int status = ebur128_true_peak(state, c, &value);
+            if (status != EBUR128_SUCCESS) return meterStatus(status);
+            highest = std::max(highest, value);
+        }
+        *dbtp = highest > 0 ? static_cast<float>(20*std::log10(highest)) : -INFINITY;
+        return SM_OK;
+    }
+};
+
+sm_status sm_measure_lufs(uint32_t rate, const float *lr, uint32_t frames, float *lufs) {
+    if (!supportedRate(rate) || !lr || !frames || !lufs) return SM_ERR_ARGUMENT;
+    try {
+        sm_meter meter;
+        auto status = meter.open(rate, EBUR128_MODE_I); // no true peak: keep it fast
+        if (status == SM_OK) status = meter.add(lr, frames);
+        if (status == SM_OK) status = meter.loudness(lufs);
+        return status;
+    } catch (...) {
+        return SM_ERR_FAULT;
+    }
+}
+
+sm_status sm_meter_create(uint32_t rate, sm_meter **out) {
+    if (!out) return SM_ERR_ARGUMENT;
+    *out = nullptr;
+    if (!supportedRate(rate)) return SM_ERR_ARGUMENT;
+    try {
+        auto meter = std::make_unique<sm_meter>();
+        const auto status = meter->open(rate, EBUR128_MODE_I | EBUR128_MODE_TRUE_PEAK);
+        if (status == SM_OK) *out = meter.release();
+        return status;
+    } catch (const std::bad_alloc &) {
+        return SM_ERR_MEMORY;
+    } catch (...) {
+        return SM_ERR_FAULT;
+    }
+}
+
+void sm_meter_destroy(sm_meter *meter) { delete meter; }
+
+sm_status sm_meter_add(sm_meter *meter, const float *lr, uint32_t frames) {
+    if (!meter || !lr || !frames) return SM_ERR_ARGUMENT;
+    if (meter->failed) return SM_ERR_FAULT;
+    sm_status status = SM_ERR_FAULT;
+    try {
+        status = meter->add(lr, frames);
+    } catch (...) {}
+    // A partly added input cannot be resumed.
+    meter->failed = status != SM_OK;
+    return status;
+}
+
+sm_status sm_meter_read(const sm_meter *meter, float *lufs, float *true_peak_dbtp) {
+    if (!meter || !lufs || !true_peak_dbtp) return SM_ERR_ARGUMENT;
+    if (meter->failed) return SM_ERR_FAULT;
+    try {
+        float loudness = 0, truePeak = 0;
+        auto status = meter->loudness(&loudness);
+        if (status == SM_OK) status = meter->truePeak(&truePeak);
+        if (status == SM_OK) {
+            *lufs = loudness;
+            *true_peak_dbtp = truePeak;
+        }
+        return status;
+    } catch (...) {
+        return SM_ERR_FAULT;
+    }
+}
+
+sm_status sm_set_track_loudness(sm_mixer *m, float measured, float target) {
+    if (!m || !(target >= -36 && target <= -10) ||
+        !(measured == -INFINITY || (measured >= -70 && measured <= 60)))
+        return SM_ERR_ARGUMENT;
+    if (m->fault) return SM_ERR_FAULT;
+    if (m->draining) return SM_ERR_STATE;
+    const double scale = measured == -INFINITY ? 1.0 :
+        std::pow(10.0, std::min(12.0, double(target) - measured)/20);
+    m->track.set(scale, (m->rate + 99)/100);
+    return SM_OK;
+}
+
 sm_status sm_create(uint32_t version, uint32_t rate, uint32_t frames, uint32_t bypass,
                     const sm_settings *initial, sm_mixer **out) {
     if (!out) return SM_ERR_ARGUMENT;
     *out = nullptr;
     if (version != SM_API_VERSION) return SM_ERR_VERSION;
     if (auto status = validate(initial)) return status;
-    if ((rate != 44100 && rate != 48000 && rate != 96000) ||
+    if (!supportedRate(rate) ||
         !frames || frames > 65536 || bypass > 1) return SM_ERR_ARGUMENT;
     try {
         auto m = std::make_unique<sm_mixer>();
@@ -226,17 +374,26 @@ sm_status sm_create(uint32_t version, uint32_t rate, uint32_t frames, uint32_t b
     }
 }
 
+uint32_t sm_library_version(void) { return SM_LIBRARY_VERSION; }
 void sm_destroy(sm_mixer *m) { delete m; }
 uint32_t sm_delay_frames(const sm_mixer *m) { return m ? m->delay : 0; }
 uint32_t sm_max_tail_frames(const sm_mixer *m) { return m ? m->tail : 0; }
 
-sm_status sm_set_settings(sm_mixer *m, const sm_settings *s) {
+static sm_status retarget(sm_mixer *m, const sm_settings *s, bool whileDraining) {
     if (!m) return SM_ERR_ARGUMENT;
     if (auto status = validate(s)) return status;
     if (m->fault) return SM_ERR_FAULT;
-    if (m->draining) return SM_ERR_STATE;
+    if (m->draining && !whileDraining) return SM_ERR_STATE;
     m->settings(*s, (m->rate + 99)/100);
     return SM_OK;
+}
+
+sm_status sm_set_settings(sm_mixer *m, const sm_settings *s) {
+    return retarget(m, s, false);
+}
+
+sm_status sm_update_settings(sm_mixer *m, const sm_settings *s) {
+    return retarget(m, s, true);
 }
 
 sm_status sm_reset(sm_mixer *m) {

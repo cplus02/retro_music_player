@@ -1,0 +1,42 @@
+# RMP local extension for Gearmulator 2.2.30; apply after emu88-rt.patch.
+# Opt in per context. Preserve the upstream bus wiring in accurate mode.
+--- a/source/ronaldo/88emu/88lib/boards/laBoard.cpp
++++ b/source/ronaldo/88emu/88lib/boards/laBoard.cpp
+@@ -34,0 +35,8 @@
++	int32_t LaBoard::cleanNewBoardBus(const int32_t word)
++	{
++		// Saturate only at the fold; preserve the hardware low bit everywhere else.
++		if(word > 16383) return 32767;
++		if(word < -16384) return -32768;
++		return rotateNewBoardBus(word);
++	}
++
+@@ -373 +381 @@
+-				word = rotateNewBoardBus(word);
++				word = m_cleanDac ? cleanNewBoardBus(word) : rotateNewBoardBus(word);
+--- a/source/ronaldo/88emu/88lib/boards/laBoard.h
++++ b/source/ronaldo/88emu/88lib/boards/laBoard.h
+@@ -94,0 +95,2 @@
++		// Per-board host preference. Survives firmware reset; old boards ignore it.
++		void setCleanDac(bool clean) { m_cleanDac = clean; }
+@@ -120,0 +123 @@
++		static int32_t cleanNewBoardBus(int32_t word);
+@@ -193,0 +197 @@
++		bool m_cleanDac = false;
+--- a/source/ronaldo/88emu/88lib/c_interface.cpp
++++ b/source/ronaldo/88emu/88lib/c_interface.cpp
+@@ -336,0 +337 @@
++	boot.cleanLaDac = (_context->bootFlags & EMU88_BOOT_CLEAN_LA_DAC) != 0;
+--- a/source/ronaldo/88emu/88lib/c_interface.h
++++ b/source/ronaldo/88emu/88lib/c_interface.h
+@@ -127,0 +128,2 @@
++	/* RMP: saturate new LA board bus overdrive before both reverb and DAC. */
++	EMU88_BOOT_CLEAN_LA_DAC = 4,
+--- a/source/ronaldo/88emu/88lib/hardwareDevice.cpp
++++ b/source/ronaldo/88emu/88lib/hardwareDevice.cpp
+@@ -134,0 +135 @@
++			m_la->setCleanDac(_boot.cleanLaDac);
+--- a/source/ronaldo/88emu/88lib/hardwareDevice.h
++++ b/source/ronaldo/88emu/88lib/hardwareDevice.h
+@@ -45,0 +46 @@
++		bool cleanLaDac = false;

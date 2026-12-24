@@ -609,8 +609,11 @@ struct SoundStageChainTests {
         #expect(run(core, .pause) == .done)
         #expect(renderBlock(core).l.allSatisfy { $0 == 0 })
         #expect(run(core, .setMixer(MixerSnapshot(MixerSettings()))) == .done)
-        #expect(run(core, .play) == .done)
-        #expect(renderBlock(core).l.contains { abs($0) > 0.00001 })
+        // Disabling reverb now fades the live tail. Commit while it is still audible,
+        // before the 10 ms ramp and limiter look-ahead complete.
+        #expect(run(core, .play, frames: 256) == .done)
+        #expect(renderBlock(core, frames: 256).l.contains { abs($0) > 0.00001 })
+        #expect(!core.currentTransportUpdate().reachedEnd)
         let freshTone = TestToneBackend()
         let (fresh, _) = try notePayload(offTick: 24_000, tone: freshTone)
         _ = core.commands.post(.commitSong(fresh), generation: 0, timeout: 5)
@@ -620,6 +623,60 @@ struct SoundStageChainTests {
         let clean = render(reference, blocks: uniform(512, count: 12))
         #expect(!core.mixerFailed && !core.currentTransportUpdate().reachedEnd)
         #expect(next.l == clean.l && next.r == clean.r)
+    }
+
+    @Test("disabling reverb during drain ends the tail after the ramp and look-ahead")
+    func disableReverbDuringDrain() throws {
+        let tone = TestToneBackend()
+        let core = loadedCore(
+            try notePayload(offTick: 100_000, tone: tone), tone: tone, stage: lateWetStage())
+        _ = render(core, blocks: uniform(512, count: 214))
+        let renders = tone.renderCount
+        #expect(run(core, .setMixer(MixerSnapshot(MixerSettings()))) == .done)
+        #expect(!core.currentTransportUpdate().reachedEnd)
+        let last = renderBlock(core)
+        #expect(core.currentTransportUpdate().reachedEnd && !core.mixerFailed)
+        #expect(tone.renderCount == renders)
+        #expect(last.l.contains { abs($0) > 0.00001 })
+        #expect(last.l[core.renderedFrames...].allSatisfy { $0 == 0 })
+        #expect(renderBlock(core).l.allSatisfy { $0 == 0 })
+    }
+
+    @Test("master gain set mid-drain reaches the tail after the gain ramp and look-ahead")
+    func drainMasterGainScalesTail() throws {
+        let stage = lateWetStage()
+        func makeCore() throws -> EngineRenderCore {
+            let tone = TestToneBackend()
+            return loadedCore(
+                try notePayload(offTick: 100_000, tone: tone), tone: tone, stage: stage)
+        }
+        // Same fixture as interruptDrain: 213 blocks play out, block 214 taps the tail.
+        let changed = try makeCore()
+        let reference = try makeCore()
+        _ = render(changed, blocks: uniform(512, count: 213))
+        _ = render(reference, blocks: uniform(512, count: 213))
+        let preA = render(changed, blocks: [512])
+        let preB = render(reference, blocks: [512])
+        #expect(
+            maxAbsDiff(preA.l, preB.l) <= 1e-7,
+            "identical cores must tap the same tail before the change")
+        #expect(!changed.currentTransportUpdate().reachedEnd)
+        // Only the gain request differs. 0.5 is non-zero, so it cannot ride the
+        // gain == 0 mute path: the drained tail itself must follow the target.
+        #expect(run(changed, .setMasterGain(0.5)) == .done)
+        _ = renderBlock(reference)  // same one block, gain left alone
+        // Cross the 10 ms gain ramp (480 frames) plus the 5 ms look-ahead (240 frames).
+        _ = render(changed, blocks: uniform(512, count: 3))
+        _ = render(reference, blocks: uniform(512, count: 3))
+        let half = render(changed, blocks: uniform(512, count: 3))
+        let full = render(reference, blocks: uniform(512, count: 3))
+        let fullPeak = peak(full.l[...])
+        #expect(fullPeak > 1e-5, "the untouched core must still ring (\(fullPeak))")
+        let ratio = peak(half.l[...]) / fullPeak
+        print("[P2-06b] master gain 0.5 mid-drain: tail ratio \(ratio) of the untouched core")
+        #expect(abs(ratio - 0.5) < 0.05, "0.5 must scale the drained tail (\(ratio))")
+        #expect(!changed.mixerFailed && !reference.mixerFailed)
+        #expect(half.l.allSatisfy { $0.isFinite })
     }
 
     @Test("natural end: source release and effect tail share the 4 s budget plus delay")

@@ -1231,6 +1231,46 @@ private func pollEnded(_ engine: MIDIPlayerEngine, timeoutNS: UInt64 = 15_000_00
         print("E23 k2like-export sysex=\(fake.sysex.count)")
     }
 
+    // Local-only fixture documented in docs/CM32L_DAC_DIAGNOSIS.md. Measure the
+    // source before the listening trim/limiter; never store a copy of the score or PCM.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RMP_DANCING_MEGALOPOLIS"] != nil))
+    func cm32lCleanDAC() throws {
+        let env = ProcessInfo.processInfo.environment
+        let file = try #require(env["RMP_DANCING_MEGALOPOLIS"])
+        let roms = try #require(env["MIDI_PLAYER_MT32_ROM"])
+        let song = try SongPreparer.prepareSong(
+            url: URL(fileURLWithPath: file), options: LoadOptions(), selection: .fixed(.mt32),
+            lockedStandard: .mt32, generation: 0, profile: SoundFontProfile(defaultStack: []),
+            liveBackends: nil, liveIDs: nil, liveStacks: nil, liveCatalogs: nil, liveDLS: nil,
+            mt32ROMDirectory: URL(fileURLWithPath: roms), mt32MachineID: "cm32l_1_02")
+        try #require(song.backendIDs == [.mt32] && song.mt32ROMSet?.machineID == "cm32l_1_02")
+        for backend in song.backends {
+            (backend as? ArenaConsumingBackend)?.setActiveArena(song.arena)
+        }
+        let p = song.makeCommitPayload()
+        let core = EngineRenderCore(output: .raw)
+        core.loadSongStopped(
+            p.song, backends: song.backends, engines: p.engines, tracker: p.tracker, router: p.router)
+        _ = core.commands.post(.play, generation: 0, timeout: 5)
+        var left = [Float](repeating: 0, count: 512)
+        var right = left
+        var previous: Float = 0, jump: Float = 0, energy: Double = 0
+        for start in stride(from: 0, to: 40 * 48_000, by: 512) {
+            core.render(intoLeft: &left, intoRight: &right, frameCount: 512)
+            for (i, sample) in left.enumerated() {
+                if start + i >= 38 * 48_000 {
+                    jump = max(jump, abs(sample - previous))
+                    energy += Double(sample * sample)
+                }
+                previous = sample
+            }
+        }
+        let rms = (energy / 96_000).squareRoot()
+        print("CM-32L DAC probe: left RMS=\(rms), max step=\(jump)")
+        #expect((0.30...0.36).contains(rms))  // preserve the original level (0.327)
+        #expect(jump < 0.6)  // pre-fix 1.261; see the independent DAC experiment
+    }
+
     @Test func realFileDoesNotResendSetup() async throws {
         // Optional real-file check: point MT32_REAL_MIDI at a local MT-32
         // MIDI file (read-only; never copied into the repo).

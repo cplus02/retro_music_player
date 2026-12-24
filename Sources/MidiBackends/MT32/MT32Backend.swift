@@ -7,8 +7,8 @@ import MidiCompat
 import MidiEngineCore
 import Synchronization
 
-/// Legacy configuration retained for injected emulators. The actual LA
-/// board determines its DAC generation and partial count in 88emu.
+/// Clean saturates new-type LA board overdrive instead of folding it back.
+/// 88emu retains the original DAC wiring for old-type MT-32 boards.
 public enum MT32DACMode: Sendable, Equatable {
     case clean
     case accurate
@@ -66,7 +66,7 @@ private final class Emu88MT32Engine: MT32Emulator, @unchecked Sendable {
         synth = try MT32ROMManager.withROMDirectory(for: roms) { directory in
             try Emu88Synth(
                 directory: directory, deviceKey: MT32ROMManager.deviceKey(for: roms),
-                sampleRate: sampleRate)
+                sampleRate: sampleRate, cleanLaDAC: dacGeneration == 0)
         }
         actualSampleRate = sampleRate
     }

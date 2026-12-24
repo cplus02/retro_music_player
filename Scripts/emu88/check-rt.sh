@@ -10,7 +10,9 @@ hook="$root/Sources/CRTAllocHook"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 clang -O2 -include mach/mach_vm.h -I"$hook/include" -c "$hook/alloc_hook.c" -o "$tmp/hook.o"
-clang++ -std=c++17 -O2 -I"$lib/Headers" -I"$hook/include" \
-    -I"$root/Vendor/src/gearmulator/source/framework" "$root/Scripts/emu88/rt-probe.cpp" \
+src="$root/Vendor/src/gearmulator/source"
+clang++ -std=c++20 -O2 -I"$lib/Headers" -I"$hook/include" \
+    -I"$src" -I"$src/cpu" -I"$src/framework" -I"$src/ronaldo" -I"$src/ronaldo/88emu" \
+    "$root/Scripts/emu88/rt-probe.cpp" \
     "$tmp/hook.o" "$lib/lib88emu.a" -framework CoreAudio -o "$tmp/probe"
 "$tmp/probe" "$@"
