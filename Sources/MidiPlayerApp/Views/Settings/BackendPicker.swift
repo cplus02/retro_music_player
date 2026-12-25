@@ -9,7 +9,7 @@ struct BackendPicker: View {
             Picker(L10n.tr("ui.32590f2e04"), selection: BackendChoices.binding(player)) {
                 BackendChoices.options(player)
             }
-            .disabled(player.backendChanging)
+            .disabled(player.backendChanging || player.fluidOptionsChanging)
         }
     }
 }
@@ -72,7 +72,7 @@ public enum BackendChoices {
                     .keyboardShortcut(shortcut(id, editing: editing))
             }
         }
-        .disabled(player.backendChanging || player.oplModeChanging)
+        .disabled(player.backendChanging || player.oplModeChanging || player.fluidOptionsChanging)
     }
 
     static func mt32Title(_ player: PlayerViewModel) -> String {
@@ -135,7 +135,7 @@ struct BackendMenu: View {
             ToolbarDropdownLabel(systemImage: "cable.connector", title: L10n.tr("ui.32590f2e04"))
         }
         .menuIndicator(.hidden)
-        .disabled(player.backendChanging)
+        .disabled(player.backendChanging || player.fluidOptionsChanging)
         .help(L10n.tr("ui.690189091b"))
     }
 }

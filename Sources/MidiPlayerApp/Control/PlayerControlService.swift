@@ -62,7 +62,8 @@ public final class PlayerControlService {
             return [
                 "protocolVersion": 1, "commands": Self.commands, "settings": true,
                 "persistentSettings": [
-                    "synth fm mode", "synth fm bank", "soundstage eq-band", "soundstage stereo-width",
+                    "synth fm mode", "synth fm bank", "synth fluidsynth profx",
+                    "synth fluidsynth gu-mapping", "soundstage eq-band", "soundstage stereo-width",
                     "soundstage reverb-mix", "soundstage crossfeed", "soundstage reset",
                 ],
             ] as [String: Any]

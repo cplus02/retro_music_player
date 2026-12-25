@@ -36,13 +36,16 @@ enum RenderCommand {
             fputs("midi-cli: bad --format (pcm16|pcm24|float32)\n", stderr)
             return 1
         }
+        let fluidOptions = CLIFlags.fluidOptions(flags)
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: stack,
                 isDefaultStack: flags["sf2"] == nil && ProcessInfo.processInfo.environment["MIDI_PLAYER_SF2"] == nil),
-            startAudio: false
+            startAudio: false,
+            fluidOptions: fluidOptions
         )
         var loadOptions = LoadOptions()
         loadOptions.backend = backendSelection
+        loadOptions.fluidOptions = fluidOptions
         loadOptions.auUnit = CLIFlags.auUnit(flags)
         loadOptions.mt32ROMDirectory = flags["mt32-rom"].map { URL(fileURLWithPath: $0) }
         loadOptions.mt32MachineID = flags["mt32-machine"]

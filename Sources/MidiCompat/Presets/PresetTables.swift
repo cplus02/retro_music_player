@@ -173,14 +173,17 @@ public enum PresetTables {
         var t: [String?] = Array(repeating: nil, count: 128)
         t[0] = "Standard 1"
         t[1] = "Standard 2"
+        t[2] = "Standard 3"
         t[8] = "Room"
         t[16] = "Power"
         t[24] = "Electric"
         t[25] = "Analog"
+        t[26] = "Dance"
         t[32] = "Jazz"
         t[40] = "Brush"
         t[48] = "Orchestra"
         t[56] = "SFX"
+        t[127] = "CM-64/32L"
         return t
     }()
 
@@ -232,13 +235,13 @@ public enum PresetTables {
     }
 
     // Zero means unmapped. Do not infer a bank from a matching LSB number.
-    // The reference font is the bundled GeneralUser GS; other GS-layout fonts
-    // may place different voices at the same bank/program.
+    // General GS-layout variation map; targets missing in a particular font
+    // (including GeneralUser GS) fall through to capital tone.
     private static let xgVariations: [UInt8] = {
         var t = [UInt8](repeating: 0, count: 128 * 128)
         t[6 * 128 + 60] = 1
-        t[6 * 128 + 80] = 12
-        t[6 * 128 + 81] = 12
+        t[6 * 128 + 80] = 1
+        t[6 * 128 + 81] = 1
         t[8 * 128 + 40] = 8
         t[12 * 128 + 5] = 8
         t[14 * 128 + 102] = 2
@@ -264,7 +267,7 @@ public enum PresetTables {
         t[40 * 128 + 28] = 8
         t[40 * 128 + 30] = 8
         t[40 * 128 + 38] = 11
-        t[40 * 128 + 48] = 12
+        t[40 * 128 + 48] = 8
         t[40 * 128 + 61] = 8
         t[40 * 128 + 63] = 8
         t[40 * 128 + 98] = 11
@@ -416,6 +419,30 @@ public enum PresetTables {
         case 113: return lower.contains("laser")
         case 114: return lower.contains("explos")
         case 115: return lower.contains("firework") || lower.contains("fire work")
+        default: return false
+        }
+    }
+
+    /// Heuristic check whether a preset in SF2 bank 120 is a GM2 percussion kit
+    /// rather than a melodic instrument. Evaluated once at catalog build time.
+    public static func looksLikeBank120DrumPreset(program: UInt8, name: String) -> Bool {
+        guard program < 128, !name.isEmpty else { return false }
+        let lower = name.lowercased()
+        if lower.contains("kit") || lower.contains("drum") || lower.contains("percussion") {
+            return true
+        }
+        switch program {
+        case 0, 1, 2: return lower.contains("standard")
+        case 8: return lower.contains("room")
+        case 16: return lower.contains("power") || lower.contains("rock")
+        case 24: return lower.contains("electr")
+        case 25: return lower.contains("808") || lower.contains("909") || lower.contains("analog")
+        case 26: return lower.contains("dance")
+        case 32: return lower.contains("jazz")
+        case 40: return lower.contains("brush")
+        case 48: return lower.contains("orchestr")
+        case 56: return lower.contains("sfx")
+        case 127: return lower.contains("cm-64") || lower.contains("cm64") || lower.contains("mt-32")
         default: return false
         }
     }

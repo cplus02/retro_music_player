@@ -290,6 +290,83 @@ struct ControlTransportTests {
         #expect(settings.oplBankPath == nil)
     }
 
+    @Test @MainActor func synthFluidSynthStatusDefaultsAndCapabilities() async throws {
+        let (service, _, _) = try makeService()
+        let dict = try #require(
+            try await service.transport(["synth", "fluidsynth", "status"]) as? [String: Any])
+        #expect(dict["proFX"] as? Bool == true)
+        #expect(dict["generalUserMapping"] as? Bool == true)
+        #expect(dict["active"] as? Bool == false)
+        let capabilities = try #require(
+            try await service.execute(["capabilities"]) as? [String: Any])
+        let persistent = try #require(capabilities["persistentSettings"] as? [String])
+        #expect(persistent.contains("synth fluidsynth profx"))
+        #expect(persistent.contains("synth fluidsynth gu-mapping"))
+        let commands = try #require(capabilities["commands"] as? [String])
+        #expect(commands.contains("synth fluidsynth status"))
+        #expect(commands.contains("synth fluidsynth profx on|off|toggle"))
+        #expect(commands.contains("synth fluidsynth gu-mapping on|off|toggle"))
+    }
+
+    @Test @MainActor func synthFluidSynthTogglesPersistIndependently() async throws {
+        let (service, vm, _) = try makeService()
+        var dict = try #require(
+            try await service.transport(["synth", "fluidsynth", "profx", "off"]) as? [String: Any])
+        #expect(dict["proFX"] as? Bool == false)
+        #expect(dict["generalUserMapping"] as? Bool == true)
+        #expect(vm.settings.fluidProFXEnabled == false)
+        #expect(vm.settings.fluidGeneralUserMappingEnabled == true)
+
+        dict = try #require(
+            try await service.transport(["synth", "fluidsynth", "profx", "toggle"])
+                as? [String: Any])
+        #expect(dict["proFX"] as? Bool == true)
+        #expect(dict["generalUserMapping"] as? Bool == true)
+        #expect(vm.settings.fluidProFXEnabled == true)
+        #expect(vm.settings.fluidGeneralUserMappingEnabled == true)
+
+        dict = try #require(
+            try await service.transport(["synth", "fluidsynth", "gu-mapping", "off"])
+                as? [String: Any])
+        #expect(dict["proFX"] as? Bool == true)
+        #expect(dict["generalUserMapping"] as? Bool == false)
+        #expect(vm.settings.fluidProFXEnabled == true)
+        #expect(vm.settings.fluidGeneralUserMappingEnabled == false)
+
+        dict = try #require(
+            try await service.transport(["synth", "fluidsynth", "gu-mapping", "toggle"])
+                as? [String: Any])
+        #expect(dict["proFX"] as? Bool == true)
+        #expect(dict["generalUserMapping"] as? Bool == true)
+        #expect(vm.settings.fluidProFXEnabled == true)
+        #expect(vm.settings.fluidGeneralUserMappingEnabled == true)
+    }
+
+    @Test @MainActor func synthFluidSynthInvalidArgumentsReturnError() async throws {
+        let (service, vm, _) = try makeService()
+        for args in [
+            ["synth", "fluidsynth"],
+            ["synth", "fluidsynth", "bogus"],
+            ["synth", "fluidsynth", "status", "extra"],
+            ["synth", "fluidsynth", "profx"],
+            ["synth", "fluidsynth", "profx", "maybe"],
+            ["synth", "fluidsynth", "profx", "on", "extra"],
+            ["synth", "fluidsynth", "gu-mapping"],
+            ["synth", "fluidsynth", "gu-mapping", "yes"],
+            ["synth", "fluidsynth", "gu-mapping", "off", "extra"],
+        ] {
+            let payload = try JSONSerialization.data(withJSONObject: args)
+            let reply = await service.reply(to: payload)
+            let json = try #require(
+                try JSONSerialization.jsonObject(with: reply.data) as? [String: Any])
+            #expect(json["ok"] as? Bool == false)
+            let error = try #require(json["error"] as? [String: Any])
+            #expect(error["code"] as? String == "invalid_arguments")
+        }
+        #expect(vm.settings.fluidProFXEnabled == true)
+        #expect(vm.settings.fluidGeneralUserMappingEnabled == true)
+    }
+
     @Test @MainActor func channelMuteSoloResetRoundTrip() async throws {
         let harness = try ControlQueueHarness()
         defer { harness.tearDown() }

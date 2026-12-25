@@ -47,12 +47,14 @@ import MidiSequencer
               midi-cli inspect <file.mid>
               midi-cli play <file.mid> [--backend auto|fluidsynth|emu88|ymf262|mt32|au|mu2000|opna]
                 [--sf2 <path[|path...]>] [--standard auto|gm|gm2|gs|xg|mt32] [--au <name>]
+                [--no-profx] [--no-gu-mapping]
                 [--mt32-rom <dir>] [--mt32-machine <id>]
                 [--sequence <index>|all] [--transpose N] [--tempo X]
                 [--loop-count N] [--fade-out S]
               midi-cli render <file.mid> -o out.wav [--format pcm16|pcm24|float32] [--raw]
                 [--loop-count N] [--fade-out S] [--max-seconds S] [--sequence <index>|all]
                 [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|emu88|ymf262|mt32|au|mu2000|opna]
+                [--no-profx] [--no-gu-mapping]
                 [--sf2 <path[|path...]>] [--au <name>] [--mt32-rom <dir>] [--mt32-machine <id>]
               midi-cli fuzz-one <inspect|loadseek|render> <file> [--backend X] [--out wav]
               midi-cli fuzz-batch <inspect|loadseek|render> <listfile> [--backend X]  (dev fuzz, batch 4)
@@ -65,6 +67,11 @@ import MidiSequencer
 // MARK: - Shared flag parsing (boring string scans; failures print + exit 1)
 
 enum CLIFlags {
+    /// Flags that take no positional value (unless written `--flag=value`).
+    private static let booleanFlags: Set<String> = [
+        "profx", "no-profx", "gu-mapping", "no-gu-mapping",
+    ]
+
     /// Splits `--key value` / `--key=value` pairs from positionals.
     static func parse(_ args: [String]) -> (positionals: [String], flags: [String: String]) {
         var positionals: [String] = []
@@ -76,7 +83,7 @@ enum CLIFlags {
                 let body = String(arg.dropFirst(2))
                 if let equals = body.firstIndex(of: "=") {
                     flags[String(body[..<equals])] = String(body[body.index(after: equals)...])
-                } else if index + 1 < args.count, !args[index + 1].hasPrefix("-") {
+                } else if !booleanFlags.contains(body), index + 1 < args.count, !args[index + 1].hasPrefix("-") {
                     flags[body] = args[index + 1]
                     index += 1
                 } else {
@@ -157,6 +164,22 @@ enum CLIFlags {
         if let value = Double(raw), value.isFinite, value > 0 { return value }
         fputs("midi-cli: bad --max-seconds '\(raw)' (finite seconds > 0)\n", stderr)
         return nil
+    }
+
+    static func fluidOptions(_ flags: [String: String]) -> FluidSynthOptions {
+        func boolFlag(_ onKey: String, _ offKey: String) -> Bool {
+            if flags[offKey] != nil { return false }
+            guard let raw = flags[onKey] else { return true }
+            switch raw.lowercased() {
+            case "", "1", "true", "on", "yes": return true
+            case "0", "false", "off", "no": return false
+            default: return true
+            }
+        }
+        return FluidSynthOptions(
+            proFXEnabled: boolFlag("profx", "no-profx"),
+            generalUserMappingEnabled: boolFlag("gu-mapping", "no-gu-mapping")
+        )
     }
 
     static func loopMode(_ flags: [String: String]) -> LoopMode {

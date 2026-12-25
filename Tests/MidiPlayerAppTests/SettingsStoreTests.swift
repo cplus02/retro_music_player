@@ -36,6 +36,9 @@ private struct EphemeralDefaults {
         #expect(store.backendSelection == .automatic)
         #expect(store.sf2Stack.count == 1)
         #expect(store.oplMode == .professional)
+        #expect(store.fluidProFXEnabled)
+        #expect(store.fluidGeneralUserMappingEnabled)
+        #expect(store.fluidSynthOptions == .default)
         #expect(store.sf2Stack[0].hasSuffix("GeneralUser-GS.sf2") || store.sf2Stack[0].isEmpty)
         #expect(store.soundFontEntries.allSatisfy { $0.isEnabled && $0.isBundled })
         #expect(store.perStandardStacks.isEmpty)
@@ -239,6 +242,10 @@ private struct EphemeralDefaults {
         // Pattern C (pure computed over UserDefaults) — the fix targets.
         fired("masterGainDB", \.masterGainDB) { $0.masterGainDB = -6 }
         fired("oplMode", \.oplMode) { $0.oplMode = .original }
+        fired("fluidProFXEnabled", \.fluidProFXEnabled) { $0.fluidProFXEnabled = false }
+        fired("fluidGeneralUserMappingEnabled", \.fluidGeneralUserMappingEnabled) {
+            $0.fluidGeneralUserMappingEnabled = false
+        }
         fired("encodingRegion", \.encodingRegion) { $0.encodingRegion = "Big5" }
         fired("backendRaw", \.backendRaw) { $0.backendRaw = "mt32" }
         fired("showTrackPathOnHover", \.showTrackPathOnHover) {
@@ -324,6 +331,46 @@ private struct EphemeralDefaults {
         // Unknown stored values fall back to the professional default.
         ephemeral.defaults.set("bogus-mode", forKey: "oplMode")
         #expect(store.oplMode == .professional)
+    }
+
+    @Test @MainActor func fluidSynthOptionsDefaultOnAndRoundTrip() {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        #expect(store.fluidProFXEnabled)
+        #expect(store.fluidGeneralUserMappingEnabled)
+        #expect(store.fluidSynthOptions == .default)
+
+        // false/true must persist and not revert to true.
+        store.fluidProFXEnabled = false
+        var reloaded = SettingsStore(defaults: ephemeral.defaults)
+        #expect(!reloaded.fluidProFXEnabled)
+        #expect(reloaded.fluidGeneralUserMappingEnabled)
+        #expect(reloaded.fluidSynthOptions == FluidSynthOptions(proFXEnabled: false, generalUserMappingEnabled: true))
+
+        // true/false must persist and not revert to true.
+        store.fluidProFXEnabled = true
+        store.fluidGeneralUserMappingEnabled = false
+        reloaded = SettingsStore(defaults: ephemeral.defaults)
+        #expect(reloaded.fluidProFXEnabled)
+        #expect(!reloaded.fluidGeneralUserMappingEnabled)
+        #expect(reloaded.fluidSynthOptions == FluidSynthOptions(proFXEnabled: true, generalUserMappingEnabled: false))
+
+        // false/false must persist and not revert to true.
+        store.fluidProFXEnabled = false
+        store.fluidGeneralUserMappingEnabled = false
+        reloaded = SettingsStore(defaults: ephemeral.defaults)
+        #expect(!reloaded.fluidProFXEnabled)
+        #expect(!reloaded.fluidGeneralUserMappingEnabled)
+        #expect(reloaded.fluidSynthOptions == .native)
+
+        // true/true round-trips cleanly.
+        store.fluidProFXEnabled = true
+        store.fluidGeneralUserMappingEnabled = true
+        reloaded = SettingsStore(defaults: ephemeral.defaults)
+        #expect(reloaded.fluidProFXEnabled)
+        #expect(reloaded.fluidGeneralUserMappingEnabled)
+        #expect(reloaded.fluidSynthOptions == .default)
     }
 
 }

@@ -1278,7 +1278,7 @@ private final class PumpDriver: Sendable {
         #expect(changes == [.reset(.xg), .xgEffect(address: 0x40, value: 5, low: 0),
                            .xgEffect(address: 0x5A, value: 1, low: nil),
                            .xgPartEffect(channel: 2, address: 0x14, value: 94)])
-        let caps = FluidSynthBackend().capabilities
+        let caps = FluidSynthBackend(options: FluidSynthOptions(proFXEnabled: true)).capabilities
         let engine = CompatEngine(profiles: [(.xg, caps, [:])])
         let events = prepared.segments[0].events
         let index = try KeyframeIndex.build(events: events, tempoMap: TempoMap(events: events, division: .ppq(480),
@@ -1588,6 +1588,64 @@ private final class PumpDriver: Sendable {
         #expect(await engine.currentState() == .playing)
     }
 
+    @Test func applyFluidSynthOptionsHotSwapsLiveFluidSynth() async throws {
+        let engine = makeEngine()
+        let pump = PumpDriver(engine)
+        defer { await pump.stop() }
+        #expect(await engine.currentFluidSynthOptions() == .default)
+        let url = try writeTemp(SMF.file(tracks: [SMF.track(noteLength: 480)]), name: "fluidopts")
+        let prepared = try await MIDIPlayerEngine.prepare(
+            url: url, options: LoadOptions(), selection: .fixed(.fluidsynth),
+            lockedStandard: nil, generation: 1,
+            profile: SoundFontProfile(defaultStack: [e19GUPath]),
+            liveBackends: nil, liveIDs: nil, liveStacks: nil,
+            liveCatalogs: nil, liveDLS: nil,
+            fluidOptions: .native
+        )
+        let enrichment = prepared.telemetryEnrichment()
+        #expect(enrichment.count == 1)
+        var probe = ChannelTelemetry(
+            backend: 0, port: 0, channel: 0, program: 0,
+            bankMSB: 0, bankLSB: 0, isDrum: false, activeMaskLo: 0, activeMaskHi: 0
+        )
+        probe.appliedSource = PresetSourceID(rawValue: 1)
+        #expect(enrichment[0].origin(for: probe) == nil)
+
+        var options = LoadOptions()
+        options.backend = .fixed(.fluidsynth)
+        try await engine.load(url: url, options: options)
+        let initialBackend = try #require(await engine.liveFirstBackend() as? FluidSynthBackend)
+        #expect(initialBackend.options == .default)
+        #expect(initialBackend.proFXEnabled)
+        #expect(initialBackend.generalUserMappingEnabled)
+
+        try await engine.applyFluidSynthOptions(.native)
+        #expect(await engine.currentFluidSynthOptions() == .native)
+        let nativeBackend = try #require(await engine.liveFirstBackend() as? FluidSynthBackend)
+        #expect(!nativeBackend.proFXEnabled)
+        #expect(!nativeBackend.generalUserMappingEnabled)
+
+        let proFXOnly = FluidSynthOptions(proFXEnabled: true, generalUserMappingEnabled: false)
+        try await engine.applyFluidSynthOptions(proFXOnly)
+        #expect(await engine.currentFluidSynthOptions() == proFXOnly)
+        let proFXBackend = try #require(await engine.liveFirstBackend() as? FluidSynthBackend)
+        #expect(proFXBackend.proFXEnabled)
+        #expect(!proFXBackend.generalUserMappingEnabled)
+
+        let guOnly = FluidSynthOptions(proFXEnabled: false, generalUserMappingEnabled: true)
+        try await engine.applyFluidSynthOptions(guOnly)
+        #expect(await engine.currentFluidSynthOptions() == guOnly)
+        let guBackend = try #require(await engine.liveFirstBackend() as? FluidSynthBackend)
+        #expect(!guBackend.proFXEnabled)
+        #expect(guBackend.generalUserMappingEnabled)
+
+        try await engine.applyFluidSynthOptions(.default)
+        #expect(await engine.currentFluidSynthOptions() == .default)
+        let restoredBackend = try #require(await engine.liveFirstBackend() as? FluidSynthBackend)
+        #expect(restoredBackend.proFXEnabled)
+        #expect(restoredBackend.generalUserMappingEnabled)
+    }
+
     @Test func fluidReuseGateMatrix() {
         // Narrow-gate decision matrix (E19d): exact backend/stack/DLS
         // match reuses; any DLS presence/bytes difference forces fresh.
@@ -1601,13 +1659,17 @@ private final class PumpDriver: Sendable {
             liveStacks: [String]? = ["a"], liveCatalogs: [PresetSourceID: PresetCatalog]? = cats,
             liveDLS: Data? = nil, wanted: [String] = ["a"], candidateDLS: Data? = nil,
             livePinned: Set<FluidPresetKey>? = nil,
-            required: Set<FluidPresetKey>? = nil
+            required: Set<FluidPresetKey>? = nil,
+            liveFluidOptions: FluidSynthOptions? = nil,
+            wantedFluidOptions: FluidSynthOptions = .default
         ) -> Bool {
             SongPreparer.shouldReuseFluid(
                 target: target, liveIDs: liveIDs, liveStacks: liveStacks,
                 liveCatalogs: liveCatalogs, liveDLS: liveDLS, wanted: wanted,
                 candidateDLS: candidateDLS, liveDynamicPinned: livePinned,
-                requiredPresets: required
+                requiredPresets: required,
+                liveFluidOptions: liveFluidOptions,
+                wantedFluidOptions: wantedFluidOptions
             )
         }
         #expect(gate())  // exact match, no DLS either side
@@ -1619,6 +1681,20 @@ private final class PumpDriver: Sendable {
         #expect(!gate(liveIDs: [.ymf262]))  // backend differs
         #expect(!gate(liveIDs: nil, liveStacks: nil, liveCatalogs: nil))  // no live song
         #expect(!gate(target: .ymf262))  // non-fluid target
+        // FluidSynth options gate: proFX and generalUserMapping must both match.
+        let proFXOnly = FluidSynthOptions(proFXEnabled: true, generalUserMappingEnabled: false)
+        let guOnly = FluidSynthOptions(proFXEnabled: false, generalUserMappingEnabled: true)
+        let bothOn = FluidSynthOptions(proFXEnabled: true, generalUserMappingEnabled: true)
+        #expect(gate(liveFluidOptions: .native, wantedFluidOptions: .native))
+        #expect(gate(liveFluidOptions: proFXOnly, wantedFluidOptions: proFXOnly))
+        #expect(gate(liveFluidOptions: guOnly, wantedFluidOptions: guOnly))
+        #expect(gate(liveFluidOptions: bothOn, wantedFluidOptions: bothOn))
+        #expect(!gate(liveFluidOptions: .native, wantedFluidOptions: proFXOnly))
+        #expect(!gate(liveFluidOptions: .native, wantedFluidOptions: guOnly))
+        #expect(!gate(liveFluidOptions: proFXOnly, wantedFluidOptions: guOnly))
+        #expect(!gate(liveFluidOptions: bothOn, wantedFluidOptions: proFXOnly))
+        #expect(!gate(liveFluidOptions: bothOn, wantedFluidOptions: guOnly))
+        #expect(gate(liveFluidOptions: nil, wantedFluidOptions: bothOn))  // no live options recorded
         // §5 coverage gate: a dynamic live synth is reusable only when every
         // preset the new song needs is already pinned.
         let k = FluidPresetKey(sourceRaw: 1, bank: 0, program: 40)
@@ -1753,7 +1829,8 @@ private final class PumpDriver: Sendable {
                 lockedStandard: locked, generation: 1,
                 profile: SoundFontProfile(defaultStack: [e19GUPath]),
                 liveBackends: nil, liveIDs: nil, liveStacks: nil,
-                liveCatalogs: nil, liveDLS: nil
+                liveCatalogs: nil, liveDLS: nil,
+                fluidOptions: FluidSynthOptions(generalUserMappingEnabled: true)
             )
             var out: [String] = []
             // Channel 0 only: never-selected channels now chase their default
@@ -1786,7 +1863,8 @@ private final class PumpDriver: Sendable {
             lockedStandard: nil, generation: 1,
             profile: SoundFontProfile(defaultStack: [e19GUPath]),
             liveBackends: nil, liveIDs: nil, liveStacks: nil,
-            liveCatalogs: nil, liveDLS: nil
+            liveCatalogs: nil, liveDLS: nil,
+            fluidOptions: FluidSynthOptions(proFXEnabled: true)
         )
         let events = song.loopApplies[0][0].events
         func selection(_ channel: UInt8) -> String? {

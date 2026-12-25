@@ -70,9 +70,10 @@ extension GeneralUserMap {
     // GM2 numbers variations by LSB; GU stores the corresponding GS variants.
     static func gm2Bank(_ lsb: UInt8, _ pc: UInt8) -> UInt8? {
         switch (lsb, pc) {
-        case (1, 6), (1, 14), (1, 19), (1, 21), (1, 24), (1, 25), (1, 27),
-            (2, 28), (1, 30), (1, 31), (2, 38), (1, 50), (1, 61), (2, 80),
-            (2, 81), (1, 107), (1, 115...118): return 8
+        case (1, 4), (1, 5), (1, 6), (1, 14), (1, 16), (1, 17), (1, 19), (1, 21),
+            (1, 24), (1, 25), (1, 26), (1, 27), (2, 28), (1, 30), (1, 31),
+            (2, 38), (1, 39), (1, 50), (1, 61), (1, 62), (1, 63),
+            (2, 80), (2, 81), (1, 107), (1, 115...118): return 8
         case (2, 14): return 9
         case (2, 25): return 16
         default: return nil

@@ -123,6 +123,9 @@ public actor MIDIPlayerEngine {
     /// OPL3 synthesis mode for ymf262 (default `.professional`); stored
     /// only, applied on the next load / rebuild (see `setOplMode`).
     private var savedOplMode: OPL3Mode = .professional
+    /// FluidSynth options (default `.default`); stored only, applied
+    /// on the next load / rebuild (see `setFluidSynthOptions`).
+    private var savedFluidOptions: FluidSynthOptions = .default
     /// Last fold-pacing freeze ID for which a resume waiter was spawned (§6.4).
     /// Keyed by monotonic ID (not a boolean rising edge) so consecutive fast
     /// folds that complete and re-freeze between telemetry polls never deadlock.
@@ -166,7 +169,8 @@ public actor MIDIPlayerEngine {
     public init(
         soundFontProfile: SoundFontProfile = SoundFontProfile(defaultStack: []),
         pacingGate: (any PacingGate)? = nil,
-        startAudio: Bool = true
+        startAudio: Bool = true,
+        fluidOptions: FluidSynthOptions = .default
     ) {
         self.audio = AudioEngine()
         self.unsafeCore = audio.core
@@ -175,6 +179,7 @@ public actor MIDIPlayerEngine {
         self.pacingGate = pacingGate ?? ImmediatePacingGate()
         self.backendFactory = LiveBackendFactory()
         self.startAudio = startAudio
+        self.savedFluidOptions = fluidOptions
         Task { await publisher.start() }
         audio.onDeviceEvent = { [weak self] event in
             Task { await self?.noteDeviceEvent(event) }
@@ -185,7 +190,8 @@ public actor MIDIPlayerEngine {
         soundFontProfile: SoundFontProfile = SoundFontProfile(defaultStack: []),
         pacingGate: (any PacingGate)? = nil,
         backendFactory: any BackendFactory,
-        startAudio: Bool = true
+        startAudio: Bool = true,
+        fluidOptions: FluidSynthOptions = .default
     ) {
         self.audio = AudioEngine()
         self.unsafeCore = audio.core
@@ -194,6 +200,7 @@ public actor MIDIPlayerEngine {
         self.pacingGate = pacingGate ?? ImmediatePacingGate()
         self.backendFactory = backendFactory
         self.startAudio = startAudio
+        self.savedFluidOptions = fluidOptions
         Task { await publisher.start() }
         audio.onDeviceEvent = { [weak self] event in
             Task { await self?.noteDeviceEvent(event) }
@@ -269,6 +276,7 @@ public actor MIDIPlayerEngine {
         let mt32MachineID = options.mt32MachineID ?? savedMT32MachineID
         let oplBankPath = savedOplBankPath
         let oplMode = savedOplMode
+        let effectiveFluidOptions = options.fluidOptions ?? savedFluidOptions
         let task = Task<ActiveSong, Error> {
             var song = try await Self.prepare(
                 url: url, options: options, selection: selection, lockedStandard: locked,
@@ -278,7 +286,8 @@ public actor MIDIPlayerEngine {
                 mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                 mt32ExplicitROMOverride: mt32ExplicitROMOverride,
                 backendFactory: backendFactory,
-                oplBankPath: oplBankPath, oplMode: oplMode
+                oplBankPath: oplBankPath, oplMode: oplMode,
+                fluidOptions: effectiveFluidOptions
             )
             song.generation = myGeneration
             return song
@@ -320,7 +329,8 @@ public actor MIDIPlayerEngine {
                         mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                         mt32ExplicitROMOverride: mt32ExplicitROMOverride,
                         backendFactory: backendFactory,
-                        oplBankPath: oplBankPath, oplMode: oplMode
+                        oplBankPath: oplBankPath, oplMode: oplMode,
+                        fluidOptions: options.fluidOptions ?? savedFluidOptions
                     )
                     song.generation = myGeneration
                     reattempts += 1
@@ -352,10 +362,41 @@ public actor MIDIPlayerEngine {
                         mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
                         mt32ExplicitROMOverride: mt32ExplicitROMOverride,
                         backendFactory: backendFactory,
-                        oplBankPath: latestBankPath, oplMode: latestMode
+                        oplBankPath: latestBankPath, oplMode: latestMode,
+                        fluidOptions: options.fluidOptions ?? savedFluidOptions
                     )
                     song.generation = myGeneration
                     preparedBankPath = latestBankPath
+                }
+            } catch {
+                if myGeneration == generation, current == nil {
+                    transition(to: .idle)
+                }
+                if error is CancellationError {
+                    throw EngineError.cancelled
+                }
+                throw error
+            }
+        }
+        // A FluidSynth options change during preparation must reach the committed instance.
+        if options.fluidOptions == nil, song.backendIDs.first == .fluidsynth {
+            do {
+                while song.fluidOptions != savedFluidOptions {
+                    guard myGeneration == generation else { throw EngineError.cancelled }
+                    let latestFluidOptions = savedFluidOptions
+                    song = try await Self.prepare(
+                        url: url, options: options, selection: selection, lockedStandard: locked,
+                        generation: myGeneration, profile: soundFontProfile,
+                        liveBackends: liveBackends,
+                        liveIDs: liveIDs, liveStacks: liveStacks, liveCatalogs: liveCatalogs,
+                        liveDLS: liveDLS, gate: nil,
+                        mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
+                        mt32ExplicitROMOverride: mt32ExplicitROMOverride,
+                        backendFactory: backendFactory,
+                        oplBankPath: oplBankPath, oplMode: oplMode,
+                        fluidOptions: latestFluidOptions
+                    )
+                    song.generation = myGeneration
                 }
             } catch {
                 if myGeneration == generation, current == nil {
@@ -448,7 +489,8 @@ public actor MIDIPlayerEngine {
             mt32ExplicitROMOverride:
                 loadOptions.mt32ROMDirectory != nil || loadOptions.mt32MachineID != nil,
             backendFactory: backendFactory,
-            oplBankPath: effectiveOplSettings.bankPath, oplMode: effectiveOplSettings.mode
+            oplBankPath: effectiveOplSettings.bankPath, oplMode: effectiveOplSettings.mode,
+            fluidOptions: loadOptions.fluidOptions ?? savedFluidOptions
         )
         let payload = song.makeCommitPayload()
         // Export backends need the song arena too (raw SysEx + MTS handles
@@ -1335,12 +1377,14 @@ public actor MIDIPlayerEngine {
         // Candidate first (control-side; any failure leaves the old backend
         // playing — nothing live was touched yet).
         let buildOplMode = savedOplMode
+        let buildFluidOptions = savedFluidOptions
         let built = try emu88 ?? backendFactory.build(
             target,
             context: BackendBuildContext(
                 stackPaths: wantedStack, dls: song.embeddedDLS, auUnit: song.auUnit,
                 mt32ROMDirectory: romDirectory, mt32MachineID: romMachine,
-                oplBankPath: savedOplBankPath, oplMode: buildOplMode)
+                oplBankPath: savedOplBankPath, oplMode: buildOplMode,
+                fluidOptions: buildFluidOptions)
         )
         if let mu = built.backend as? MU2000Backend {
             var budget = MemoryBudget()
@@ -1429,6 +1473,7 @@ public actor MIDIPlayerEngine {
             : nil
         live.mt32ROMSet = built.mt32ROMSet
         live.oplMode = buildOplMode
+        live.fluidOptions = buildFluidOptions
         live.routing = newRouting
         live.perSegmentStandards = segmentStandards
         live.diagnostics += newRouting.diagnostics
@@ -1536,6 +1581,7 @@ public actor MIDIPlayerEngine {
             song: song, profile: profile, resolved: liveResolution.stacks,
             lockedStandard: effectiveStandardOverride,
             backendFactory: backendFactory,
+            fluidOptions: song.fluidOptions,
             budgetLimit: soundFontSwapBudgetLimit
         )
         guard myEdit == soundFontEditGeneration else {
@@ -1682,6 +1728,32 @@ public actor MIDIPlayerEngine {
             try await setBackend(.fixed(.ymf262), force: true, persistSelection: false)
         } catch {
             if savedOplMode == mode { savedOplMode = previous }
+            throw error
+        }
+    }
+
+    public func currentFluidSynthOptions() -> FluidSynthOptions {
+        savedFluidOptions
+    }
+
+    /// FluidSynth options; stored only, applied on the next load / rebuild.
+    public func setFluidSynthOptions(_ options: FluidSynthOptions) {
+        savedFluidOptions = options
+    }
+
+    /// Applies a FluidSynth options change to the live song when FluidSynth
+    /// is sounding: stores the options, then force-rebuilds FluidSynth in
+    /// place (selection/session untouched). A failed rebuild keeps the old
+    /// instance sounding and rolls back unless superseded by a newer choice.
+    public func applyFluidSynthOptions(_ options: FluidSynthOptions) async throws {
+        let previous = savedFluidOptions
+        savedFluidOptions = options
+        guard let song = current, song.backendIDs == [.fluidsynth] else { return }
+        if song.fluidOptions == options { return }
+        do {
+            try await setBackend(.fixed(.fluidsynth), force: true, persistSelection: false)
+        } catch {
+            if savedFluidOptions == options { savedFluidOptions = previous }
             throw error
         }
     }
@@ -2311,6 +2383,7 @@ extension MIDIPlayerEngine {
         mt32ExplicitROMOverride: Bool = false,
         backendFactory: any BackendFactory = LiveBackendFactory(),
         oplBankPath: String? = nil, oplMode: OPL3Mode = .professional,
+        fluidOptions: FluidSynthOptions = .default,
         budgetLimit: Int? = nil
     ) async throws -> ActiveSong {
         await gate?()
@@ -2323,6 +2396,7 @@ extension MIDIPlayerEngine {
             mt32ExplicitROMOverride: mt32ExplicitROMOverride,
             backendFactory: backendFactory,
             oplBankPath: oplBankPath, oplMode: oplMode,
+            fluidOptions: fluidOptions,
             budgetLimit: budgetLimit)
     }
 

@@ -69,6 +69,8 @@ struct ActiveSong: Sendable {
     /// OPL3 mode the live FM backend was built with (meaningful only when
     /// `backendIDs == [.ymf262]`; lets `applyOplMode` skip a no-op rebuild).
     var oplMode: OPL3Mode = .professional
+    /// FluidSynth options the live FluidSynth backend was built with.
+    var fluidOptions: FluidSynthOptions = .default
 }
 
 extension ActiveSong {
@@ -132,7 +134,7 @@ extension ActiveSong {
                 // Classification uses the existing per-source content check, not a filename.
                 customFonts: Dictionary(uniqueKeysWithValues: stackPaths.enumerated().compactMap { index, path in
                     let source = PresetSourceID(rawValue: index + 1)
-                    guard catalogs[source]?.generalUserOnly == false else { return nil }
+                    guard catalogs[source]?.bundledGeneralUserOnly == false else { return nil }
                     return (source, URL(fileURLWithPath: path).lastPathComponent)
                 })
             )

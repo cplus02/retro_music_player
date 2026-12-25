@@ -45,6 +45,8 @@ public final class SettingsStore {
         static let oplBankPath = "oplBankPath"
         static let oplBankBookmark = "oplBankBookmark"
         static let oplMode = "oplMode"
+        static let fluidProFXEnabled = "fluidProFXEnabled"
+        static let fluidGeneralUserMappingEnabled = "fluidGeneralUserMappingEnabled"
         static let perStandard = "perStandardStacks"
         static let structuredStack = "soundFontEntriesV2"
         static let structuredPerStandard = "perStandardEntriesV2"
@@ -187,6 +189,41 @@ public final class SettingsStore {
                 defaults.set(newValue.rawValue, forKey: Key.oplMode)
             }
         }
+    }
+
+    /// ProFX DSP effects (GS/XG system & insertion effects, Plate/Delay reverb,
+    /// per-key drum parameters). Defaults to `true`.
+    public var fluidProFXEnabled: Bool {
+        get {
+            access(keyPath: \.fluidProFXEnabled)
+            return defaults.object(forKey: Key.fluidProFXEnabled) as? Bool ?? true
+        }
+        set {
+            withMutation(keyPath: \.fluidProFXEnabled) {
+                defaults.set(newValue, forKey: Key.fluidProFXEnabled)
+            }
+        }
+    }
+
+    /// GeneralUser GS-specific voice variation tables, virtual SFX recipes,
+    /// and XG drum-key mapping. Defaults to `true`.
+    public var fluidGeneralUserMappingEnabled: Bool {
+        get {
+            access(keyPath: \.fluidGeneralUserMappingEnabled)
+            return defaults.object(forKey: Key.fluidGeneralUserMappingEnabled) as? Bool ?? true
+        }
+        set {
+            withMutation(keyPath: \.fluidGeneralUserMappingEnabled) {
+                defaults.set(newValue, forKey: Key.fluidGeneralUserMappingEnabled)
+            }
+        }
+    }
+
+    public var fluidSynthOptions: FluidSynthOptions {
+        FluidSynthOptions(
+            proFXEnabled: fluidProFXEnabled,
+            generalUserMappingEnabled: fluidGeneralUserMappingEnabled
+        )
     }
 
     public var sf2Stack: [String] {

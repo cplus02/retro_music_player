@@ -162,6 +162,7 @@ public final class ExportCoordinator {
         // snapshot is passed explicitly instead of written to the engine.
         let oplSettings = OPL3Settings(
             mode: settings.oplMode, bankPath: settings.resolvedOplBankPath)
+        let fluidOptions = settings.fluidSynthOptions
         let renderFormat: WAVFormat =
             mediaFormat.needsTranscode ? .pcm24 : quality.bitDepth.wavFormat
         let renderShare = mediaFormat.isVideo ? 0.40 : (mediaFormat.needsTranscode ? 0.75 : 1.0)
@@ -185,6 +186,7 @@ public final class ExportCoordinator {
             loadOptions.songStandard = songPreferences.standardOverride(for: target.url)
             loadOptions.trimLeadingSilence = trim
             loadOptions.forcedEncoding = encoding
+            loadOptions.fluidOptions = fluidOptions
             if applyCurrentPerformance {
                 loadOptions.transpose = liveTranspose
                 loadOptions.tempoScale = liveTempo

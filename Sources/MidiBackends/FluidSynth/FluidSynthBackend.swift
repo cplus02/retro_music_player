@@ -59,12 +59,21 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public let listeningTrimDB: Float = 6.8
     public let displayName = "FluidSynth"
     public let supportedPortCount = 4
+    public let options: FluidSynthOptions
+    public var proFXEnabled: Bool { options.proFXEnabled }
+    public var generalUserMappingEnabled: Bool { options.generalUserMappingEnabled }
     /// GS 系統效果獨立於 XG Variation。
-    public let capabilities: BackendCapabilities = [
-        .presetSelection, .masterVolume, .reverb, .chorus,
-        .mtsTuning, .sampleAccurate, .masterTuning,
-        .nativeSynthParameters, .supplementalReverb, .gsSystemEffects, .xgSystemEffects, .drumKeyParameters,
-    ]
+    public var capabilities: BackendCapabilities {
+        var base: BackendCapabilities = [
+            .presetSelection, .masterVolume, .reverb, .chorus,
+            .mtsTuning, .sampleAccurate, .masterTuning,
+            .nativeSynthParameters,
+        ]
+        if options.proFXEnabled {
+            base.formUnion([.supplementalReverb, .gsSystemEffects, .xgSystemEffects, .drumKeyParameters])
+        }
+        return base
+    }
 
     private var synth: OpaquePointer?
     private var settings: OpaquePointer?
@@ -125,7 +134,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     /// program_select 實際呼叫次數（測試用；證明 RT 未命中時沒碰磁碟）。
     private let programSelectCalls = Atomic<Int>(0)
 
-    public init() {
+    public init(options: FluidSynthOptions = .default) {
+        self.options = options
         dryBufs = (0..<(Self.outputGroups * 2)).map { _ in
             let p = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxBlockFrames)
             p.initialize(repeating: 0, count: Self.maxBlockFrames)
@@ -220,12 +230,14 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         }
         self.synth = synth
         fluidInstallMemoryCallbacks(synth)
-        for effects in systemEffects { effects.configure(sampleRate: sampleRate) }
-        gsMode = [Bool](repeating: false, count: Self.portCount)
-        for effects in xgEffects { effects.configure(sampleRate: sampleRate) }
-        for unit in supplemental {
-            unit.configure(sampleRate: sampleRate, maxBlockFrames: Self.maxBlockFrames)
+        if options.proFXEnabled {
+            for effects in systemEffects { effects.configure(sampleRate: sampleRate) }
+            for effects in xgEffects { effects.configure(sampleRate: sampleRate) }
+            for unit in supplemental {
+                unit.configure(sampleRate: sampleRate, maxBlockFrames: Self.maxBlockFrames)
+            }
         }
+        gsMode = [Bool](repeating: false, count: Self.portCount)
         useSupplement = [Bool](repeating: false, count: Self.portCount)
         reverbSends = [UInt8](repeating: 0, count: Self.fluidChannels)
         // Upstream default is ONE basic-channel group of all 64 channels at channel 0,
@@ -298,7 +310,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             stackPaths.append(path)
         }
         return fluidBuildPresetCatalogs(
-            synth: synth, fonts: stackIDs.map { ($0.sfid, $0.source) }
+            synth: synth, fonts: stackIDs.map { ($0.sfid, $0.source) },
+            enableGeneralUserMapping: options.generalUserMappingEnabled
         )
     }
 
@@ -319,7 +332,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         }
         memoryFont = (name, sfid, data)
         let catalogs = fluidBuildPresetCatalogs(
-            synth: synth, fonts: [(sfid, Self.memoryDLSSource)]
+            synth: synth, fonts: [(sfid, Self.memoryDLSSource)],
+            enableGeneralUserMapping: false
         )
         return (Self.memoryDLSSource, catalogs[Self.memoryDLSSource] ?? PresetCatalog(entries: []))
     }
@@ -427,6 +441,18 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     // MARK: - RT 端（SequencerEngine/MIDIPlayerEngine-RT；零配置、無鎖、永不阻塞）
 
     private func resetEffectMode(_ synth: OpaquePointer, port: Int, standard: MIDIStandard, fullReset: Bool) {
+        guard options.proFXEnabled else {
+            if fullReset {
+                for c in 0..<Self.channelsPerPort {
+                    let channel = Int32(port * Self.channelsPerPort + c)
+                    _ = fluid_synth_all_sounds_off(synth, channel)
+                    _ = fluid_synth_set_gs_drum_level(synth, channel, 0)
+                }
+            }
+            gsMode[port] = false
+            useSupplement[port] = false
+            return
+        }
         let gs = standard == .gs
         if fullReset || gsMode[port] != gs {
             // The native level curve may only change after silencing this port's voices.
@@ -507,6 +533,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     }
 
     public func clearDrumKeyParameters(port: UInt8) {
+        guard options.proFXEnabled else { return }
         guard let synth, port < Self.portCount else { return }
         for c in 0..<Self.channelsPerPort {
             _ = fluid_synth_clear_drum_keys(synth, Int32(port) * 16 + Int32(c))
@@ -544,6 +571,13 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     shapingOffset[idx] = norm * shaping.scale
                     _ = fluid_synth_set_gen(
                         synth, fchan, shaping.gen, shapingOffset[idx] + nrpnOffset[idx])
+                }
+                if !options.proFXEnabled {
+                    if controller == 91 {
+                        reverbSends[Int(fchan)] = value
+                    }
+                    cc(fchan, Int32(controller), Int32(value))
+                    continue
                 }
                 // Only EFX sends apply to an assigned part; keep CC state for bypass.
                 let assigned = systemEffects[Int(timed.port)].insertion.parts & (1 << timed.channel) != 0
@@ -646,9 +680,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     clearNativeOffsets(Int(fchan))
                 }
             case .clearChannelDrumKeyParameters:
+                guard options.proFXEnabled else { continue }
                 _ = fluid_synth_clear_drum_keys(synth, fchan)
                 systemEffects[Int(timed.port)].drumSends[Int(timed.channel)] = 0
             case .drumKeyParameter(let key, let parameter, let value):
+                guard options.proFXEnabled else { continue }
                 guard key < 128, value < 128 else { continue }
                 let msb: Int32 = switch parameter {
                 case .cutoff: 0x14
@@ -703,6 +739,16 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public func setEffectParameters(port: UInt8, _ params: EffectParameters) {
         guard let synth, port < Self.portCount else { return }
         let group = Int32(port)
+        guard options.proFXEnabled else {
+            let off = params.reverbType == .off
+            _ = fluid_synth_set_reverb_group_level(synth, group, off ? 0 : 0.7 * Double(params.reverbLevel))
+            _ = fluid_synth_set_reverb_group_roomsize(synth, group, Double(params.reverbTime))
+            _ = fluid_synth_set_reverb_group_pre_lpf(synth, group, 0)
+            _ = fluid_synth_set_chorus_group_level(synth, group, 0.6 * Double(params.chorusLevel))
+            _ = fluid_synth_set_chorus_group_speed(synth, group, min(5, max(0.1, Double(params.chorusRateHz))))
+            _ = fluid_synth_set_chorus_group_depth(synth, group, Double(params.chorusDepthMs))
+            return
+        }
         let p = Int(port)
         // Keep existing non-XG loop tails unless chase crosses a GS mode boundary.
         if let target = params.chaseStandard,
@@ -893,19 +939,21 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                     Int32(table.count), table.baseAddress)
             }
         }
-        for port in 0..<Self.portCount {
-            let xg = xgEffects[port]
-            if xg.enabled {
-                xg.process(dry: dryBufs, fx: fxBufs, port: port, drumBus: Self.drumBus(port),
-                           insertBus: Self.drumBus(port + Self.portCount),
-                           drumSends: systemEffects[port].drumSends, reverb: reverbSends,
-                           chorus: systemEffects[port].chorusCC, variation: systemEffects[port].delayCC,
-                           count: frameCount)
-                continue
+        if options.proFXEnabled {
+            for port in 0..<Self.portCount {
+                let xg = xgEffects[port]
+                if xg.enabled {
+                    xg.process(dry: dryBufs, fx: fxBufs, port: port, drumBus: Self.drumBus(port),
+                               insertBus: Self.drumBus(port + Self.portCount),
+                               drumSends: systemEffects[port].drumSends, reverb: reverbSends,
+                               chorus: systemEffects[port].chorusCC, variation: systemEffects[port].delayCC,
+                               count: frameCount)
+                    continue
+                }
+                systemEffects[port].process(
+                    dry: dryBufs, first: port * Self.channelsPerPort, drumBus: Self.drumBus(port),
+                    left: fxBufs[port * 4 + 2], right: fxBufs[port * 4 + 3], count: frameCount)
             }
-            systemEffects[port].process(
-                dry: dryBufs, first: port * Self.channelsPerPort, drumBus: Self.drumBus(port),
-                left: fxBufs[port * 4 + 2], right: fxBufs[port * 4 + 3], count: frameCount)
         }
         for fchan in 0..<Self.fluidChannels {
             let l = dryBufs[fchan * 2]
@@ -925,7 +973,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             let pR = fxBufs[port * 4 + 1]
             let chorusL = fxBufs[port * 4 + 2]
             let chorusR = fxBufs[port * 4 + 3]
-            let unit = useSupplement[port] ? supplemental[port] : nil
+            let unit = (options.proFXEnabled && useSupplement[port]) ? supplemental[port] : nil
             if unit == nil {
                 // Preserve the original summation order for native programs.
                 for i in 0..<frameCount {

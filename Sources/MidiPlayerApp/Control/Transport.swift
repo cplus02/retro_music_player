@@ -28,6 +28,9 @@ extension PlayerControlService {
             "synth fm status",
             "synth fm mode original|professional",
             "synth fm bank <absolute-path.wopl|reset>",
+            "synth fluidsynth status",
+            "synth fluidsynth profx on|off|toggle",
+            "synth fluidsynth gu-mapping on|off|toggle",
             "mute [on|off]",
             "channel list",
             "channel mute|unmute|solo|unsolo [port] <channel>",
@@ -392,11 +395,13 @@ extension PlayerControlService {
 
     private func synth(_ rest: [String]) async throws -> Any {
         guard let sub = rest.first else {
-            throw ControlError.invalid("synth needs list|use|fm")
+            throw ControlError.invalid("synth needs list|use|fm|fluidsynth")
         }
         switch sub {
         case "fm":
             return try await synthFM(Array(rest.dropFirst()))
+        case "fluidsynth":
+            return try await synthFluidSynth(Array(rest.dropFirst()))
         case "list":
             try Self.requireCount(rest, 1, "synth list")
             let selection = vm.backendSelection
@@ -437,8 +442,48 @@ extension PlayerControlService {
             }
             return await statusDict()
         default:
-            throw ControlError.invalid("synth needs list|use|fm")
+            throw ControlError.invalid("synth needs list|use|fm|fluidsynth")
         }
+    }
+
+    // MARK: - Synth FluidSynth (ProFX / GeneralUser mapping, persisted like the GUI)
+
+    private func synthFluidSynth(_ rest: [String]) async throws -> [String: Any] {
+        guard let sub = rest.first else {
+            throw ControlError.invalid("synth fluidsynth needs status|profx|gu-mapping")
+        }
+        func parseToggle(_ raw: String, current: Bool, label: String) throws -> Bool {
+            switch raw {
+            case "on": return true
+            case "off": return false
+            case "toggle": return !current
+            default: throw ControlError.invalid("synth fluidsynth \(label) must be on|off|toggle")
+            }
+        }
+        switch sub {
+        case "status":
+            try Self.requireCount(rest, 1, "synth fluidsynth status")
+        case "profx":
+            try Self.requireCount(rest, 2, "synth fluidsynth profx on|off|toggle")
+            var next = vm.settings.fluidSynthOptions
+            next.proFXEnabled = try parseToggle(rest[1], current: next.proFXEnabled, label: "profx")
+            try await vm.applyFluidSynthOptions(next)
+        case "gu-mapping":
+            try Self.requireCount(rest, 2, "synth fluidsynth gu-mapping on|off|toggle")
+            var next = vm.settings.fluidSynthOptions
+            next.generalUserMappingEnabled = try parseToggle(
+                rest[1], current: next.generalUserMappingEnabled, label: "gu-mapping")
+            try await vm.applyFluidSynthOptions(next)
+        default:
+            throw ControlError.invalid("synth fluidsynth needs status|profx|gu-mapping")
+        }
+        let active = await vm.engine.liveBackendID() == .fluidsynth
+        let opts = vm.settings.fluidSynthOptions
+        return [
+            "proFX": opts.proFXEnabled,
+            "generalUserMapping": opts.generalUserMappingEnabled,
+            "active": active,
+        ]
     }
 
     // MARK: - Synth FM (OPL3 mode / WOPL bank, persisted like the GUI)

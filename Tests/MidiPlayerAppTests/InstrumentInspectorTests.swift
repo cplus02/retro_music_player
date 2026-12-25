@@ -355,6 +355,52 @@ import Testing
         #expect(row(L10n.tr("insp.row.cutoff")) == nil)
     }
 
+    @Test @MainActor func appliedRowHidesInternalRecipeBanks() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "midi-inspector-recipe-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        let engine = MIDIPlayerEngine(
+            soundFontProfile: settings.soundFontProfile(), startAudio: false)
+        let vm = PlayerViewModel(
+            engine: engine, settings: settings,
+            playlistStore: PlaylistStore(baseDirectory: root.appendingPathComponent("lists")),
+            romLibrary: MT32ROMLibrary(directory: root.appendingPathComponent("roms")))
+        let session = InstrumentSession()
+        session.staffID = StaffID(port: 0, channel: 0)
+        session.row = ScoreLayoutModel.Row(
+            id: StaffID(port: 0, channel: 0), key: nil, part: nil,
+            family: .other, clef: .treble)
+
+        func appliedValue() -> String? {
+            InstrumentInspectorView.sections(vm: vm, session: session)
+                .flatMap(\.rows)
+                .first { $0.label == L10n.tr("insp.row.applied") }?.value
+        }
+
+        for bank: UInt8 in [129, 130, 151] {
+            let fb = PresetFallbackInfo(
+                kind: .staticTableRemap, requestedCC0: 0, requestedCC32: 0,
+                requestedProgram: 0, appliedBank: bank, appliedProgram: 0)
+            let traced = snapshot(fallback: fb)
+            vm.channels = [traced.key: traced]
+            let value = try #require(appliedValue())
+            #expect(value == L10n.tr("insp.applied.recipe"))
+            #expect(!value.contains("Bank \(bank)"))
+        }
+
+        let normalFB = PresetFallbackInfo(
+            kind: .variationToCapital, requestedCC0: 8, requestedCC32: 1,
+            requestedProgram: 10, appliedBank: 0, appliedProgram: 10)
+        let normal = snapshot(bankMSB: 8, bankLSB: 1, fallback: normalFB)
+        vm.channels = [normal.key: normal]
+        #expect(appliedValue() == "Bank 0 · Prog 11")
+    }
+
     // MARK: - I03 XG: voice-kind classification from requested bank bytes
 
     @Test @MainActor func xgKindClassification() {

@@ -30,3 +30,4 @@ public typealias ScorePart = MidiSequencer.ScorePart
 
 public typealias BackendNameKey = MidiEngineCore.BackendNameKey
 public typealias EngineMessage = MidiEngineCore.EngineMessage
+public typealias FluidSynthOptions = MidiEngineCore.FluidSynthOptions

@@ -11,11 +11,16 @@ public struct PresetEntry: Sendable, Equatable {
     public var program: UInt8
     /// Preset name from the file; may be empty.
     public var isGeneralUser = false
+    public var isBundledGeneralUser = false
     package var recipeAddress: UInt32?
     public var name: String
 
-    public init(source: PresetSourceID, bank: UInt8, program: UInt8, name: String, isGeneralUser: Bool = false) {
+    public init(
+        source: PresetSourceID, bank: UInt8, program: UInt8, name: String,
+        isGeneralUser: Bool = false, isBundledGeneralUser: Bool? = nil
+    ) {
         self.isGeneralUser = isGeneralUser
+        self.isBundledGeneralUser = isBundledGeneralUser ?? isGeneralUser
         self.source = source
         self.bank = bank
         self.program = program
@@ -49,8 +54,15 @@ public struct PresetCatalog: Sendable {
     /// Sources whose SF2 bank 64 holds XG SFX (`CC0 == 64`) presets rather
     /// than XG melodic variation 64 (`CC32 == 64`).
     private var bank64XGSFXSources: Set<PresetSourceID>
+    /// Sources whose SF2 bank 120 holds GM2 drum kits rather than melodic voices.
+    private var bank120DrumSources: Set<PresetSourceID>
+    /// Sources marked as GeneralUser with GU remapping enabled.
+    private var generalUserSources: Set<PresetSourceID>
     /// True when any layer in the stack contains XG-arranged drums (`bank == 127`).
     public private(set) var generalUserOnly = false
+    public private(set) var bundledGeneralUserOnly = false
+    public var hasGeneralUserSource: Bool { !generalUserSources.isEmpty }
+    public private(set) var hasNonGUXGSource = false
     public var isXGArranged: Bool { !xgArrangedSources.isEmpty }
 
     public init() {
@@ -58,6 +70,8 @@ public struct PresetCatalog: Sendable {
         self.index = [:]
         self.xgArrangedSources = []
         self.bank64XGSFXSources = []
+        self.bank120DrumSources = []
+        self.generalUserSources = []
     }
 
     /// Builds a catalog from top-down stack entries.
@@ -71,16 +85,25 @@ public struct PresetCatalog: Sendable {
     /// Appends one entry below all existing layers.
     public mutating func append(_ entry: PresetEntry) {
         generalUserOnly = (entries.isEmpty || generalUserOnly) && entry.isGeneralUser
+        bundledGeneralUserOnly = (entries.isEmpty || bundledGeneralUserOnly) && entry.isBundledGeneralUser
         if let address = entry.recipeAddress, recipes[address] == nil {
             recipes[address] = entries.count
         }
         entries.append(entry)
+        if entry.isGeneralUser {
+            generalUserSources.insert(entry.source)
+        }
         if entry.bank == 127 {
             xgArrangedSources.insert(entry.source)
+            if !entry.isGeneralUser { hasNonGUXGSource = true }
         } else if entry.bank == 64,
             PresetTables.looksLikeXGSFXPreset(program: entry.program, name: entry.name)
         {
             bank64XGSFXSources.insert(entry.source)
+        } else if entry.bank == 120,
+            PresetTables.looksLikeBank120DrumPreset(program: entry.program, name: entry.name)
+        {
+            bank120DrumSources.insert(entry.source)
         }
         // First (topmost) writer wins: lower layers fill only empty slots.
         let key = Self.key(bank: entry.bank, program: entry.program)
@@ -114,6 +137,11 @@ public struct PresetCatalog: Sendable {
         return entries[i]
     }
 
+    /// O(1) RT-safe check whether `source` is a GeneralUser source with GU mapping enabled.
+    public func isSourceGeneralUser(_ source: PresetSourceID) -> Bool {
+        generalUserSources.contains(source)
+    }
+
     /// O(1) RT-safe check whether `source` is XG-arranged (`bank == 127` drums).
     public func isSourceXGArranged(_ source: PresetSourceID) -> Bool {
         xgArrangedSources.contains(source)
@@ -122,6 +150,11 @@ public struct PresetCatalog: Sendable {
     /// O(1) RT-safe check whether `source`'s SF2 bank 64 stores XG SFX voices.
     public func isSourceBank64XGSFX(_ source: PresetSourceID) -> Bool {
         bank64XGSFXSources.contains(source)
+    }
+
+    /// O(1) RT-safe check whether `source`'s SF2 bank 120 stores GM2 drum kits.
+    public func isSourceBank120Drum(_ source: PresetSourceID) -> Bool {
+        bank120DrumSources.contains(source)
     }
 
     public var isEmpty: Bool { entries.isEmpty }

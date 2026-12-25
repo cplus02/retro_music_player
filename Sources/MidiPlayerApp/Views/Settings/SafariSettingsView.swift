@@ -253,7 +253,7 @@ private struct SourceSettingsPage: View {
                 Picker(L10n.tr("ui.fecfa30d93"), selection: BackendChoices.binding(player)) {
                     BackendChoices.options(player)
                 }
-                .disabled(player.backendChanging)
+                .disabled(player.backendChanging || player.fluidOptionsChanging)
                 Picker(
                     L10n.tr("ui.9672839569"),
                     selection: Binding(
@@ -292,6 +292,32 @@ private struct SourceSettingsPage: View {
                 Text(L10n.tr("ui.1e8cea9ac7"))
                     .font(.caption)
             }
+            Section {
+                Toggle(
+                    L10n.tr("source.fluidsynth.profx"),
+                    isOn: Binding(
+                        get: { player.settings.fluidProFXEnabled },
+                        set: { value in Task { await player.setFluidProFXEnabled(value) } }
+                    )
+                )
+                .help(L10n.tr("source.fluidsynth.profx.help"))
+                Toggle(
+                    L10n.tr("source.fluidsynth.guMapping"),
+                    isOn: Binding(
+                        get: { player.settings.fluidGeneralUserMappingEnabled },
+                        set: { value in
+                            Task { await player.setFluidGeneralUserMappingEnabled(value) }
+                        }
+                    )
+                )
+                .help(L10n.tr("source.fluidsynth.guMapping.help"))
+            } header: {
+                Text(L10n.tr("source.fluidsynth.section"))
+            } footer: {
+                Text(L10n.tr("source.fluidsynth.footer"))
+                    .font(.caption)
+            }
+            .disabled(player.backendChanging || player.oplModeChanging || player.fluidOptionsChanging)
             Section(L10n.tr("ui.de96e2cccb")) {
                 LabeledContent(L10n.tr("ui.e1f87e2cf4"), value: "48 kHz")
                 if player.backendSelection != .fixed(.ymf262) {

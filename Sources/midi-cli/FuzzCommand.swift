@@ -85,7 +85,8 @@ enum FuzzCommand {
         let stack = DefaultSoundFont.resolve(explicit: flags["sf2"])
         return MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: stack),
-            startAudio: false)
+            startAudio: false,
+            fluidOptions: CLIFlags.fluidOptions(flags))
     }
 
     /// Headless render pump (same contract as the audio callback): drains
@@ -122,10 +123,12 @@ enum FuzzCommand {
         }
     }
     private static func loadSeekBody(
-        engine: MIDIPlayerEngine, file: URL, backend: BackendSelection?
+        engine: MIDIPlayerEngine, file: URL, backend: BackendSelection?,
+        fluidOptions: FluidSynthOptions
     ) async throws {
         var options = LoadOptions()
         options.backend = backend
+        options.fluidOptions = fluidOptions
         try await engine.load(url: file, options: options)
         let metadata = await engine.currentSongMetadata()
         let duration = metadata?.durationSeconds ?? 0
@@ -176,10 +179,12 @@ enum FuzzCommand {
 
     /// Seeded live-transport workout: 40 ops max / 2 s playback window.
     private static func liveBody(
-        engine: MIDIPlayerEngine, file: URL, backend: BackendSelection?, seed: UInt64
+        engine: MIDIPlayerEngine, file: URL, backend: BackendSelection?, seed: UInt64,
+        fluidOptions: FluidSynthOptions
     ) async throws {
         var options = LoadOptions()
         options.backend = backend
+        options.fluidOptions = fluidOptions
         try await engine.load(url: file, options: options)
         let metadata = await engine.currentSongMetadata()
         let duration = metadata?.durationSeconds ?? 0
@@ -262,6 +267,7 @@ enum FuzzCommand {
     ) async throws {
         var options = LoadOptions()
         options.backend = backend
+        options.fluidOptions = CLIFlags.fluidOptions(flags)
         let format: WAVFormat =
             switch flags["format"] {
             case "pcm24": .pcm24
@@ -301,10 +307,12 @@ enum FuzzCommand {
     }
 
     private static func exportCancelBody(
-        engine: MIDIPlayerEngine, file: URL, backend: BackendSelection?, seed: UInt64
+        engine: MIDIPlayerEngine, file: URL, backend: BackendSelection?, seed: UInt64,
+        fluidOptions: FluidSynthOptions
     ) async throws {
         var options = LoadOptions()
         options.backend = backend
+        options.fluidOptions = fluidOptions
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("fuzz-cancel-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -340,6 +348,7 @@ enum FuzzCommand {
 
         engine: MIDIPlayerEngine? = nil, seed: UInt64 = 0
     ) async throws {
+        let fluidOptions = CLIFlags.fluidOptions(flags)
         switch stage {
         case .inspect:
             _ = try await MIDIPlayerEngine.inspectSong(url: file)
@@ -347,7 +356,8 @@ enum FuzzCommand {
             let engine = engine ?? makeEngine(flags: flags)
             let pump = FuzzPump(engine)
             do {
-                try await loadSeekBody(engine: engine, file: file, backend: backend)
+                try await loadSeekBody(
+                    engine: engine, file: file, backend: backend, fluidOptions: fluidOptions)
                 await pump.stop()
             } catch {
                 await pump.stop()
@@ -357,6 +367,7 @@ enum FuzzCommand {
             let engine = engine ?? makeEngine(flags: flags)
             var options = LoadOptions()
             options.backend = backend
+            options.fluidOptions = fluidOptions
             let tempDir: URL? = flags["out"] == nil ? try uniqueTempDir("render") : nil
             defer {
                 if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
@@ -374,6 +385,7 @@ enum FuzzCommand {
             let engine = engine ?? makeEngine(flags: flags)
             var options = LoadOptions()
             options.backend = backend
+            options.fluidOptions = fluidOptions
             let infinite = flags["loop"] == "infinite"
             let tempDir: URL? = flags["out"] == nil ? try uniqueTempDir("loop") : nil
             defer {
@@ -393,7 +405,9 @@ enum FuzzCommand {
             let engine = engine ?? makeEngine(flags: flags)
             let pump = FuzzPump(engine)
             do {
-                try await liveBody(engine: engine, file: file, backend: backend, seed: seed)
+                try await liveBody(
+                    engine: engine, file: file, backend: backend, seed: seed,
+                    fluidOptions: fluidOptions)
                 await pump.stop()
             } catch {
                 await pump.stop()
@@ -405,7 +419,8 @@ enum FuzzCommand {
         case .exportCancel:
             let engine = engine ?? makeEngine(flags: flags)
             try await exportCancelBody(
-                engine: engine, file: file, backend: backend, seed: seed)
+                engine: engine, file: file, backend: backend, seed: seed,
+                fluidOptions: fluidOptions)
         }
     }
 }

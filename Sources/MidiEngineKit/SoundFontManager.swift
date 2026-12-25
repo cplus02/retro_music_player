@@ -214,6 +214,7 @@ enum SoundFontManager {
         song: ActiveSong, profile: SoundFontProfile,
         resolved: ResolvedSoundFontStacks, lockedStandard: MIDIStandard?,
         backendFactory: any BackendFactory = LiveBackendFactory(),
+        fluidOptions: FluidSynthOptions = .default,
         budgetLimit: Int?
     ) throws -> FontSwapCandidate {
         var budget = MemoryBudget(limit: budgetLimit ?? (1 << 30))
@@ -228,7 +229,8 @@ enum SoundFontManager {
         let built = try backendFactory.build(
             .fluidsynth,
             context: BackendBuildContext(
-                stackPaths: resolved.union, dls: song.embeddedDLS, auUnit: song.auUnit)
+                stackPaths: resolved.union, dls: song.embeddedDLS, auUnit: song.auUnit,
+                fluidOptions: fluidOptions)
         )
         let catalogsByStandard = catalogsByStandard(
             resolved: resolved, catalogs: built.catalogs,

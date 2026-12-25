@@ -157,6 +157,7 @@ enum SongPreparer {
         mt32ExplicitROMOverride: Bool = false,
         backendFactory: any BackendFactory = LiveBackendFactory(),
         oplBankPath: String? = nil, oplMode: OPL3Mode = .professional,
+        fluidOptions: FluidSynthOptions = .default,
         budgetLimit: Int? = nil
     ) throws -> ActiveSong {
         var budget = MemoryBudget(limit: budgetLimit ?? (1 << 30))
@@ -269,12 +270,15 @@ enum SongPreparer {
         var catalogs: [PresetSourceID: PresetCatalog]
         var mt32ROMSet: MT32ROMSet?
         var liveID = target
+        let liveFluidOptions = (liveBackends?.first as? FluidSynthBackend)?.options
         var reuseFluid =
             liveBackends != nil
             && shouldReuseFluid(
                 target: target, liveIDs: liveIDs, liveStacks: liveStacks,
                 liveCatalogs: liveCatalogs, liveDLS: liveDLS, wanted: wanted,
-                candidateDLS: embeddedDLS
+                candidateDLS: embeddedDLS,
+                liveFluidOptions: liveFluidOptions,
+                wantedFluidOptions: fluidOptions
             )
         if reuseFluid, let liveBackends, let liveCatalogs {
             backends = liveBackends
@@ -291,7 +295,8 @@ enum SongPreparer {
                     // renderOffline reserves generation zero. Its frozen frames
                     // are part of the output file, so keep their original timing.
                     accelerateMT32LoopRestore: generation != 0,
-                    oplBankPath: oplBankPath, oplMode: oplMode)
+                    oplBankPath: oplBankPath, oplMode: oplMode,
+                    fluidOptions: fluidOptions)
             )
             backends = [built.backend]
             catalogs = built.catalogs
@@ -403,7 +408,9 @@ enum SongPreparer {
                     liveCatalogs: liveCatalogs, liveDLS: liveDLS, wanted: wanted,
                     candidateDLS: embeddedDLS,
                     liveDynamicPinned: Set(fluid.pinnedPresetKeys()),
-                    requiredPresets: required)
+                    requiredPresets: required,
+                    liveFluidOptions: liveFluidOptions,
+                    wantedFluidOptions: fluidOptions)
             {
                 // Pin coverage misses: rebuild the candidate (cheap under
                 // dynamic loading) rather than touch the live synth.
@@ -412,7 +419,8 @@ enum SongPreparer {
                     context: BackendBuildContext(
                         stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
                         mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
-                        oplBankPath: oplBankPath, oplMode: oplMode)
+                        oplBankPath: oplBankPath, oplMode: oplMode,
+                        fluidOptions: fluidOptions)
                 )
                 backends = [rebuilt.backend]
                 catalogs = rebuilt.catalogs
@@ -529,7 +537,8 @@ enum SongPreparer {
                 ? options.mt32MachineID : nil,
             mt32ExplicitROMOverride: mt32ExplicitROMOverride,
             mt32ROMSet: isMT32 ? mt32ROMSet : nil,
-            setupSysExPreloaded: setupPreloaded, oplMode: oplMode
+            setupSysExPreloaded: setupPreloaded, oplMode: oplMode,
+            fluidOptions: fluidOptions
         )
     }
 
@@ -658,13 +667,16 @@ enum SongPreparer {
         liveCatalogs: [PresetSourceID: PresetCatalog]?, liveDLS: Data?,
         wanted: [String], candidateDLS: Data?,
         liveDynamicPinned: Set<FluidPresetKey>? = nil,
-        requiredPresets: Set<FluidPresetKey>? = nil
+        requiredPresets: Set<FluidPresetKey>? = nil,
+        liveFluidOptions: FluidSynthOptions? = nil,
+        wantedFluidOptions: FluidSynthOptions = .default
     ) -> Bool {
         let structural =
             target == .fluidsynth
             && liveIDs?.count == 1 && liveIDs?.first == .fluidsynth
             && liveStacks == wanted && liveCatalogs != nil
             && liveDLS == candidateDLS
+            && (liveFluidOptions == nil || liveFluidOptions == wantedFluidOptions)
         guard structural else { return false }
         guard let liveDynamicPinned else { return true }  // static live synth
         guard let requiredPresets else { return false }  // dynamic: require proof

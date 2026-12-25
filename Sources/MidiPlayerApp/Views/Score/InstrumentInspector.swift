@@ -497,10 +497,11 @@ struct InstrumentInspectorView: View {
                     "insp.row.requested",
                     "\(bank)Prog \(Int(fb?.requestedProgram ?? live.program) + 1)", .requested))
             if let fb {
-                details.append(
-                    row(
-                        "insp.row.applied",
-                        "Bank \(fb.appliedBank) · Prog \(Int(fb.appliedProgram) + 1)", .applied))
+                let appliedText =
+                    (129...151).contains(fb.appliedBank)
+                    ? L10n.tr("insp.applied.recipe")
+                    : "Bank \(fb.appliedBank) · Prog \(Int(fb.appliedProgram) + 1)"
+                details.append(row("insp.row.applied", appliedText, .applied))
             }
             if fluidStandard == .xg || backend == .mu2000 {
                 title = L10n.tr(backend == .mu2000 ? "insp.section.mu2000" : "insp.section.xg")

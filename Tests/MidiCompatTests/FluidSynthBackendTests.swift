@@ -21,12 +21,12 @@ private let guPath: String = {
         .appendingPathComponent("Vendor/SoundFonts/GeneralUser-GS.sf2").path
 }()
 
-private func makeBackend() throws -> FluidSynthBackend {
+private func makeBackend(options: FluidSynthOptions = .default) throws -> FluidSynthBackend {
     precondition(
         FileManager.default.fileExists(atPath: guPath),
         "GeneralUser-GS.sf2 missing (S01 vendors it; fetch-deps.sh bug?)"
     )
-    let backend = FluidSynthBackend()
+    let backend = FluidSynthBackend(options: options)
     try backend.configure(sampleRate: 48_000)
     return backend
 }
@@ -237,7 +237,7 @@ private func minimalDLS() -> Data {
     }
 
     @Test func guAcousticRecipesResolveOnlyInPureStacks() throws {
-        let backend = try makeBackend()
+        let backend = try makeBackend(options: FluidSynthOptions(generalUserMappingEnabled: true))
         let catalogs = try backend.loadSoundFontStack([guPath])
         let catalog = try #require(catalogs.values.first)
         let repeated = try backend.loadSoundFontStack([guPath])
@@ -263,7 +263,7 @@ private func minimalDLS() -> Data {
     }
 
     @Test func guAcousticPreservesNativeInstrumentsAndTelephone() throws {
-        let backend = try makeBackend()
+        let backend = try makeBackend(options: FluidSynthOptions(generalUserMappingEnabled: true))
         let catalogs = try backend.loadSoundFontStack([guPath])
         let catalog = try #require(catalogs.values.first)
         let resolver = PresetResolver()
@@ -289,7 +289,7 @@ private func minimalDLS() -> Data {
     @Test func guAcousticLayersSurviveDynamicLoading() throws {
         for (bank, pc, channel, note) in [(130, 0, 0, 60), (151, 1, 9, 36), (151, 1, 9, 41), (151, 0, 9, 29)] {
             func play(dynamic: Bool) throws -> [Float] {
-                let backend = FluidSynthBackend()
+                let backend = FluidSynthBackend(options: FluidSynthOptions(generalUserMappingEnabled: true))
                 try backend.configure(sampleRate: 48_000, dynamicSampleLoading: dynamic)
                 let catalogs = try backend.loadSoundFontStack([guPath])
                 let source = try #require(catalogs.keys.first)
@@ -305,6 +305,54 @@ private func minimalDLS() -> Data {
             let full = try play(dynamic: false)
             let pinned = try play(dynamic: true)
             #expect(full.elementsEqual(pinned))
+        }
+    }
+
+    @Test func guUpgradedRecipesPinAndStayHeadroomSafe() throws {
+        let drumKeys: [(bank: UInt16, pc: UInt8, note: UInt8)] = [
+            (151, 0, 29), (151, 0, 91), (151, 1, 62), (151, 1, 63),
+        ]
+        for target in drumKeys {
+            let recipe = try #require(
+                GeneralUserRecipe.all.first { $0.bank == target.bank && $0.pc == target.pc }
+            )
+            let base = Int(target.note) * 26
+            #expect(abs(recipe.values[base + 5]) <= 64)
+            #expect(abs(recipe.values[base + 11]) <= 64)
+        }
+
+        for idx in 2...8 {
+            let recipe = GeneralUserRecipe.all[idx]
+            #expect(abs(recipe.values[5]) <= 64)
+            #expect(abs(recipe.values[11]) <= 64)
+        }
+        let targets: [(bank: UInt16, pc: UInt8, channel: UInt8, note: UInt8)] =
+            (2...8).map { (130, UInt8($0), 0, 60) }
+            + drumKeys.map { ($0.bank, $0.pc, 9, $0.note) }
+
+        for target in targets {
+            func play(dynamic: Bool) throws -> (l: [Float], r: [Float]) {
+                let backend = FluidSynthBackend(options: FluidSynthOptions(generalUserMappingEnabled: true))
+                try backend.configure(sampleRate: 48_000, dynamicSampleLoading: dynamic)
+                let catalogs = try backend.loadSoundFontStack([guPath])
+                let source = try #require(catalogs.keys.first)
+                let key = FluidPresetKey(source: source, bank: target.bank, program: target.pc)
+                if dynamic { #expect(backend.pinPresets([key]) == 1) }
+                select(backend, source: source, bank: key.bank, program: key.program, channel: target.channel)
+                send(backend, [timed(.noteOn(note: target.note, velocity: 127), channel: target.channel)])
+                let result = render(backend, seconds: 0.6)
+                #expect(backend.drainPendingPresetRequests().isEmpty)
+                return result
+            }
+            let full = try play(dynamic: false)
+            let pinned = try play(dynamic: true)
+            let fullFlat = full.l + full.r
+            let pinnedFlat = pinned.l + pinned.r
+            let peak = max(maxAbs(full.l), maxAbs(full.r))
+            let totalRMS = rms(full.l) + rms(full.r)
+            #expect(fullFlat.elementsEqual(pinnedFlat))
+            #expect(totalRMS > 0.0005)
+            #expect(peak < 0.98)
         }
     }
 
@@ -393,7 +441,7 @@ private func minimalDLS() -> Data {
 
     @Test func nativeReverbPreLPFIsWetOnlyAndLocalToOnePort() throws {
         func note(filterPort: UInt8?, sendLevel: UInt8) throws -> [Float] {
-            let backend = try makeBackend()
+            let backend = try makeBackend(options: FluidSynthOptions(proFXEnabled: true))
             let source = try backend.loadSoundFontStack([guPath]).keys.first!
             for port: UInt8 in 0...1 {
                 backend.reset(port: port, standard: .gs)
@@ -459,7 +507,7 @@ private func minimalDLS() -> Data {
     @Test func xgFluidWetOnlyAndPortIsolation() throws {
         func note(_ fx: EffectParameters, sendLevel: UInt8, port: UInt8 = 0,
                   standard: MIDIStandard = .xg, controller: UInt8 = 94) throws -> [Float] {
-            let backend = try makeBackend()
+            let backend = try makeBackend(options: FluidSynthOptions(proFXEnabled: true))
             let source = try backend.loadSoundFontStack([guPath]).keys.first!
             backend.reset(port: 0, standard: standard)
             backend.reset(port: 1, standard: .xg)
@@ -495,7 +543,7 @@ private func minimalDLS() -> Data {
     @Test func nativeSendsAndGSSystemEffects() throws {
         func note(_ events: [TimedBackendEvent], _ standard: MIDIStandard = .gs,
                   _ effects: EffectParameters = .fluidSynthDefault) throws -> [Float] {
-            let backend = try makeBackend()
+            let backend = try makeBackend(options: FluidSynthOptions(proFXEnabled: true))
             #expect(!backend.capabilities.contains(.variationEffect))
             let source = try backend.loadSoundFontStack([guPath]).keys.first!
             backend.reset(port: 0, standard: standard)
@@ -557,7 +605,7 @@ private func minimalDLS() -> Data {
             _ fx: EffectParameters, beforeReset: [TimedBackendEvent] = [],
             before: [TimedBackendEvent] = [], after: [TimedBackendEvent] = []
         ) throws -> (l: [Float], r: [Float]) {
-            let backend = try makeBackend()
+            let backend = try makeBackend(options: FluidSynthOptions(proFXEnabled: true))
             let source = try backend.loadSoundFontStack([guPath]).keys.first!
             send(backend, beforeReset)
             backend.reset(port: 0, standard: .gs)
@@ -636,7 +684,7 @@ private func minimalDLS() -> Data {
 
     private func checkPortReset(fallback: EffectParameters? = nil) throws {
         func tail(reset: UInt8?, chase: MIDIStandard? = nil) throws -> [Float] {
-            let backend = try makeBackend()
+            let backend = try makeBackend(options: FluidSynthOptions(proFXEnabled: true))
             let source = try backend.loadSoundFontStack([guPath]).keys.first!
             backend.reset(port: 3, standard: .gs)
             if let fallback { backend.setEffectParameters(port: 3, fallback) }
@@ -902,7 +950,7 @@ private func minimalDLS() -> Data {
     // 0xx: GS defaults, 1xx: GS alternate programs, 2xx: XG system buses.
     @Test func mappedDrumUsesSourceKeyForNRPN() throws {
         func hit(_ source: UInt8?) throws -> [Float] {
-            let backend = try makeBackend()
+            let backend = try makeBackend(options: FluidSynthOptions(proFXEnabled: true))
             let gu = try backend.loadSoundFontStack([guPath]).keys.first!
             backend.reset(port: 0, standard: .xg)
             send(backend, [timed(.setDrumChannel(true), channel: 9)])
@@ -923,7 +971,7 @@ private func minimalDLS() -> Data {
         let sendParameter: DrumKeyParameter = cc == 91 ? .reverbSend : cc == 93 ? .chorusSend : .delaySend
         let xg = mode >= 200
         func snare(_ part: UInt8, key: UInt8? = nil, amount: UInt8 = 0) throws -> [Float] {
-            let backend = try makeBackend()
+            let backend = try makeBackend(options: FluidSynthOptions(proFXEnabled: true))
             let gu = try backend.loadSoundFontStack([guPath]).keys.first!
             backend.reset(port: 0, standard: xg ? .xg : .gs)
             var fx = EffectParameters.fluidSynthDefault
@@ -961,7 +1009,7 @@ private func minimalDLS() -> Data {
     }
 
     @Test func gsDrumLevelTracksSC88CurveAndResets() throws {
-        let backend = try makeBackend()
+        let backend = try makeBackend(options: FluidSynthOptions(proFXEnabled: true))
         let source = try backend.loadSoundFontStack([guPath]).keys.first!
         func hit(_ standard: MIDIStandard, _ level: UInt8?, chase: MIDIStandard? = nil) -> Float {
             backend.reset(port: 0, standard: standard)
@@ -998,7 +1046,7 @@ private func minimalDLS() -> Data {
 
     @Test func fluidDrumOverridesAreKeyLocalAndClearable() throws {
         func kick(overrides: Bool, key: UInt8 = 36, clear: Bool = false) throws -> [Float] {
-            let backend = try makeBackend()
+            let backend = try makeBackend(options: FluidSynthOptions(proFXEnabled: true))
             let gu = try backend.loadSoundFontStack([guPath]).keys.first!
             backend.reset(port: 0, standard: .gm1)
             send(backend, [timed(.setDrumChannel(true), channel: 9)])
@@ -1431,5 +1479,210 @@ private func minimalDLS() -> Data {
         let b = render(dynamicBackend, seconds: 1.0)
         #expect(a.l == b.l)
         #expect(a.r == b.r)
+    }
+
+    // MARK: - Independent FluidSynth options (default on)
+
+    @Test func defaultOptionsEnableProFXAndGeneralUserMapping() {
+        let backend = FluidSynthBackend()
+        #expect(backend.options == .default)
+        #expect(backend.proFXEnabled == true)
+        #expect(backend.generalUserMappingEnabled == true)
+        let caps = backend.capabilities
+        #expect(caps.contains(.supplementalReverb))
+        #expect(caps.contains(.gsSystemEffects))
+        #expect(caps.contains(.xgSystemEffects))
+        #expect(caps.contains(.drumKeyParameters))
+        let expected: [BackendCapabilities] = [
+            .presetSelection, .masterVolume, .reverb, .chorus,
+            .mtsTuning, .sampleAccurate, .masterTuning, .nativeSynthParameters,
+        ]
+        for cap in expected {
+            #expect(caps.contains(cap))
+        }
+    }
+
+    @Test func nativeOptionsArePureNative() {
+        let backend = FluidSynthBackend(options: .native)
+        #expect(backend.options == .native)
+        #expect(backend.proFXEnabled == false)
+        #expect(backend.generalUserMappingEnabled == false)
+        let caps = backend.capabilities
+        #expect(!caps.contains(.supplementalReverb))
+        #expect(!caps.contains(.gsSystemEffects))
+        #expect(!caps.contains(.xgSystemEffects))
+        #expect(!caps.contains(.drumKeyParameters))
+        let expected: [BackendCapabilities] = [
+            .presetSelection, .masterVolume, .reverb, .chorus,
+            .mtsTuning, .sampleAccurate, .masterTuning, .nativeSynthParameters,
+        ]
+        for cap in expected {
+            #expect(caps.contains(cap))
+        }
+    }
+
+    @Test func proFXOffBypassesHostEffectsAndMatchesNative() throws {
+        func renderNote(
+            standard: MIDIStandard,
+            effects: EffectParameters = .fluidSynthDefault,
+            events: [TimedBackendEvent] = [],
+            drum: Bool = false
+        ) throws -> (l: [Float], r: [Float]) {
+            let backend = try makeBackend(options: .native)
+            let source = try backend.loadSoundFontStack([guPath]).keys.first!
+            backend.reset(port: 0, standard: standard)
+            backend.setEffectParameters(port: 0, effects)
+            let channel: UInt8 = drum ? 9 : 0
+            if drum {
+                send(backend, [timed(.setDrumChannel(true), channel: channel)])
+                select(backend, source: source, bank: 128, program: 0, channel: channel)
+            } else {
+                select(backend, source: source, bank: 0, program: 0, channel: channel)
+            }
+            send(backend, events + [timed(.noteOn(note: drum ? 38 : 60, velocity: 100), channel: channel)])
+            return render(backend, seconds: 0.4)
+        }
+
+        // GS host effects bypassed: EFX insertion, System Delay (CC94), Pre-LPF, Plate/Delay reverb.
+        // Include CC93 = 127 in both runs so native FluidSynth chorus matches identically.
+        let gsBase = try renderNote(
+            standard: .gs,
+            events: [timed(.controlChange(controller: 93, value: 127))]
+        )
+        #expect(rms(gsBase.l) > 0.001)
+        var gsEFX = EffectParameters.fluidSynthDefault
+        gsEFX.gsEQ[1] = 76
+        gsEFX.chorusProgram = 7
+        gsEFX.gsReverbPreLPF = 7
+        let gsHost = try renderNote(
+            standard: .gs,
+            effects: gsEFX,
+            events: [
+                timed(.controlChange(controller: 93, value: 127)),
+                timed(.controlChange(controller: 94, value: 127)),
+            ]
+        )
+        #expect(maxDiff(gsBase.l, gsHost.l) == 0)
+        #expect(maxDiff(gsBase.r, gsHost.r) == 0)
+
+        for type: EffectParameters.ReverbType in [.plate, .delay] {
+            var supplemental = EffectParameters.fluidSynthDefault
+            supplemental.reverbType = type
+            supplemental.reverbDelayTimeMs = 125
+            let rendered = try renderNote(
+                standard: .gs,
+                effects: supplemental,
+                events: [timed(.controlChange(controller: 93, value: 127))]
+            )
+            #expect(maxDiff(gsBase.l, rendered.l) == 0)
+            #expect(maxDiff(gsBase.r, rendered.r) == 0)
+        }
+
+        // XG host effects bypassed: system variation & insert variation.
+        let xgBase = try renderNote(
+            standard: .xg,
+            events: [timed(.controlChange(controller: 94, value: 100))]
+        )
+        var xgSystem = EffectParameters.fluidSynthDefault
+        xgSystem.xg[0x5A] = 1
+        xgSystem.xg[0x40] = 5
+        xgSystem.xg[0x41] = 0
+        let xgSystemOut = try renderNote(
+            standard: .xg,
+            effects: xgSystem,
+            events: [timed(.controlChange(controller: 94, value: 100))]
+        )
+        #expect(maxDiff(xgBase.l, xgSystemOut.l) == 0)
+        #expect(maxDiff(xgBase.r, xgSystemOut.r) == 0)
+
+        var xgInsert = EffectParameters.fluidSynthDefault
+        xgInsert.xg[0x5A] = 0
+        xgInsert.xg[0x5B] = 9
+        xgInsert.xg[0x54] = 0
+        xgInsert.xg[0x55] = 127
+        let xgInsertOut = try renderNote(
+            standard: .xg,
+            effects: xgInsert,
+            events: [timed(.controlChange(controller: 94, value: 100))]
+        )
+        #expect(maxDiff(xgBase.l, xgInsertOut.l) == 0)
+        #expect(maxDiff(xgBase.r, xgInsertOut.r) == 0)
+
+        // Drum-key NRPN bypassed.
+        let drumBase = try renderNote(standard: .gs, drum: true)
+        #expect(rms(drumBase.l) > 0.0001)
+        let drumNRPN = try renderNote(
+            standard: .gs,
+            events: [timed(.drumKeyParameter(key: 38, parameter: .level, value: 0), channel: 9)],
+            drum: true
+        )
+        #expect(maxDiff(drumBase.l, drumNRPN.l) == 0)
+        #expect(maxDiff(drumBase.r, drumNRPN.r) == 0)
+    }
+
+    @Test func generalUserMappingOffMatchesGenericSoundFont() throws {
+        let backend = try makeBackend(options: .native)
+        let catalogs = try backend.loadSoundFontStack([guPath])
+        let catalog = try #require(catalogs.values.first)
+        #expect(catalog.generalUserOnly == false)
+        #expect(catalog.bundledGeneralUserOnly == true)
+        #expect(catalog.lookup(bank: 130, program: 0) == nil)
+        #expect(catalog.lookup(bank: 151, program: 0) == nil)
+
+        let generic = PresetCatalog(
+            entries: catalog.entries.map {
+                PresetEntry(
+                    source: $0.source, bank: $0.bank, program: $0.program,
+                    name: $0.name, isGeneralUser: false, isBundledGeneralUser: false
+                )
+            }
+        )
+        let resolver = PresetResolver()
+        let queries: [PresetQuery] = [
+            PresetQuery(standard: .gs, cc0: 127, program: 56),
+            PresetQuery(standard: .gm2, cc0: 121, cc32: 1, program: 31),
+            PresetQuery(standard: .xg, cc0: 64, program: 53),
+            PresetQuery(standard: .xg, cc0: 126, program: 0),
+        ]
+        for query in queries {
+            #expect(resolver.select(query, in: catalog) == resolver.select(query, in: generic))
+        }
+
+        // CompatEngine must not remap XG drum keys when generalUserMappingEnabled is false.
+        var engine = CompatEngine(profiles: [
+            (standard: .xg, caps: backend.capabilities, catalogs: [.xg: catalog])
+        ])
+        var output = CompatOutput()
+        engine.process(
+            .voice(
+                RawMIDIEvent(
+                    tick: 0, kind: .programChange, channel: 9, port: 0, data1: 0,
+                    data2: 0, payload: .inlineValue(value: 0, length: 0)
+                )),
+            into: &output
+        )
+        #expect(engine.generalUserDrumKey(port: 0, channel: 9, note: 36) == nil)
+    }
+
+    @Test func proFXAndGUMappingAreIndependent() throws {
+        for proFX in [false, true] {
+            for guMap in [false, true] {
+                let backend = try makeBackend(
+                    options: FluidSynthOptions(
+                        proFXEnabled: proFX, generalUserMappingEnabled: guMap
+                    )
+                )
+                let caps = backend.capabilities
+                #expect(caps.contains(.supplementalReverb) == proFX)
+                #expect(caps.contains(.gsSystemEffects) == proFX)
+                #expect(caps.contains(.xgSystemEffects) == proFX)
+                #expect(caps.contains(.drumKeyParameters) == proFX)
+
+                let catalogs = try backend.loadSoundFontStack([guPath])
+                let catalog = try #require(catalogs.values.first)
+                #expect(catalog.generalUserOnly == guMap)
+                #expect((catalog.lookup(bank: 130, program: 0) != nil) == guMap)
+            }
+        }
     }
 }

@@ -1399,9 +1399,9 @@ public struct CompatEngine: Sendable {
         let j = Int(channel)
         guard i < ports.count, j < 16, note < 128, ports[i].activeStandard == .xg,
             ports[i].channels[j].isPercussion, configs[i].caps.contains(.presetSelection),
-            case .catalog(_, let bank, let pc) = ports[i].channels[j].selection,
+            case .catalog(let source, let bank, let pc) = ports[i].channels[j].selection,
             bank == 128 || (bank == 129 && pc == 120),
-            configs[i].catalogs[.xg]?.generalUserOnly == true,
+            configs[i].catalogs[.xg]?.isSourceGeneralUser(source) == true,
             let kit = GeneralUserMap.kit(
                 ports[i].channels[j].xgKitBank, ports[i].channels[j].program ?? 0)
         else { return nil }

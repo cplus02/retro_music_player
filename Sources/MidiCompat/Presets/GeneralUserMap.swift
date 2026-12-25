@@ -563,7 +563,7 @@ enum GeneralUserMap {
     static func kit(_ msb: UInt8?, _ program: UInt8) -> Int? {
         if msb == 126 { return program < 2 ? 128 + Int(program) : nil }
         switch program {
-        case 0, 1, 8, 16, 24, 25, 32, 40, 48: return Int(program)
+        case 0, 1, 8, 16, 24, 25, 27, 32, 40, 48: return Int(program)
         case 56: return 0  // Hip Hop collides with GS sound effects.
         default: return nil
         }
@@ -571,6 +571,8 @@ enum GeneralUserMap {
 
     static func preset(_ kit: Int) -> UInt8 {
         if kit >= 128 { return 56 }
+        if kit == 27 { return 26 }
+        // MU Symphony keeps standard toms/hats on 41..53; GS 128:48 puts chromatic timpani there.
         return kit == 48 ? 0 : UInt8(kit)
     }
 
@@ -693,6 +695,24 @@ enum GeneralUserMap {
         t[25 * 128 + 40] = 38
         t[25 * 128 + 78] = 29
         t[25 * 128 + 79] = 30
+        t[27 * 128 + 13] = 86
+        t[27 * 128 + 14] = 87
+        t[27 * 128 + 15] = 27
+        t[27 * 128 + 16] = 28
+        t[27 * 128 + 17] = 29
+        t[27 * 128 + 18] = 30
+        t[27 * 128 + 19] = 39
+        t[27 * 128 + 20] = 32
+        t[27 * 128 + 21] = 33
+        t[27 * 128 + 22] = 34
+        t[27 * 128 + 23] = 32
+        t[27 * 128 + 24] = 33
+        t[27 * 128 + 29] = 38
+        t[27 * 128 + 30] = 85
+        t[27 * 128 + 31] = 40
+        t[27 * 128 + 32] = 31
+        t[27 * 128 + 33] = 35
+        t[27 * 128 + 34] = 37
         t[32 * 128 + 13] = 86
         t[32 * 128 + 14] = 87
         t[32 * 128 + 15] = 27
@@ -755,7 +775,7 @@ enum GeneralUserMap {
         t[48 * 128 + 34] = 37
         // MU1000/2000 List Book pp.48,52. Map SOURCE keys only: 13/14/30
         // still need GU 86/87/85. The brush kit has its own 25...28 above.
-        for kit in [0, 1, 8, 16, 24, 25, 32, 40, 48] {
+        for kit in [0, 1, 8, 16, 24, 25, 27, 32, 40, 48] {
             let base = kit * 128
             if kit != 40 {
                 t[base + 25] = 38

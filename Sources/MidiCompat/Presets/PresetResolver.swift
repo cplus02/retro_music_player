@@ -186,15 +186,16 @@ public struct PresetResolver: Sendable {
     /// remap tables. `CompatEngine.init` warms them via `PresetTables.warm()`.
     public func select(_ query: PresetQuery, in catalog: PresetCatalog) -> PresetSelection {
         let program = query.program & 0x7F
-        let drum = isDrumQuery(query, generalUserOnly: catalog.generalUserOnly)
-        if catalog.generalUserOnly, query.standard == .gs, !drum,
+        let drum = isDrumQuery(query)
+        if catalog.hasGeneralUserSource, query.standard == .gs, !drum,
            let msb = query.cc0, msb < 126, program >= 120 {
-            if let exact = catalog.lookup(bank: msb, program: program) {
+            if let exact = lookupMelodic(bank: msb, program: program, in: catalog) {
                 return selected(exact, bank: msb, program: program, query: query,
                                 program: program, isDrum: false, kind: nil)
             }
             if let family = GeneralUserMap.gsFamily(msb, program),
-               let hit = catalog.lookup(bank: family.bank, program: family.program) {
+               let hit = lookupMelodic(bank: family.bank, program: family.program, in: catalog),
+               catalog.isSourceGeneralUser(hit.source) {
                 return selected(hit, bank: family.bank, program: family.program, query: query,
                                 program: program, isDrum: false, kind: .staticTableRemap)
             }
@@ -226,11 +227,29 @@ public struct PresetResolver: Sendable {
         case .gm2:
             if query.cc0 == 121 {
                 let lsb = query.cc32 ?? 0
-                var candidates = Candidates()
-                if catalog.generalUserOnly, let bank = GeneralUserMap.gm2Bank(lsb, program) {
-                    candidates.append(bank: bank, program: program, kind: .staticTableRemap)
+                if lsb != 120,
+                    let exact = lookupMelodic(bank: lsb, program: program, in: catalog),
+                    !catalog.isSourceGeneralUser(exact.source)
+                {
+                    return selected(
+                        exact, bank: lsb, program: program, query: query,
+                        program: program, isDrum: false, kind: nil
+                    )
                 }
-                candidates.append(bank: lsb, program: program, kind: nil)
+                if catalog.hasGeneralUserSource,
+                    let bank = GeneralUserMap.gm2Bank(lsb, program),
+                    let hit = lookupMelodic(bank: bank, program: program, in: catalog),
+                    catalog.isSourceGeneralUser(hit.source)
+                {
+                    return selected(
+                        hit, bank: bank, program: program, query: query,
+                        program: program, isDrum: false, kind: .staticTableRemap
+                    )
+                }
+                var candidates = Candidates()
+                if lsb != 120 {
+                    candidates.append(bank: lsb, program: program, kind: nil)
+                }
                 candidates.append(
                     bank: 0, program: program, kind: lsb == 0 ? nil : .variationToCapital
                 )
@@ -250,17 +269,39 @@ public struct PresetResolver: Sendable {
             let msb = query.cc0 ?? 0
             let sub = msb & 0x78  // S02 Spike 3: sub-capital retained.
             var candidates = Candidates()
-            if catalog.generalUserOnly, msb == 126 || msb == 127 {
-                let target = GeneralUserMap.cm(msb, program)
-                candidates.append(bank: target.bank, program: target.program, kind: .staticTableRemap)
-                if target.bank != 0 {
-                    candidates.append(bank: 0, program: target.program, kind: .variationToCapital)
+            if msb == 126 || msb == 127 {
+                if let exact = lookupMelodic(bank: msb, program: program, in: catalog),
+                    !catalog.isSourceGeneralUser(exact.source)
+                {
+                    return selected(
+                        exact, bank: msb, program: program, query: query,
+                        program: program, isDrum: false, kind: nil
+                    )
                 }
-                // Never descend into GU bank 120 (percussion) on a melodic part.
-                return selectChain(
-                    candidates, query: query, program: program, isDrum: false,
-                    catalog: catalog, missReason: .missingMelodicPreset
-                )
+                if catalog.hasGeneralUserSource {
+                    let target = GeneralUserMap.cm(msb, program)
+                    if let hit = lookupMelodic(bank: target.bank, program: target.program, in: catalog) {
+                        let kind: PresetFallbackInfo.Kind =
+                            catalog.isSourceGeneralUser(hit.source)
+                            ? .staticTableRemap : .variationToCapital
+                        return selected(
+                            hit, bank: target.bank, program: target.program, query: query,
+                            program: program, isDrum: false, kind: kind)
+                    }
+                    if target.bank != 0,
+                        let hit = lookupMelodic(bank: 0, program: target.program, in: catalog)
+                    {
+                        return selected(
+                            hit, bank: 0, program: target.program, query: query,
+                            program: program, isDrum: false, kind: .variationToCapital)
+                    }
+                    // Never descend into GU bank 120 (percussion) on a melodic part.
+                    return PresetSelection(
+                        source: PresetSourceID(rawValue: 0), bank: 0, program: program, name: "",
+                        unresolved: .missingMelodicPreset, fallbackKind: nil,
+                        requestedCC0: query.cc0, requestedCC32: query.cc32,
+                        requestedProgram: program, isDrum: false)
+                }
             }
             candidates.append(bank: msb, program: program, kind: nil)
             if sub != msb, sub != 0 {
@@ -274,14 +315,55 @@ public struct PresetResolver: Sendable {
                 catalog: catalog, missReason: .missingMelodicPreset
             )
         case .xg:
-            if catalog.generalUserOnly,
-                let target = GeneralUserMap.voice(query.cc0 ?? 0, query.cc32 ?? 0, program)
-                    ?? GeneralUserMap.extraXG(query.cc0 ?? 0, query.cc32 ?? 0, program),
-                let hit = catalog.lookup(bank: target.bank, program: target.program)
-            {
-                return selected(
-                    hit, bank: target.bank, program: target.program, query: query,
-                    program: program, isDrum: false, kind: .staticTableRemap)
+            if catalog.hasGeneralUserSource, !catalog.hasNonGUXGSource {
+                let msb = query.cc0 ?? 0
+                let lsb = query.cc32 ?? 0
+                var skipGURemap = false
+                if msb == 64 {
+                    if let hit = catalog.lookup(bank: 64, program: program),
+                        !catalog.isSourceGeneralUser(hit.source)
+                    {
+                        skipGURemap = true
+                    } else if let hit = catalog.lookup(bank: 127, program: program),
+                        !catalog.isSourceGeneralUser(hit.source)
+                    {
+                        skipGURemap = true
+                    }
+                } else if msb == 0, lsb == 0,
+                    let exact = lookupMelodic(bank: 0, program: program, in: catalog),
+                    !catalog.isSourceGeneralUser(exact.source)
+                {
+                    return selected(
+                        exact, bank: 0, program: program, query: query,
+                        program: program, isDrum: false, kind: nil
+                    )
+                }
+                if !skipGURemap {
+                    if let target = GeneralUserMap.voice(msb, lsb, program),
+                        let hit = lookupMelodic(bank: target.bank, program: target.program, in: catalog),
+                        catalog.isSourceGeneralUser(hit.source)
+                    {
+                        let kind: PresetFallbackInfo.Kind?
+                        if msb == 0 && lsb == 0 && target.bank == 0 && target.program == program {
+                            kind = nil
+                        } else if target.bank == 0 && target.program == program {
+                            kind = .variationToCapital
+                        } else {
+                            kind = .staticTableRemap
+                        }
+                        return selected(
+                            hit, bank: target.bank, program: target.program, query: query,
+                            program: program, isDrum: false, kind: kind)
+                    }
+                    if let target = GeneralUserMap.extraXG(msb, lsb, program),
+                        let hit = lookupMelodic(bank: target.bank, program: target.program, in: catalog),
+                        catalog.isSourceGeneralUser(hit.source)
+                    {
+                        return selected(
+                            hit, bank: target.bank, program: target.program, query: query,
+                            program: program, isDrum: false, kind: .approxMapping)
+                    }
+                }
             }
             if query.cc0 == 64 {
                 return selectSFX(query, program: program, catalog: catalog)
@@ -289,9 +371,9 @@ public struct PresetResolver: Sendable {
             // Melodic: CC32-driven (CC0 is 0 on conforming files; any other
             // non-SFX MSB is treated as garbage, same spirit as the GM1 rule).
             let lsb = query.cc32 ?? 0
-            if !catalog.isXGArranged,
+            if lsb != 0, (query.cc0 ?? 0) == 0, !catalog.isXGArranged,
                 let mapped = PresetTables.xgToGSBank(xgLSB: lsb, program: program),
-                let hit = catalog.lookup(bank: mapped, program: program)
+                let hit = lookupMelodic(bank: mapped, program: program, in: catalog)
             {
                 return selected(
                     hit, bank: mapped, program: program, query: query,
@@ -315,7 +397,8 @@ public struct PresetResolver: Sendable {
                 candidates.append(bank: lsb, program: program, kind: nil)
             }
             candidates.append(
-                bank: 0, program: program, kind: lsb == 0 ? nil : .variationToCapital
+                bank: 0, program: program,
+                kind: ((query.cc0 ?? 0) == 0 && lsb == 0) ? nil : .variationToCapital
             )
             return selectChain(
                 candidates, query: query, program: program, isDrum: false,
@@ -356,7 +439,7 @@ public struct PresetResolver: Sendable {
 
     // MARK: - Drums
 
-    private func isDrumQuery(_ query: PresetQuery, generalUserOnly: Bool) -> Bool {
+    private func isDrumQuery(_ query: PresetQuery) -> Bool {
         if query.isDrumPart { return true }
         switch query.standard {
         case .xg:
@@ -364,8 +447,8 @@ public struct PresetResolver: Sendable {
         case .gm2:
             return query.cc0 == 120
         case .gs:
-            // Preserve the legacy kit convention for third-party catalogs only.
-            return !generalUserOnly && query.cc0 == 127
+            // Per Roland GS spec, melodic channels never become drum parts via CC0=127.
+            return false
         case .gm1, .mt32:
             return false
         }
@@ -375,12 +458,35 @@ public struct PresetResolver: Sendable {
         _ query: PresetQuery, program: UInt8, catalog: PresetCatalog
     ) -> PresetSelection {
         var candidates = Candidates()
-        if query.standard == .xg, catalog.generalUserOnly,
+        if query.standard == .xg, catalog.hasGeneralUserSource, !catalog.hasNonGUXGSource,
             let kit = GeneralUserMap.kit(query.cc0, program)
         {
+            let nativeBank: UInt8 = query.cc0 == 126 ? 126 : 127
+            if let exact = catalog.lookup(bank: nativeBank, program: program),
+                !catalog.isSourceGeneralUser(exact.source)
+            {
+                return selected(
+                    exact, bank: nativeBank, program: program, query: query,
+                    program: program, isDrum: true, kind: nil)
+            }
+            if query.cc0 != 126, program != 56,
+                let customKit = catalog.lookup(bank: 128, program: program),
+                !catalog.isSourceGeneralUser(customKit.source)
+            {
+                return selected(
+                    customKit, bank: 128, program: program, query: query,
+                    program: program, isDrum: true, kind: .variationToCapital)
+            }
             if query.cc0 == 126 { candidates.append(bank: 126, program: program, kind: nil) }
-            candidates.append(
-                bank: 128, program: GeneralUserMap.preset(kit), kind: .staticTableRemap)
+            let mappedProg = GeneralUserMap.preset(kit)
+            if let hit = catalog.lookup(bank: 128, program: mappedProg),
+                catalog.isSourceGeneralUser(hit.source)
+            {
+                return selected(
+                    hit, bank: 128, program: mappedProg, query: query,
+                    program: program, isDrum: true, kind: .staticTableRemap)
+            }
+            candidates.append(bank: 128, program: 0, kind: .kitToStandard)
         } else if query.standard == .xg, query.cc0 == 126 {
             // SFX kits have different key maps from regular drums at 127/128.
             candidates.append(bank: 126, program: program, kind: nil)
@@ -505,6 +611,12 @@ public struct PresetResolver: Sendable {
         }
     }
 
+    private func lookupMelodic(bank: UInt8, program: UInt8, in catalog: PresetCatalog) -> PresetHit? {
+        guard let hit = catalog.lookup(bank: bank, program: program) else { return nil }
+        if bank == 120 && catalog.isSourceBank120Drum(hit.source) { return nil }
+        return hit
+    }
+
     private func selectChain(
         _ candidates: Candidates,
         query: PresetQuery, program: UInt8, isDrum: Bool,
@@ -512,9 +624,14 @@ public struct PresetResolver: Sendable {
         missReason: MissingPresetReason
     ) -> PresetSelection {
         for i in 0..<candidates.count {
-            if let hit = catalog.lookup(bank: candidates.bank(i), program: candidates.program(i)) {
+            let bank = candidates.bank(i)
+            let prog = candidates.program(i)
+            let hit = isDrum
+                ? catalog.lookup(bank: bank, program: prog)
+                : lookupMelodic(bank: bank, program: prog, in: catalog)
+            if let hit {
                 return selected(
-                    hit, bank: candidates.bank(i), program: candidates.program(i),
+                    hit, bank: bank, program: prog,
                     query: query, program: program, isDrum: isDrum,
                     kind: candidates.kind(i)
                 )

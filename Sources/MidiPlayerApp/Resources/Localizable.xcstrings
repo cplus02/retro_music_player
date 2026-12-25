@@ -16704,6 +16704,29 @@
         }
       }
     },
+    "insp.applied.recipe": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合成配方（GeneralUser GS）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synthesized Recipe (GeneralUser GS)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合成レシピ（GeneralUser GS）"
+          }
+        }
+      }
+    },
     "insp.row.applied": {
       "extractionState": "manual",
       "localizations": {
@@ -20780,6 +20803,54 @@
         "zh-Hant": { "stringUnit": { "state": "translated", "value": "此 App 內缺少 RMPInstaller/install.sh，無法安裝。請改用官方壓縮檔內的 App 重新安裝後再試；不要從原始碼目錄執行。" } },
         "en": { "stringUnit": { "state": "translated", "value": "This app is missing RMPInstaller/install.sh, so installation cannot continue. Reinstall the app from the official archive and try again; do not run this from a source checkout." } },
         "ja": { "stringUnit": { "state": "translated", "value": "このアプリには RMPInstaller/install.sh がないため、インストールできません。公式アーカイブ内のアプリを再インストールして再試行してください。ソースツリーからは実行しないでください。" } }
+      }
+    },
+    "source.fluidsynth.section": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "FluidSynth 實驗性選項" } },
+        "en": { "stringUnit": { "state": "translated", "value": "FluidSynth Experimental Options" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "FluidSynth 実験的設定" } }
+      }
+    },
+    "source.fluidsynth.profx": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "ProFX 效果器（GS／XG，實驗性）" } },
+        "en": { "stringUnit": { "state": "translated", "value": "ProFX Effects (GS/XG, Experimental)" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ProFX エフェクト（GS／XG・実験的）" } }
+      }
+    },
+    "source.fluidsynth.profx.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "開啟後以 ProFX 模擬 GS／XG 系統與插入效果、Plate／Delay 殘響與鼓鍵參數；關閉時完全使用 FluidSynth 原生效果。" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Enable ProFX for GS/XG system and insertion effects, Plate/Delay reverb, and per-key drum parameters. Off uses native FluidSynth." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "オンにすると ProFX で GS／XG のシステム・インサーション効果、Plate／Delay リバーブ、ドラムキー制御を処理します。オフ時は FluidSynth 標準動作になります。" } }
+      }
+    },
+    "source.fluidsynth.guMapping": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "GeneralUser GS 專屬音色對應（實驗性）" } },
+        "en": { "stringUnit": { "state": "translated", "value": "GeneralUser GS Voice Mapping (Experimental)" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "GeneralUser GS 専用音色マッピング（実験的）" } }
+      }
+    },
+    "source.fluidsynth.guMapping.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "開啟後為內建 GeneralUser GS 套用專屬變體對照、特殊音效配方與 XG 鼓鍵對應；關閉時與其他 SoundFont 走相同選音路徑。" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Enable GeneralUser GS-specific variation tables, virtual SFX recipes, and XG drum-key mapping. Off uses the same standard resolution as other SoundFonts." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "オンにすると内蔵 GeneralUser GS 専用のバリエーション対照、効果音レシピ、XG ドラムキー変換を適用します。オフ時は他の SoundFont と同じ選音経路になります。" } }
+      }
+    },
+    "source.fluidsynth.footer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "預設皆為開啟；關閉可回復 FluidSynth 原生效果與標準選音路徑。僅影響 FluidSynth，不影響 88emu、MT-32、S-MU2000、FM、OPNA 或聆聽音場。" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Both are on by default; turn off for native FluidSynth playback and standard SoundFont selection. Applies only to FluidSynth; native emulators and SoundStage are unaffected." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "既定ではどちらもオンです。オフにすると FluidSynth 標準動作・通常の選音経路に戻ります。FluidSynth のみに適用され、88emu・MT-32・S-MU2000・FM・OPNA や音場には影響しません。" } }
       }
     }
   },

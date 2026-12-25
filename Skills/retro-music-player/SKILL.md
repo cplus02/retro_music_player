@@ -1,6 +1,6 @@
 ---
 name: retro-music-player
-description: Control Retro Music Player on macOS through the `rmp` CLI. Use for music search, playback, queue control, status, listening effects (soundstage), FM/OPL3 modes and WOPL sound banks, and managing saved playlists (播放清單), including creating, editing, reordering, playing, importing and exporting M3U lists.
+description: Control Retro Music Player on macOS through the `rmp` CLI. Use for music search, playback, queue control, status, listening effects (soundstage), FM/OPL3 modes and WOPL sound banks, FluidSynth ProFX and GeneralUser mapping switches, and managing saved playlists (播放清單), including creating, editing, reordering, playing, importing and exporting M3U lists.
 ---
 
 # Retro Music Player (`rmp`)
@@ -95,6 +95,27 @@ it over another synth. Use them only for an explicit settings request.
 `bank reset` restores the bundled bank without changing mode. Verify with
 `synth fm status --json`; check `synth list --json` for session selection.
 If FM commands are absent from capabilities, report that the running app
+needs updating; never edit preferences directly.
+
+## FluidSynth (ProFX & GeneralUser mapping, experimental)
+
+Check `rmp synth fluidsynth status --json` first. Both toggles are **experimental**: `data.proFX` (bool) and
+`data.generalUserMapping` (bool) both default to `on` (`true`); turning them
+off gives native FluidSynth and standard SoundFont resolution. `data.active` (bool) tells
+whether FluidSynth is the live backend, not whether audio is playing.
+
+Choose only the requested action:
+
+```sh
+rmp synth fluidsynth status --json
+rmp synth fluidsynth profx on|off|toggle --json
+rmp synth fluidsynth gu-mapping on|off|toggle --json
+```
+
+Changes **persist** in the app's Sound Source settings and apply live when
+FluidSynth is active without switching away from another synth. Use them only
+for an explicit settings request. Verify with `synth fluidsynth status --json`.
+If these commands are absent from capabilities, report that the running app
 needs updating; never edit preferences directly.
 
 ## Listening effects (音場)

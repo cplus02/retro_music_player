@@ -26,6 +26,8 @@ struct BackendBuildContext: Sendable {
     var oplBankPath: String? = nil
     /// OPL3 synthesis mode for ymf262 (default `.professional`).
     var oplMode: OPL3Mode = .professional
+    /// FluidSynth options (default `.default`).
+    var fluidOptions: FluidSynthOptions = .default
 }
 
 /// A built + configured backend, ready to go live on the control side.
@@ -134,7 +136,7 @@ struct LiveBackendFactory: BackendFactory {
                 backend: backend, catalogs: [:], mt32ROMSet: nil,
                 resolvedID: .emu88, fmNotice: nil)
         case .fluidsynth:
-            let backend = FluidSynthBackend()
+            let backend = FluidSynthBackend(options: context.fluidOptions)
             // §5：App 一律走動態取樣載入（載歌時先 pin 歌用到的 preset）。
             // 環境變數僅供離線位元比對／診斷強制回靜態，預設為動態。
             let dynamic =

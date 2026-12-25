@@ -23,13 +23,16 @@ enum PlayCommand {
         let needsStack = CLIFlags.needsSoundFontStack(backendSelection)
         let stack = needsStack ? DefaultSoundFont.resolve(explicit: flags["sf2"]) : []
         guard !needsStack || !stack.isEmpty else { return 1 }
+        let fluidOptions = CLIFlags.fluidOptions(flags)
         let engine = MIDIPlayerEngine(
             soundFontProfile: SoundFontProfile(defaultStack: stack,
                 isDefaultStack: flags["sf2"] == nil && ProcessInfo.processInfo.environment["MIDI_PLAYER_SF2"] == nil),
-            startAudio: true
+            startAudio: true,
+            fluidOptions: fluidOptions
         )
         var options = LoadOptions()
         options.backend = backendSelection
+        options.fluidOptions = fluidOptions
         options.auUnit = CLIFlags.auUnit(flags)
         options.mt32ROMDirectory = flags["mt32-rom"].map { URL(fileURLWithPath: $0) }
         options.mt32MachineID = flags["mt32-machine"]

@@ -130,26 +130,34 @@ private func resolved(_ answer: PresetAnswer) -> ResolvedPreset {
             .diagnostic == nil)
 }
 
-@Test func gsBank127SelectsDrumChain() {
-    let catalog = PresetCatalog(entries: [
+@Test func gsBank127SelectsMelodicNeverDrums() {
+    let resolver = PresetResolver()
+    let drumOnly = PresetCatalog(entries: [
         entry(topSource, 128, 9, "Roomish"), entry(topSource, 128, 0, "Standard"),
+        entry(topSource, 120, 9, "Room Kit"),
     ])
-    let r = resolved(
-        PresetResolver().resolve(
-            PresetQuery(standard: .gs, cc0: 127, program: 9), in: catalog
-        ))
-    #expect(r.bank == 128 && r.program == 9)
+    let q = PresetQuery(standard: .gs, cc0: 127, program: 9)
+    #expect(resolver.resolve(q, in: drumOnly).resolution == .unresolved(reason: .missingMelodicPreset))
+
+    let withMelodic = PresetCatalog(entries: [
+        entry(topSource, 0, 9, "Glockenspiel"),
+        entry(topSource, 128, 9, "Roomish"),
+        entry(topSource, 120, 9, "Room Kit"),
+    ])
+    let sel = resolver.select(q, in: withMelodic)
+    #expect(!sel.isDrum && sel.bank == 0 && sel.program == 9)
+    #expect(sel.fallbackKind == .variationToCapital)
 }
 
 @Test func gsProgram56StillSelectsSFXKit() {
     // Contrast with the XG guard: in GS space bank 128 program 56 is the SFX
-    // kit legitimately, so a GS drum query still resolves to it directly.
+    // kit legitimately, so a GS drum-part query still resolves to it directly.
     let catalog = PresetCatalog(entries: [
         entry(topSource, 128, 56, "SFX Kit"), entry(topSource, 128, 0, "Standard"),
     ])
     let r = resolved(
         PresetResolver().resolve(
-            PresetQuery(standard: .gs, cc0: 127, program: 56), in: catalog
+            PresetQuery(standard: .gs, cc0: 127, program: 56, isDrumPart: true), in: catalog
         ))
     #expect(r.bank == 128 && r.program == 56 && r.fallbackDetail == nil)
 }
@@ -301,13 +309,13 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
             PresetQuery(standard: .xg, cc0: 0, cc32: 42, program: 0), in: catalog
         ))
     #expect(r.bank == 0 && r.fallbackDetail?.kind == .variationToCapital)
-    // GS-compatible stack: static table first (LSB 0 → bank 0), then the chain.
+    // GS-compatible stack: exact 0:0:0 resolves cleanly with no fallback; non-zero variations use static table then chain.
     catalog = PresetCatalog(entries: [entry(topSource, 0, 0, "Piano")])
     r = resolved(
         resolver.resolve(
             PresetQuery(standard: .xg, cc0: 0, cc32: 0, program: 0), in: catalog
         ))
-    #expect(r.bank == 0 && r.fallbackDetail?.kind == .staticTableRemap)
+    #expect(r.bank == 0 && r.fallbackDetail == nil)
     r = resolved(
         resolver.resolve(
             PresetQuery(standard: .xg, cc0: 0, cc32: 41, program: 0), in: catalog
@@ -317,10 +325,10 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
 
 @Test func xgMelodicVariationsUseVerifiedBanks() {
     let mappings: [(UInt8, UInt8, UInt8)] = [
-        (6, 60, 1), (6, 80, 12), (6, 81, 12), (16, 56, 1),
+        (6, 60, 1), (6, 80, 1), (6, 81, 1), (16, 56, 1),
         (18, 0, 8), (18, 57, 1), (27, 62, 8), (32, 4, 8),
         (32, 5, 8), (32, 16, 8), (32, 19, 8), (32, 21, 8),
-        (35, 25, 8), (35, 50, 8), (40, 28, 8), (40, 48, 12),
+        (35, 25, 8), (35, 50, 8), (40, 28, 8), (40, 48, 8),
         (40, 61, 8), (41, 30, 8), (41, 81, 8), (43, 28, 8),
         (64, 27, 12), (64, 98, 1), (64, 117, 8), (66, 80, 8),
         (96, 14, 8), (96, 24, 8), (96, 25, 16), (96, 116, 8),
@@ -553,7 +561,7 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
     #expect(PresetTables.gsKitName(program: 16) == "Power")
     #expect(PresetTables.gsKitName(program: 48) == "Orchestra")
     #expect(PresetTables.gsKitName(program: 56) == "SFX")
-    #expect(PresetTables.gsKitName(program: 2) == nil)
+    #expect(PresetTables.gsKitName(program: 2) == "Standard 3")
     #expect(PresetTables.xgToGSBank(xgLSB: 0, program: 5) == 0)
     #expect(PresetTables.xgToGSBank(xgLSB: 41, program: 5) == nil)
     #expect(PresetTables.xgSFXToGMProgram(sfxProgram: 32) == 122)
@@ -577,8 +585,11 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
     let g = resolver.select(guitar, in: gu)
     #expect(!g.isDrum && g.bank == 8 && g.program == 25)
     #expect(resolver.select(feedback, in: gu).bank == 8)
-    #expect(resolver.select(feedback, in: mixed).bank == 1)
-    #expect(resolver.select(bass, in: mixed).isDrum)
+    #expect(resolver.select(feedback, in: mixed).bank == 8)
+    #expect(resolver.select(feedback, in: mixed).source == topSource)
+    let bMixed = resolver.select(bass, in: mixed)
+    #expect(!bMixed.isDrum && bMixed.bank == 0 && bMixed.program == 43 && bMixed.source == topSource)
+    #expect(bMixed.fallbackKind == .staticTableRemap)
     let kit = PresetQuery(standard: .gs, cc0: 127, program: 56, isDrumPart: true)
     #expect(resolver.select(kit, in: gu).bank == 128)
     let missing = PresetCatalog(entries: [entries.last!])
@@ -587,7 +598,7 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
 
 @Test func generalUserDrumCoverageMatchesMUKeyRanges() {
     let notes = GeneralUserMap.notes
-    for kit in [0, 1, 8, 16, 24, 25, 32, 40, 48] {
+    for kit in [0, 1, 8, 16, 24, 25, 27, 32, 40, 48] {
         let base = kit * 128
         #expect(notes[base + 13] == 86 && notes[base + 14] == 87)
         // Electro and Analog use Filter Snap, not Castanets.
@@ -716,7 +727,7 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
         #expect(voice.bank < 120)
         #expect(presets[Int(voice.bank) * 128 + Int(voice.program)]?.isEmpty == false)
     }
-    for kit in [0, 1, 8, 16, 24, 25, 32, 40, 48, 128, 129] {
+    for kit in [0, 1, 8, 16, 24, 25, 27, 32, 40, 48, 128, 129] {
         let keys = try #require(presets[128 * 128 + Int(GeneralUserMap.preset(kit))])
         for note in 0..<128 {
             let target = GeneralUserMap.notes[kit * 128 + note]
@@ -724,5 +735,260 @@ func xgSFXKitTakesItsOwnBankAndName(program: UInt8) {
                 #expect(keys.contains(Int(target)))
             }
         }
+    }
+}
+
+@Test func gsMelodicNeverHitsBank120DrumKit() {
+    let resolver = PresetResolver()
+    let drumBank120 = PresetCatalog(entries: [
+        entry(topSource, 0, 0, "Piano"),
+        entry(topSource, 0, 1, "Bright Piano"),
+        entry(topSource, 120, 0, "Standard 1 Kit"),
+        entry(topSource, 120, 1, "Standard 2 Kit"),
+        entry(topSource, 120, 127, "CM-64/32L Kit"),
+    ])
+    #expect(drumBank120.isSourceBank120Drum(topSource))
+    for cc0: UInt8 in [120, 121, 125, 127] {
+        let sel = resolver.select(
+            PresetQuery(standard: .gs, cc0: cc0, program: 0), in: drumBank120)
+        #expect(!sel.isDrum && sel.bank == 0 && sel.program == 0)
+    }
+    let gm2 = resolver.select(
+        PresetQuery(standard: .gm2, cc0: 121, cc32: 120, program: 0), in: drumBank120)
+    #expect(!gm2.isDrum && gm2.bank == 0 && gm2.program == 0)
+
+    let melodicBank120 = PresetCatalog(entries: [
+        entry(topSource, 0, 0, "Piano"),
+        entry(topSource, 120, 0, "Synth Pad"),
+    ])
+    #expect(!melodicBank120.isSourceBank120Drum(topSource))
+}
+
+@Test func xgFallbackKindIsHonest() {
+    func gu(_ bank: UInt8, _ program: UInt8, _ name: String) -> PresetEntry {
+        PresetEntry(source: topSource, bank: bank, program: program, name: name, isGeneralUser: true)
+    }
+    let catalog = PresetCatalog(entries: [
+        gu(0, 0, "Acoustic Grand Piano"),
+        gu(0, 4, "Electric Piano 1"),
+        gu(8, 4, "Detuned EP 1"),
+        gu(0, 123, "Bird Tweet"),
+    ])
+    let resolver = PresetResolver()
+    let exact = resolver.select(
+        PresetQuery(standard: .xg, cc0: 0, cc32: 0, program: 0), in: catalog)
+    #expect(exact.bank == 0 && exact.program == 0 && exact.fallbackKind == nil)
+
+    let ksp = resolver.select(
+        PresetQuery(standard: .xg, cc0: 0, cc32: 1, program: 0), in: catalog)
+    #expect(ksp.bank == 0 && ksp.program == 0 && ksp.fallbackKind == .variationToCapital)
+
+    let mapped = resolver.select(
+        PresetQuery(standard: .xg, cc0: 0, cc32: 32, program: 4), in: catalog)
+    #expect(mapped.bank == 8 && mapped.program == 4 && mapped.fallbackKind == .staticTableRemap)
+
+    let extra = resolver.select(
+        PresetQuery(standard: .xg, cc0: 64, cc32: 0, program: 51), in: catalog)
+    #expect(extra.bank == 0 && extra.program == 123 && extra.fallbackKind == .approxMapping)
+
+    let unmappedMSB = resolver.select(
+        PresetQuery(standard: .xg, cc0: 10, cc32: 0, program: 0), in: catalog)
+    #expect(unmappedMSB.bank == 0 && unmappedMSB.program == 0)
+    #expect(unmappedMSB.fallbackKind == .variationToCapital)
+}
+
+@Test func gm2BankCoversAll8NewBank8Variations() {
+    let programs: [UInt8] = [4, 5, 16, 17, 26, 39, 62, 63]
+    var entries: [PresetEntry] = []
+    for pc in programs {
+        entries.append(PresetEntry(source: topSource, bank: 0, program: pc, name: "Cap", isGeneralUser: true))
+        entries.append(PresetEntry(source: topSource, bank: 8, program: pc, name: "Var", isGeneralUser: true))
+    }
+    let catalog = PresetCatalog(entries: entries)
+    let resolver = PresetResolver()
+    for pc in programs {
+        let sel = resolver.select(
+            PresetQuery(standard: .gm2, cc0: 121, cc32: 1, program: pc), in: catalog)
+        #expect(sel.bank == 8 && sel.program == pc && sel.fallbackKind == .staticTableRemap)
+    }
+}
+
+@Test func gsKitNamesIncludeStandard3DanceAndCM64() {
+    #expect(PresetTables.gsKitName(program: 2) == "Standard 3")
+    #expect(PresetTables.gsKitName(program: 26) == "Dance")
+    #expect(PresetTables.gsKitName(program: 127) == "CM-64/32L")
+}
+
+@Test func mixedStackCustomPianoPreservesGUOnOtherChannels() {
+    let custom = PresetSourceID(rawValue: 1)
+    let gu = PresetSourceID(rawValue: 2)
+    let catalog = PresetCatalog(entries: [
+        entry(custom, 0, 0, "Custom Grand"),
+        PresetEntry(source: gu, bank: 0, program: 0, name: "GU Grand", isGeneralUser: true),
+        PresetEntry(source: gu, bank: 11, program: 0, name: "GU Bright", isGeneralUser: true),
+        PresetEntry(source: gu, bank: 0, program: 43, name: "Double Bass", isGeneralUser: true),
+        PresetEntry(source: gu, bank: 8, program: 4, name: "Detuned EP 1", isGeneralUser: true),
+        PresetEntry(source: gu, bank: 0, program: 4, name: "EP 1", isGeneralUser: true),
+    ])
+    #expect(!catalog.generalUserOnly)
+    #expect(catalog.hasGeneralUserSource)
+    #expect(!catalog.hasNonGUXGSource)
+    #expect(catalog.isSourceGeneralUser(gu))
+    #expect(!catalog.isSourceGeneralUser(custom))
+
+    let resolver = PresetResolver()
+    let piano = resolver.select(
+        PresetQuery(standard: .xg, cc0: 0, cc32: 0, program: 0), in: catalog)
+    #expect(piano.source == custom && piano.bank == 0 && piano.program == 0)
+    #expect(piano.fallbackKind == nil)
+
+    let bright = resolver.select(
+        PresetQuery(standard: .xg, cc0: 0, cc32: 40, program: 0), in: catalog)
+    #expect(bright.source == gu && bright.bank == 11 && bright.program == 0)
+    #expect(bright.fallbackKind == .staticTableRemap)
+
+    let bass = resolver.select(
+        PresetQuery(standard: .gs, cc0: 127, program: 56), in: catalog)
+    #expect(bass.source == gu && bass.bank == 0 && bass.program == 43)
+    #expect(bass.fallbackKind == .staticTableRemap)
+
+    let gm2EP = resolver.select(
+        PresetQuery(standard: .gm2, cc0: 121, cc32: 1, program: 4), in: catalog)
+    #expect(gm2EP.source == gu && gm2EP.bank == 8 && gm2EP.program == 4)
+    #expect(gm2EP.fallbackKind == .staticTableRemap)
+
+    // GS CM-64 126:4 maps to (0, 0) Grand Piano. CustomPiano(0:0) wins with
+    // .variationToCapital instead of falling through to GU (0:4) Electric Piano.
+    let cmPiano = resolver.select(
+        PresetQuery(standard: .gs, cc0: 126, program: 4), in: catalog)
+    #expect(cmPiano.source == custom && cmPiano.bank == 0 && cmPiano.program == 0)
+    #expect(cmPiano.fallbackKind == .variationToCapital)
+}
+
+@Test func mixedStackNonGUXGFontDisablesGUXGRemap() {
+    let xgFont = PresetSourceID(rawValue: 1)
+    let gu = PresetSourceID(rawValue: 2)
+    let catalog = PresetCatalog(entries: [
+        entry(xgFont, 127, 0, "XG Standard Kit"),
+        entry(xgFont, 0, 0, "XG Grand"),
+        entry(xgFont, 64, 33, "XG Thunder"),
+        PresetEntry(source: gu, bank: 11, program: 0, name: "GU Bright", isGeneralUser: true),
+        PresetEntry(source: gu, bank: 0, program: 0, name: "GU Grand", isGeneralUser: true),
+        PresetEntry(source: gu, bank: 128, program: 0, name: "GU Standard", isGeneralUser: true),
+        PresetEntry(source: gu, bank: 128, program: 8, name: "GU Room", isGeneralUser: true),
+    ])
+    #expect(catalog.hasGeneralUserSource)
+    #expect(catalog.hasNonGUXGSource)
+
+    let resolver = PresetResolver()
+    let melodic = resolver.select(
+        PresetQuery(standard: .xg, cc0: 0, cc32: 40, program: 0), in: catalog)
+    #expect(melodic.source == xgFont && melodic.bank == 0 && melodic.program == 0)
+    #expect(melodic.fallbackKind == .variationToCapital)
+
+    let drum = resolver.select(
+        PresetQuery(standard: .xg, cc0: 127, program: 0), in: catalog)
+    #expect(drum.source == xgFont && drum.bank == 127 && drum.program == 0)
+    #expect(drum.fallbackKind == nil)
+
+    let sfx = resolver.select(
+        PresetQuery(standard: .xg, cc0: 64, cc32: 0, program: 33), in: catalog)
+    #expect(sfx.source == xgFont && sfx.bank == 64 && sfx.program == 33)
+    #expect(sfx.fallbackKind == nil)
+}
+
+@Test func mixedStackKeepsVirtualRecipesPureGUOnly() {
+    let dls = PresetSourceID(rawValue: 1)
+    let gu = PresetSourceID(rawValue: 2)
+    var recipeEntry = PresetEntry(
+        source: gu, bank: 130, program: 1, name: "GU Recipe", isGeneralUser: true)
+    recipeEntry.recipeAddress = PresetCatalog.recipeAddress(
+        PresetQuery(standard: .xg, cc0: 64, program: 0), drum: false)
+    let catalog = PresetCatalog(entries: [entry(dls, 0, 0, "Embedded Piano"), recipeEntry])
+    #expect(!catalog.generalUserOnly)
+    #expect(catalog.hasGeneralUserSource)
+    #expect(
+        catalog.recipe(PresetQuery(standard: .xg, cc0: 64, program: 0), drum: false) == nil)
+}
+
+@Test func generalUserDrumKeyIsPerSourceInMixedStack() {
+    let custom = PresetSourceID(rawValue: 1)
+    let gu = PresetSourceID(rawValue: 2)
+    let caps: BackendCapabilities = [.presetSelection]
+
+    let customPianoStack = PresetCatalog(entries: [
+        entry(custom, 0, 0, "Custom Piano"),
+        PresetEntry(source: gu, bank: 128, program: 0, name: "GU Standard", isGeneralUser: true),
+    ])
+    var engineA = CompatEngine(profiles: [
+        (standard: .xg, caps: caps, catalogs: [.xg: customPianoStack])
+    ])
+    var output = CompatOutput()
+    engineA.process(
+        .voice(.init(tick: 0, kind: .programChange, channel: 9, port: 0, data1: 0, data2: 0,
+                     payload: .inlineValue(value: 0, length: 0))),
+        into: &output)
+    #expect(engineA.generalUserDrumKey(port: 0, channel: 9, note: 13) == 86)
+
+    let customDrumStack = PresetCatalog(entries: [
+        entry(custom, 128, 0, "Custom Drum"),
+        PresetEntry(source: gu, bank: 128, program: 0, name: "GU Standard", isGeneralUser: true),
+    ])
+    var engineB = CompatEngine(profiles: [
+        (standard: .xg, caps: caps, catalogs: [.xg: customDrumStack])
+    ])
+    engineB.process(
+        .voice(.init(tick: 0, kind: .programChange, channel: 9, port: 0, data1: 0, data2: 0,
+                     payload: .inlineValue(value: 0, length: 0))),
+        into: &output)
+    #expect(engineB.generalUserDrumKey(port: 0, channel: 9, note: 13) == nil)
+}
+
+@Test func xgDanceKitMapsToGeneralUserDanceAndSymphonyStaysStandard() {
+    let custom = PresetSourceID(rawValue: 1)
+    let gu = PresetSourceID(rawValue: 2)
+    let resolver = PresetResolver()
+    func guEntry(_ bank: UInt8, _ program: UInt8, _ name: String) -> PresetEntry {
+        PresetEntry(source: gu, bank: bank, program: program, name: name, isGeneralUser: true)
+    }
+
+    let pureGU = PresetCatalog(entries: [
+        guEntry(128, 0, "Standard 1"),
+        guEntry(128, 26, "Dance"),
+        guEntry(128, 48, "Orchestra"),
+    ])
+    let dance = PresetQuery(standard: .xg, cc0: 127, program: 27, isDrumPart: true)
+    let symphony = PresetQuery(standard: .xg, cc0: 127, program: 48, isDrumPart: true)
+
+    let guDance = resolver.select(dance, in: pureGU)
+    #expect(guDance.isDrum && guDance.bank == 128 && guDance.program == 26)
+    #expect(guDance.fallbackKind == .staticTableRemap)
+
+    let guSymphony = resolver.select(symphony, in: pureGU)
+    #expect(guSymphony.isDrum && guSymphony.bank == 128 && guSymphony.program == 0)
+    #expect(guSymphony.fallbackKind == .staticTableRemap)
+
+    let mixed = PresetCatalog(entries: [
+        entry(custom, 0, 0, "Custom Piano"),
+        guEntry(128, 0, "Standard 1"),
+        guEntry(128, 26, "Dance"),
+        guEntry(128, 48, "Orchestra"),
+    ])
+    let mixedDance = resolver.select(dance, in: mixed)
+    #expect(mixedDance.isDrum && mixedDance.source == gu && mixedDance.bank == 128 && mixedDance.program == 26)
+
+    let nonGU = PresetCatalog(entries: [
+        entry(custom, 128, 0, "Standard 1"),
+        entry(custom, 128, 26, "Dance"),
+        entry(custom, 128, 48, "Orchestra"),
+    ])
+    let offDance = resolver.select(dance, in: nonGU)
+    #expect(offDance.isDrum && offDance.bank == 128 && offDance.program == 0)
+    #expect(offDance.fallbackKind == .kitToStandard)
+
+    #expect(GeneralUserMap.kit(127, 27) == 27)
+    #expect(GeneralUserMap.preset(27) == 26)
+    for key in 85...87 {
+        #expect(GeneralUserMap.notes[27 * 128 + key] == GeneralUserMap.drop)
     }
 }

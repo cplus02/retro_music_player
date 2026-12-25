@@ -1361,3 +1361,24 @@ private let nativeParamCaps = fullCaps.union(.nativeSynthParameters)
         Issue.record("expected noteOff")
     }
 }
+
+@Test func xgDanceKitRemapsDrumKeysWithGeneralUserCatalog() {
+    let gu = PresetSourceID(rawValue: 1)
+    let catalog = PresetCatalog(entries: [
+        PresetEntry(source: gu, bank: 128, program: 0, name: "Standard 1", isGeneralUser: true),
+        PresetEntry(source: gu, bank: 128, program: 26, name: "Dance", isGeneralUser: true),
+    ])
+    var engine = CompatEngine(profiles: [
+        (standard: .xg, caps: [.presetSelection], catalogs: [.xg: catalog])
+    ])
+    var output = CompatOutput()
+    let backend = RecordingBackend(supportedPortCount: 1, capabilities: [.presetSelection])
+    run(&engine, cc(9, 0, 127), backend: backend, output: &output)
+    run(&engine, voice(.programChange, channel: 9, data1: 27), backend: backend, output: &output)
+    #expect(engine.generalUserDrumKey(port: 0, channel: 9, note: 13) == 86)
+    #expect(engine.generalUserDrumKey(port: 0, channel: 9, note: 25) == 38)
+    #expect(engine.generalUserDrumKey(port: 0, channel: 9, note: 36) == 36)
+    for note: UInt8 in [85, 86, 87] {
+        #expect(engine.generalUserDrumKey(port: 0, channel: 9, note: note) == 255)
+    }
+}

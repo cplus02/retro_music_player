@@ -94,6 +94,8 @@ public struct LoadOptions: Sendable, Equatable {
     public var trimLeadingSilence: Bool
     /// Forced lyric/text encoding (nil = auto-detect).
     public var forcedEncoding: String.Encoding?
+    /// Optional FluidSynth options override (nil = engine's saved options).
+    public var fluidOptions: FluidSynthOptions?
 
     public init(
         sequenceMode: SequenceMode = .single(0),
@@ -109,7 +111,8 @@ public struct LoadOptions: Sendable, Equatable {
         mt32ROMDirectory: URL? = nil,
         mt32MachineID: String? = nil,
         trimLeadingSilence: Bool = false,
-        forcedEncoding: String.Encoding? = nil
+        forcedEncoding: String.Encoding? = nil,
+        fluidOptions: FluidSynthOptions? = nil
     ) {
         self.sequenceMode = sequenceMode
         self.standardOverride = standardOverride
@@ -125,6 +128,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.mt32MachineID = mt32MachineID
         self.trimLeadingSilence = trimLeadingSilence
         self.forcedEncoding = forcedEncoding
+        self.fluidOptions = fluidOptions
     }
 }
 

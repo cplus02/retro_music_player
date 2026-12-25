@@ -30,18 +30,20 @@ private func isGeneralUser(_ font: OpaquePointer) -> Bool {
 /// - Returns: catalogs keyed by source (empty when a font yields nothing —
 ///   MIDIPlayerEngine treats empty as "no offer", never as an error).
 public func fluidBuildPresetCatalogs(
-    synth: OpaquePointer, fonts: [(sfontID: Int32, source: PresetSourceID)]
+    synth: OpaquePointer, fonts: [(sfontID: Int32, source: PresetSourceID)],
+    enableGeneralUserMapping: Bool = true
 ) -> [PresetSourceID: PresetCatalog] {
     var out: [PresetSourceID: PresetCatalog] = [:]
     for (sfid, source) in fonts {
         guard let sfont = fluid_synth_get_sfont_by_id(synth, sfid) else { continue }
         let bundled = isGeneralUser(sfont)
+        let useGU = bundled && enableGeneralUserMapping
         var entries: [PresetEntry] = []
         fluid_sfont_iteration_start(sfont)
         while let preset = fluid_sfont_iteration_next(sfont) {
             let bank = fluid_preset_get_banknum(preset)
             let program = fluid_preset_get_num(preset)
-            guard bank >= 0, bank <= 128 || (bundled && bank == 129), program >= 0, program <= 127 else {
+            guard bank >= 0, bank <= 128 || (useGU && bank == 129), program >= 0, program <= 127 else {
                 continue  // outside the SF2/DLS bank space PreScanner models (defensive)
             }
             let name: String
@@ -52,10 +54,11 @@ public func fluidBuildPresetCatalogs(
             }
             entries.append(
                 PresetEntry(
-                    source: source, bank: UInt8(bank), program: UInt8(program), name: name, isGeneralUser: bundled
+                    source: source, bank: UInt8(bank), program: UInt8(program),
+                    name: name, isGeneralUser: useGU, isBundledGeneralUser: bundled
                 ))
         }
-        if bundled {
+        if useGU {
             GeneralUserRecipe.register(font: sfont, source: source, entries: &entries)
         }
         out[source] = PresetCatalog(entries: entries)

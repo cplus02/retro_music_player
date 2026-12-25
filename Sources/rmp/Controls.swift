@@ -66,6 +66,7 @@ final class Controls {
     // surface (older servers), in which case no FM rows are shown
     // and plain synth use keeps working untouched.
     private var fm: Row = [:]
+    private var fluid: Row = [:]
     private var fmBankDraft = ""
     private var skipDraft = ""
 
@@ -124,6 +125,7 @@ final class Controls {
             active = true
             await refreshSynthRows(session: session, announce: false)
             await refreshFM(session: session)
+            await refreshFluid(session: session)
             if let i = synthRows.firstIndex(where: { flag($0, "selected") }) {
                 selected = i
             }
@@ -204,6 +206,10 @@ final class Controls {
             }
         case "x" where mode == .synth && !fm.isEmpty:
             await resetFMBank(session: session)
+        case "p" where mode == .synth && !fluid.isEmpty:
+            await toggleFluidProFX(session: session)
+        case "u" where mode == .synth && !fluid.isEmpty:
+            await toggleFluidGUMapping(session: session)
         case "c" where mode == .export:
             await cancelSelectedJob(session: session)
         default:
@@ -403,6 +409,7 @@ final class Controls {
             let hadFM = !fm.isEmpty
             await refreshSynthRows(session: session, announce: false)
             let fmOK = await refreshFM(session: session)
+            await refreshFluid(session: session)
             if fmOK {
                 setNotice("已重新整理合成器清單與 FM 狀態", session: session)
             } else if hadFM {
@@ -445,6 +452,48 @@ final class Controls {
             return true
         } catch {
             return false
+        }
+    }
+
+    @discardableResult
+    private func refreshFluid(session: Session) async -> Bool {
+        do {
+            let dict = try await callDict(["synth", "fluidsynth", "status"])
+            guard !dict.isEmpty else {
+                fluid = [:]
+                return false
+            }
+            fluid = dict
+            return true
+        } catch {
+            fluid = [:]
+            return false
+        }
+    }
+
+    private func toggleFluidProFX(session: Session) async {
+        guard !fluid.isEmpty else { return }
+        do {
+            let dict = try await callDict(["synth", "fluidsynth", "profx", "toggle"])
+            if !dict.isEmpty { fluid = dict }
+            let state = flag(fluid, "proFX") ? "開啟" : "關閉"
+            setNotice("FluidSynth ProFX 已\(state)（已寫入設定）", session: session)
+        } catch {
+            setNotice("套用失敗：\(error.localizedDescription)", error: true, session: session)
+            await refreshFluid(session: session)
+        }
+    }
+
+    private func toggleFluidGUMapping(session: Session) async {
+        guard !fluid.isEmpty else { return }
+        do {
+            let dict = try await callDict(["synth", "fluidsynth", "gu-mapping", "toggle"])
+            if !dict.isEmpty { fluid = dict }
+            let state = flag(fluid, "generalUserMapping") ? "開啟" : "關閉"
+            setNotice("GeneralUser 專屬對應已\(state)（已寫入設定）", session: session)
+        } catch {
+            setNotice("套用失敗：\(error.localizedDescription)", error: true, session: session)
+            await refreshFluid(session: session)
         }
     }
 
@@ -580,6 +629,10 @@ final class Controls {
                 beginEditing(item.id)
             } else if item.id == "fm:resetBank" {
                 await resetFMBank(session: session)
+            } else if item.id == "fluidProFX" {
+                await toggleFluidProFX(session: session)
+            } else if item.id == "fluidGUMapping" {
+                await toggleFluidGUMapping(session: session)
             } else if item.id.hasPrefix("synth:") {
                 await applySynth(String(item.id.dropFirst(6)), session: session)
             }
@@ -615,6 +668,10 @@ final class Controls {
                 beginEditing(item.id)
             } else if item.id == "fm:resetBank" {
                 if direction > 0 { await resetFMBank(session: session) }
+            } else if item.id == "fluidProFX" {
+                await toggleFluidProFX(session: session)
+            } else if item.id == "fluidGUMapping" {
+                await toggleFluidGUMapping(session: session)
             } else {
                 moveSelection(by: direction, session: session)
             }
@@ -653,6 +710,7 @@ final class Controls {
             await session.updateStatus()
             await refreshSynthRows(session: session, announce: false)
             await refreshFM(session: session)
+            await refreshFluid(session: session)
             if let index = synthRows.firstIndex(where: { str($0, "id") == id }) {
                 selected = index
             }
@@ -983,6 +1041,16 @@ final class Controls {
             items.append(
                 OverlayItem(id: "fm:resetBank", label: "重置 FM 音色庫", value: "內建 DMXOPL3"))
         }
+        if !fluid.isEmpty {
+            items.append(
+                OverlayItem(
+                    id: "fluidProFX", label: "FluidSynth ProFX（實驗性）[p]",
+                    value: flag(fluid, "proFX") ? "開啟" : "關閉"))
+            items.append(
+                OverlayItem(
+                    id: "fluidGUMapping", label: "GeneralUser 專屬對應（實驗性）[u]",
+                    value: flag(fluid, "generalUserMapping") ? "開啟" : "關閉"))
+        }
         return items
     }
 
@@ -1213,9 +1281,11 @@ final class Controls {
         case .skip:
             return "↑↓ 選擇 · ←→ 調整 · 數字輸入秒數 · Enter 套用 · Esc 返回"
         case .synth:
-            return fm.isEmpty
+            let fluidHint = fluid.isEmpty ? "" : " · [p] ProFX · [u] GU對應"
+            return (fm.isEmpty
                 ? "0–5 直切 · ↑↓ 選擇 · Enter 使用 · r 重新整理 · Esc 關閉"
-                : "0–5 直切 · ↑↓ 選擇 · Enter 套用 · m FM 模式 · b 音色庫 · x 重置 · r 更新 · Esc 關閉"
+                : "0–5 直切 · ↑↓ 選擇 · Enter 套用 · m FM 模式 · b 音色庫 · x 重置 · r 更新 · Esc 關閉")
+                + fluidHint
         case .soundstage:
             return "↑↓ 選擇 · ←→ 調整 · Enter 切換或增加 · r 重新整理 · Esc 關閉"
         case .export:

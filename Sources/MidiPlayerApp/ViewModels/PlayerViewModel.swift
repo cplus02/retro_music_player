@@ -34,6 +34,8 @@ public final class PlayerViewModel {
     /// True while an FM mode switch is being applied by the engine
     /// (the settings picker disables itself on this, like backendChanging).
     public private(set) var oplModeChanging = false
+    /// True while FluidSynth option toggles are being applied by the engine.
+    public private(set) var fluidOptionsChanging = false
     /// SoundFont stack editing (debounced apply + rollback); views read it directly.
     public let soundFontEditor: SoundFontEditor
     /// Phase-1 GitHub Releases update reminder coordinator.
@@ -262,7 +264,8 @@ public final class PlayerViewModel {
             self.engine = engine
         } else {
             self.engine = MIDIPlayerEngine(
-                soundFontProfile: initialProfile, startAudio: true
+                soundFontProfile: initialProfile, startAudio: true,
+                fluidOptions: settings.fluidSynthOptions
             )
         }
         self.recentFiles = settings.recentFilePaths.map { URL(fileURLWithPath: $0) }
@@ -343,7 +346,8 @@ public final class PlayerViewModel {
         }
         self.exports.reportErrorAction = { [weak self] error in self?.report(error) }
         self.soundFontEditor.isBackendChanging = { [weak self] in
-            self?.backendChanging ?? false
+            guard let self else { return false }
+            return self.backendChanging || self.oplModeChanging || self.fluidOptionsChanging
         }
         self.transport.currentQueueItem = { [weak self] in self?.queueCoordinator.queue.currentItem
         }
@@ -881,7 +885,7 @@ public final class PlayerViewModel {
         await romSetupTask?.value
         guard !backendChanging else { return false }
         await soundFontEditor.waitForSoundFontEdits()
-        guard !backendChanging, !oplModeChanging else { return false }
+        guard !backendChanging, !oplModeChanging, !fluidOptionsChanging else { return false }
         backendChanging = true
         defer { backendChanging = false }
         await pushOplControls()
@@ -920,7 +924,7 @@ public final class PlayerViewModel {
 
     /// CLI selections must parse before committing; the GUI allows a bundled fallback.
     func applyOplBank(_ url: URL?, validate: Bool = false) async throws {
-        guard !oplModeChanging, !backendChanging else {
+        guard !oplModeChanging, !backendChanging, !fluidOptionsChanging else {
             throw ControlError.busy("FM settings are changing")
         }
         oplModeChanging = true
@@ -951,7 +955,7 @@ public final class PlayerViewModel {
     }
 
     func applyOplMode(_ mode: OPL3Mode) async throws {
-        guard !oplModeChanging, !backendChanging else {
+        guard !oplModeChanging, !backendChanging, !fluidOptionsChanging else {
             throw ControlError.busy("FM settings are changing")
         }
         guard settings.oplMode != mode else { return }
@@ -964,6 +968,38 @@ public final class PlayerViewModel {
         } catch {
             guard settings.oplMode == mode else { return }
             settings.oplMode = previous
+            throw error
+        }
+    }
+
+    public func setFluidProFXEnabled(_ enabled: Bool) async {
+        var next = settings.fluidSynthOptions
+        next.proFXEnabled = enabled
+        do { try await applyFluidSynthOptions(next) } catch { report(error) }
+    }
+
+    public func setFluidGeneralUserMappingEnabled(_ enabled: Bool) async {
+        var next = settings.fluidSynthOptions
+        next.generalUserMappingEnabled = enabled
+        do { try await applyFluidSynthOptions(next) } catch { report(error) }
+    }
+
+    func applyFluidSynthOptions(_ options: FluidSynthOptions) async throws {
+        guard !fluidOptionsChanging, !oplModeChanging, !backendChanging else {
+            throw ControlError.busy("FluidSynth settings are changing")
+        }
+        let previous = settings.fluidSynthOptions
+        guard previous != options else { return }
+        settings.fluidProFXEnabled = options.proFXEnabled
+        settings.fluidGeneralUserMappingEnabled = options.generalUserMappingEnabled
+        fluidOptionsChanging = true
+        defer { fluidOptionsChanging = false }
+        do {
+            try await engine.applyFluidSynthOptions(options)
+        } catch {
+            guard settings.fluidSynthOptions == options else { return }
+            settings.fluidProFXEnabled = previous.proFXEnabled
+            settings.fluidGeneralUserMappingEnabled = previous.generalUserMappingEnabled
             throw error
         }
     }

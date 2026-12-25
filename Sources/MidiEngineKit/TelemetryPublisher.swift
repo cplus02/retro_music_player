@@ -306,17 +306,18 @@ public actor TelemetryPublisher {
                     let peak = peakBuffer[index]
                     // A dedicated SFX kit remains active across pending Bank Selects.
                     let xgSFXKit = live.xgKitBank == 126
-                    let bank = xgSFXKit ? 126 : (live.appliedBank ?? live.lastFallback?.appliedBank ?? live.bankMSB)
+                    let bank = live.appliedBank ?? live.lastFallback?.appliedBank ?? (xgSFXKit ? 126 : live.bankMSB)
                     let program = live.lastFallback?.appliedProgram ?? live.program
-                    let presetKey = (Int(bank) << 8 | Int(program)) << 1 | (xgSFXKit ? 1 : 0)
+                    let requestedProgram = live.program
+                    let presetKey = ((Int(bank) << 8 | Int(program)) << 8 | Int(requestedProgram)) << 1 | (xgSFXKit ? 1 : 0)
                     if index < presetKeyCache.count,
                         presetKeyCache[index] != presetKey
                     {
                         let name = info.catalog.lookup(bank: bank, program: program)?.name
                         if xgSFXKit, name?.isEmpty != false {
                             presetNameCache[index] =
-                                PresetTables.xgKitName(msb: 126, lsb: 0, program: program)
-                                ?? "Program \(Int(program) + 1)"
+                                PresetTables.xgKitName(msb: 126, lsb: 0, program: requestedProgram)
+                                ?? "Program \(Int(requestedProgram) + 1)"
                         } else {
                             presetNameCache[index] = name ?? "Program \(Int(program) + 1)"
                         }
