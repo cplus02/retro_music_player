@@ -46,7 +46,11 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 音量校準與匯出
 
-- **音源電平。** [量測方法與各音源補償值](TestData/Licensed/README.md)以 −27 LUFS 為參考。FluidSynth、專業版 YMF262、S-MU2000、MT-32（依 ROM 機型分 1.x／2.x／CM-32L）、Apple DLS、OPNA 的 PLAY5 和 DK4 各用固定增益，不逐曲調整。不同曲目與音色庫仍會有音量差異。
+- **音源電平。** [量測方法與各音源補償值](TestData/Licensed/README.md)以 −27 LUFS 為參考。FluidSynth、專業版 YMF262、S-MU2000、MT-32（依 ROM 機型分 1.x／2.x／CM-32L）、Apple DLS、OPNA 的 PLAY5 和 DK4 各用固定增益。不同曲目與音色庫仍會有音量差異。
+
+- **逐曲響度平衡（選用，預設關閉）。** 開啟後每首曲子的整體音量會對齊到 −18 LUFS。量測在播放時於背景完成並記錄到 `~/Library/Application Support/MIDIPlayer/loudness-cache.json`，第一次播放不增加載入時間、當次也不會變動音量，下次播放才套用。曲目之間原本的相對音量會被改寫，要不要開由你決定。
+
+- **峰值上限。** 播放與匯出共用同一條聆聽鏈，輸出套用 **−1 dBFS 真峰值**天花板：原本會撞到 0 dBFS 的峰值保留 1 dB 的 inter-sample 餘裕，降低 DAC 重建時的削波。低於天花板的訊號逐位元不變，所以多數曲目聽不出差別。
 
 - **播放。** 首次使用及重設時，EQ 平坦、殘響 0%、立體寬度 100%、耳機交叉混音關閉。升級保留已儲存的設定。曲末殘響尚未消失時，仍可調整主音量與音場；關閉殘響會讓尾音提早淡出。音場關閉時仍保留音源支援的作品效果、電平補償與限幅保護。
 
@@ -130,7 +134,7 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 
 按 `y` 開啟音源面板，再按 `0`～`5` 直接切換，編號與 App 相同，不必按 Enter。`rmp synth use ymf262` 只在本次工作階段選用 FM。`rmp synth fm status` 顯示模式和音色檔。`rmp synth fm mode original` 或 `rmp synth fm mode professional` 切換模式；`rmp synth fm bank "/path/to/bank.wopl"` 選擇音色檔，`rmp synth fm bank reset` 恢復內建音色。模式和音色檔會儲存到「設定 → FM 音源」，不會切換目前音源。
 
-在「設定 → 音源」、TUI `y` 或 CLI 也可分別開關 FluidSynth 的**實驗性**選項：**ProFX（GS／XG 效果器）**與 **GeneralUser GS 專屬音色對應**，兩者預設皆為開啟；關閉可回復原生 FluidSynth 與標準 SoundFont 選音：FluidSynth 另有**音質**設定：「一般」使用 FluidSynth 預設四階內插（與舊版輸出逐位元相同），「高音質」改用 17 階視窗 sinc 內插（`FLUID_INTERP_HIGH`），移調與高音的音像雜訊較低但 CPU 較高；取樣率維持 48 kHz。GUI 在「設定 → 音源」，TUI 按 `q`，CLI 為 `rmp synth fluidsynth quality normal|high|toggle`；切換會重建 FluidSynth，匯出不沿用開始時的設定快照以外的變更。內插器在發音時固定，因此不做無縫中途切換。
+在「設定 → 音源」、TUI `y` 或 CLI 也可分別開關 FluidSynth 的**實驗性**選項：**ProFX（GS／XG 效果器）**與 **GeneralUser GS 專屬音色對應**，兩者預設皆為開啟；關閉可回復原生 FluidSynth 與標準 SoundFont 選音。FluidSynth 另有**音質**設定：「一般」使用 FluidSynth 預設四階內插（與舊版輸出逐位元相同），「高音質」改用 17 階視窗 sinc 內插（`FLUID_INTERP_HIGH`），移調與高音的音像雜訊較低但 CPU 較高；取樣率維持 48 kHz。GUI 在「設定 → 音源」，TUI 按 `q`，CLI 為 `rmp synth fluidsynth quality normal|high|toggle`；切換會重建 FluidSynth，匯出不沿用開始時的設定快照以外的變更。內插器在發音時固定，因此不做無縫中途切換。
 
 
 `rmp synth fluidsynth status`、`rmp synth fluidsynth profx on|off|toggle`、`rmp synth fluidsynth gu-mapping on|off|toggle`。
@@ -211,7 +215,11 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### 出力レベルと書き出し
 
-- **音源別の補正。** [測定方法と補正値](TestData/Licensed/README.md)の基準は −27 LUFS です。FluidSynth、プロフェッショナル版 YMF262、S-MU2000、MT-32（ROM の機種ごとに 1.x／2.x／CM-32L）、Apple DLS、OPNA の PLAY5 と DK4 に個別の固定ゲインを適用します。曲ごとの正規化は行わないため、曲や音色バンクによって音量は異なります。
+- **音源別の補正。** [測定方法と補正値](TestData/Licensed/README.md)の基準は −27 LUFS です。FluidSynth、プロフェッショナル版 YMF262、S-MU2000、MT-32（ROM の機種ごとに 1.x／2.x／CM-32L）、Apple DLS、OPNA の PLAY5 と DK4 に個別の固定ゲインを適用します。曲や音色バンクによって音量は異なります。
+
+- **曲ごとのラウドネス調整（任意・既定はオフ）。** オンにすると各曲の総合音量を −18 LUFS に揃えます。測定は再生中にバックグラウンドで行われ `~/Library/Application Support/MIDIPlayer/loudness-cache.json` に記録され、初回再生では読み込み時間が増えず音量も変わりません（次回の再生から適用）。曲間の相対音量は書き換わるため、有効にするかは任意です。
+
+- **ピーク上限。** 再生と書き出しは同じ経路で **−1 dBFS のトゥルーピーク**天井を適用します。0 dBFS に当たっていたピークに 1 dB の余裕ができ、DAC の再構成時のクリップを減らします。天井以下の信号はビット単位で不変なので、多くの曲では違いは分かりません。
 
 - **再生。** 初回とリセット時は EQ がフラット、リバーブ 0%、ステレオ幅 100%、クロスフィードはオフです。更新時は保存済みの設定を維持します。曲末の余韻が残っている間もマスター音量と音場を調整できます。リバーブをオフにすると余韻が早めにフェードアウトします。音場オフでも音源が対応する曲指定のエフェクト、レベル補正、リミッターは有効です。
 
@@ -295,7 +303,7 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 
 `y` で音源パネルを開き、アプリと同じ番号 `0`～`5` で直接切り替えます。Enter は不要です。`rmp synth use ymf262` は今回のセッションだけ FM を選択します。`rmp synth fm status` で設定を確認し、`rmp synth fm mode original` または `rmp synth fm mode professional` でモードを切り替えます。`rmp synth fm bank "/path/to/bank.wopl"` で音色を選び、`rmp synth fm bank reset` で内蔵音色に戻します。モードと音色は現在の音源を切り替えずにアプリの FM 設定に保存されます。
 
-「設定 → 音源」、TUI の `y`、CLI から FluidSynth の**実験的**設定である **ProFX（GS／XG エフェクト）** と **GeneralUser GS 専用音色マッピング** を個別に切り替えられます。既定ではどちらもオンで、オフにするとネイティブ FluidSynth と標準の SoundFont 音色選択に戻ります：FluidSynth には**音質**設定もあります。「標準」は FluidSynth 既定の 4 次内挿（従来の出力とビット単位で同一）、「高音質」は 17 次ウィンドウド sinc 内挿（`FLUID_INTERP_HIGH`）を使い、移調や高音の補間ノイズを抑えます（CPU 負荷は増加）。サンプルレートは 48 kHz のままです。GUI は「設定 → 音源」、TUI は `q`、CLI は `rmp synth fluidsynth quality normal|high|toggle` です。切り替えると FluidSynth を再構築し、書き出しは開始時の設定を使います。内挿方式は発音時に確定するため、再生中のシームレス切り替えは行いません。
+「設定 → 音源」、TUI の `y`、CLI から FluidSynth の**実験的**設定である **ProFX（GS／XG エフェクト）** と **GeneralUser GS 専用音色マッピング** を個別に切り替えられます。既定ではどちらもオンで、オフにするとネイティブ FluidSynth と標準の SoundFont 音色選択に戻ります。FluidSynth には**音質**設定もあります。「標準」は FluidSynth 既定の 4 次内挿（従来の出力とビット単位で同一）、「高音質」は 17 次ウィンドウド sinc 内挿（`FLUID_INTERP_HIGH`）を使い、移調や高音の補間ノイズを抑えます（CPU 負荷は増加）。サンプルレートは 48 kHz のままです。GUI は「設定 → 音源」、TUI は `q`、CLI は `rmp synth fluidsynth quality normal|high|toggle` です。切り替えると FluidSynth を再構築し、書き出しは開始時の設定を使います。内挿方式は発音時に確定するため、再生中のシームレス切り替えは行いません。
 
 `rmp synth fluidsynth status`、`rmp synth fluidsynth profx on|off|toggle`、`rmp synth fluidsynth gu-mapping on|off|toggle`。
 
@@ -372,7 +380,11 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Output levels and export
 
-- **Calibration.** The [measurements and offsets](TestData/Licensed/README.md) use −27 LUFS as a reference. FluidSynth, YMF262 Professional, S-MU2000, MT-32 (per ROM machine: 1.x, 2.x, CM-32L), Apple DLS and the PLAY5 and DK4 drivers for OPNA each get a fixed gain adjustment. Tracks are not individually normalized, so levels still vary with the music and sound bank.
+- **Calibration.** The [measurements and offsets](TestData/Licensed/README.md) use −27 LUFS as a reference. FluidSynth, YMF262 Professional, S-MU2000, MT-32 (per ROM machine: 1.x, 2.x, CM-32L), Apple DLS and the PLAY5 and DK4 drivers for OPNA each get a fixed gain adjustment, so levels still vary with the music and sound bank.
+
+- **Per-song loudness balance (optional, off by default).** When enabled, each song is aligned to −18 LUFS. Measurement runs in the background while the song plays and is recorded in `~/Library/Application Support/MIDIPlayer/loudness-cache.json`; the first play costs no extra load time and does not change the level, later plays apply it. It rewrites the relative loudness between songs, so enabling it is your choice.
+
+- **Peak ceiling.** Playback and export share one listening chain that applies a **−1 dBFS true-peak** ceiling: peaks that used to hit 0 dBFS keep 1 dB of inter-sample headroom, reducing clipping in D/A reconstruction. Material below the ceiling is bit-identical, so most songs sound the same.
 
 - **Playback.** First launch and reset use flat EQ, 0% reverb, 100% stereo width and no crossfeed. Upgrades retain saved settings. You can adjust volume and soundstage while the reverb tail is still audible. Turning reverb off fades the tail out early. Turning off soundstage effects leaves supported song-authored effects, level compensation and peak limiting intact.
 
@@ -456,7 +468,7 @@ Press `L` or click 曲內, enter the number of rounds (including the first play)
 
 Press `y`, then `0` through `5` to switch synths directly using the same numbers as the app. No Enter required. `rmp synth use ymf262` selects FM for this session only. Check `rmp synth fm status`, switch with `rmp synth fm mode original` or `rmp synth fm mode professional`, and choose a bank with `rmp synth fm bank "/path/to/bank.wopl"`. `rmp synth fm bank reset` restores the bundled bank. Mode and bank changes persist in FM settings without switching the current synth.
 
-In Settings → Sound Source, TUI `y`, or the CLI, you can independently toggle FluidSynth's **experimental** options: **ProFX (GS/XG)** and **GeneralUser GS voice mapping**. Both default to On; turn them off for native FluidSynth and standard SoundFont selection: FluidSynth also has a **Sound Quality** setting. Normal uses FluidSynth's default 4th-order interpolation (bit-identical to earlier releases); High switches to 17th-order windowed sinc (`FLUID_INTERP_HIGH`), which reduces interpolation noise on transposed and high notes at a higher CPU cost. The sample rate stays at 48 kHz. Set it in Settings → Sound Source, with `q` in the TUI, or `rmp synth fluidsynth quality normal|high|toggle`. Switching rebuilds FluidSynth; exports keep the snapshot taken when the export started. The interpolator is fixed at note-on, so changes are not seamless mid-song.
+In Settings → Sound Source, TUI `y`, or the CLI, you can independently toggle FluidSynth's **experimental** options: **ProFX (GS/XG)** and **GeneralUser GS voice mapping**. Both default to On; turn them off for native FluidSynth and standard SoundFont selection. FluidSynth also has a **Sound Quality** setting. Normal uses FluidSynth's default 4th-order interpolation (bit-identical to earlier releases); High switches to 17th-order windowed sinc (`FLUID_INTERP_HIGH`), which reduces interpolation noise on transposed and high notes at a higher CPU cost. The sample rate stays at 48 kHz. Set it in Settings → Sound Source, with `q` in the TUI, or `rmp synth fluidsynth quality normal|high|toggle`. Switching rebuilds FluidSynth; exports keep the snapshot taken when the export started. The interpolator is fixed at note-on, so changes are not seamless mid-song.
 
 `rmp synth fluidsynth status`, `rmp synth fluidsynth profx on|off|toggle`, and `rmp synth fluidsynth gu-mapping on|off|toggle`.
 
