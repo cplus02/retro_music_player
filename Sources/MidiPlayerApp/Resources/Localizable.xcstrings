@@ -20845,6 +20845,22 @@
         "ja": { "stringUnit": { "state": "translated", "value": "オンにすると内蔵 GeneralUser GS 専用のバリエーション対照、効果音レシピ、XG ドラムキー変換を適用します。オフ時は他の SoundFont と同じ選音経路になります。" } }
       }
     },
+    "loudness.balance": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "逐曲響度平衡" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Balance Loudness Across Songs" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "曲ごとのラウドネス調整" } }
+      }
+    },
+    "loudness.balance.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "開啟後每首曲子的整體音量會對齊到相同基準（−27 LUFS），避免過熱的曲目把限幅器壓到出現破音。第一次播放時在背景量測並記錄，下次播放立即套用；量測期間不影響播放。" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Aligns each song's overall level to the same target (−27 LUFS) so hot tracks stop pushing the limiter into distortion. The first play measures in the background and records the result; later plays apply it immediately. Measurement never delays playback." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "曲ごとの総合音量を同じ基準（−27 LUFS）に揃え、音量の大きい曲がリミッターで歪むのを防ぎます。初回再生時にバックグラウンドで測定して記録し、次回以降は即座に適用します。測定は再生を遅らせません。" } }
+      }
+    },
     "source.fluidsynth.quality": {
       "extractionState": "manual",
       "localizations": {

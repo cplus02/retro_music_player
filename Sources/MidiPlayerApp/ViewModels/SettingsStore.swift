@@ -48,6 +48,7 @@ public final class SettingsStore {
         static let fluidProFXEnabled = "fluidProFXEnabled"
         static let fluidGeneralUserMappingEnabled = "fluidGeneralUserMappingEnabled"
         static let fluidQuality = "fluidQuality"
+        static let loudnessBalance = "loudnessBalanceEnabled"
         static let perStandard = "perStandardStacks"
         static let structuredStack = "soundFontEntriesV2"
         static let structuredPerStandard = "perStandardEntriesV2"
@@ -231,6 +232,20 @@ public final class SettingsStore {
         set {
             withMutation(keyPath: \.fluidQuality) {
                 defaults.set(newValue.rawValue, forKey: Key.fluidQuality)
+            }
+        }
+    }
+
+    /// Per-song loudness balance (SharedMixer track gain towards −27 LUFS).
+    /// Default off: it changes the relative level of songs.
+    public var loudnessBalanceEnabled: Bool {
+        get {
+            access(keyPath: \.loudnessBalanceEnabled)
+            return defaults.object(forKey: Key.loudnessBalance) as? Bool ?? false
+        }
+        set {
+            withMutation(keyPath: \.loudnessBalanceEnabled) {
+                defaults.set(newValue, forKey: Key.loudnessBalance)
             }
         }
     }

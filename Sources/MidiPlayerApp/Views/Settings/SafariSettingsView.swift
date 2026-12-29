@@ -286,6 +286,16 @@ private struct SourceSettingsPage: View {
                     )
                 )
                 .help(L10n.tr("ui.5d81bc0761"))
+                Toggle(
+                    L10n.tr("loudness.balance"),
+                    isOn: Binding(
+                        get: { player.settings.loudnessBalanceEnabled },
+                        set: { value in
+                            Task { await player.setLoudnessBalanceEnabled(value) }
+                        }
+                    )
+                )
+                .help(L10n.tr("loudness.balance.help"))
             } header: {
                 Text(L10n.tr("ui.32590f2e04"))
             } footer: {

@@ -333,6 +333,35 @@ struct SoundStageChainTests {
         #expect(quietOpen == quietCapped)
     }
 
+    @Test("track loudness balance scales the mix before the limiter")
+    func trackLoudnessBalance() throws {
+        func play(measured: Float?) throws -> [Float] {
+            let tone = TestToneBackend()
+            tone.amplitude = 0.4  // below the ceiling, so peak ∝ gain
+            let (payload, routing) = try notePayload(offTick: 24_000, tone: tone)
+            let core = EngineRenderCore(output: .processed)
+            core.loadSongStopped(
+                payload.song, backends: [tone], engines: payload.engines,
+                tracker: payload.tracker, router: routing)
+            core.setMixerStopped(MixerSettings())
+            core.setTrackLoudnessStopped(
+                measuredLUFS: measured, targetLUFS: MIDIEngineKitTarget())
+            _ = core.commands.post(.play, generation: 0, timeout: 5)
+            #expect(!core.mixerFailed)
+            return render(core, blocks: uniform(512, count: 30)).l
+        }
+        func MIDIEngineKitTarget() -> Float { -18 }
+        let open = try play(measured: nil)
+        let balanced = try play(measured: -12)  // 6 dB below the target
+        // Skip the 10 ms track-gain ramp: measure the settled tail.
+        let openPeak = peak(open[8_000...])
+        let balancedPeak = peak(balanced[8_000...])
+        #expect(openPeak > 0.2)
+        // −18 − (−12) = −6 dB, so the balanced render sits ~half as loud.
+        let ratio = Double(balancedPeak / openPeak)
+        #expect(ratio > 0.45 && ratio < 0.56, "ratio \(ratio)")
+    }
+
     @Test("same settings: real-time render equals offline export (block size independent)")
     func realtimeEqualsOffline() throws {
         var stage = MixerSettings()

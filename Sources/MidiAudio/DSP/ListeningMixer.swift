@@ -124,6 +124,16 @@ final class ListeningMixer {
         apply()
     }
 
+    /// Per-song loudness gain (SharedMixer's track gain, applied before the
+    /// limiter). `nil` restores the unmodified level. Control side only:
+    /// SharedMixer rejects it while draining, and the caller applies it between
+    /// songs rather than during playback.
+    @discardableResult
+    func setTrackLoudness(measuredLUFS: Float?, targetLUFS: Float) -> Int32 {
+        guard let handle, !failed else { return -999 }
+        return sm_set_track_loudness(handle, measuredLUFS ?? -.infinity, targetLUFS)
+    }
+
     func setGain(_ gain: Float) {
         target.master_gain = gain.isFinite ? max(0, min(2, gain)) : 0
         apply()

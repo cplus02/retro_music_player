@@ -146,6 +146,18 @@ CC 編號用十進位，其餘位址、參數編號用十六進位。下列「�
 - 驗證（本次）：`SoundStageChainTests.outputCeiling`——滿刻度訊號在天花板 −1 下峰值 ≤ 10^(−1/20)，天花板 0 時確實更響（證明旋鈕真的到達混音器），低於天花板的訊號兩種設定逐位元相同。混音相關 9 個 suite 共 64 項全過。
 - CM-32L 測例（《SimCity 2000》《01 Dancing Megalopolis》MT-32 版前 40 秒，processed 路徑）：樣本峰值 −2.87 dBFS、無任何樣本超過 −1 dBFS 上限、估計真峰值 −2.87／−3.15 dBTP（未觸及天花板，屬未壓縮情境）。
 
+### 2026-12-29｜逐曲響度平衡（SharedMixer `sm_set_track_loudness`）
+
+**為什麼**：MT-32 這類音源在混音前的峰值本來就到 +6 dBFS 等級，經過 −7.8 dB 補償後仍在 −1.5 dBFS；使用者把主音量加到 +6 dB 時，`01 Dancing Megalopolis` 這類曲目在 44–60 秒有 64% 的時間限幅器都在工作（最深 −7.7 dB），聽起來就是間歇性的破音。
+
+**做法**：改用 SharedMixer 的逐曲增益（套用點在限制器之前，所以拉低就不會再壓）：
+
+- 設定「逐曲響度平衡」（`loudnessBalanceEnabled`，**預設關閉**）。目標 **−18 LUFS**（常見串流響度基準）：實測《SimCity 2000》《03 The SIM Magic Experience MODE》整合響度為 **−11.86 LUFS**，會被拉低約 6 dB，剛好抵掉主音量 +6 dB 造成的持續限幅；較安靜的曲子會被提升（SharedMixer 上限 +12 dB）。
+- **不在載入時渲染**：第一次播放時，回呼只多做一次 memcpy 把混音輸入寫進無鎖環形緩衝，背景每 250 ms 抽乾送進 `sm_meter`（EBU R128，`sm_meter_add` 屬離線 API，不進回呼）。第二次播放直接套用記錄值，沒有任何分析延遲。
+- **紀錄留存**：`~/Library/Application Support/MIDIPlayer/loudness-cache.json`，鍵為「路徑＋檔案大小＋修改時間」，所以換檔案或編輯過會重新量測。只有聽滿 90%（或未知長度時 60 秒）才寫入，避免半首就定調。
+- 量測中的那一輪維持原本音量；套用發生在**下次播放**（不在曲中跳動）。
+
+**驗證**：`LoudnessBalanceTests`（環形緩衝順序／覆寫、20 dB 差距的 LUFS 排序、靜音回 nil）與 `LoudnessBalanceStoreTests`（JSON 往返、換內容重新量測）通過。未驗：實際套用後的聽感與長曲的累積時間統計。
 ### 歷史驗證（本次未重測下列完整組合）
 
 Release 選定 549 項，545 項直接通過，4 項另用 SC ROM 補跑通過。涵蓋 SC 重新定位、32,000 筆 CC、Type 2 分段、切換回滾、迴圈淡出、MT-32 預載與 XG 鼓鍵。標準重建另加歌曲代次與裝置身分檢查。測試不是所有 MIDI 曲庫的窮舉。

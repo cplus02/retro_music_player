@@ -85,6 +85,21 @@ public final class PlayerViewModel {
     /// Backend that currently owns the live channels (nil until resolved).
     public private(set) var activeBackendID: BackendID?
     /// Shared by the settings pane, quick controls and effect indicators.
+    /// Per-song loudness balance (cached measurement + background meter).
+    let loudness = LoudnessBalanceRunner()
+
+    /// Toggles the per-song loudness balance and applies it to the live song.
+    public func setLoudnessBalanceEnabled(_ enabled: Bool) async {
+        guard settings.loudnessBalanceEnabled != enabled else { return }
+        settings.loudnessBalanceEnabled = enabled
+        guard enabled, let url = songMetadata?.url else {
+            await loudness.disable(engine: engine)
+            return
+        }
+        await loudness.songDidLoad(
+            url: url, enabled: true, duration: songMetadata?.durationSeconds ?? 0,
+            engine: engine)
+    }
     public internal(set) var mixerSettings: MixerSettings
     public var mixerEffectsActive: Bool {
         mixerSettings.reverbMix > 0 || mixerSettings.width != 1 || mixerSettings.crossfeed
@@ -695,6 +710,11 @@ public final class PlayerViewModel {
             guard request == loadRequest else { return .cancelled }
             telemetrySuppressed = false
             songMetadata = metadata
+            // Measured after this song's metadata is installed so the 90%
+            // completeness gate uses the new duration, not the previous one.
+            await loudness.songDidLoad(
+                url: url, enabled: settings.loudnessBalanceEnabled,
+                duration: metadata?.durationSeconds ?? 0, engine: engine)
             recentFiles.removeAll { $0 == url }
             recentFiles.insert(url, at: 0)
             if recentFiles.count > 10 { recentFiles.removeLast() }
@@ -1145,6 +1165,9 @@ public final class PlayerViewModel {
                 for await item in stream {
                     guard let self else { break }
                     self.transport.noteState(item.payload)
+                    if item.payload == .ended {
+                        await self.loudness.finish(engine: self.engine)
+                    }
                 }
             },
             Task { [weak self] in

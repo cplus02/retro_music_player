@@ -374,6 +374,26 @@ public final class EngineRenderCore: @unchecked Sendable {
         listening?.reset()
     }
 
+    // MARK: - Per-song loudness (measured during playback, applied next time)
+
+    /// Frames the render callback copies for the background loudness meter.
+    public let loudnessCapture = LoudnessCapture()
+    private let loudnessCaptureOn = Atomic(false)
+
+    /// Enables/disables copying the mixer input into the capture ring.
+    /// RT-safe (one atomic flag); the ring is reset when enabling.
+    public func setLoudnessCaptureEnabled(_ enabled: Bool) {
+        if enabled { loudnessCapture.reset() }
+        loudnessCaptureOn.store(enabled, ordering: .relaxed)
+    }
+
+    /// Applies a song's measured loudness to SharedMixer's track gain. Only
+    /// meaningful between songs (SharedMixer rejects it mid-drain and during
+    /// playback the level would jump), so no render gate is needed.
+    public func setTrackLoudnessStopped(measuredLUFS: Float?, targetLUFS: Float) {
+        listening?.setTrackLoudness(measuredLUFS: measuredLUFS, targetLUFS: targetLUFS)
+    }
+
     /// Output latency (device + limiter; AudioEngine's AudioEngine sets from hardware).
     public func setOutputLatency(seconds: Double) {
         clock.setOutputLatency(seconds: seconds)
@@ -573,6 +593,9 @@ public final class EngineRenderCore: @unchecked Sendable {
                     }
                     if !sequencer.isAwaitingPacing, let listening {
                         applyListeningTrim(l, r, frames: frames)
+                        if loudnessCaptureOn.load(ordering: .relaxed) {
+                            loudnessCapture.write(left: l, right: r, count: frames)
+                        }
                         listening.process(l, r, frames)
                     }
                     return rms

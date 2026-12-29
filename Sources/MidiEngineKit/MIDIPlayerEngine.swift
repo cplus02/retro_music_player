@@ -1758,6 +1758,30 @@ public actor MIDIPlayerEngine {
         }
     }
 
+    // MARK: - Per-song loudness balance
+
+    /// Target integrated loudness for balanced songs. −18 LUFS is the level
+    /// typical streaming loudness sits at: loud MT-32 arrangements (measured
+    /// −11.9 LUFS) come down ~6 dB, which is exactly what stops the limiter
+    /// from working through the loud passages, while quieter songs are raised
+    /// (SharedMixer caps the boost at 12 dB).
+    public static let loudnessTargetLUFS: Float = -18
+
+    /// Applies a song's measured integrated loudness to SharedMixer's track
+    /// gain. Call between songs (after load, before play); `nil` clears it.
+    public func setTrackLoudness(_ measuredLUFS: Float?) {
+        audio.core.setTrackLoudnessStopped(
+            measuredLUFS: measuredLUFS, targetLUFS: Self.loudnessTargetLUFS)
+    }
+
+    /// Enables copying the mixer input for the background loudness meter.
+    public func setLoudnessCaptureEnabled(_ enabled: Bool) {
+        audio.core.setLoudnessCaptureEnabled(enabled)
+    }
+
+    /// Ring the background meter drains; only valid while capture is enabled.
+    public var loudnessCapture: LoudnessCapture { audio.core.loudnessCapture }
+
     /// Snapshot the v1 controls on the actor; the render command contains no collections.
     public func setMixerSettings(_ settings: MixerSettings) throws {
         let clean = settings.sanitized()
