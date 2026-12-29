@@ -236,6 +236,88 @@ private func minimalDLS() -> Data {
         send(backend, [timed(.noteOff(note: 60, velocity: 64))])
     }
 
+    /// 一般 / 高音質 wiring: `.normal` must reproduce the historical
+    /// 4th-order PCM (an explicit `.normal` equals `.default`), and `.high`
+    /// must actually reach the voice interpolator (same input, different PCM).
+    /// This asserts wiring and the untouched default path — not that HIGH
+    /// sounds better.
+    @Test func fluidQualitySelectsTheInterpolator() throws {
+        func renderNote(_ options: FluidSynthOptions) throws -> [Float] {
+            let backend = try makeBackend(options: options)
+            let catalogs = try backend.loadSoundFontStack([guPath])
+            let gu = try #require(catalogs.keys.first)
+            select(backend, source: gu, bank: 0, program: 0)
+            // Far transposition is the case interpolation order is about.
+            send(backend, [timed(.noteOn(note: 84, velocity: 110))])
+            let out = render(backend, seconds: 0.25)
+            send(backend, [timed(.noteOff(note: 84, velocity: 64))])
+            return out.l
+        }
+        let normal = try renderNote(.default)
+        let explicitNormal = try renderNote(FluidSynthOptions(quality: .normal))
+        let high = try renderNote(FluidSynthOptions(quality: .high))
+
+        #expect(normal == explicitNormal)
+        #expect(normal != high)
+        #expect(maxAbs(normal) > 0.001)
+        #expect(maxAbs(high) > 0.001)
+        #expect(high.allSatisfy { $0.isFinite })
+    }
+
+    /// Block size must not change the signal: the device asks for 64…4096 frame
+    /// chunks while the decimator keeps state across calls.
+    @Test func highQualityIsBlockSizeInvariant() throws {
+        func run(_ block: Int) throws -> [Float] {
+            let backend = try makeBackend(options: FluidSynthOptions(quality: .high))
+            let catalogs = try backend.loadSoundFontStack([guPath])
+            let gu = try #require(catalogs.keys.first)
+            select(backend, source: gu, bank: 0, program: 0)
+            send(backend, [timed(.noteOn(note: 60, velocity: 100))])
+            let out = render(backend, seconds: 0.4, blockSize: block)
+            send(backend, [timed(.noteOff(note: 60, velocity: 64))])
+            return out.l
+        }
+        let small = try run(64)
+        let big = try run(4096)
+        #expect(small.count == big.count)
+        let n = min(small.count, big.count)
+        var maxDiff: Float = 0
+        for i in 0..<n { maxDiff = max(maxDiff, abs(small[i] - big[i])) }
+        #expect(maxDiff < 0.05, "block 64 vs 4096 diverged by \(maxDiff)")
+    }
+
+    /// The GS host effects receive one full internal block. In `.high` that is
+    /// 2× the device block, so their scratch buffers must cover it — a 4096-only
+    /// buffer crashed on GS songs with 4096-frame blocks (memory trap).
+    @Test func gsSystemEffectsCoverTheWholeInternalBlock() {
+        // Guard for the 2026-12-29 crash: the host effects must be able to hold
+        // whatever block the backend hands them. If a future tier renders more
+        // than one device block per call, bufferFrames grows and this fails.
+        #expect(FluidSynthBackend.bufferFrames >= FluidSynthBackend.maxBlockFrames)
+        let effects = GSSystemEffects()
+        effects.configure(sampleRate: 96_000)
+        #expect(effects.bufferCapacity >= FluidSynthBackend.bufferFrames)
+    }
+
+    /// High quality runs at the device rate: full-size blocks must fit, the
+    /// reported rate must stay 48 kHz, and the output must stay finite and audible.
+    @Test func highQualityRunsAtTheDeviceRate() throws {
+        let backend = try makeBackend(options: FluidSynthOptions(quality: .high))
+        #expect(backend.sampleRate == 48_000)
+        let catalogs = try backend.loadSoundFontStack([guPath])
+        let gu = try #require(catalogs.keys.first)
+        select(backend, source: gu, bank: 0, program: 0)
+        send(backend, [timed(.noteOn(note: 60, velocity: 100))])
+        // 4096-frame blocks are the engine's contract maximum.
+        let out = render(backend, seconds: 0.5, blockSize: 4096)
+        send(backend, [timed(.noteOff(note: 60, velocity: 64))])
+        #expect(out.l.count == 24_000)
+        #expect(out.l.allSatisfy { $0.isFinite })
+        #expect(out.r.allSatisfy { $0.isFinite })
+        #expect(maxAbs(out.l) > 0.001)
+        #expect(rms(Array(out.l[4_096...])) > 0.001)
+    }
+
     @Test func guAcousticRecipesResolveOnlyInPureStacks() throws {
         let backend = try makeBackend(options: FluidSynthOptions(generalUserMappingEnabled: true))
         let catalogs = try backend.loadSoundFontStack([guPath])

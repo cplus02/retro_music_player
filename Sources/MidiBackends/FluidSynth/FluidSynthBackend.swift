@@ -51,6 +51,8 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     public static let channelsPerPort = 16
     public static let fluidChannels = 64
     public static let maxBlockFrames = 4096
+    /// Frames the internal buffers must hold (one device-rate block).
+    static var bufferFrames: Int { maxBlockFrames }
     private static let polyphony = 512
     /// Memory-DLS source id（與檔案棧 1...N 不重疊）。
     public static let memoryDLSSource = PresetSourceID(rawValue: 1000)
@@ -97,6 +99,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
     private var masterVols: [LinearSmoothedGain] = []
     private var peaks: [(l: Float, r: Float)] = []
 
+
     // 調音影子（master 與頻道 RPN 相加後送出；FluidSynth 每頻道只有一組 RPN）。
     private var masterFine: [Float] = [0, 0, 0, 0]
     private var masterCoarse: [Int8] = [0, 0, 0, 0]
@@ -136,15 +139,16 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
 
     public init(options: FluidSynthOptions = .default) {
         self.options = options
+        let frames = Self.bufferFrames
         dryBufs = (0..<(Self.outputGroups * 2)).map { _ in
-            let p = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxBlockFrames)
-            p.initialize(repeating: 0, count: Self.maxBlockFrames)
+            let p = UnsafeMutablePointer<Float>.allocate(capacity: frames)
+            p.initialize(repeating: 0, count: frames)
             return p
         }
         outTable = dryBufs.map { Optional($0) }
         fxBufs = (0..<(Self.portCount * 4)).map { _ in
-            let p = UnsafeMutablePointer<Float>.allocate(capacity: Self.maxBlockFrames)
-            p.initialize(repeating: 0, count: Self.maxBlockFrames)
+            let p = UnsafeMutablePointer<Float>.allocate(capacity: frames)
+            p.initialize(repeating: 0, count: frames)
             return p
         }
         fxTable = fxBufs.map { Optional($0) }
@@ -167,11 +171,11 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         while drainOnePending() != nil {}
         pendingSlots.deallocate()
         for p in dryBufs {
-            p.deinitialize(count: Self.maxBlockFrames)
+            p.deinitialize(count: Self.bufferFrames)
             p.deallocate()
         }
         for p in fxBufs {
-            p.deinitialize(count: Self.maxBlockFrames)
+            p.deinitialize(count: Self.bufferFrames)
             p.deallocate()
         }
     }
@@ -208,6 +212,9 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         teardownSynth()
         clearTuningCache()
         currentSampleRate = sampleRate
+        // 高音質只換內插器，取樣率維持裝置速率。2× oversampling 已完成並有測試，
+        // 但使用者回報高音質破音、離線無法重現，先不進產品（見 docs/EFFECTS_AND_MIDI.md §08）。
+        let synthRate = sampleRate
         dynamicLoading = dynamicSampleLoading
         pinnedKeys = []
         clearPending()
@@ -215,7 +222,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             throw EngineError.backendInitFailed("fluid_settings")
         }
         self.settings = settings
-        fluid_settings_setnum(settings, "synth.sample-rate", sampleRate)
+        fluid_settings_setnum(settings, "synth.sample-rate", synthRate)
         fluid_settings_setint(settings, "synth.midi-channels", Int32(Self.fluidChannels))
         fluid_settings_setint(settings, "synth.audio-groups", Int32(Self.outputGroups))
         fluid_settings_setint(settings, "synth.audio-channels", Int32(Self.outputGroups))
@@ -230,11 +237,23 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
         }
         self.synth = synth
         fluidInstallMemoryCallbacks(synth)
+        // Sound-quality tier (Settings → Sound source → FluidSynth). `.normal`
+        // keeps FluidSynth's default 4th-order polynomial interpolation, so the
+        // historical PCM is unchanged. `.high` installs the 17th-order
+        // windowed-sinc interpolator on every channel. Upstream documents
+        // FLUID_INTERP_HIGHEST (25th order) as unusable for real-time use, so
+        // HIGH is the top tier. Runs before any note-on: voices copy the
+        // channel's method when they start.
+        if options.quality == .high {
+            _ = fluid_synth_set_interp_method(synth, -1, Int32(FLUID_INTERP_HIGH.rawValue))
+        }
+        // Host effects run on the synth's own output, so they follow synthRate
+        // and must hold a full 2× block in high quality.
         if options.proFXEnabled {
-            for effects in systemEffects { effects.configure(sampleRate: sampleRate) }
-            for effects in xgEffects { effects.configure(sampleRate: sampleRate) }
+            for effects in systemEffects { effects.configure(sampleRate: synthRate) }
+            for effects in xgEffects { effects.configure(sampleRate: synthRate) }
             for unit in supplemental {
-                unit.configure(sampleRate: sampleRate, maxBlockFrames: Self.maxBlockFrames)
+                unit.configure(sampleRate: synthRate, maxBlockFrames: Self.bufferFrames)
             }
         }
         gsMode = [Bool](repeating: false, count: Self.portCount)
@@ -252,7 +271,7 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
                 Int32(Self.channelsPerPort))
         }
         masterVols = (0..<Self.portCount).map { _ in
-            LinearSmoothedGain(value: 1.0, sampleRate: sampleRate)
+            LinearSmoothedGain(value: 1.0, sampleRate: synthRate)
         }
         masterFine = [0, 0, 0, 0]
         masterCoarse = [0, 0, 0, 0]
@@ -928,6 +947,18 @@ public final class FluidSynthBackend: PeakReportingBackend, ArenaConsumingBacken
             right.initialize(repeating: 0, count: frameCount)
             return
         }
+        renderCore(synth: synth, left: left, right: right, frameCount: frameCount)
+    }
+
+    /// One block at the synth's own rate (the device rate in both tiers).
+    private func renderCore(
+        synth: OpaquePointer,
+        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+        frameCount: Int
+    ) {
+        precondition(
+            frameCount <= Self.maxBlockFrames, "block exceeds 4096 (E17 contract)"
+        )
         for buf in dryBufs {
             buf.initialize(repeating: 0, count: frameCount)
         }

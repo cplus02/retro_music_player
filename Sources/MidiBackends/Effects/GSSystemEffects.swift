@@ -35,8 +35,15 @@ final class GSSystemEffects {
     private var chorusLevel: Float = 1
     private(set) var directReverbGain: Float = 1
 
+    /// Frames this unit can process in one call (the FluidSynth host feeds it
+    /// the synth's own block, which is one device block today).
+    var bufferCapacity: Int { crossInput.count }
+
     func configure(sampleRate: Double) {
-        let count = FluidSynthBackend.maxBlockFrames
+        // Must cover a full internal block. Buffer sizing used to assume 4096
+        // while an oversampling tier handed us 8192 (2026-12-29 crash), so this
+        // follows the backend's block size instead of a constant.
+        let count = FluidSynthBackend.bufferFrames
         crossInput = [Float](repeating: 0, count: count)
         crossL = [Float](repeating: 0, count: count)
         crossR = [Float](repeating: 0, count: count)

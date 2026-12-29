@@ -546,3 +546,44 @@ MT-32 的殘響參數在系統區，SysEx 位址是 `10 00 01`（模式 0–3）
 原本 MT-32 只有 2.x 與 CM-32L 有補償，1.x 是 0 dB。以 `output_level.mid` 重測（`--raw`、34 秒、目標 −27 LUFS）：1.x −19.0～−19.1、2.x −19.2～−19.3、CM-32L −19.2 LUFS，於是補償改為 MT-32 1.x −7.9 dB、2.x −7.7 dB、CM-32L −7.8 dB。CM-32LN 1.00 載入成功但輸出近乎無聲（−70 LUFS），不套補償，另案追蹤。完整表與重測結果見 [TestData/Licensed/README.md](../TestData/Licensed/README.md) 的「音源電平基準 v2」。
 
 依據：`MT32Backend.listeningTrimDB(forDeviceKey:)`、`MT32ListeningTrimTests`、`Vendor/src/gearmulator/source/ronaldo/88emu/88lib/boards/laBoard.cpp`、`Vendor/src/munt/mt32emu/src/Structures.h`、`TestData/Licensed/generated/calibration/output_level.mid`。
+
+## 08　FluidSynth｜音質等級（一般／高音質，2026-12-29）
+
+> 本節只講 FluidSynth 備援路徑的 voice 內插器。原生模擬器（88emu／munt）、FM（ymfm）、OPNA 與聆聽音場不受這個設定影響。
+>
+> **現況（2.4.2，2026-12-29）**：高音質＝17 階 sinc、取樣率維持 48 kHz、內部緩衝 4096 幀。2× oversampling（96 kHz 內部）已完成並有測試，但使用者在 2.4.1 聽到破音、2.4.2 同一段正常，因此**歸因於 96 kHz 這條路徑**（不是緩衝越界，2.4.1 已含該修正），先不進產品；元件保留在 `Sources/MidiBackends/FluidSynth/TwoToOneDecimator.swift`，待隔離後再啟用。若要重新啟用，`FluidSynthBackend.bufferFrames` 必須同時回到 2×，`gsSystemEffectsCoverTheWholeInternalBlock` 會在忘記時失敗。
+
+| 等級 | 實作 | 對聲音的影響 |
+| --- | --- | --- |
+| 一般（預設） | FluidSynth 預設 4 階多項式內插（`FLUID_INTERP_DEFAULT`） | 與 2.3.1 以前的輸出逐位元相同，預設值未移動 |
+| 高音質 | `FLUID_INTERP_HIGH`（17 階視窗 sinc），48 kHz | 移調與高音的內插音像（interpolation image）降低；CPU 較高 |
+
+- **為什麼不是 7 階**：`FLUID_INTERP_7THORDER` 自 FluidSynth 2.6.0 起 deprecated。上游 2025-02 發現它在某些 sample 會產生 ringing，這正是「階數越高越好」的反例。
+- **為什麼不是 25 階**：`FLUID_INTERP_HIGHEST` 被上游文件標為「utterly slow and pretty much unusable for real-time rendering」，播放器不提供，避免使用者選到必然破音訊執行緒的組合。
+- **切換會重建**：內插方式在 note-on 時由 channel 複製給 voice，所以改等級等於重建 FluidSynth 實例，播放中切換會把該曲的發聲重建一次，不是無縫。匯出沿用開始時的設定快照。
+- **2× oversampling 只給 FluidSynth**：`.high` 把 `synth.sample-rate` 設成 2 倍（96 kHz），主機端效果器跟著跑 96 kHz，最後用 `Sources/MidiBackends/FluidSynth/TwoToOneDecimator.swift` 降回 48 kHz（255 taps Kaiser、截止 21.6 kHz、群延遲 1.32 ms）。88emu／munt 的 32 kHz 是硬體真實取樣率，刻意不參與；FM（49,716 Hz）與 OPNA 也不受影響。事件、SysEx pacing、匯出長度仍以 48 kHz 幀計算，只有音源內部換率。
+- **loop 接縫**：FluidSynth 2.6.4 的 sinc 路徑已內建 loop 回繞 guard（`Vendor/src/fluidsynth/src/rvoice/fluid_rvoice_dsp.cpp:594-652` 的 `start_points`／`end_points`）與 `fluid_normalize_loop_phase()`，切到高音質不會讓 loop 接縫變差。
+
+### 驗證（2026-12-29，本機）
+
+- `FluidSynthBackendTests.fluidQualitySelectsTheInterpolator`：同一份 GeneralUser GS、鋼琴、note 84／力度 110、0.25 秒。`.default` 與顯式 `.normal` 的 PCM 逐點相同；`.high` 與 `.normal` 不同，證明設定確實到達 voice 內插器；兩者峰值皆 > 0.001 且全為有限值。此測試只證明接線與預設路徑未移動，不代表高音質「更好聽」。
+- `SettingsStoreTests.fluidQualityDefaultsToNormalAndRoundTrips`：預設 `.normal`、`.high` 可往返、未知字串回退 `.normal`。
+- `FacadeStateMachineTests.applyFluidSynthOptionsHotSwapsLiveFluidSynth`：播放中切 `.high` 會重建並回報新選項，切回 `.default` 回到 `.normal`。
+- `Scripts/check-i18n.py` 868 鍵三語通過；`Scripts/check-architecture.sh` 全數通過。
+
+- `TwoToOneDecimatorTests`（5 項，全過）：每次呼叫（含第一次）都回滿要求的 N 幀；DC 增益 1.000；1 kHz 通過誤差 < 2%；30 kHz 衰減至 < 0.05%（> 66 dB）；23 kHz 仍有 ≥ 26 dB 衰減。
+- `highQualityOversamplesAndStillReportsTheDeviceRate`：`.high` 走 2× 內部速率，4096 幀區塊（引擎上限）可用，`sampleRate` 仍回報 48 kHz，輸出全為有限值且有聲。
+- 耗時（Release，10 秒《One-Winged Angel》，含 GeneralUser GS 載入）：一般 0.81 秒、高音質 2.05／2.06 秒，約 2.5 倍。以此推估高音質仍有約 4.9 倍即時餘裕；這是離線渲染的吞吐量，不等於即時音訊執行緒在 512 複音滿載下的最壞情況。debug 版會把 Swift 端放慢約 20 倍（實測高音質掉到 0.5 倍即時），不能拿 debug 數字判斷可行性。
+
+未驗：主觀 A/B、全曲庫聽感、即時執行緒最壞情況的 CPU 餘裕，以及 1.32 ms 降頻延遲對多後端交叉淡入的影響（目前未補償到 `limiterLatencyFrames`）。
+
+
+### 2026-12-29 修正｜高音質在 GS 曲目破音（緩衝越界）
+
+- 症狀：《Farland Saga (1996)》`GS/00 OPENING.mid` 套用高音質後明顯破音並伴隨延遲感。離線以 Release `midi-cli --fluid-quality high` 重現時直接 `Trace/BPT trap: 5`（exit 133），一般品質正常。
+- 根因：`GSSystemEffects` 的跨聲部殘響暫存以 `FluidSynthBackend.maxBlockFrames`（4096）配置，但 `.high` 每個區塊餵給主機端效果器的是 8192 幀（2× 內部速率）。在 App 內不一定立刻 trap，而是越界覆寫相鄰記憶體，聽起來就是破音與掉音。單音 GM 測例不會走到 GS 跨聲部路徑，所以原本的測試沒抓到。
+- 修正：`GSSystemEffects.configure` 改用 `FluidSynthBackend.bufferFrames`，並新增 `gsSystemEffectsCoverTheWholeInternalBlock`（容量 ≥ 8192）；`PortEffectsUnit` 本來就以 configure 傳入的 `maxBlockFrames` 配置。
+- 修正後量測（同一曲、Release 離線、126 秒）：一般 peak 0.3757／高音質 0.3870，兩者都沒有 |x| ≥ 0.999 的樣本；RMS −27.72／−27.70 dBFS；最大相鄰跳變 0.1274／0.1310（都在 24.13 秒），沒有爆點。
+- 時間差：以互相關量得高音質落後 32 個樣本（0.67 ms），與降頻器群延遲同數量級，不是曲目層級的漂移。
+- **仍未驗**：關閉 ProFX 時兩種音質的相關係數 0.89，開啟 ProFX 後降到 0.66——表示 GS 主機效果層在 96 kHz 下的行為與 48 kHz 不同（音色差異，電平未失控）。這點尚未驗收，暫時不宣稱高音質在 GS 效果上與一般等價。
+

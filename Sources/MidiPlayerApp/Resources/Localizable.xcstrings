@@ -20845,6 +20845,38 @@
         "ja": { "stringUnit": { "state": "translated", "value": "オンにすると内蔵 GeneralUser GS 専用のバリエーション対照、効果音レシピ、XG ドラムキー変換を適用します。オフ時は他の SoundFont と同じ選音経路になります。" } }
       }
     },
+    "source.fluidsynth.quality": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "音質" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Sound Quality" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "音質" } }
+      }
+    },
+    "source.fluidsynth.quality.normal": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "一般" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Normal" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "標準" } }
+      }
+    },
+    "source.fluidsynth.quality.high": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "高音質" } },
+        "en": { "stringUnit": { "state": "translated", "value": "High" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "高音質" } }
+      }
+    },
+    "source.fluidsynth.quality.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "一般使用 FluidSynth 預設的四階內插；高音質改用 17 階視窗 sinc 內插，降低變調與高音的音像雜訊，代價是較高的 CPU。切換會重建 FluidSynth。" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Normal uses FluidSynth's default 4th-order interpolation; High switches to 17th-order windowed sinc, reducing interpolation artifacts on transposed and high notes at a higher CPU cost. Switching rebuilds FluidSynth." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "標準は FluidSynth 既定の 4 次内挿、高音質は 17 次ウィンドウド sinc 内挿を使い、移調・高音の補間ノイズを減らします（CPU 負荷は増加）。切り替えると FluidSynth を再構築します。" } }
+      }
+    },
     "source.fluidsynth.footer": {
       "extractionState": "manual",
       "localizations": {

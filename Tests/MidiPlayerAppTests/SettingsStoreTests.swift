@@ -333,6 +333,23 @@ private struct EphemeralDefaults {
         #expect(store.oplMode == .professional)
     }
 
+    @Test @MainActor func fluidQualityDefaultsToNormalAndRoundTrips() {
+        let ephemeral = EphemeralDefaults()
+        defer { ephemeral.scrub() }
+        let store = SettingsStore(defaults: ephemeral.defaults)
+        #expect(store.fluidQuality == .normal)
+        #expect(store.fluidSynthOptions.quality == .normal)
+
+        store.fluidQuality = .high
+        let reloaded = SettingsStore(defaults: ephemeral.defaults)
+        #expect(reloaded.fluidQuality == .high)
+        #expect(reloaded.fluidSynthOptions.quality == .high)
+
+        // Unknown stored values fall back to the historical tier.
+        ephemeral.defaults.set("bogus", forKey: "fluidQuality")
+        #expect(SettingsStore(defaults: ephemeral.defaults).fluidQuality == .normal)
+    }
+
     @Test @MainActor func fluidSynthOptionsDefaultOnAndRoundTrip() {
         let ephemeral = EphemeralDefaults()
         defer { ephemeral.scrub() }

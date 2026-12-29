@@ -110,7 +110,13 @@ Choose only the requested action:
 rmp synth fluidsynth status --json
 rmp synth fluidsynth profx on|off|toggle --json
 rmp synth fluidsynth gu-mapping on|off|toggle --json
+rmp synth fluidsynth quality normal|high|toggle --json
 ```
+
+`data.quality` is `normal` (FluidSynth's default 4th-order interpolation,
+bit-identical to earlier releases) or `high` (17th-order windowed sinc:
+fewer interpolation artifacts on transposed and high notes, more CPU).
+Changing it rebuilds FluidSynth, so a live song restarts those voices.
 
 Changes **persist** in the app's Sound Source settings and apply live when
 FluidSynth is active without switching away from another synth. Use them only

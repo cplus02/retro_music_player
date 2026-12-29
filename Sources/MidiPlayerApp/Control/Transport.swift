@@ -450,7 +450,7 @@ extension PlayerControlService {
 
     private func synthFluidSynth(_ rest: [String]) async throws -> [String: Any] {
         guard let sub = rest.first else {
-            throw ControlError.invalid("synth fluidsynth needs status|profx|gu-mapping")
+            throw ControlError.invalid("synth fluidsynth needs status|profx|gu-mapping|quality")
         }
         func parseToggle(_ raw: String, current: Bool, label: String) throws -> Bool {
             switch raw {
@@ -474,14 +474,27 @@ extension PlayerControlService {
             next.generalUserMappingEnabled = try parseToggle(
                 rest[1], current: next.generalUserMappingEnabled, label: "gu-mapping")
             try await vm.applyFluidSynthOptions(next)
+        case "quality":
+            try Self.requireCount(rest, 2, "synth fluidsynth quality normal|high|toggle")
+            var next = vm.settings.fluidSynthOptions
+            switch rest[1] {
+            case "normal": next.quality = .normal
+            case "high": next.quality = .high
+            case "toggle": next.quality = next.quality == .high ? .normal : .high
+            default:
+                throw ControlError.invalid(
+                    "synth fluidsynth quality must be normal|high|toggle")
+            }
+            try await vm.applyFluidSynthOptions(next)
         default:
-            throw ControlError.invalid("synth fluidsynth needs status|profx|gu-mapping")
+            throw ControlError.invalid("synth fluidsynth needs status|profx|gu-mapping|quality")
         }
         let active = await vm.engine.liveBackendID() == .fluidsynth
         let opts = vm.settings.fluidSynthOptions
         return [
             "proFX": opts.proFXEnabled,
             "generalUserMapping": opts.generalUserMappingEnabled,
+            "quality": opts.quality.rawValue,
             "active": active,
         ]
     }

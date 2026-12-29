@@ -210,6 +210,8 @@ final class Controls {
             await toggleFluidProFX(session: session)
         case "u" where mode == .synth && !fluid.isEmpty:
             await toggleFluidGUMapping(session: session)
+        case "q" where mode == .synth && !fluid.isEmpty:
+            await toggleFluidQuality(session: session)
         case "c" where mode == .export:
             await cancelSelectedJob(session: session)
         default:
@@ -497,6 +499,19 @@ final class Controls {
         }
     }
 
+    private func toggleFluidQuality(session: Session) async {
+        guard !fluid.isEmpty else { return }
+        do {
+            let dict = try await callDict(["synth", "fluidsynth", "quality", "toggle"])
+            if !dict.isEmpty { fluid = dict }
+            let state = fluidQualityLabel(fluid)
+            setNotice("FluidSynth 音質已設為\(state)（已寫入設定）", session: session)
+        } catch {
+            setNotice("套用失敗：\(error.localizedDescription)", error: true, session: session)
+            await refreshFluid(session: session)
+        }
+    }
+
     private func applyFM(_ args: [String], _ success: String, session: Session) async {
         do {
             let dict = try await callDict(args)
@@ -633,6 +648,8 @@ final class Controls {
                 await toggleFluidProFX(session: session)
             } else if item.id == "fluidGUMapping" {
                 await toggleFluidGUMapping(session: session)
+            } else if item.id == "fluidQuality" {
+                await toggleFluidQuality(session: session)
             } else if item.id.hasPrefix("synth:") {
                 await applySynth(String(item.id.dropFirst(6)), session: session)
             }
@@ -672,6 +689,8 @@ final class Controls {
                 await toggleFluidProFX(session: session)
             } else if item.id == "fluidGUMapping" {
                 await toggleFluidGUMapping(session: session)
+            } else if item.id == "fluidQuality" {
+                await toggleFluidQuality(session: session)
             } else {
                 moveSelection(by: direction, session: session)
             }
@@ -1050,8 +1069,16 @@ final class Controls {
                 OverlayItem(
                     id: "fluidGUMapping", label: "GeneralUser 專屬對應（實驗性）[u]",
                     value: flag(fluid, "generalUserMapping") ? "開啟" : "關閉"))
+            items.append(
+                OverlayItem(
+                    id: "fluidQuality", label: "FluidSynth 音質 [q]",
+                    value: fluidQualityLabel(fluid)))
         }
         return items
+    }
+
+    private func fluidQualityLabel(_ dict: [String: Any]) -> String {
+        (dict["quality"] as? String) == "high" ? "高音質" : "一般"
     }
 
     private func fmModeLabel(_ token: String) -> String {

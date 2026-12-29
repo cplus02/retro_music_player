@@ -130,7 +130,10 @@ GitHub 不支援在 README 內嵌播放器；點縮圖或下方的「在 YouTube
 
 按 `y` 開啟音源面板，再按 `0`～`5` 直接切換，編號與 App 相同，不必按 Enter。`rmp synth use ymf262` 只在本次工作階段選用 FM。`rmp synth fm status` 顯示模式和音色檔。`rmp synth fm mode original` 或 `rmp synth fm mode professional` 切換模式；`rmp synth fm bank "/path/to/bank.wopl"` 選擇音色檔，`rmp synth fm bank reset` 恢復內建音色。模式和音色檔會儲存到「設定 → FM 音源」，不會切換目前音源。
 
-在「設定 → 音源」、TUI `y` 或 CLI 也可分別開關 FluidSynth 的**實驗性**選項：**ProFX（GS／XG 效果器）**與 **GeneralUser GS 專屬音色對應**，兩者預設皆為開啟；關閉可回復原生 FluidSynth 與標準 SoundFont 選音：`rmp synth fluidsynth status`、`rmp synth fluidsynth profx on|off|toggle`、`rmp synth fluidsynth gu-mapping on|off|toggle`。
+在「設定 → 音源」、TUI `y` 或 CLI 也可分別開關 FluidSynth 的**實驗性**選項：**ProFX（GS／XG 效果器）**與 **GeneralUser GS 專屬音色對應**，兩者預設皆為開啟；關閉可回復原生 FluidSynth 與標準 SoundFont 選音：FluidSynth 另有**音質**設定：「一般」使用 FluidSynth 預設四階內插（與舊版輸出逐位元相同），「高音質」改用 17 階視窗 sinc 內插（`FLUID_INTERP_HIGH`），移調與高音的音像雜訊較低但 CPU 較高；取樣率維持 48 kHz。GUI 在「設定 → 音源」，TUI 按 `q`，CLI 為 `rmp synth fluidsynth quality normal|high|toggle`；切換會重建 FluidSynth，匯出不沿用開始時的設定快照以外的變更。內插器在發音時固定，因此不做無縫中途切換。
+
+
+`rmp synth fluidsynth status`、`rmp synth fluidsynth profx on|off|toggle`、`rmp synth fluidsynth gu-mapping on|off|toggle`。
 
 指令會按需背景啟動播放器，透過同一使用者的 Unix socket 操作，不提供 HTTP。`rmp capabilities --json` 列出語法；`rmp watch --json` 每秒輸出狀態。結束碼：0 成功、1 操作失敗、2 參數錯誤、3 找不到、4 需確認、5 忙碌、6 無法連線。僅在確認目標後加 `--yes`。
 
@@ -292,7 +295,9 @@ GitHub の README ではプレイヤーを埋め込めません。サムネイ�
 
 `y` で音源パネルを開き、アプリと同じ番号 `0`～`5` で直接切り替えます。Enter は不要です。`rmp synth use ymf262` は今回のセッションだけ FM を選択します。`rmp synth fm status` で設定を確認し、`rmp synth fm mode original` または `rmp synth fm mode professional` でモードを切り替えます。`rmp synth fm bank "/path/to/bank.wopl"` で音色を選び、`rmp synth fm bank reset` で内蔵音色に戻します。モードと音色は現在の音源を切り替えずにアプリの FM 設定に保存されます。
 
-「設定 → 音源」、TUI の `y`、CLI から FluidSynth の**実験的**設定である **ProFX（GS／XG エフェクト）** と **GeneralUser GS 専用音色マッピング** を個別に切り替えられます。既定ではどちらもオンで、オフにするとネイティブ FluidSynth と標準の SoundFont 音色選択に戻ります：`rmp synth fluidsynth status`、`rmp synth fluidsynth profx on|off|toggle`、`rmp synth fluidsynth gu-mapping on|off|toggle`。
+「設定 → 音源」、TUI の `y`、CLI から FluidSynth の**実験的**設定である **ProFX（GS／XG エフェクト）** と **GeneralUser GS 専用音色マッピング** を個別に切り替えられます。既定ではどちらもオンで、オフにするとネイティブ FluidSynth と標準の SoundFont 音色選択に戻ります：FluidSynth には**音質**設定もあります。「標準」は FluidSynth 既定の 4 次内挿（従来の出力とビット単位で同一）、「高音質」は 17 次ウィンドウド sinc 内挿（`FLUID_INTERP_HIGH`）を使い、移調や高音の補間ノイズを抑えます（CPU 負荷は増加）。サンプルレートは 48 kHz のままです。GUI は「設定 → 音源」、TUI は `q`、CLI は `rmp synth fluidsynth quality normal|high|toggle` です。切り替えると FluidSynth を再構築し、書き出しは開始時の設定を使います。内挿方式は発音時に確定するため、再生中のシームレス切り替えは行いません。
+
+`rmp synth fluidsynth status`、`rmp synth fluidsynth profx on|off|toggle`、`rmp synth fluidsynth gu-mapping on|off|toggle`。
 
 ### 動作環境とインストール
 
@@ -451,7 +456,9 @@ Press `L` or click 曲內, enter the number of rounds (including the first play)
 
 Press `y`, then `0` through `5` to switch synths directly using the same numbers as the app. No Enter required. `rmp synth use ymf262` selects FM for this session only. Check `rmp synth fm status`, switch with `rmp synth fm mode original` or `rmp synth fm mode professional`, and choose a bank with `rmp synth fm bank "/path/to/bank.wopl"`. `rmp synth fm bank reset` restores the bundled bank. Mode and bank changes persist in FM settings without switching the current synth.
 
-In Settings → Sound Source, TUI `y`, or the CLI, you can independently toggle FluidSynth's **experimental** options: **ProFX (GS/XG)** and **GeneralUser GS voice mapping**. Both default to On; turn them off for native FluidSynth and standard SoundFont selection: `rmp synth fluidsynth status`, `rmp synth fluidsynth profx on|off|toggle`, and `rmp synth fluidsynth gu-mapping on|off|toggle`.
+In Settings → Sound Source, TUI `y`, or the CLI, you can independently toggle FluidSynth's **experimental** options: **ProFX (GS/XG)** and **GeneralUser GS voice mapping**. Both default to On; turn them off for native FluidSynth and standard SoundFont selection: FluidSynth also has a **Sound Quality** setting. Normal uses FluidSynth's default 4th-order interpolation (bit-identical to earlier releases); High switches to 17th-order windowed sinc (`FLUID_INTERP_HIGH`), which reduces interpolation noise on transposed and high notes at a higher CPU cost. The sample rate stays at 48 kHz. Set it in Settings → Sound Source, with `q` in the TUI, or `rmp synth fluidsynth quality normal|high|toggle`. Switching rebuilds FluidSynth; exports keep the snapshot taken when the export started. The interpolator is fixed at note-on, so changes are not seamless mid-song.
+
+`rmp synth fluidsynth status`, `rmp synth fluidsynth profx on|off|toggle`, and `rmp synth fluidsynth gu-mapping on|off|toggle`.
 
 ### Requirements and Installation
 

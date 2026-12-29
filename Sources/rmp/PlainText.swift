@@ -90,7 +90,9 @@ enum PlainText {
                 return "FM 音源: \(safe(mode))   Active: \(scalar(d["active"]))\nBank: \(name)"
             }
             if let proFX = d["proFX"], let gu = d["generalUserMapping"] {
-                return "FluidSynth: ProFX \(scalar(proFX))   GU Mapping \(scalar(gu))   Active: \(scalar(d["active"]))"
+                let quality = (d["quality"] as? String) == "high" ? "high" : "normal"
+                return
+                    "FluidSynth: ProFX \(scalar(proFX))   GU Mapping \(scalar(gu))   Quality \(quality)   Active: \(scalar(d["active"]))"
             }
             return fields(d, separator: "\n")
         }

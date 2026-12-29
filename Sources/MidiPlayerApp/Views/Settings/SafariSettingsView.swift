@@ -311,6 +311,20 @@ private struct SourceSettingsPage: View {
                     )
                 )
                 .help(L10n.tr("source.fluidsynth.guMapping.help"))
+                Picker(
+                    L10n.tr("source.fluidsynth.quality"),
+                    selection: Binding(
+                        get: { player.settings.fluidQuality },
+                        set: { value in Task { await player.setFluidQuality(value) } }
+                    )
+                ) {
+                    Text(L10n.tr("source.fluidsynth.quality.normal"))
+                        .tag(FluidSynthQuality.normal)
+                    Text(L10n.tr("source.fluidsynth.quality.high"))
+                        .tag(FluidSynthQuality.high)
+                }
+                .pickerStyle(.segmented)
+                .help(L10n.tr("source.fluidsynth.quality.help"))
             } header: {
                 Text(L10n.tr("source.fluidsynth.section"))
             } footer: {

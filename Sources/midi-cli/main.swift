@@ -47,14 +47,14 @@ import MidiSequencer
               midi-cli inspect <file.mid>
               midi-cli play <file.mid> [--backend auto|fluidsynth|emu88|ymf262|mt32|au|mu2000|opna]
                 [--sf2 <path[|path...]>] [--standard auto|gm|gm2|gs|xg|mt32] [--au <name>]
-                [--no-profx] [--no-gu-mapping]
+                [--no-profx] [--no-gu-mapping] [--fluid-quality normal|high]
                 [--mt32-rom <dir>] [--mt32-machine <id>]
                 [--sequence <index>|all] [--transpose N] [--tempo X]
                 [--loop-count N] [--fade-out S]
               midi-cli render <file.mid> -o out.wav [--format pcm16|pcm24|float32] [--raw]
                 [--loop-count N] [--fade-out S] [--max-seconds S] [--sequence <index>|all]
                 [--standard auto|gm|gm2|gs|xg|mt32] [--backend auto|fluidsynth|emu88|ymf262|mt32|au|mu2000|opna]
-                [--no-profx] [--no-gu-mapping]
+                [--no-profx] [--no-gu-mapping] [--fluid-quality normal|high]
                 [--sf2 <path[|path...]>] [--au <name>] [--mt32-rom <dir>] [--mt32-machine <id>]
               midi-cli fuzz-one <inspect|loadseek|render> <file> [--backend X] [--out wav]
               midi-cli fuzz-batch <inspect|loadseek|render> <listfile> [--backend X]  (dev fuzz, batch 4)
@@ -176,9 +176,21 @@ enum CLIFlags {
             default: return true
             }
         }
+        let quality: FluidSynthQuality
+        switch (flags["fluid-quality"] ?? "normal").lowercased() {
+        case "high": quality = .high
+        default:
+            if let raw = flags["fluid-quality"],
+                !["normal", "1", "0", "off"].contains(raw.lowercased())
+            {
+                fputs("midi-cli: bad --fluid-quality '\(raw)' (using normal)\n", stderr)
+            }
+            quality = .normal
+        }
         return FluidSynthOptions(
             proFXEnabled: boolFlag("profx", "no-profx"),
-            generalUserMappingEnabled: boolFlag("gu-mapping", "no-gu-mapping")
+            generalUserMappingEnabled: boolFlag("gu-mapping", "no-gu-mapping"),
+            quality: quality
         )
     }
 

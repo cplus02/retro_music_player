@@ -47,6 +47,7 @@ public final class SettingsStore {
         static let oplMode = "oplMode"
         static let fluidProFXEnabled = "fluidProFXEnabled"
         static let fluidGeneralUserMappingEnabled = "fluidGeneralUserMappingEnabled"
+        static let fluidQuality = "fluidQuality"
         static let perStandard = "perStandardStacks"
         static let structuredStack = "soundFontEntriesV2"
         static let structuredPerStandard = "perStandardEntriesV2"
@@ -219,10 +220,26 @@ public final class SettingsStore {
         }
     }
 
+    /// FluidSynth sound-quality tier. `.normal` (default) keeps the historical
+    /// 4th-order interpolation; `.high` uses the 17th-order windowed sinc.
+    public var fluidQuality: FluidSynthQuality {
+        get {
+            access(keyPath: \.fluidQuality)
+            return FluidSynthQuality(rawValue: defaults.string(forKey: Key.fluidQuality) ?? "")
+                ?? .normal
+        }
+        set {
+            withMutation(keyPath: \.fluidQuality) {
+                defaults.set(newValue.rawValue, forKey: Key.fluidQuality)
+            }
+        }
+    }
+
     public var fluidSynthOptions: FluidSynthOptions {
         FluidSynthOptions(
             proFXEnabled: fluidProFXEnabled,
-            generalUserMappingEnabled: fluidGeneralUserMappingEnabled
+            generalUserMappingEnabled: fluidGeneralUserMappingEnabled,
+            quality: fluidQuality
         )
     }
 

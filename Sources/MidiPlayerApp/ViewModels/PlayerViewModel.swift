@@ -984,6 +984,14 @@ public final class PlayerViewModel {
         do { try await applyFluidSynthOptions(next) } catch { report(error) }
     }
 
+    /// 一般 / 高音質. Changing this rebuilds the live FluidSynth instance
+    /// (the interpolator is fixed at note-on), exactly like the ProFX toggle.
+    public func setFluidQuality(_ quality: FluidSynthQuality) async {
+        var next = settings.fluidSynthOptions
+        next.quality = quality
+        do { try await applyFluidSynthOptions(next) } catch { report(error) }
+    }
+
     func applyFluidSynthOptions(_ options: FluidSynthOptions) async throws {
         guard !fluidOptionsChanging, !oplModeChanging, !backendChanging else {
             throw ControlError.busy("FluidSynth settings are changing")
@@ -992,6 +1000,7 @@ public final class PlayerViewModel {
         guard previous != options else { return }
         settings.fluidProFXEnabled = options.proFXEnabled
         settings.fluidGeneralUserMappingEnabled = options.generalUserMappingEnabled
+        settings.fluidQuality = options.quality
         fluidOptionsChanging = true
         defer { fluidOptionsChanging = false }
         do {
@@ -1000,6 +1009,7 @@ public final class PlayerViewModel {
             guard settings.fluidSynthOptions == options else { return }
             settings.fluidProFXEnabled = previous.proFXEnabled
             settings.fluidGeneralUserMappingEnabled = previous.generalUserMappingEnabled
+            settings.fluidQuality = previous.quality
             throw error
         }
     }

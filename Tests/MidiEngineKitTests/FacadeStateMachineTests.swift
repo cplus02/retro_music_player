@@ -1639,11 +1639,20 @@ private final class PumpDriver: Sendable {
         #expect(!guBackend.proFXEnabled)
         #expect(guBackend.generalUserMappingEnabled)
 
+        // 一般 / 高音質 rebuilds the same way (the interpolator is fixed at
+        // note-on, so a live song needs a fresh instance).
+        let highQuality = FluidSynthOptions(quality: .high)
+        try await engine.applyFluidSynthOptions(highQuality)
+        #expect(await engine.currentFluidSynthOptions() == highQuality)
+        let highBackend = try #require(await engine.liveFirstBackend() as? FluidSynthBackend)
+        #expect(highBackend.options.quality == .high)
+
         try await engine.applyFluidSynthOptions(.default)
         #expect(await engine.currentFluidSynthOptions() == .default)
         let restoredBackend = try #require(await engine.liveFirstBackend() as? FluidSynthBackend)
         #expect(restoredBackend.proFXEnabled)
         #expect(restoredBackend.generalUserMappingEnabled)
+        #expect(restoredBackend.options.quality == .normal)
     }
 
     @Test func fluidReuseGateMatrix() {
