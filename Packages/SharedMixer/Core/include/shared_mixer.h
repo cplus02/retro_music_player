@@ -8,9 +8,9 @@ extern "C" {
 #endif
 
 #define SM_API_VERSION 1u
-#define SM_SETTINGS_VERSION 1u
+#define SM_SETTINGS_VERSION 2u
 /* 0x00MMmmpp. Compare with sm_library_version() to detect a stale binary. */
-#define SM_LIBRARY_VERSION 0x010200u
+#define SM_LIBRARY_VERSION 0x010400u
 
 typedef struct sm_mixer sm_mixer;
 typedef int32_t sm_status;
@@ -31,9 +31,29 @@ typedef struct sm_settings {
     float width;
     float master_gain;
     uint32_t crossfeed;
+    /* v2 */
+    float output_ceiling_db;  /* -6.0 .. 0.0 dBFS; 0.0 (default) equals pre-v2 behaviour */
 } sm_settings;
 
-#define SM_SETTINGS_DEFAULT { SM_SETTINGS_VERSION, { 0.0f }, 0.0f, 1.0f, 1.0f, 0u }
+#define SM_SETTINGS_DEFAULT { SM_SETTINGS_VERSION, { 0.0f }, 0.0f, 1.0f, 1.0f, 0u, 0.0f }
+
+#define SM_REVERB_VERSION 1u
+/* Reverb space. Fill it from a preset, or choose any values for a custom space. */
+typedef struct sm_reverb_space {
+    uint32_t version;
+    float room_ms; /* size, 10..200 */
+    float decay_s; /* nominal 60 dB decay, 0.3..4 */
+} sm_reverb_space;
+#define SM_REVERB_SPACE_DEFAULT { SM_REVERB_VERSION, 80.0f, 3.0f } /* large hall */
+
+enum {
+    SM_REVERB_SMALL_ROOM = 0,
+    SM_REVERB_CHAMBER_HALL = 1,
+    SM_REVERB_MEDIUM_HALL = 2,
+    SM_REVERB_LARGE_HALL = 3
+};
+/* Pure lookup, any thread. suggested_mix is for sm_settings.reverb_mix. */
+sm_status sm_reverb_preset(uint32_t preset, sm_reverb_space *space, float *suggested_mix);
 
 /* SM_LIBRARY_VERSION of the built library. Callable from any thread. */
 uint32_t sm_library_version(void);
@@ -62,6 +82,8 @@ uint32_t sm_max_tail_frames(const sm_mixer *mixer);
 sm_status sm_set_settings(sm_mixer *mixer, const sm_settings *target);
 /* Like sm_set_settings, but also accepted while draining. */
 sm_status sm_update_settings(sm_mixer *mixer, const sm_settings *target);
+/* Also accepted while draining. The mix stays in sm_settings.reverb_mix. */
+sm_status sm_set_reverb_space(sm_mixer *mixer, const sm_reverb_space *target);
 /* Target -36..-10 LUFS. Pass -INFINITY as measured_lufs to disable. */
 sm_status sm_set_track_loudness(sm_mixer *mixer, float measured_lufs, float target_lufs);
 sm_status sm_reset(sm_mixer *mixer);

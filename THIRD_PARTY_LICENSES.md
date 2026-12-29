@@ -25,7 +25,7 @@ See **GPL/LGPL corresponding source** below for source downloads and rebuild ste
 | libADLMIDI (algorithm provenance only) | upstream master (reference, 2026-12-20) | MIT for `src/models/model_ail.c` & `src/wopl/wopl_file.h`; GPL-3.0-or-later for `src/adlmidi_opl3.cpp` (`do_ops`, rhythm map) | AIL volume model, scale flags & rhythm assignment followed by the Swift driver for user WOPL banks; no libADLMIDI code linked (see below) |
 | GeneralUser GS | 2.0.3 rev.6 | Custom permissive (see below) | Default bundled SoundFont |
 | S-MU2000 (including MAME device code) | `Sources/CMU` | BSD-3-Clause | XG emulation; no Yamaha ROMs included |
-| SharedMixer | 1.2.0 (C API v1), `Packages/SharedMixer` | MIT | Playback and offline audio processing |
+| SharedMixer | 1.4.0 (C API v1), `Packages/SharedMixer` | MIT | Playback and offline audio processing |
 | Signalsmith Basics / Signalsmith DSP | Revisions below | MIT | Reverb and limiter, with DSP headers |
 | STFX | Header included with Basics | BSL-1.0 (Boost Software License) | Effect framework |
 | libbs2b | 3.1.0 | MIT | Headphone crossfeed |
@@ -2157,10 +2157,13 @@ ASIO-enabled standalone binaries without that agreement are distributed under
 GPLv3: https://www.gnu.org/licenses/gpl-3.0.html. This does not change the BSD
 license of the original S-MU2000 source or the licenses of non-ASIO builds.
 
-## SharedMixer 1.2.0 (C API v1) — playback and offline audio processing
+## SharedMixer 1.4.0 (C API v1) — playback and offline audio processing
 
-The SwiftPM source export in `Packages/SharedMixer` (SharedMixer 1.2.0,
-C API v1) includes the following components and notices. Signalsmith Basics is
+The SwiftPM source export in `Packages/SharedMixer` (SharedMixer 1.4.0,
+C API v1) includes the following components and notices. Release 1.4.0 adds a
+true-peak output ceiling (`sm_settings.output_ceiling_db`, settings version 2,
+library version 0x010400); the app sets it to −1 dBFS. Version 1 settings
+snapshots remain accepted. Signalsmith Basics is
 patched to reset the fourth reverb delay and to cache the reverb decay and
 input gains until the decay time or room size changes, so a fixed setting no
 longer repeats the same exponentials and powers on every audio block; libbs2b

@@ -603,6 +603,7 @@ namespace stfx {
 		
 		/// Clears effect buffers and resets parameters
 		void reset() {
+			fadeRatio = 0;
 			for (auto param : params.rangeParams) {
 				param->_libStartFade();
 				param->_libEndBlock();

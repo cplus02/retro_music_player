@@ -302,6 +302,37 @@ struct SoundStageChainTests {
         #expect(peak(protected[...]) <= 1 && peak(protected[...]) > 0.5)
     }
 
+    @Test("true-peak ceiling: −1 dBFS caps loud peaks, quiet audio stays bit-identical")
+    func outputCeiling() throws {
+        func play(amplitude: Float, ceilingDB: Float) throws -> [Float] {
+            let tone = TestToneBackend()
+            tone.amplitude = amplitude
+            let (payload, routing) = try notePayload(offTick: 24_000, tone: tone)
+            let core = EngineRenderCore(output: .processed)
+            core.loadSongStopped(
+                payload.song, backends: [tone], engines: payload.engines,
+                tracker: payload.tracker, router: routing)
+            var settings = MixerSettings()
+            settings.outputCeilingDB = ceilingDB
+            core.setMixerStopped(settings)
+            _ = core.commands.post(.play, generation: 0, timeout: 5)
+            #expect(!core.mixerFailed)
+            return render(core, blocks: uniform(512, count: 30)).l
+        }
+        // Loud material: the default −1 dBFS ceiling must cap it, and the open
+        // ceiling must actually be louder (proving the knob reaches the mixer).
+        let loudOpen = try play(amplitude: 1.5, ceilingDB: 0)
+        let loudCapped = try play(amplitude: 1.5, ceilingDB: MixerSettings.defaultOutputCeilingDB)
+        let bound = Float(pow(10.0, Double(MixerSettings.defaultOutputCeilingDB) / 20.0))
+        #expect(peak(loudCapped[...]) <= bound * 1.0001)
+        #expect(peak(loudOpen[...]) > bound)
+
+        // Quiet material sits below both ceilings and must not be touched.
+        let quietOpen = try play(amplitude: 0.2, ceilingDB: 0)
+        let quietCapped = try play(amplitude: 0.2, ceilingDB: -1)
+        #expect(quietOpen == quietCapped)
+    }
+
     @Test("same settings: real-time render equals offline export (block size independent)")
     func realtimeEqualsOffline() throws {
         var stage = MixerSettings()
