@@ -295,8 +295,9 @@ build_emu88() {
 }
 
 # ymfm (YM2203 + YMF262 register-level cymf262 facade) is built by
-# Scripts/build-ymfm.sh. It has its own pin (commit + SHA-256 in that
-# script, not deps.lock) and always rebuilds: it is 8 small translation
+# Scripts/build-ymfm.sh, which reads its pin (commit + URL + SHA-256) from
+# Scripts/deps.lock like every other vendored dependency. It always rebuilds:
+# it is 8 small translation
 # units, and always rebuilding guarantees Vendor/ never silently keeps a
 # stale YMFM.xcframework (e.g. one still exporting the retired
 # cymfmidi/ymfmidi driver instead of cymf262_*). Offline rebuilds pass

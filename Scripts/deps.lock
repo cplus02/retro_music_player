@@ -66,6 +66,18 @@ DSP56300_SHA256="e10b86c13ceda078a7195a3e72083872957c3148821aa8877fe4510169746a5
 ASMJIT_GIT_COMMIT="3577608cab0bc509f856ebf6e41b2f9d9f71acc4"
 ASMJIT_SHA256="b617a31ba91d4ef8863ee7929e36bdae71dbffb248b2ededd5ea66b9a890224b"
 
+# --- ymfm (BSD-3-Clause, (c) 2021 Aaron Giles): YM2203 + YMF262 engine ---
+# Consumed by Scripts/build-ymfm.sh -> Vendor/Frameworks/YMFM.xcframework.
+# No upstream patches: the archive is used as-is, our C facades live in
+# Scripts/ymfm/ (cym2203.*, cymf262.*).
+YMFM_COMMIT="7c14828549bcfc0fde5347aa32518eb25386d68b"
+YMFM_URL="https://github.com/aaronsgiles/ymfm/archive/$YMFM_COMMIT.tar.gz"
+YMFM_SHA256="d7d4d005bbf0b26ee00eae20609db08b5775e9071e1f47e79e1f1d0d53e10460"
+# ^ measured-20261215 (GitHub publishes no source hash; commit-anchored)
+# Upstream watch 2026-12-29: main HEAD == this pin, so nothing to bump.
+# Open PR #92 (OPN SSG-EG inversion/hold) changes YM2203 SSG-EG behaviour once
+# merged — re-read it before bumping, then rerun the OPL3/OPNA tests.
+
 # --- GeneralUser GS 2.0.3 rev.6 (custom permissive license; redistribution allowed) ---
 GENERALUSER_GS_VERSION="2.0.3-rev6"
 GENERALUSER_GS_DRIVE_ID="12ZzM70Nxnr4vqyUF0bbRKE_HXQgLRNid"

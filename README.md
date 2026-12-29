@@ -46,7 +46,7 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 
 ### 音量校準與匯出
 
-- **音源電平。** [量測方法與各音源補償值](TestData/Licensed/README.md)以 −27 LUFS 為參考。FluidSynth、專業版 YMF262、S-MU2000、MT-32、Apple DLS、OPNA 的 PLAY5 和 DK4 各用固定增益，不逐曲調整。不同曲目與音色庫仍會有音量差異。
+- **音源電平。** [量測方法與各音源補償值](TestData/Licensed/README.md)以 −27 LUFS 為參考。FluidSynth、專業版 YMF262、S-MU2000、MT-32（依 ROM 機型分 1.x／2.x／CM-32L）、Apple DLS、OPNA 的 PLAY5 和 DK4 各用固定增益，不逐曲調整。不同曲目與音色庫仍會有音量差異。
 
 - **播放。** 首次使用及重設時，EQ 平坦、殘響 0%、立體寬度 100%、耳機交叉混音關閉。升級保留已儲存的設定。曲末殘響尚未消失時，仍可調整主音量與音場；關閉殘響會讓尾音提早淡出。音場關閉時仍保留音源支援的作品效果、電平補償與限幅保護。
 
@@ -208,7 +208,7 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 
 ### 出力レベルと書き出し
 
-- **音源別の補正。** [測定方法と補正値](TestData/Licensed/README.md)の基準は −27 LUFS です。FluidSynth、プロフェッショナル版 YMF262、S-MU2000、MT-32、Apple DLS、OPNA の PLAY5 と DK4 に個別の固定ゲインを適用します。曲ごとの正規化は行わないため、曲や音色バンクによって音量は異なります。
+- **音源別の補正。** [測定方法と補正値](TestData/Licensed/README.md)の基準は −27 LUFS です。FluidSynth、プロフェッショナル版 YMF262、S-MU2000、MT-32（ROM の機種ごとに 1.x／2.x／CM-32L）、Apple DLS、OPNA の PLAY5 と DK4 に個別の固定ゲインを適用します。曲ごとの正規化は行わないため、曲や音色バンクによって音量は異なります。
 
 - **再生。** 初回とリセット時は EQ がフラット、リバーブ 0%、ステレオ幅 100%、クロスフィードはオフです。更新時は保存済みの設定を維持します。曲末の余韻が残っている間もマスター音量と音場を調整できます。リバーブをオフにすると余韻が早めにフェードアウトします。音場オフでも音源が対応する曲指定のエフェクト、レベル補正、リミッターは有効です。
 
@@ -367,7 +367,7 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 
 ### Output levels and export
 
-- **Calibration.** The [measurements and offsets](TestData/Licensed/README.md) use −27 LUFS as a reference. FluidSynth, YMF262 Professional, S-MU2000, MT-32, Apple DLS and the PLAY5 and DK4 drivers for OPNA each get a fixed gain adjustment. Tracks are not individually normalized, so levels still vary with the music and sound bank.
+- **Calibration.** The [measurements and offsets](TestData/Licensed/README.md) use −27 LUFS as a reference. FluidSynth, YMF262 Professional, S-MU2000, MT-32 (per ROM machine: 1.x, 2.x, CM-32L), Apple DLS and the PLAY5 and DK4 drivers for OPNA each get a fixed gain adjustment. Tracks are not individually normalized, so levels still vary with the music and sound bank.
 
 - **Playback.** First launch and reset use flat EQ, 0% reverb, 100% stereo width and no crossfeed. Upgrades retain saved settings. You can adjust volume and soundstage while the reverb tail is still audible. Turning reverb off fades the tail out early. Turning off soundstage effects leaves supported song-authored effects, level compensation and peak limiting intact.
 

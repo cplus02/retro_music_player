@@ -14,6 +14,31 @@ public enum MT32DACMode: Sendable, Equatable {
     case accurate
 }
 
+// MARK: - Listening calibration
+
+extension MT32Backend {
+    /// Fixed listening-only trim per LA board type, measured on
+    /// `TestData/Licensed/generated/calibration/output_level.mid` with `--raw`
+    /// against the −27 LUFS target (`TestData/Licensed/README.md`, v2).
+    ///
+    /// Measured 2026-12-29, 48 kHz, 34 s window:
+    /// - MT-32 1.04/1.05/1.06/1.07/BlueRidge: −19.0 … −19.1 LUFS → −7.9 dB
+    /// - MT-32 2.04/2.06/2.07: −19.2 … −19.3 LUFS → −7.7 dB
+    /// - CM-32L 1.00/1.02: −19.2 LUFS → −7.8 dB
+    ///
+    /// CM-32LN boots but produced no audio in that measurement (−70 LUFS), so it
+    /// stays at unity until the device itself is fixed; unmeasured keys stay at
+    /// unity by the same rule.
+    package static func listeningTrimDB(forDeviceKey key: String) -> Float {
+        switch key {
+        case "cm32l": return -7.8
+        case "mt322x": return -7.7
+        case "mt321x": return -7.9
+        default: return 0
+        }
+    }
+}
+
 // MARK: - Emulator seam (real lib + test fake)
 
 /// The synth behind MT32Backend: the 88emu LA board or a test fake.
@@ -46,12 +71,8 @@ private final class Emu88MT32Engine: MT32Emulator, @unchecked Sendable {
     private var synth: Emu88Synth?
     // The measured calibration belongs to the physical LA board, not injected synths.
     var listeningTrimDB: Float {
-        guard let roms else { return -7.7 }
-        switch MT32ROMManager.deviceKey(for: roms) {
-        case "cm32l": return -7.8
-        case "mt322x": return -7.7
-        default: return 0
-        }
+        guard let roms else { return MT32Backend.listeningTrimDB(forDeviceKey: "mt322x") }
+        return MT32Backend.listeningTrimDB(forDeviceKey: MT32ROMManager.deviceKey(for: roms))
     }
     let waitsForWire = true
     var isOpen: Bool { synth != nil }

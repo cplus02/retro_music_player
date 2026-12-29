@@ -1908,3 +1908,32 @@ private func mt32DriveIdle(
             })
     }
 }
+
+// MARK: - Listening calibration (v2, 2026-12-29)
+
+/// Pins the measured per-board trims so a silent change cannot ship. Values come
+/// from `output_level.mid` rendered with `--raw` on 48 kHz, 34 s window, target
+/// −27 LUFS; see `TestData/Licensed/README.md` §音源電平基準 v2.
+@Suite(.serialized) struct MT32ListeningTrimTests {
+    @Test func trimsFollowTheMeasuredBoardFamilies() {
+        // MT-32 1.04/1.05/1.06/1.07/BlueRidge: −19.0 … −19.1 LUFS.
+        #expect(MT32Backend.listeningTrimDB(forDeviceKey: "mt321x") == -7.9)
+        // MT-32 2.04/2.06/2.07: −19.2 … −19.3 LUFS.
+        #expect(MT32Backend.listeningTrimDB(forDeviceKey: "mt322x") == -7.7)
+        // CM-32L 1.00/1.02: −19.2 LUFS.
+        #expect(MT32Backend.listeningTrimDB(forDeviceKey: "cm32l") == -7.8)
+    }
+
+    @Test func unmeasuredDevicesStayAtUnity() {
+        // CM-32LN boots but was silent in the measurement; the trim is not a fix for that.
+        #expect(MT32Backend.listeningTrimDB(forDeviceKey: "cm32ln") == 0)
+        #expect(MT32Backend.listeningTrimDB(forDeviceKey: "") == 0)
+        #expect(MT32Backend.listeningTrimDB(forDeviceKey: "unknown") == 0)
+    }
+
+    @Test func trimsNeverBoost() {
+        for key in ["mt321x", "mt322x", "cm32l", "cm32ln", ""] {
+            #expect(MT32Backend.listeningTrimDB(forDeviceKey: key) <= 0)
+        }
+    }
+}

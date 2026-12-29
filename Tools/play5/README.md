@@ -12,7 +12,7 @@
   - 可重現建置腳本：`Scripts/build-ymfm.sh`（鎖定上游 commit 與 SHA-256，產出 `Vendor/Frameworks/YMFM.xcframework`）
 - **規格與獨立工具（本目錄）**：
   - `play5tomidi.py`：獨立的 PLAY5 `.M` 轉標準 MIDI 命令列工具（僅用 Python 標準函式庫）
-  - `FORMAT.md`、`PLAY5_ENGINE_DESIGN.md`：PLAY5 格式與驅動設計文件
+  - `FORMAT.md`：PLAY5 格式與驅動規格（實作現況見 `Sources/MidiEngineCore/Parser/Play5.swift`、`Sources/MidiBackends/OPNA/Play5ChipDriver.swift`）
   - `dk4/`：DK4 格式規格（`FORMAT.md`、`README.md`）與暫存器追蹤比對工具（`main.swift`、`trace.sh`、`compare.py`）
 
 ## 刻意不納入的素材

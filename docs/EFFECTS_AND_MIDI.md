@@ -127,7 +127,7 @@ CC 編號用十進位，其餘位址、參數編號用十六進位。下列「�
 
 ### 2026-12-24 v2.2.3｜CM-32L v1.02 強音破音
 
-[分層測試與 Munt 對照](CM32L_DAC_DIAGNOSIS.md)：指定曲目 38–40 秒的突變在 88emu 模擬新板 DAC 接線時即已產生。修正前 `.clean` 未作用；現由 `emu88-clean-dac.patch` 在新板進入殘響與 DAC 前對超界值做飽和處理。CM-32L v1.02 的八群異常均降低，混音前最大相鄰跳變從 1.261 降到 0.507；另驗 MT-32 v2.07 匯出。正常範圍不改位元。這不是復刻硬體過載，也不保證消除全部失真；MT-32 1.x 仍保留舊板路徑，缺對應殘響 ROM 未實測。
+[分層測試與 Munt 對照](CM32L_DAC_DIAGNOSIS.md)：指定曲目 38–40 秒的突變在 88emu 模擬新板 DAC 接線時即已產生。修正前 `.clean` 未作用；現由 `emu88-clean-dac.patch` 在新板進入殘響與 DAC 前對超界值做飽和處理。CM-32L v1.02 的八群異常均降低，混音前最大相鄰跳變從 1.261 降到 0.507；另驗 MT-32 v2.07 匯出。正常範圍不改位元。這不是復刻硬體過載，也不保證消除全部失真；MT-32 1.x 仍保留舊板路徑（`laBoard.cpp` 以 `isOldBoard()` 排除 Clean DAC）。2026-12-29 補齊舊板殘響 DSP ROM 後已可實測，殘響與 2.x／CM-32L 同樣會發聲，見 §07。
 
 ### 2026-12-24 v2.2.3｜SharedMixer 1.2.0
 
@@ -521,3 +521,28 @@ CM-32L、MT-32 2.x、SC-55mkII、SC-88、SC-88Pro、SC-8850 的 138–8192 bytes
 </details>
 
 依據：MidiCompat/SysEx/SysExDecoder、CompatEngine、SongPreparer+Events、MidiBackends/Effects/XG*、Scripts/gs-reference、Scripts/emu88/check-rt.sh。協定參考：[Yamaha MU1000／2000 Data List](https://data.yamaha.com/download/files/2073544/)。報告不含 ROM、曲目或音色庫。
+
+## 07　MT-32｜殘響與電平（2026-12-29）
+
+> 這一節是 2026-12-29 的實測，取代先前「MT-32 1.x 缺殘響 ROM 未驗」的說法。量測用 Release `midi-cli`（48 kHz）與 Vendor 版 munt 2.8.6 交叉比對；ROM 為使用者自備，不隨專案散布。
+
+### 殘響在哪、怎麼開
+
+MT-32 的殘響參數在系統區，SysEx 位址是 `10 00 01`（模式 0–3）、`10 00 02`（時間 0–7）、`10 00 03`（等級 0–7），不是 `01 00 0x`。送錯位址時兩個實作都當成未識別位址丟棄，聽起來就像「沒有殘響」。另外，位在 tick 0 的 SysEx 會落在模擬器開機階段被丟棄，必須在開機完成後送出（本機實測第 3 秒可生效）。
+
+| 比較（同一份 MIDI，只改殘響等級） | 88emu | munt 2.8.6 |
+|---|---|---|
+| 單音測例，等級 0 對 7（尾音窗） | 差 23–32 dBFS | 差 35–51 dBFS |
+| 真實曲目，等級 0 對 7（全檔 RMS） | −21～−37 dBFS | −21～−37 dBFS |
+
+三台 MT-32（v1.04／v2.07／CM-32L v1.02）都成立，所以應用程式與 88emu 的殘響路徑沒有問題。
+
+### 仍未解：CC91 part 殘響送量
+
+把 CC91 從 0 改成 127，88emu 與 munt 的輸出都是逐位元相同（即使殘響等級已開到 7）。同一份 MIDI 走 FluidSynth 時 CC91 有明顯尾音，CC7 對 MT-32 也有 −32 dB 反應，因此事件路徑沒問題，缺口只在 part 送量這一層。是實機本來如此或兩邊都未實作，需要實機或錄音佐證，暫不宣稱支援或不支援。
+
+### 電平補償改為依機型
+
+原本 MT-32 只有 2.x 與 CM-32L 有補償，1.x 是 0 dB。以 `output_level.mid` 重測（`--raw`、34 秒、目標 −27 LUFS）：1.x −19.0～−19.1、2.x −19.2～−19.3、CM-32L −19.2 LUFS，於是補償改為 MT-32 1.x −7.9 dB、2.x −7.7 dB、CM-32L −7.8 dB。CM-32LN 1.00 載入成功但輸出近乎無聲（−70 LUFS），不套補償，另案追蹤。完整表與重測結果見 [TestData/Licensed/README.md](../TestData/Licensed/README.md) 的「音源電平基準 v2」。
+
+依據：`MT32Backend.listeningTrimDB(forDeviceKey:)`、`MT32ListeningTrimTests`、`Vendor/src/gearmulator/source/ronaldo/88emu/88lib/boards/laBoard.cpp`、`Vendor/src/munt/mt32emu/src/Structures.h`、`TestData/Licensed/generated/calibration/output_level.mid`。

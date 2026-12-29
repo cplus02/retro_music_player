@@ -18,11 +18,12 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$(cd "$REPO/Scripts/ymfm" && pwd)"
 OUT="$REPO/Vendor/Frameworks/YMFM.xcframework"
 
-# ^ official (https://github.com/aaronsgiles/ymfm, branch main)
-YMFM_COMMIT="7c14828549bcfc0fde5347aa32518eb25386d68b"
-YMFM_URL="https://github.com/aaronsgiles/ymfm/archive/$YMFM_COMMIT.tar.gz"
-# ^ measured-20261215 (GitHub publishes no source hash; commit-anchored)
-YMFM_SHA256="d7d4d005bbf0b26ee00eae20609db08b5775e9071e1f47e79e1f1d0d53e10460"
+# Pin lives in Scripts/deps.lock (single source of truth for vendored deps).
+# shellcheck source=deps.lock
+. "$REPO/Scripts/deps.lock"
+: "${YMFM_COMMIT:?YMFM_COMMIT missing from Scripts/deps.lock}"
+: "${YMFM_URL:?YMFM_URL missing from Scripts/deps.lock}"
+: "${YMFM_SHA256:?YMFM_SHA256 missing from Scripts/deps.lock}"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
