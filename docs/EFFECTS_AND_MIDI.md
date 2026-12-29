@@ -551,7 +551,7 @@ MT-32 的殘響參數在系統區，SysEx 位址是 `10 00 01`（模式 0–3）
 
 > 本節只講 FluidSynth 備援路徑的 voice 內插器。原生模擬器（88emu／munt）、FM（ymfm）、OPNA 與聆聽音場不受這個設定影響。
 >
-> **現況（2.4.2，2026-12-29）**：高音質＝17 階 sinc、取樣率維持 48 kHz、內部緩衝 4096 幀。2× oversampling（96 kHz 內部）已完成並有測試，但使用者在 2.4.1 聽到破音、2.4.2 同一段正常，因此**歸因於 96 kHz 這條路徑**（不是緩衝越界，2.4.1 已含該修正），先不進產品；元件保留在 `Sources/MidiBackends/FluidSynth/TwoToOneDecimator.swift`，待隔離後再啟用。若要重新啟用，`FluidSynthBackend.bufferFrames` 必須同時回到 2×，`gsSystemEffectsCoverTheWholeInternalBlock` 會在忘記時失敗。
+> **現況（2.4.2，2026-12-29）**：高音質＝17 階 sinc、取樣率維持 48 kHz、內部緩衝 4096 幀。2× oversampling（96 kHz 內部）已完成並有測試，但**不進產品**：使用者回報在藍牙耳機下破音＋延遲。根因已確認——96 kHz 讓每個 callback 成本變兩倍（實測 median 0.332→0.920 ms、max 1.263→2.201 ms＠512 幀），本機有線輸出仍有 5 倍餘裕，藍牙與小緩衝（128 幀＝2.667 ms 期距）則會超時（96k max 8.991 ms、48k 0.851 ms），造成掉幀（破音）與時鐘落後（延遲）。訊號本身沒有失真。重新啟用需依裝置期距設門檻（max 區塊耗時 ≤ 期距 50%、藍牙預設不開）並補期距斷言；完整調查見 `docs/INVESTIGATION_96k_distortion.md`。元件保留在 `Sources/MidiBackends/FluidSynth/TwoToOneDecimator.swift`。
 
 | 等級 | 實作 | 對聲音的影響 |
 | --- | --- | --- |
