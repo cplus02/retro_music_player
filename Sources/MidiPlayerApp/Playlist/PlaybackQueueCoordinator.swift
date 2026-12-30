@@ -29,6 +29,7 @@ public final class PlaybackQueueCoordinator {
     /// ● — queue differs from its source list.
     public private(set) var isDirty = false
     public private(set) var sourceListID: UUID?
+    public private(set) var sourceFolderID: UUID?
     public private(set) var sourceListName: String?
 
     private var bag: [Int] = []
@@ -37,7 +38,7 @@ public final class PlaybackQueueCoordinator {
     private var clearBackup:
         (
             items: [PlaylistItem], index: Int?, shuffle: Bool, repeatMode: RepeatMode,
-            dirty: Bool, sourceID: UUID?, sourceName: String?
+            dirty: Bool, sourceID: UUID?, sourceName: String?, sourceFolderID: UUID?
         )?
 
     public init() {}
@@ -57,16 +58,20 @@ public final class PlaybackQueueCoordinator {
         shuffleEnabled = session.shuffleEnabled
         repeatMode = session.repeatMode
         sourceListID = session.sourceListID
+        sourceFolderID = session.sourceListID == nil ? session.sourceFolderID : nil
         isDirty = false
         bag = []
         shuffleBagInitialized = false
     }
 
-    public func snapshot(sourceListID: UUID? = nil) -> QueueSession {
-        QueueSession(
+    public func snapshot(sourceListID: UUID? = nil, sourceFolderID: UUID? = nil) -> QueueSession {
+        let effectiveListID = sourceListID ?? self.sourceListID
+        let effectiveFolderID =
+            effectiveListID == nil ? (sourceFolderID ?? self.sourceFolderID) : nil
+        return QueueSession(
             items: queue, currentIndex: currentIndex,
             shuffleEnabled: shuffleEnabled, repeatMode: repeatMode,
-            sourceListID: sourceListID ?? self.sourceListID)
+            sourceListID: effectiveListID, sourceFolderID: effectiveFolderID)
     }
 
     // MARK: - Loading
@@ -82,7 +87,21 @@ public final class PlaybackQueueCoordinator {
         queue = doc.items
         currentIndex = queue.isEmpty ? nil : 0
         sourceListID = doc.id
+        sourceFolderID = nil
         sourceListName = doc.name
+        isDirty = false
+        bag = []
+        shuffleBagInitialized = false
+    }
+
+    /// Loads a folder snapshot copy: the queue mirrors the folder contents
+    /// without the folder becoming a stored playlist.
+    public func loadFolderCopy(items: [PlaylistItem], sourceFolderID: UUID, sourceName: String) {
+        queue = items
+        currentIndex = queue.isEmpty ? nil : 0
+        sourceListID = nil
+        self.sourceFolderID = sourceFolderID
+        sourceListName = sourceName
         isDirty = false
         bag = []
         shuffleBagInitialized = false
@@ -92,6 +111,7 @@ public final class PlaybackQueueCoordinator {
         queue = [item]
         currentIndex = 0
         sourceListID = nil
+        sourceFolderID = nil
         sourceListName = nil
         isDirty = false
         bag = []
@@ -159,6 +179,7 @@ public final class PlaybackQueueCoordinator {
             repeatMode = backup.repeatMode
             isDirty = backup.dirty
             sourceListID = backup.sourceID
+            sourceFolderID = backup.sourceFolderID
             sourceListName = backup.sourceName
             bag = []
             shuffleBagInitialized = false
@@ -182,11 +203,11 @@ public final class PlaybackQueueCoordinator {
     /// Clears the whole queue (keeps a restore snapshot so `undoRemove()`
     /// brings everything back). Resets the current index and shuffle bag.
     public func clear() {
-        guard !queue.isEmpty || currentIndex != nil || shuffleEnabled else { return }
+        guard !queue.isEmpty || currentIndex != nil || shuffleEnabled || sourceFolderID != nil else { return }
         clearBackup = (
             items: queue, index: currentIndex, shuffle: shuffleEnabled,
             repeatMode: repeatMode, dirty: isDirty,
-            sourceID: sourceListID, sourceName: sourceListName
+            sourceID: sourceListID, sourceName: sourceListName, sourceFolderID: sourceFolderID
         )
         queue = []
         currentIndex = nil
@@ -194,6 +215,7 @@ public final class PlaybackQueueCoordinator {
         bag = []
         shuffleBagInitialized = false
         sourceListID = nil
+        sourceFolderID = nil
         sourceListName = nil
         isDirty = true
     }
@@ -347,12 +369,14 @@ public final class PlaybackQueueCoordinator {
     /// The source list was deleted: keep the songs (and what is playing), drop the link.
     public func detachSource() {
         sourceListID = nil
+        sourceFolderID = nil
         sourceListName = nil
     }
 
     public func markSaved(sourceID: UUID?, name: String?) {
         isDirty = false
         sourceListID = sourceID
+        sourceFolderID = nil
         sourceListName = name
     }
 

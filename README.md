@@ -44,6 +44,8 @@ Retro Music Player 是給老 MIDI 音樂的播放器。它不把 MIDI 當成「�
 9. **樂器浮窗。** 播放時可追蹤單一聲部的音色、控制與效果，只讀，不改聲音。
 10. **跳過短曲。** 播放列可設定跳過 N 秒以下的曲目，支援播放清單記憶與系統預設；短曲在待播清單中會輕微淡化。
 
+**播放清單資料夾（playlist folder）。** 播放清單可以放進資料夾，最多兩層；原本就有的播放清單留在根目錄，照常使用。側邊欄的加號按鈕仍是新增播放清單，資料夾按鈕則是新增資料夾；可直接拖曳播放清單或資料夾到資料夾列移入、拖曳到列間或底端排序或拉回根目錄，點擊箭頭或雙擊資料夾名稱可收合與展開。資料夾可以播放裡面所有歌曲、把內容往上移（flatten），或刪除其中的播放清單——音樂檔案本身不會被刪除。舊版 App 會忽略資料夾歸屬，若退回舊版使用，可能遺失播放清單原本在哪個資料夾。終端機可用 `rmp playlist folder list`、`create`、`rename`、`delete --mode flatten|delete`、`play` 管理資料夾，並以 `rmp playlist move-to-folder` 移動播放清單；`rmp playlist list` 現在會包含 `parentFolderID`。
+
 ### 音量校準與匯出
 
 - **音源電平。** [量測方法與各音源補償值](TestData/Licensed/README.md)以 −27 LUFS 為參考。FluidSynth、專業版 YMF262、S-MU2000、MT-32（依 ROM 機型分 1.x／2.x／CM-32L）、Apple DLS、OPNA 的 PLAY5 和 DK4 各用固定增益。不同曲目與音色庫仍會有音量差異。
@@ -213,6 +215,8 @@ Retro Music Player は懐かしい MIDI 音楽のためのプレイヤーです�
 9. **楽器インスペクター。** 再生中に単一パートの音色・コントロール・エフェクトを追跡します。読み取り専用で、音は変わりません。
 10. **短い曲のスキップ。** 再生バーで N 秒以下の曲をスキップできます。プレイリスト単位またはシステム既定で記憶し、待機リストでは短い曲が薄く表示されます。
 
+**プレイリストフォルダー（playlist folder）。** プレイリストは最大2階層までのフォルダーに入れることができます。既存のプレイリストはルートにそのまま残り、引き続き使えます。サイドバーの＋ボタンはこれまでどおりプレイリストを作成し、フォルダーボタンはフォルダーを作成します。プレイリストやフォルダーはフォルダー行へドラッグして移動でき、行間や末尾へドラッグして並び替えやルートへの戻しができます。矢印のクリックまたはフォルダー名のダブルクリックで開閉します。フォルダーからは、中の曲をすべて再生したり、内容を上位へ移動（flatten）したり、リストを削除したりできます。音楽ファイル自体は削除されません。古いバージョンのアプリはフォルダーへの所属を無視するため、古いバージョンに戻すとプレイリストがどのフォルダーにあったか分からなくなることがあります。CLI では `rmp playlist folder list`、`create`、`rename`、`delete --mode flatten|delete`、`play` でフォルダーを管理し、`rmp playlist move-to-folder` でプレイリストを移動できます。`rmp playlist list` には現在 `parentFolderID` が含まれます。
+
 ### 出力レベルと書き出し
 
 - **音源別の補正。** [測定方法と補正値](TestData/Licensed/README.md)の基準は −27 LUFS です。FluidSynth、プロフェッショナル版 YMF262、S-MU2000、MT-32（ROM の機種ごとに 1.x／2.x／CM-32L）、Apple DLS、OPNA の PLAY5 と DK4 に個別の固定ゲインを適用します。曲や音色バンクによって音量は異なります。
@@ -377,6 +381,8 @@ Retro Music Player is a player for old MIDI music. It treats MIDI not as "a chun
 7. **As smooth as Apple Music.** Full keyboard shortcuts, Up Next queue, search, drag and drop, and playlist management.
 9. **Instrument inspector.** While playing, track a single part's timbre, controls and effects; read-only, never changes sound.
 10. **Skip short tracks.** The playback bar can skip tracks shorter than N seconds, with playlist or system memory; short tracks are lightly dimmed in the queue.
+
+**Playlist folders (playlist folder).** Playlists can sit in folders up to two levels deep; existing playlists stay at the root and keep working. In the sidebar, the plus button still creates a playlist, and the folder button creates a folder; drag a playlist or folder onto a folder row to move it in, drag between rows or to the bottom to reorder or move back to the root, and click the disclosure arrow or double-click a folder name to collapse or expand it. A folder can play all the songs inside it, move its contents up (flatten), or delete its playlists — music files themselves are never deleted. An older app build ignores folder membership, so going back to it can lose which folder a playlist was in. From the terminal, use `rmp playlist folder list`, `create`, `rename`, `delete --mode flatten|delete`, and `play` to manage folders, and `rmp playlist move-to-folder` to move a playlist; `rmp playlist list` now includes `parentFolderID`.
 
 ### Output levels and export
 

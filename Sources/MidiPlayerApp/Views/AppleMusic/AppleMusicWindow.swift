@@ -29,11 +29,45 @@ enum PlaylistNaming {
     case saveQueue
 }
 
+/// Playlist content identity for cache/refresh triggers: deliberately excludes
+/// `parentFolderID` and array order so sidebar moves/reorders never trigger
+/// synth catalog refreshes (Spec G9) or search document reloads.
+private struct PlaylistCatalogKey: Hashable {
+    let id: UUID
+    let name: String
+    let count: Int
+    let modifiedAt: Date
+    let isUnreadable: Bool
+    let needsUpdate: Bool
+
+    init(_ summary: PlaylistSummary) {
+        self.id = summary.id
+        self.name = summary.name
+        self.count = summary.count
+        self.modifiedAt = summary.modifiedAt
+        self.isUnreadable = summary.isUnreadable
+        self.needsUpdate = summary.needsUpdate
+    }
+}
+
 /// Everything that changes the 合成器種類 grouping (drives a coalesced refresh).
 private struct SynthCatalogSignature: Equatable {
     var queueIDs: Set<UUID>
-    var lists: [PlaylistSummary]
+    var lists: Set<PlaylistCatalogKey>
     var libraryRevision: Int
+}
+
+/// 「清空並播放」確認對話框的來源：單一清單或整個資料夾。
+private enum PlayConfirmation: Equatable {
+    case playlist(PlaylistDocument)
+    case folder(PendingFolderPlay)
+
+    var name: String {
+        switch self {
+        case .playlist(let doc): return doc.name
+        case .folder(let pending): return pending.folderName
+        }
+    }
 }
 
 /// One export-sheet presentation: the scopes on offer and the one preselected.
@@ -59,6 +93,13 @@ public struct AppleMusicWindow: View {
     @State private var queueSelectedIDs = Set<UUID>()
     @State private var naming: PlaylistNaming?
     @State private var namingText = ""
+    @State private var collapsedFolderIDs: Set<UUID> = []
+    @State private var newFolderName = ""
+    @State private var newFolderParentID: UUID?
+    @State private var showNewFolderAlert = false
+    @State private var renamingFolder: PlaylistFolder?
+    @State private var renameFolderText = ""
+    @State private var deleteFlattenFolder: PlaylistFolder?
     @State private var deleteTarget: PlaylistSummary?
     /// 雙擊清單內曲目、待播清單有內容時等待「加入／取代並播放」的選擇。
     @State private var pendingTrackPlay: PendingTrackPlay?
@@ -163,7 +204,7 @@ public struct AppleMusicWindow: View {
         .onChange(of: query.isEmpty, initial: true) { _, empty in
             if !empty { reloadSearchDocuments() }
         }
-        .onChange(of: shell.playlistStore.summaries) { _, _ in
+        .onChange(of: playlistContentSignature) { _, _ in
             if !query.isEmpty { reloadSearchDocuments() }
         }
         .onChange(of: synthSignature, initial: true) { _, _ in
@@ -178,21 +219,84 @@ public struct AppleMusicWindow: View {
         } message: { request in
             Text(namingMessage(request))
         }
+        .alert(L10n.tr("ui.folder.new"), isPresented: $showNewFolderAlert) {
+            TextField(L10n.tr("ui.folder.new"), text: $newFolderName)
+            Button(L10n.tr("ui.4c3d8db078")) {
+                let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    if shell.playlistStore.createFolder(name: trimmed, parentID: newFolderParentID) != nil,
+                        let parentID = newFolderParentID {
+                        collapsedFolderIDs.remove(parentID)
+                    }
+                }
+                newFolderName = ""
+            }
+            Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) { newFolderName = "" }
+        }
+        .alert(
+            L10n.tr("ui.folder.rename"),
+            isPresented: Binding(
+                get: { renamingFolder != nil },
+                set: { if !$0 { renamingFolder = nil } }
+            ),
+            presenting: renamingFolder
+        ) { folder in
+            TextField(L10n.tr("ui.folder.rename"), text: $renameFolderText)
+            Button(L10n.tr("copy.rename")) {
+                let trimmed = renameFolderText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    shell.playlistStore.renameFolder(id: folder.id, to: trimmed)
+                }
+                renameFolderText = ""
+            }
+            Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) {}
+        } message: { folder in
+            Text(folder.name)
+        }
+        .alert(
+            L10n.tr("ui.folder.deleteFlatten"),
+            isPresented: Binding(
+                get: { deleteFlattenFolder != nil },
+                set: { if !$0 { deleteFlattenFolder = nil } }
+            ),
+            presenting: deleteFlattenFolder
+        ) { folder in
+            Button(L10n.tr("ui.folder.deleteFlatten"), role: .destructive) {
+                shell.playlistStore.deleteFolderFlattening(id: folder.id)
+                collapsedFolderIDs.remove(folder.id)
+            }
+            Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) {}
+        } message: { folder in
+            Text(folder.name)
+        }
         .alert(
             L10n.tr("ui.7380554bf1"),
             isPresented: Binding(
-                get: { shell.queueCoordinator.pendingPlayDoc != nil },
-                set: { if !$0 { shell.queueCoordinator.pendingPlayDoc = nil } }
+                get: {
+                    shell.queueCoordinator.pendingPlayDoc != nil
+                        || shell.queueCoordinator.pendingFolderPlay != nil
+                },
+                set: { if !$0 {
+                    shell.queueCoordinator.pendingPlayDoc = nil
+                    shell.queueCoordinator.pendingFolderPlay = nil
+                } }
             ),
-            presenting: shell.queueCoordinator.pendingPlayDoc
-        ) { doc in
+            presenting: playConfirmation
+        ) { request in
             Button(L10n.tr("ui.836321ef89"), role: .destructive) {
                 selection = .nowPlaying
-                Task { await shell.queueCoordinator.confirmPlayPlaylist(doc) }
+                Task {
+                    switch request {
+                    case .playlist(let doc):
+                        await shell.queueCoordinator.confirmPlayPlaylist(doc)
+                    case .folder(let pending):
+                        await shell.queueCoordinator.confirmPlayFolder(pending)
+                    }
+                }
             }
             Button(L10n.tr("ui.4d0b4688c7"), role: .cancel) {}
-        } message: { doc in
-            Text(L10n.tr("ui.590ce3be43", "\(doc.name)"))
+        } message: { request in
+            Text(L10n.tr("ui.590ce3be43", "\(request.name)"))
         }
         .confirmationDialog(
             L10n.tr("ui.d0a15acf82"),
@@ -263,76 +367,36 @@ public struct AppleMusicWindow: View {
     // MARK: - Sidebar (system vibrancy glass; no custom background)
 
     private var sidebar: some View {
-        List(selection: $selection) {
-            Section(L10n.tr("AppleMusicWindow.nowPlaying")) {
-                NavigationLink(value: AppleMusicSelection.nowPlaying) {
-                    Label(L10n.tr("AppleMusicWindow.nowPlaying"), systemImage: "play.circle")
-                }
-            }
-            Section(L10n.tr("ui.9f927b9c55")) {
-                ForEach(SynthCategory.primaryCategories, id: \.self) { category in
-                    synthSidebarRow(category)
-                }
-                if shell.synthCount(for: .unidentified) > 0 || selection == .synth(.unidentified) {
-                    synthSidebarRow(.unidentified)
-                }
-            }
-            Section {
-                ForEach(shell.playlistStore.summaries, id: \.id) { summary in
-                    playlistSidebarRow(summary)
-                }
-                .onMove { source, destination in
-                    shell.playlistStore.moveSummaries(from: source, to: destination)
-                }
-                if shell.playlistStore.summaries.isEmpty {
-                    Button {
-                        beginCreate()
-                    } label: {
-                        Label(L10n.tr("ui.86bd9852c0"), systemImage: "plus.circle")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.secondary)
-                    .help(L10n.tr("ui.f3e847e1b4"))
-                }
-            } header: {
-                HStack {
-                    Text(L10n.tr("copy.playlist"))
-                    Spacer()
-                    Button {
-                        beginCreate()
-                    } label: {
-                        Image(systemName: "plus")
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .help(L10n.tr("ui.f3e847e1b4"))
-                    .accessibilityLabel(L10n.tr("ui.f3e847e1b4"))
-                }
-                .padding(.trailing, 6)
-            }
-        }
-        .listStyle(.sidebar)
-        .navigationTitle("Retro Music Player")
+        AppleMusicSidebar(
+            selection: $selection,
+            collapsedFolderIDs: $collapsedFolderIDs,
+            onBeginCreate: { beginCreate() },
+            onBeginNewFolder: { parentID in
+                newFolderParentID = parentID
+                newFolderName = ""
+                showNewFolderAlert = true
+            },
+            onBeginRenameFolder: { folder in
+                renameFolderText = folder.name
+                renamingFolder = folder
+            },
+            onBeginDeleteFlattenFolder: { folder in
+                deleteFlattenFolder = folder
+            },
+            onPlayFolder: { playFolderAndShowNowPlaying(id: $0) },
+            onPlayPlaylist: { playPlaylistAndShowNowPlaying(id: $0) },
+            onDropFiles: { handlePlaylistDrop($0, listID: $1) },
+            manageItems: { playlistManageItems(id: $0, name: $1) })
     }
 
-    private func synthSidebarRow(_ category: SynthCategory) -> some View {
-        // badge/help live INSIDE the link's label: modifiers wrapped around the
-        // NavigationLink itself hide its value from the List, so the row would
-        // highlight without ever updating `selection`.
-        NavigationLink(value: AppleMusicSelection.synth(category)) {
-            Label(category.title, systemImage: category.symbolName)
-                .badge(shell.synthCount(for: category))
-                .help(category.detail)
-        }
+    private var playlistContentSignature: Set<PlaylistCatalogKey> {
+        Set(shell.playlistStore.summaries.map(PlaylistCatalogKey.init))
     }
 
     private var synthSignature: SynthCatalogSignature {
         SynthCatalogSignature(
             queueIDs: Set(shell.queueCoordinator.queue.queue.map(\.id)),
-            lists: shell.playlistStore.summaries,
+            lists: playlistContentSignature,
             libraryRevision: shell.library.revision)
     }
 
@@ -415,7 +479,8 @@ public struct AppleMusicWindow: View {
         case .nowPlaying: L10n.tr("AppleMusicWindow.nowPlaying")
         case .synth(let category): category.title
         case .playlist(let id):
-            shell.playlistStore.loadDocument(id: id)?.name ?? L10n.tr("copy.playlist")
+            shell.playlistStore.summaries.first(where: { $0.id == id })?.name
+                ?? L10n.tr("copy.playlist")
         }
     }
 
@@ -784,28 +849,22 @@ extension AppleMusicWindow {
         if shell.queueCoordinator.playPlaylist(id: id) { selection = .nowPlaying }
     }
 
-    private func playlistSidebarRow(_ summary: PlaylistSummary) -> some View {
-        // Everything lives INSIDE the link's label (see synthSidebarRow).
-        NavigationLink(value: AppleMusicSelection.playlist(summary.id)) {
-            Label(summary.name, systemImage: "music.note")
-                .badge(summary.count)
-                .onDrop(of: [.fileURL], isTargeted: dropBinding(for: summary.id)) { providers in
-                    handlePlaylistDrop(providers, listID: summary.id)
-                }
-                .contextMenu {
-                    Button(L10n.tr("ui.cc2b62a5a6")) {
-                        playPlaylistAndShowNowPlaying(id: summary.id)
-                    }
-                    Button(L10n.tr("ui.4548fcc14c")) {
-                        let before = shell.queueCoordinator.queue.queue.count
-                        shell.queueCoordinator.appendListToQueue(id: summary.id)
-                        if shell.queueCoordinator.queue.queue.count != before {
-                            selection = .nowPlaying
-                        }
-                    }
-                    Divider()
-                    playlistManageItems(id: summary.id, name: summary.name)
-                }
+    /// 目前待確認的清空並播放來源（清單優先，與舊行為一致）。
+    private var playConfirmation: PlayConfirmation? {
+        if let doc = shell.queueCoordinator.pendingPlayDoc {
+            return .playlist(doc)
+        }
+        if let pending = shell.queueCoordinator.pendingFolderPlay {
+            return .folder(pending)
+        }
+        return nil
+    }
+
+    /// 播放此資料夾：直接開始播就切到「正在播放」；要確認時等使用者同意
+    /// 後才切（確認路徑在對話框裡切）。
+    private func playFolderAndShowNowPlaying(id: UUID) {
+        Task {
+            if await shell.queueCoordinator.playFolder(id: id) { selection = .nowPlaying }
         }
     }
 

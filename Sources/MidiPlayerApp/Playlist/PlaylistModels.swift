@@ -61,11 +61,13 @@ public struct PlaylistDocument: Sendable, Codable, Equatable {
     /// 清單級「跳過短曲」設定；nil = 未覆寫（沿用系統級）。schemaVersion 1
     /// 即納入，舊檔無此欄位解碼為 nil。
     public var shortTrackSkip: ShortTrackSkipPreference?
+    public var parentFolderID: UUID?
 
     public init(
         id: UUID = UUID(), name: String, createdAt: Date = Date(),
         modifiedAt: Date = Date(), items: [PlaylistItem] = [],
-        shortTrackSkip: ShortTrackSkipPreference? = nil
+        shortTrackSkip: ShortTrackSkipPreference? = nil,
+        parentFolderID: UUID? = nil
     ) {
         schemaVersion = 1
         self.id = id
@@ -74,10 +76,11 @@ public struct PlaylistDocument: Sendable, Codable, Equatable {
         self.modifiedAt = modifiedAt
         self.items = items
         self.shortTrackSkip = shortTrackSkip
+        self.parentFolderID = parentFolderID
     }
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion, id, name, createdAt, modifiedAt, items, shortTrackSkip
+        case schemaVersion, id, name, createdAt, modifiedAt, items, shortTrackSkip, parentFolderID
     }
 
     static var iso8601: ISO8601DateFormatter {
@@ -119,6 +122,7 @@ public struct PlaylistDocument: Sendable, Codable, Equatable {
         items = (try? c.decode([PlaylistItem].self, forKey: .items)) ?? []
         shortTrackSkip = try? c.decodeIfPresent(
             ShortTrackSkipPreference.self, forKey: .shortTrackSkip)
+        parentFolderID = try? c.decodeIfPresent(UUID.self, forKey: .parentFolderID)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -130,6 +134,7 @@ public struct PlaylistDocument: Sendable, Codable, Equatable {
         try c.encode(Self.iso8601.string(from: modifiedAt), forKey: .modifiedAt)
         try c.encode(items, forKey: .items)
         try c.encodeIfPresent(shortTrackSkip, forKey: .shortTrackSkip)
+        try c.encodeIfPresent(parentFolderID, forKey: .parentFolderID)
     }
 }
 
@@ -184,10 +189,12 @@ public struct PlaylistSummary: Sendable, Equatable, Identifiable {
     public var modifiedAt: Date
     public var isUnreadable: Bool
     public var needsUpdate: Bool
+    public var parentFolderID: UUID?
 
     public init(
         id: UUID, name: String, count: Int, modifiedAt: Date,
-        isUnreadable: Bool = false, needsUpdate: Bool = false
+        isUnreadable: Bool = false, needsUpdate: Bool = false,
+        parentFolderID: UUID? = nil
     ) {
         self.id = id
         self.name = name
@@ -195,6 +202,7 @@ public struct PlaylistSummary: Sendable, Equatable, Identifiable {
         self.modifiedAt = modifiedAt
         self.isUnreadable = isUnreadable
         self.needsUpdate = needsUpdate
+        self.parentFolderID = parentFolderID
     }
 }
 
@@ -206,11 +214,13 @@ public struct QueueSession: Sendable, Codable, Equatable {
     public var shuffleEnabled: Bool
     public var repeatMode: RepeatMode
     public var sourceListID: UUID?
+    /// 資料夾快照來源；與 sourceListID 互斥，同時有值以 sourceListID 為準。
+    public var sourceFolderID: UUID?
 
     public init(
         items: [PlaylistItem] = [], currentIndex: Int? = nil,
         shuffleEnabled: Bool = false, repeatMode: RepeatMode = .off,
-        sourceListID: UUID? = nil
+        sourceListID: UUID? = nil, sourceFolderID: UUID? = nil
     ) {
         schemaVersion = 1
         self.items = items
@@ -218,9 +228,10 @@ public struct QueueSession: Sendable, Codable, Equatable {
         self.shuffleEnabled = shuffleEnabled
         self.repeatMode = repeatMode
         self.sourceListID = sourceListID
+        self.sourceFolderID = sourceListID == nil ? sourceFolderID : nil
     }
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion, items, currentIndex, shuffleEnabled, repeatMode, sourceListID
+        case schemaVersion, items, currentIndex, shuffleEnabled, repeatMode, sourceListID, sourceFolderID
     }
 }

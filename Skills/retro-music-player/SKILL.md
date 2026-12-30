@@ -180,6 +180,32 @@ Repeat `--track` or `--path` for multiple inputs. Omit both for an empty
 list. `--from-queue` saves a nonempty queue and cannot take other inputs.
 Use the returned `data.id` for a new or duplicated list.
 
+### Playlist folders
+
+Playlists can sit in folders (`playlist folder`) up to two levels deep;
+existing playlists stay at the root. Folder references are the UUIDs from
+`folder list`: **index numbers are not accepted for folder ids — use ids**
+for every folder argument below, including `--parent` and `--folder`.
+`playlist list` entries now include `parentFolderID`.
+
+```sh
+rmp playlist folder list --json
+rmp playlist folder create "<name>" --json
+rmp playlist folder create "<name>" --parent "<folder-id>" --json
+rmp playlist folder rename "<folder-id>" "<new-name>" --json
+rmp playlist folder delete "<folder-id>" --mode flatten|delete --json
+rmp playlist folder play "<folder-id>" --json
+rmp playlist move-to-folder "<playlist-id>" --folder "<folder-id>" --json
+rmp playlist move-to-folder "<playlist-id>" --root --json
+```
+
+Resolve folder ids from `rmp playlist folder list` output (`id`); `--parent`
+and `--folder` take the same kind of id. `--mode flatten` moves the folder's
+contents up to its parent container, while `--mode delete` deletes the
+playlists in the folder (music files are not deleted) — confirm the exact
+folder first. `folder play` replaces the queue like `playlist play` below:
+check `queue list` first and confirm before adding `--yes` if asked.
+
 ### Play or enqueue
 
 ```sh

@@ -19,6 +19,27 @@ public enum QueueStepOutcome: Sendable, Equatable {
     case superseded
 }
 
+/// 待確認的資料夾播放（待播佇列非空時先扣住，同意後以 loadFolderCopy
+/// 載入，不建立假清單）。
+public struct PendingFolderPlay: Identifiable, Equatable {
+    public var folderID: UUID
+    public var folderName: String
+    public var items: [PlaylistItem]
+
+    public init(folderID: UUID, folderName: String, items: [PlaylistItem]) {
+        self.folderID = folderID
+        self.folderName = folderName
+        self.items = items
+    }
+
+    public init(folderID: UUID, items: [PlaylistItem]) {
+        self.init(folderID: folderID, folderName: "", items: items)
+    }
+
+    public var id: UUID { folderID }
+    public var name: String { folderName }
+}
+
 @MainActor
 @Observable
 public final class QueueCoordinator {
@@ -27,6 +48,7 @@ public final class QueueCoordinator {
     public internal(set) var queueCount: Int?
     public var pendingListDoc: PlaylistDocument?
     public var pendingPlayDoc: PlaylistDocument?
+    public var pendingFolderPlay: PendingFolderPlay?
     public var pendingSystemOpenURLs: [URL]?
     public internal(set) var recentlyDeletedList: PlaylistDocument?
     public private(set) var isAutoAdvancing = false
@@ -1395,6 +1417,57 @@ public final class QueueCoordinator {
     public func confirmPlayPlaylist(_ doc: PlaylistDocument) async {
         pendingPlayDoc = nil
         await startPlaylist(doc)
+    }
+
+    /// 播放此資料夾（含子資料夾一層的清單，不建立假清單）：以
+    /// folderPlaybackItems 依側欄順序收集曲目。待播佇列為空就直接以
+    /// 資料夾副本載入並從第一首開始播；非空時扣在 pendingFolderPlay
+    /// 等使用者在確認視窗同意，不動現場佇列、不設定 pendingPlayDoc。
+    /// 回傳 true 代表已直接開始播放（視窗據此切到「正在播放」）；
+    /// false 代表在等確認，或資料夾讀不到／沒有曲目（沿用清單為空時的
+    /// 同一提示）。
+    @discardableResult
+    public func playFolder(id: UUID) async -> Bool {
+        guard let folder = playlistStore.folders.first(where: { $0.id == id }) else {
+            toasts.enqueue(L10n.tr("ui.78a369a902"))
+            return false
+        }
+        let items = playlistStore.folderPlaybackItems(folderID: id)
+        guard !items.isEmpty else {
+            toasts.enqueue(L10n.tr("ui.78a369a902"))
+            return false
+        }
+        if queue.queue.isEmpty {
+            queue.loadFolderCopy(items: items, sourceFolderID: folder.id, sourceName: folder.name)
+            syncQueueState()
+            syncPlaylistStandardsAction()
+            _ = await playQueueItem(at: 0)
+            return true
+        }
+        pendingFolderPlay = PendingFolderPlay(
+            folderID: folder.id, folderName: folder.name, items: items)
+        return false
+    }
+
+    /// 使用者在確認視窗按「清空並播放」資料夾。資料由視窗的 presenting
+    /// 傳入：按鈕觸發時 SwiftUI 會先把 pendingFolderPlay 設回 nil，
+    /// 不能再從它讀。
+    public func confirmPlayFolder(_ pending: PendingFolderPlay) async {
+        pendingFolderPlay = nil
+        let name =
+            playlistStore.folders.first(where: { $0.id == pending.folderID })?.name
+            ?? pending.folderName
+        queue.loadFolderCopy(
+            items: pending.items, sourceFolderID: pending.folderID, sourceName: name)
+        syncQueueState()
+        syncPlaylistStandardsAction()
+        _ = await playQueueItem(at: 0)
+    }
+
+    /// 無參重載：直接讀取目前扣住的 pendingFolderPlay 並確認播放。
+    public func confirmPlayFolder() async {
+        guard let pending = pendingFolderPlay else { return }
+        await confirmPlayFolder(pending)
     }
 
     @discardableResult

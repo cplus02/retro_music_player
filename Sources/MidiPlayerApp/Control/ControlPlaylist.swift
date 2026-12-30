@@ -44,6 +44,12 @@ extension PlayerControlService {
             "playlist skip <playlist> on|off|inherit [--threshold <seconds>]",
             "playlist export <playlist> --output <absolute.m3u8> [--yes]",
             "playlist import --path <absolute.m3u8> [--name <name>] [--into <playlist>]",
+            "playlist folder list",
+            "playlist folder create <name...> [--parent <uuid>]",
+            "playlist folder rename <uuid> <name...>",
+            "playlist folder delete <uuid> --mode flatten|delete",
+            "playlist folder play <uuid> [--yes]",
+            "playlist move-to-folder <playlist> --folder <uuid>|--root",
         ]
     }
 
@@ -175,6 +181,10 @@ extension PlayerControlService {
             return try plExport(rest)
         case "import", "import-m3u":
             return try plImport(rest)
+        case "folder":
+            return try await plFolder(rest)
+        case "move-to-folder":
+            return try plMoveToFolder(rest)
         default:
             throw ControlError.invalid("unknown playlist subcommand \"\(sub)\"")
         }
@@ -357,6 +367,7 @@ extension PlayerControlService {
             "modifiedAt": plDate(s.modifiedAt),
             "isUnreadable": s.isUnreadable,
             "needsUpdate": s.needsUpdate,
+            "parentFolderID": s.parentFolderID?.uuidString ?? NSNull(),
         ]
     }
 
@@ -409,6 +420,7 @@ extension PlayerControlService {
             "createdAt": plDate(doc.createdAt),
             "modifiedAt": plDate(doc.modifiedAt),
             "schemaVersion": doc.schemaVersion,
+            "parentFolderID": doc.parentFolderID?.uuidString ?? NSNull(),
             "shortTrackSkip": skip,
             "items": doc.items.enumerated().map {
                 plItemDict($0.element, index1: $0.offset + 1, library: library)
@@ -889,4 +901,182 @@ extension PlayerControlService {
         out["missing"] = result.missing
         return out
     }
+
+    // MARK: - Folders
+
+    private func plFolderDict(_ folder: PlaylistFolder) -> [String: Any] {
+        [
+            "id": folder.id.uuidString,
+            "name": folder.name,
+            "parentFolderID": plOpt(folder.parentFolderID?.uuidString),
+        ]
+    }
+
+    private func plFolderUUID(_ token: String, usage: String) throws -> UUID {
+        guard let id = UUID(uuidString: token) else {
+            throw ControlError.invalid(
+                "\(usage): folder reference must be a UUID, got \"\(token)\"")
+        }
+        return id
+    }
+
+    private func plFolder(_ tokens: [String]) async throws -> Any {
+        guard !tokens.isEmpty else {
+            throw ControlError.invalid(
+                "playlist folder requires a subcommand (list|create|rename|delete|play)")
+        }
+        let sub = tokens[0]
+        let rest = Array(tokens.dropFirst())
+        switch sub {
+        case "list":
+            let p = try plParse(rest, valueFlags: [])
+            guard p.positionals.isEmpty else {
+                throw ControlError.invalid("playlist folder list takes no positional arguments")
+            }
+            return [
+                "ok": true,
+                "folders": plStore.folders.map(plFolderDict),
+            ] as [String: Any]
+        case "create":
+            let p = try plParse(rest, valueFlags: ["parent"])
+            let name = p.positionals.joined(separator: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else {
+                throw ControlError.invalid("playlist folder create requires a name")
+            }
+            var parentID: UUID? = nil
+            if let token = p.single("parent") {
+                parentID = try plFolderUUID(token, usage: "playlist folder create --parent")
+            }
+            guard let folder = plStore.createFolder(name: name, parentID: parentID) else {
+                throw ControlError.failed("could not create folder \"\(name)\"")
+            }
+            var out = plFolderDict(folder)
+            out["ok"] = true
+            return out
+        case "rename":
+            let p = try plParse(rest, valueFlags: [])
+            guard p.positionals.count >= 2 else {
+                throw ControlError.invalid("playlist folder rename requires <uuid> <name...>")
+            }
+            let id = try plFolderUUID(p.positionals[0], usage: "playlist folder rename")
+            let newName = p.positionals.dropFirst().joined(separator: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !newName.isEmpty else {
+                throw ControlError.invalid("new folder name must not be empty")
+            }
+            guard plStore.renameFolder(id: id, to: newName) else {
+                throw ControlError.failed("could not rename folder \(id.uuidString)")
+            }
+            guard let folder = plStore.folders.first(where: { $0.id == id }) else {
+                throw ControlError.failed("could not rename folder \(id.uuidString)")
+            }
+            var out = plFolderDict(folder)
+            out["ok"] = true
+            return out
+        case "delete":
+            let p = try plParse(rest, valueFlags: ["mode"])
+            guard let mode = p.single("mode"), mode == "flatten" || mode == "delete" else {
+                throw ControlError.invalid(
+                    "playlist folder delete requires --mode flatten|delete")
+            }
+            guard p.positionals.count == 1 else {
+                throw ControlError.invalid(
+                    "playlist folder delete requires <uuid> --mode flatten|delete")
+            }
+            let id = try plFolderUUID(p.positionals[0], usage: "playlist folder delete")
+            let deleted: Bool
+            switch mode {
+            case "delete":
+                deleted = plStore.deleteFolderRemovingLists(id: id)
+            default:
+                deleted = plStore.deleteFolderFlattening(id: id)
+            }
+            guard deleted else {
+                throw ControlError.failed("could not delete folder \(id.uuidString)")
+            }
+            return [
+                "ok": true,
+                "id": id.uuidString,
+                "deleted": true,
+                "mode": mode,
+            ] as [String: Any]
+        case "play":
+            let p = try plParse(rest, valueFlags: [])
+            guard p.positionals.count == 1 else {
+                throw ControlError.invalid("playlist folder play requires <uuid> [--yes]")
+            }
+            let id = try plFolderUUID(p.positionals[0], usage: "playlist folder play")
+            // Same gate as playlist play: playFolder never replaces a live
+            // queue silently; it leaves pendingFolderPlay instead, and the
+            // CLI requires --yes (confirmation_required) to proceed.
+            let started = await plQC.playFolder(id: id)
+            if !started {
+                if let pending = plQC.pendingFolderPlay {
+                    // CLI has no GUI prompt to answer: clear the pending
+                    // request so no stray alert appears, then either throw
+                    // the same confirmation playlist play throws, or play.
+                    plQC.pendingFolderPlay = nil
+                    guard p.yes else {
+                        throw ControlError.confirmation(
+                            plQC.queue.isDirty
+                                ? "the queue has unsaved edits; pass --yes to discard them and play folder"
+                                : "the queue is not empty; pass --yes to replace it and play folder")
+                    }
+                    await plQC.confirmPlayFolder(pending)
+                } else if let folder = plStore.folders.first(where: { $0.id == id }) {
+                    throw ControlError.failed("folder \(folder.name) is empty")
+                } else {
+                    throw ControlError.notFound("folder \(id.uuidString) not found")
+                }
+            }
+            guard let folder = plStore.folders.first(where: { $0.id == id }) else {
+                throw ControlError.notFound("folder \(id.uuidString) not found")
+            }
+            return [
+                "ok": true,
+                "played": true,
+                "id": id.uuidString,
+                "folderId": id.uuidString,
+                "name": folder.name,
+                "queueCount": plQC.queue.queue.count,
+                "trackIndex": plQC.queue.currentIndex.map { $0 + 1 } ?? NSNull(),
+            ] as [String: Any]
+        default:
+            throw ControlError.invalid("unknown playlist folder subcommand \"\(sub)\"")
+        }
+    }
+
+    private func plMoveToFolder(_ tokens: [String]) throws -> Any {
+        let p = try plParse(tokens, valueFlags: ["folder"], boolFlags: ["root"])
+        guard p.positionals.count == 1 else {
+            throw ControlError.invalid(
+                "playlist move-to-folder requires <playlist> --folder <uuid>|--root")
+        }
+        let hasFolder = p.has("folder")
+        let hasRoot = p.has("root")
+        guard hasFolder != hasRoot else {
+            throw ControlError.invalid(
+                "playlist move-to-folder requires exactly one of --folder <uuid> or --root")
+        }
+        var folderID: UUID? = nil
+        if hasFolder {
+            guard let token = p.single("folder") else {
+                throw ControlError.invalid("playlist move-to-folder requires --folder <uuid>")
+            }
+            folderID = try plFolderUUID(token, usage: "playlist move-to-folder --folder")
+        }
+        let summary = try plResolve(p.positionals[0])
+        guard plStore.setPlaylistParent(id: summary.id, folderID: folderID) else {
+            throw ControlError.failed(
+                "could not move playlist \(summary.id.uuidString) to the requested folder")
+        }
+        return [
+            "ok": true,
+            "id": summary.id.uuidString,
+            "name": summary.name,
+            "parentFolderID": plOpt(folderID?.uuidString),
+        ] as [String: Any]
+    }
 }
+
