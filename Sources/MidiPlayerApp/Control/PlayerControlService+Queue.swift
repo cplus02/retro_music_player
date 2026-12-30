@@ -549,7 +549,7 @@ extension PlayerControlService {
             item.durationSec.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
             ?? vm.library.duration(forPath: resolved.url?.path ?? item.fallbackPath)
             .flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
-        return [
+        var row: [String: Any] = [
             "index": index + 1,
             "id": item.id.uuidString,
             "title": item.title,
@@ -560,5 +560,10 @@ extension PlayerControlService {
             "standard": item.standard ?? NSNull(),
             "isSkippedShort": !isCurrent && skip.shouldSkip(durationSeconds: knownDuration),
         ]
+        // Specified + effective routing for this queue row (see
+        // controlRoutingFields); "id" above is the row UUID these
+        // settings address.
+        for (key, value) in controlRoutingFields(for: item) { row[key] = value }
+        return row
     }
 }

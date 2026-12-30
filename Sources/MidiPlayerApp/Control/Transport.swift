@@ -142,7 +142,7 @@ extension PlayerControlService {
         case .fixed(let id): selection = id.rawValue
         }
         let queue = vm.queueCoordinator.queue
-        return [
+        var dict: [String: Any] = [
             "state": state,
             "isPlaying": playback == .playing,
             "hasSong": vm.hasSong,
@@ -174,6 +174,13 @@ extension PlayerControlService {
             "queueCount": queue.queue.count,
             "queueIndex": (queue.currentIndex ?? -1) + 1,
         ]
+        // Per-song playback source of the loaded song (null = follows the
+        // global/session selection) and the currently available sources.
+        dict["playbackSource"] = vm.transport.songPlaybackSource ?? NSNull()
+        dict["playbackSourceFellBack"] = vm.transport.songPlaybackSourceFellBack
+        dict["playbackSources"] = controlLibraryPlaybackSourceRows(
+            selected: vm.transport.songPlaybackSource)
+        return dict
     }
 
     // MARK: - Play / seek

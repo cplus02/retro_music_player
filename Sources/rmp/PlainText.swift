@@ -48,6 +48,10 @@ enum PlainText {
         lines.append(
             "Volume \(level)   Tempo \(scalar(d["tempo"]))×   Transpose \(scalar(d["transpose"]))   Loop \(scalar(d["loop"]))   Synth \(safe(currentSourceLabel(d)))"
         )
+        if let source = d["playbackSource"] as? String, !source.isEmpty {
+            let fellBack = d["playbackSourceFellBack"] as? Bool == true ? " (fallback)" : ""
+            lines.append("Playback source: \(safe(source))\(fellBack)")
+        }
         if d["stepped"] as? Bool == false { lines.append("No track change") }
         return lines.joined(separator: "\n")
     }
@@ -57,6 +61,7 @@ enum PlainText {
         if let title = (d["title"] ?? d["name"]) as? String, d["id"] != nil {
             var fields = [scalar(d["index"] ?? index), safe(title)]
             if d["missing"] as? Bool == true { fields.append("[missing]") }
+            if d["selected"] as? Bool == true { fields.append("[selected]") }
             if d["durationSeconds"] is NSNumber { fields.append(clock(d["durationSeconds"])) }
             if let count = d["count"] as? Int { fields.append("\(count) tracks") }
             if let category = d["category"] as? String { fields.append(safe(category)) }

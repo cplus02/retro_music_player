@@ -153,7 +153,7 @@ private func plErrorCode(_ body: () async throws -> Any) async -> String? {
         #expect(dup["sourceId"] as? String == id)
     }
 
-    @Test @MainActor func addDedupesMoveAndRemoveRequiresYes() async throws {
+    @Test @MainActor func addAllowsRepeatedOccurrencesMoveAndRemoveRequiresYes() async throws {
         let h = try PLHarness()
         defer { h.tearDown() }
         let a = try h.song("a.mid")
@@ -163,10 +163,17 @@ private func plErrorCode(_ body: () async throws -> Any) async -> String? {
         let id = try #require(created["id"] as? String)
         let uuid = try #require(UUID(uuidString: id))
 
-        // Re-adding the same file is a duplicate, not a second entry.
+        // Re-adding the same file appends an independent occurrence: a
+        // second entry with its own UUID (per-row routing stays separate).
         let again = try await h.dict(["playlist", "add", id, "--path", a.path])
-        #expect(again["added"] as? Int == 0)
-        #expect(again["skippedDuplicates"] as? Int == 1)
+        #expect(again["added"] as? Int == 1)
+        #expect(again["skippedDuplicates"] as? Int == 0)
+        #expect(again["count"] as? Int == 3)
+        let againItems = try #require(again["items"] as? [[String: Any]])
+        let aIDs = againItems.filter { ($0["title"] as? String) == "a" }
+            .compactMap { $0["id"] as? String }
+        #expect(aIDs.count == 2)
+        #expect(Set(aIDs).count == 2)
 
         // Moving track 1 to position 2 swaps the order.
         let moved = try await h.dict(["playlist", "move", id, "1", "2"])
@@ -178,11 +185,24 @@ private func plErrorCode(_ body: () async throws -> Any) async -> String? {
             try await h.service.playlist(["playlist", "remove", id, "1"])
         }
         #expect(code == "confirmation_required")
-        #expect(h.player.playlistStore.loadDocument(id: uuid)?.items.count == 2)
+        #expect(h.player.playlistStore.loadDocument(id: uuid)?.items.count == 3)
 
         let removed = try await h.dict(["playlist", "remove", id, "1", "--yes"])
         #expect(removed["removed"] as? Int == 1)
-        #expect(removed["count"] as? Int == 1)
+        #expect(removed["count"] as? Int == 2)
+    }
+
+    @Test @MainActor func createWithRepeatedPathAddsIndependentRows() async throws {
+        let h = try PLHarness()
+        defer { h.tearDown() }
+        let a = try h.song("a.mid")
+        let created = try await h.dict(
+            ["playlist", "create", "Dup", "--path", a.path, "--path", a.path])
+        #expect(created["count"] as? Int == 2)
+        let items = try #require(created["items"] as? [[String: Any]])
+        let ids = items.compactMap { $0["id"] as? String }
+        #expect(ids.count == 2)
+        #expect(Set(ids).count == 2)
     }
 
     @Test @MainActor func deleteRequiresYesAndRestoreBringsSameIDBack() async throws {
@@ -277,6 +297,45 @@ private func plErrorCode(_ body: () async throws -> Any) async -> String? {
             try FileManager.default.attributesOfItem(atPath: moved.path)[.systemFileNumber]
             as? NSNumber
         #expect(inode != nil && inode == expected)
+    }
+
+    /// Relinking a list row must also fix its independent queue copy:
+    /// the queue row has a fresh UUID, so the CLI must not look it up by
+    /// the list row's UUID. The copy keeps its own id and routing.
+    @Test @MainActor func relinkFixesIndependentQueueCopyByListRow() async throws {
+        let h = try PLHarness()
+        defer { h.tearDown() }
+        let a = try h.song("a.mid")
+        let created = try await h.dict(["playlist", "create", "List", "--path", a.path])
+        let id = try #require(created["id"] as? String)
+        let listRow = try #require(
+            (created["items"] as? [[String: Any]])?.first?["id"] as? String)
+
+        _ = try await h.dict(["playlist", "play", id])
+        #expect(h.player.queueCoordinator.queue.sourceListID == UUID(uuidString: id))
+        let queueBefore = try #require(h.player.queueCoordinator.queue.queue.first)
+        #expect(queueBefore.id.uuidString != listRow)
+        // Give the queue copy its own routing; relink must preserve it.
+        h.player.setPlaybackSource("fluidsynth", for: [queueBefore])
+        #expect(
+            h.player.queueCoordinator.queue.queue.first?.routing == .source("fluidsynth"))
+
+        // The file "moves": old location gone, same filename elsewhere.
+        try FileManager.default.removeItem(at: a)
+        let moved = try h.song("a.mid", in: "moved")
+
+        let relinked = try await h.dict(["playlist", "relink", id, "1", "--path", moved.path])
+        let after = try #require(relinked["items"] as? [[String: Any]])
+        #expect(after.first?["missing"] as? Bool == false)
+
+        // The independent queue copy was found via the list row and fixed
+        // in place: same queue UUID and routing, new location.
+        let queueAfter = try #require(h.player.queueCoordinator.queue.queue.first)
+        #expect(queueAfter.id == queueBefore.id)
+        #expect(queueAfter.routing == .source("fluidsynth"))
+        let resolved = BookmarkResolver.resolve(queueAfter)
+        #expect(resolved.url?.standardizedFileURL.path == moved.standardizedFileURL.path)
+        #expect(resolved.isMissing == false)
     }
 
     @Test @MainActor func exportOverwriteGateAndImportRoundTrip() async throws {

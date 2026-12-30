@@ -219,6 +219,47 @@ struct ControlExportRunTests {
         #expect(harness.player.exports.exportProgress == nil)
     }
 
+    /// `export current` must render the active queue row's routing
+    /// (by `activeRoutingItemID`), not the first queue row for the
+    /// same file and not the file's remembered source — both pinned
+    /// to coremidi here, which cannot render offline, while the
+    /// active row (FM) can. Success therefore proves the active row
+    /// governed the export.
+    @Test func currentExportUsesActiveRowRoutingNotFirstPathMatch() async throws {
+        let harness = try ExportControlHarness()
+        defer { harness.tearDown() }
+        let p = harness.player
+        p.queueCoordinator.setQueueAutoSort(.off)
+        let url = try harness.song("current-row")
+        try p.songPreferences.setPlaybackSource("coremidi", for: url)
+        var first = harness.item(url)
+        first.routing = .source("coremidi")
+        var second = harness.item(url)
+        second.routing = .source("ymf262")
+        p.queueCoordinator.queue.appendItems([first, second])
+        p.queueCoordinator.syncQueueState()
+        let rows = p.queueCoordinator.queue.queue
+        #expect(rows.count == 2)
+
+        await p.queueCoordinator.playQueueItem(at: 1)
+        try #require(p.hasSong)
+        #expect(p.activeRoutingItemID == rows[1].id)
+
+        let out = harness.root.appendingPathComponent("current-out.wav")
+        let started =
+            try await harness.service.export(
+                ["export", "current", "--output", out.path, "--format", "wav"])
+            as? [String: Any]
+        let jobID = try #require(started?["id"] as? String)
+        let done = try await harness.waitForJob(jobID)
+        #expect(done["state"] as? String == "completed")
+        #expect(done["completed"] as? Int == 1)
+        #expect(FileManager.default.fileExists(atPath: out.path))
+        let bytes = try Data(contentsOf: out)
+        #expect(bytes.count > 44)
+        #expect(bytes.dropFirst(44).contains { $0 != 0 })
+    }
+
     @Test func queueBatchExportAutoNumbersAndCancelsQueuedJob() async throws {
         let harness = try ExportControlHarness()
         defer { harness.tearDown() }

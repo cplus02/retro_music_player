@@ -63,6 +63,122 @@ private final class Harness {
 }
 
 @Suite(TraditionalChinese()) struct QueueManagementTests {
+    /// A row item for url carrying the given per-row routing
+    /// (nil = legacy row: resolve from the file preferences).
+    @MainActor private func routingItem(
+        _ p: PlayerViewModel, _ url: URL, _ routing: ItemRouting?
+    ) -> PlaylistItem {
+        var item = p.playlistStore.makeItem(for: url)
+        item.routing = routing
+        return item
+    }
+
+    /// Same URL in several queue rows: each row plays with its own
+    /// routing, .automatic ignores the remembered file values, and a
+    /// routing-nil (legacy) row resolves from the file with the
+    /// source winning over the standard.
+    @Test @MainActor func sameURLRowsPlayWithOwnRouting() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.queueCoordinator.setQueueAutoSort(.off)
+        let url = try h.song("same.mid")
+        try p.songPreferences.setStandardOverride(.mt32, for: url)
+        try p.songPreferences.setPlaybackSource("fluidsynth", for: url)
+        p.queueCoordinator.queue.appendItems([
+            routingItem(p, url, .standard(.gs)),
+            routingItem(p, url, .source("ymf262")),
+            routingItem(p, url, .automatic),
+            routingItem(p, url, nil),
+        ])
+        p.queueCoordinator.syncQueueState()
+        let rows = p.queueCoordinator.queue.queue
+        #expect(rows.count == 4)
+
+        await p.queueCoordinator.playQueueItem(at: 0)
+        #expect(p.hasSong)
+        #expect(p.activeRoutingItemID == rows[0].id)
+        #expect(p.queueCoordinator.activeRoutingItemID == rows[0].id)
+        #expect(p.transport.songStandardOverride == .gs)
+        #expect(p.transport.songPlaybackSource == nil)
+
+        await p.queueCoordinator.playQueueItem(at: 1)
+        #expect(p.activeRoutingItemID == rows[1].id)
+        #expect(p.transport.songStandardOverride == nil)
+        #expect(p.transport.songPlaybackSource == "ymf262")
+
+        await p.queueCoordinator.playQueueItem(at: 2)
+        #expect(p.activeRoutingItemID == rows[2].id)
+        #expect(p.transport.songStandardOverride == nil)
+        #expect(p.transport.songPlaybackSource == nil)
+
+        await p.queueCoordinator.playQueueItem(at: 3)
+        #expect(p.activeRoutingItemID == rows[3].id)
+        #expect(p.transport.songStandardOverride == nil)
+        #expect(p.transport.songPlaybackSource == "fluidsynth")
+    }
+
+    /// Auto-advance hands the candidate row itself to the loader (not
+    /// just its URL): the landed row's routing governs, even when the
+    /// previous row of the same file carried a different one.
+    @Test @MainActor func autoAdvanceUsesCandidateRowRouting() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.queueCoordinator.setQueueAutoSort(.off)
+        let url = try h.song("advance-same.mid")
+        p.queueCoordinator.queue.appendItems([
+            routingItem(p, url, .standard(.gs)),
+            routingItem(p, url, .source("ymf262")),
+        ])
+        p.queueCoordinator.syncQueueState()
+        let rows = p.queueCoordinator.queue.queue
+        await p.queueCoordinator.playQueueItem(at: 0)
+        #expect(p.transport.songStandardOverride == .gs)
+
+        await p.queueCoordinator.autoAdvance()
+        #expect(p.queueCoordinator.queue.currentIndex == 1)
+        #expect(p.activeRoutingItemID == rows[1].id)
+        #expect(p.transport.songStandardOverride == nil)
+        #expect(p.transport.songPlaybackSource == "ymf262")
+    }
+
+    /// Reload re-resolves the active row's latest routing: changing
+    /// the row (standard -> automatic -> source) is what the reload
+    /// applies, never the file preference of the moment.
+    @Test @MainActor func reloadUsesLatestActiveRowRouting() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.queueCoordinator.setQueueAutoSort(.off)
+        let url = try h.song("reload-row.mid")
+        p.queueCoordinator.queue.appendItems([routingItem(p, url, .standard(.gs))])
+        p.queueCoordinator.syncQueueState()
+        await p.queueCoordinator.playQueueItem(at: 0)
+        #expect(p.hasSong)
+        #expect(p.transport.songStandardOverride == .gs)
+        let row = p.queueCoordinator.queue.queue[0]
+        let currentURL = try #require(p.songMetadata?.url)
+
+        var automatic = row
+        automatic.routing = .automatic
+        p.queueCoordinator.queue.replaceItem(at: 0, with: automatic)
+        await p.reloadCurrentSongPreservingState(url: currentURL)
+        #expect(p.hasSong)
+        #expect(p.activeRoutingItemID == row.id)
+        #expect(p.transport.songStandardOverride == nil)
+        #expect(p.transport.songPlaybackSource == nil)
+
+        var sourced = automatic
+        sourced.routing = .source("ymf262")
+        p.queueCoordinator.queue.replaceItem(at: 0, with: sourced)
+        await p.reloadCurrentSongPreservingState(url: currentURL)
+        #expect(p.hasSong)
+        #expect(p.activeRoutingItemID == row.id)
+        #expect(p.transport.songStandardOverride == nil)
+        #expect(p.transport.songPlaybackSource == "ymf262")
+    }
+
     @Test @MainActor func playNextMovesTrackAfterCurrent() throws {
         let h = try Harness()
         defer { h.tearDown() }
@@ -318,6 +434,156 @@ private final class Harness {
         p.queueCoordinator.appendListToQueue(id: UUID())  // unknown list
         #expect(p.queueCoordinator.queue.queue.count == 3)
         #expect(p.toasts.toasts.contains { $0.text == DesignTokens.Copy.listUnreadable })
+    }
+
+    /// appendItemsToQueue must append the rows themselves: routing
+    /// survives (not dropped by a round-trip through URLs), each
+    /// queue copy gets a fresh UUID, and the same file twice stays
+    /// two independent rows.
+    @Test @MainActor func appendItemsToQueuePreservesRoutingWithFreshIDs() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.queueCoordinator.setQueueAutoSort(.off)
+        let url = try h.song("dup.mid")
+        let a = routingItem(p, url, .source("ymf262"))
+        let b = routingItem(p, url, .standard(.xg))
+        p.queueCoordinator.appendItemsToQueue([a, b])
+        let rows = p.queueCoordinator.queue.queue
+        #expect(rows.count == 2)
+        #expect(rows[0].routing == .source("ymf262"))
+        #expect(rows[1].routing == .standard(.xg))
+        #expect(rows[0].id != a.id)
+        #expect(rows[1].id != b.id)
+        #expect(rows[0].id != rows[1].id)
+        p.refreshSynthCatalog()
+        #expect(p.playbackSource(for: rows[0]) == "ymf262")
+        #expect(p.standardOverride(for: rows[0]) == nil)
+        #expect(p.playbackSource(for: rows[1]) == nil)
+        #expect(p.standardOverride(for: rows[1]) == .xg)
+    }
+
+    /// Appending a whole list makes independent queue copies with the
+    /// routing kept, and appending it again adds another set of rows
+    /// instead of colliding with the first.
+    @Test @MainActor func appendListToQueueCopiesRowsIndependently() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.queueCoordinator.setQueueAutoSort(.off)
+        let url = try h.song("listcopy.mid")
+        let doc = p.queueCoordinator.createPlaylist(
+            named: "L", items: [routingItem(p, url, .standard(.mt32))])
+        let saved = try #require(p.playlistStore.loadDocument(id: doc.id))
+
+        p.queueCoordinator.appendListToQueue(id: doc.id)
+        p.queueCoordinator.appendListToQueue(id: doc.id)
+        let rows = p.queueCoordinator.queue.queue
+        #expect(rows.count == 2)
+        #expect(rows[0].routing == .standard(.mt32))
+        #expect(rows[1].routing == .standard(.mt32))
+        #expect(rows[0].id != saved.items[0].id)
+        #expect(rows[1].id != saved.items[0].id)
+        #expect(rows[0].id != rows[1].id)
+    }
+
+    /// Adding a row to the source list syncs an independent queue copy
+    /// (fresh UUID, routing kept) instead of sharing the list row.
+    @Test @MainActor func addItemsToPlaylistSyncsIndependentQueueCopy() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.queueCoordinator.setQueueAutoSort(.off)
+        let aURL = try h.song("sync-a.mid")
+        let bURL = try h.song("sync-b.mid")
+        let doc = p.queueCoordinator.createPlaylist(
+            named: "Src", items: [routingItem(p, aURL, .standard(.gs))])
+        p.queueCoordinator.openList(
+            try #require(p.playlistStore.loadDocument(id: doc.id)), force: true)
+        #expect(p.queueCoordinator.queue.queue.count == 1)
+
+        p.queueCoordinator.addItemsToPlaylist(
+            [routingItem(p, bURL, .source("ymf262"))], listID: doc.id)
+        let saved = try #require(p.playlistStore.loadDocument(id: doc.id))
+        let rows = p.queueCoordinator.queue.queue
+        #expect(saved.items.count == 2)
+        #expect(rows.count == 2)
+        #expect(rows[0].routing == .standard(.gs))
+        #expect(rows[1].routing == .source("ymf262"))
+        #expect(rows[1].id != saved.items[1].id)
+        #expect(rows[0].id != saved.items[0].id)
+    }
+
+    /// Relink called with the saved-list row (not the queue copy):
+    /// the queue copy — rebuilt UUID and all — is found and fixed in
+    /// place with its routing kept, and the list row keeps its own id.
+    @Test @MainActor func relinkWithListRowFixesQueueCopy() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.queueCoordinator.setQueueAutoSort(.off)
+        let gone = h.root.appendingPathComponent("gone.mid")  // never created
+        let doc = p.queueCoordinator.createPlaylist(
+            named: "R", items: [routingItem(p, gone, .standard(.gs))])
+        let saved = try #require(p.playlistStore.loadDocument(id: doc.id))
+        let listRow = saved.items[0]
+        p.queueCoordinator.openList(saved, force: true)
+        let queueRow = try #require(p.queueCoordinator.queue.queue.first)
+        #expect(queueRow.id != listRow.id)
+        #expect(queueRow.routing == .standard(.gs))
+
+        let newURL = try h.song("found.mid")
+        p.queueCoordinator.relinkQueueItem(listRow, to: newURL)
+        let fixedQueue = p.queueCoordinator.queue.queue[0]
+        #expect(fixedQueue.id == queueRow.id)
+        #expect(fixedQueue.fallbackPath == newURL.path)
+        #expect(fixedQueue.routing == .standard(.gs))
+        let savedAfter = try #require(p.playlistStore.loadDocument(id: doc.id))
+        #expect(savedAfter.items[0].id == listRow.id)
+        #expect(savedAfter.items[0].fallbackPath == newURL.path)
+        #expect(savedAfter.items[0].routing == .standard(.gs))
+        #expect(!p.queueCoordinator.queue.isDirty)
+    }
+
+    /// Saving the queue writes independent rows (fresh UUIDs, routing
+    /// kept): the saved list never shares a row UUID with the queue.
+    @Test @MainActor func saveQueueWritesIndependentRowsWithRouting() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.queueCoordinator.setQueueAutoSort(.off)
+        p.queueCoordinator.appendToQueue(urls: [try h.song("saved.mid")])
+        var row = p.queueCoordinator.queue.queue[0]
+        row.routing = .source("ymf262")
+        p.queueCoordinator.queue.replaceItem(at: 0, with: row)
+
+        #expect(p.queueCoordinator.saveQueueReportingResult(as: "Saved"))
+        let sid = try #require(p.queueCoordinator.queue.sourceListID)
+        let saved = try #require(p.playlistStore.loadDocument(id: sid))
+        #expect(saved.items.count == 1)
+        #expect(saved.items[0].routing == .source("ymf262"))
+        #expect(saved.items[0].id != row.id)
+    }
+
+    /// playNow into a non-empty queue inserts after the current row
+    /// and tracks the inserted copy as the active routing row.
+    @Test @MainActor func playNowTracksInsertedQueueCopy() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let p = h.player
+        p.queueCoordinator.setQueueAutoSort(.off)
+        let a = try h.song("now-a.mid")
+        let b = try h.song("now-b.mid")
+        p.queueCoordinator.appendToQueue(urls: [a])
+        await p.queueCoordinator.playQueueItem(at: 0)
+        #expect(p.hasSong)
+
+        await p.playNow(url: b)
+        #expect(p.hasSong)
+        #expect(p.queueCoordinator.queue.queue.count == 2)
+        #expect(p.queueCoordinator.queue.currentIndex == 1)
+        #expect(p.activeRoutingItemID == p.queueCoordinator.queue.queue[1].id)
+        #expect(p.songMetadata?.url?.standardizedFileURL == b.standardizedFileURL)
     }
 
     /// 載入播放清單時，它的曲目要送進曲庫背景掃描：清單文件本身沒存時長

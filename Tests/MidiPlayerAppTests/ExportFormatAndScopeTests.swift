@@ -164,6 +164,50 @@ private final class Harness {
         #expect(ExportScopePlanner.canExport(emptyList))
     }
 
+    /// The current-song scope carries the governing queue row by
+    /// identity (`activeRoutingItemID`), not the first row whose path
+    /// matches the loaded file: duplicate rows for one file export
+    /// with the sounding row's routing. Nil / stale / different-file
+    /// ids leave the target row-less (legacy by-URL preferences).
+    @Test @MainActor func currentSongScopeUsesActiveRoutingRowNotFirstPathMatch() throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let cur = try h.song("cur.mid")
+        let other = try h.song("other.mid")
+        var first = h.item(cur)
+        first.title = "First"
+        first.routing = .source("fluidsynth")
+        var second = h.item(cur)
+        second.title = "Second"
+        second.routing = .standard(.xg)
+        let otherRow = h.item(other)
+
+        let active = ExportScopePlanner.choices(
+            currentTitle: "Cur", currentURL: cur, queue: [first, second],
+            selected: [], listItems: nil, activeRoutingItemID: second.id)
+        let current = try #require(active.first { $0.scope == .currentSong })
+        #expect(current.targets.count == 1)
+        #expect(current.targets.first?.title == "Cur")
+        #expect(current.targets.first?.item?.id == second.id)
+        #expect(current.targets.first?.item?.routing == .standard(.xg))
+
+        func currentItem(_ id: UUID?) throws -> PlaylistItem? {
+            let choices = ExportScopePlanner.choices(
+                currentTitle: "Cur", currentURL: cur, queue: [first, second, otherRow],
+                selected: [], listItems: nil, activeRoutingItemID: id)
+            return try #require(choices.first { $0.scope == .currentSong })
+                .targets.first?.item
+        }
+        // No governing row (direct file load): legacy row-less target.
+        #expect(try currentItem(nil) == nil)
+        // Stale id not in the queue: never a path-based substitute.
+        #expect(try currentItem(UUID()) == nil)
+        // Id of a row for a different file: not attached to this song.
+        #expect(try currentItem(otherRow.id) == nil)
+        // The first row is used only when it is the active one.
+        #expect(try currentItem(first.id)?.id == first.id)
+    }
+
     @Test @MainActor func missingFilesAreCountedAsSkipped() throws {
         let h = try Harness()
         defer { h.tearDown() }

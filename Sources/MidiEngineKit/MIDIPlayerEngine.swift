@@ -462,7 +462,10 @@ public actor MIDIPlayerEngine {
     /// backend stack (never the live synth — export must not disturb playback)
     /// and renders it through PlaybackClock's exporter. The blocking render loop runs
     /// in a detached background task; the actor only prepares.
-    /// Generation 0: export never commits.
+    /// Generation 0: export never commits. A specified
+    /// `loadOptions.playbackSource` that preparation could not apply
+    /// throws `PlaybackSourceUnavailableError` (no file is written)
+    /// rather than rendering the fallback routing.
     public func renderOffline(
         url: URL, loadOptions: LoadOptions, to outputURL: URL,
         exportOptions optionsIn: ExportOptions, oplSettings: OPL3Settings? = nil
@@ -492,6 +495,27 @@ public actor MIDIPlayerEngine {
             oplBankPath: effectiveOplSettings.bankPath, oplMode: effectiveOplSettings.mode,
             fluidOptions: loadOptions.fluidOptions ?? savedFluidOptions
         )
+        // A specified per-song source must render as specified: preparation
+        // falls back to the surrounding routing when it cannot apply the
+        // request (invalid string, unavailable exact model/backend), and
+        // live playback keeps that fallback — but an offline file must
+        // never silently contain another source's audio, so reject here,
+        // before the exporter touches the output path.
+        let playbackRequest = PlaybackSourceRequest.parse(loadOptions.playbackSource)
+        if playbackRequest != .none {
+            let modelMatches =
+                playbackRequest.modelID == nil
+                || song.playbackModelID == playbackRequest.modelID
+            guard !song.playbackFellBack,
+                song.playbackBackend == playbackRequest.backendID,
+                song.backendIDs.first == playbackRequest.backendID,
+                modelMatches
+            else {
+                throw PlaybackSourceUnavailableError(
+                    requested: song.playbackSourceRaw ?? loadOptions.playbackSource ?? "",
+                    backendID: playbackRequest.backendID)
+            }
+        }
         let payload = song.makeCommitPayload()
         // Export backends need the song arena too (raw SysEx + MTS handles
         // resolve against it; without this, exports silently drop SysEx).
@@ -1323,7 +1347,20 @@ public actor MIDIPlayerEngine {
             selection, song: song, manualStandard: effectiveStandardOverride,
             mt32ROMDirectory: romDirectory, mt32MachineID: romMachine
         )
-        if !force, song.backendIDs.count == 1, song.backendIDs.first == target {
+        let emu88RequiresGM2 =
+            effectiveStandardOverride.map { $0 == .gm2 }
+            ?? song.detectedStandards.contains(.gm2)
+        // resolveBackend falls through to the normal routing when a GM2
+        // requirement blocks the exact emu88 model; that rebuild must not
+        // re-apply the blocked model (nor keep it sounding via the
+        // same-backend early return below).
+        let playbackEmu88GM2Blocked =
+            !song.playbackFellBack && song.playbackBackend == .emu88 && emu88RequiresGM2
+            && (song.playbackModelID.map { !RolandROMs.supportsGM2($0) }
+                ?? !backendFactory.emu88SupportsGM2)
+        if !force, !playbackEmu88GM2Blocked, song.backendIDs.count == 1,
+            song.backendIDs.first == target
+        {
             if target != .mt32 { return }  // same backend: no churn
             // setBackend may switch machines on a live MT-32 (A6.6); skip
             // only when the effective set is identical.
@@ -1344,9 +1381,19 @@ public actor MIDIPlayerEngine {
                 }
             }
         }
+        // An applied exact emu88 model rebuilds as .fixed: a build failure
+        // throws (the old exact instance keeps sounding) rather than
+        // silently switching this song to FluidSynth mid-playback. A
+        // GM2-blocked model is not applied at all (nil above).
+        let playbackEmu88Model: String? =
+            (!playbackEmu88GM2Blocked && !song.playbackFellBack
+                && song.playbackBackend == .emu88)
+            ? song.playbackModelID : nil
         let emu88 = try backendFactory.buildEmu88Candidate(
-            selection, target: &target, arena: song.arena, sourcePortCount: song.metadata.standards.count,
-            requiresGM2: effectiveStandardOverride.map { $0 == .gm2 } ?? song.detectedStandards.contains(.gm2)
+            playbackEmu88Model != nil ? .fixed(.emu88) : selection, target: &target,
+            arena: song.arena, sourcePortCount: song.metadata.standards.count,
+            requiresGM2: emu88RequiresGM2,
+            emu88ModelID: playbackEmu88Model
         ) { backend in
             // A Type 2 song may change segments while keyframes are built.
             // Defer its setup until handoff has the actual destination.
@@ -1383,6 +1430,7 @@ public actor MIDIPlayerEngine {
             context: BackendBuildContext(
                 stackPaths: wantedStack, dls: song.embeddedDLS, auUnit: song.auUnit,
                 mt32ROMDirectory: romDirectory, mt32MachineID: romMachine,
+                emu88ModelID: playbackEmu88Model,
                 oplBankPath: savedOplBankPath, oplMode: buildOplMode,
                 fluidOptions: buildFluidOptions)
         )
@@ -1683,6 +1731,28 @@ public actor MIDIPlayerEngine {
         case .coremidi: return "MIDI OUT"
         default: return song.backends.first?.displayName
         }
+    }
+
+    /// Resolution of the live song's per-song `playbackSource` override
+    /// (nil when no song is loaded). The App reads this after `load` to
+    /// tell "exact model applied" apart from "fell back to the original
+    /// routing" — the same moment it polls `activeMT32ROMReport()`.
+    public func currentPlaybackSourceReport() -> PlaybackSourceReport? {
+        guard let song = current else { return nil }
+        let liveID = song.backendIDs.first
+        let modelID: String?
+        switch liveID {
+        case .mt32:
+            modelID = song.mt32ROMSet?.machineID
+        case .emu88:
+            modelID = (song.backends.first as? Emu88Backend)?.modelID
+                ?? song.playbackModelID
+        default:
+            modelID = nil
+        }
+        return PlaybackSourceReport(
+            requested: song.playbackSourceRaw, backendID: liveID,
+            modelID: modelID, fellBack: song.playbackFellBack)
     }
 
     /// User-selected WOPL bank path for ymf262 (nil = bundled DMXOPL
@@ -2363,6 +2433,20 @@ extension MIDIPlayerEngine {
         _ selection: BackendSelection, song: ActiveSong, manualStandard: MIDIStandard? = nil,
         mt32ROMDirectory: URL? = nil, mt32MachineID: String? = nil
     ) -> BackendID {
+        // An applied per-song playbackSource wins every rebuild of this
+        // song (setBackend / standard-change handoffs), exactly like the
+        // per-song MT-32 ROM override wins over the saved machine. A
+        // GM2 requirement a non-GM2 exact emu88 model cannot serve falls
+        // through to the normal resolution instead.
+        if !song.playbackFellBack, let playbackBackend = song.playbackBackend {
+            let needsGM2 =
+                manualStandard.map { $0 == .gm2 }
+                ?? song.detectedStandards.contains(.gm2)
+            let gm2Blocked = playbackBackend == .emu88 && needsGM2
+                && (song.playbackModelID.map { !RolandROMs.supportsGM2($0) }
+                    ?? !backendFactory.emu88SupportsGM2)
+            if !gm2Blocked { return playbackBackend }
+        }
         let hasFakeMT32 = backendFactory.hasInjectedMT32Emulator
         switch selection {
         case .automatic:

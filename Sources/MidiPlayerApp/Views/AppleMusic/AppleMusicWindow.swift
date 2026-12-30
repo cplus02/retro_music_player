@@ -507,9 +507,15 @@ public struct AppleMusicWindow: View {
     @ViewBuilder
     private var mainList: some View {
         if !query.isEmpty {
+            let playbackSources = shell.playbackSources
             PlaylistSearchResultsView(
                 query: query, documents: searchDocuments,
                 categoryOf: { shell.synthCategory(for: $0) },
+                standardOverrideOf: { shell.standardOverride(for: $0) },
+                specifiedPlaybackSourceOf: {
+                    PlaybackSourcePresentation.specified(
+                        id: shell.playbackSource(for: $0), among: playbackSources)
+                },
                 durationOf: shell.library.durationLookup(),
                 missingIDs: shell.playlistStore.missingIDs,
                 onSelectPlaylist: { id in
@@ -732,7 +738,8 @@ public struct AppleMusicWindow: View {
         let choices = ExportScopePlanner.choices(
             currentTitle: shell.songTitle, currentURL: shell.songMetadata?.url,
             queue: shell.queueCoordinator.queue.queue, selected: selected ?? effectiveSelection(),
-            listItems: isListPage ? mainItems() : nil)
+            listItems: isListPage ? mainItems() : nil,
+            activeRoutingItemID: shell.activeRoutingItemID)
         guard let chosen = choices.first(where: { $0.scope == scope }), chosen.isAvailable else {
             let skipped = choices.first(where: { $0.scope == scope })?.skipped ?? 0
             shell.toasts.enqueue(
@@ -758,7 +765,8 @@ public struct AppleMusicWindow: View {
         let choices = ExportScopePlanner.choices(
             currentTitle: shell.songTitle, currentURL: shell.songMetadata?.url,
             queue: shell.queueCoordinator.queue.queue, selected: [],
-            listItems: doc.items, listName: doc.name)
+            listItems: doc.items, listName: doc.name,
+            activeRoutingItemID: shell.activeRoutingItemID)
         guard let chosen = choices.first(where: { $0.scope == .wholeList }), chosen.isAvailable
         else {
             let skipped =

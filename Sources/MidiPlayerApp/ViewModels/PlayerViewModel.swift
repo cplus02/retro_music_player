@@ -30,6 +30,15 @@ public final class PlayerViewModel {
     public let romLibrary: MT32ROMLibrary
     public let demoDirectory: URL
     private var romSetupTask: Task<Void, Never>?
+    /// Async-verified playback-source availability (`playbackSources`
+    /// lists only what this snapshot verified, plus the MT-32 sets
+    /// `romLibrary` already scanned). Seeded in init from configured
+    /// built-ins, then confirmed by `refreshPlaybackSources()`.
+    public internal(set) var playbackSourceAvailability = PlaybackSourceAvailability()
+    let playbackSourceProbe: PlaybackSourceProbe
+    @ObservationIgnored var playbackSourceRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var playbackSourceRefreshGeneration: UInt64 = 0
+    @ObservationIgnored var playbackSourceInputKey: String?
     public private(set) var backendChanging = false
     /// True while an FM mode switch is being applied by the engine
     /// (the settings picker disables itself on this, like backendChanging).
@@ -140,6 +149,22 @@ public final class PlayerViewModel {
     public var backendSelection: BackendSelection = .automatic
     /// 上次已提醒的「音源＋格式」組合（見 `noteBackendMismatch`）；切換音源時清除。
     var lastBackendHintKey: String?
+    /// "<normalised path>|<source id>" pairs already prompted this launch:
+    /// an unavailable remembered source warns once per song+source and
+    /// then stays quiet (the stored setting itself is always retained).
+    var warnedInvalidPlaybackSources: Set<String> = []
+    /// Sequence segment of the current load (Type 2 single-segment loads),
+    /// so an in-place playback-source switch reloads the same segment.
+    private var currentLoadSequence: Int?
+    /// UUID of the queue row whose per-item routing governs the current
+    /// load (the real loading row, captured before the engine load
+    /// starts; queue copies get fresh UUIDs when a list is loaded, so
+    /// this is never a saved-list item id). Nil for loads that did not
+    /// come from a queue row — those resolve routing from the file
+    /// preferences via ItemRouting.resolved on a routing-nil item.
+    /// Cleared with the song state; reloads re-resolve the latest copy
+    /// of this row instead of re-reading the file preference.
+    public private(set) var activeRoutingItemID: UUID?
     public private(set) var activeROMReport: MT32ROMActiveReport = .notInUse
     public var romMigrationWarning: String?
     public private(set) var recentFiles: [URL] = []
@@ -163,6 +188,11 @@ public final class PlayerViewModel {
     public internal(set) var synthCounts: [SynthCategory: Int] = [:]
     /// Normalised path → category (playlist pages show it per row).
     public internal(set) var synthCategoryByPath: [String: SynthCategory] = [:]
+    /// Item UUID → effective routing, rebuilt once per catalog refresh
+    /// (PlayerViewModel+SynthCatalog). cachedRouting(for:) is a pure
+    /// dictionary read so list rows never scan every playlist or hash
+    /// a file per row.
+    var synthRoutingByItemID: [UUID: ItemRouting] = [:]
     /// Parsed saved lists, reused while their `modifiedAt` is unchanged.
     var synthDocCache: [UUID: PlaylistDocument] = [:]
     /// Paths a sync already tried and could not index (missing file).
@@ -251,7 +281,8 @@ public final class PlayerViewModel {
         playlistStore: PlaylistStore? = nil, romLibrary: MT32ROMLibrary? = nil,
         demoDirectory: URL? = nil, library: LibraryStore? = nil,
         songPreferences: SongPreferencesStore? = nil,
-        updates: UpdateCoordinator? = nil
+        updates: UpdateCoordinator? = nil,
+        playbackSourceProbe: PlaybackSourceProbe? = nil
     ) {
         let settings = settings ?? SettingsStore()
         self.settings = settings
@@ -271,6 +302,18 @@ public final class PlayerViewModel {
             ?? AppPaths.applicationSupportDirectory
             .appendingPathComponent("MIDIPlayer/Demos", isDirectory: true)
         let initialProfile = settings.soundFontProfile()
+        self.playbackSourceProbe = playbackSourceProbe ?? .live(settings: settings)
+        // Built-ins need no ROM: seed from what is already configured
+        // (a resolved SoundFont stack, the bundled FM bank unless the
+        // user bank still has to validate, the system instrument).
+        // ROM-backed rows (MU-2000 / Roland / MT-32) stay unlisted
+        // until their async verification lands.
+        self.playbackSourceAvailability = PlaybackSourceAvailability(
+            fluidSynth: !initialProfile.defaultStack.isEmpty,
+            ymf262: settings.resolvedOplBankPath == nil,
+            audioUnit: true,
+            mu2000: false,
+            rolandModels: [])
         self.playlistStore = playlistStore ?? PlaylistStore(health: persistenceHealth)
         // Same rule for the library index: a headless-engine (test) view
         // model must never file its temp files in the user's real library.json.
@@ -341,6 +384,9 @@ public final class PlayerViewModel {
         self.romSetupTask = Task { [weak self] in
             await self?.prepareROMLibrary()
         }
+        self.playbackSourceRefreshTask = Task { [weak self] in
+            await self?.refreshPlaybackSources()
+        }
         self.exports.contextProvider = { [weak self] in
             guard let self else { return ExportCoordinator.Context() }
             return ExportCoordinator.Context(
@@ -348,6 +394,9 @@ public final class PlayerViewModel {
                 mutedSources: transport.mutedSources, soloedSources: transport.soloedSources,
                 backendSelection: backendSelection, standardOverride: transport.standardOverride,
                 currentSongURL: songMetadata?.url, songTitle: songTitle,
+                currentItem: activeRoutingItemID.flatMap { id in
+                    queueCoordinator.queue.queue.first { $0.id == id }
+                },
                 synthCategoryByPath: synthCategoryByPath, songMetadata: songMetadata,
                 effectiveStandardOverride: transport.effectiveStandardOverride,
                 standardOverrideByPath: transport.standardOverrideByPath,
@@ -523,6 +572,15 @@ public final class PlayerViewModel {
             self.analyzer.attach(tap: tap)
         }
         if mixerSettings != MixerSettings() { pushMixerSettings() }
+        // Settings-page changes (ROM folders, SoundFont stack, FM bank)
+        // persist through UserDefaults.standard; re-verify the catalog
+        // in the background instead of ever scanning from a menu.
+        NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: UserDefaults.standard,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.requestPlaybackSourceRefresh() }
+        }
         observePersistenceHealth()
     }
 
@@ -650,7 +708,7 @@ public final class PlayerViewModel {
         _ = await loadReportingError(url: url, sequence: sequence)
     }
 
-    func loadReportingError(url: URL, sequence: Int?) async -> EngineError? {
+    func loadReportingError(url: URL, sequence: Int?, routingItemID: UUID? = nil) async -> EngineError? {
         await romSetupTask?.value
         await pushOplControls()
         // A tempo change still waiting for its debounce belongs to the song
@@ -662,12 +720,25 @@ public final class PlayerViewModel {
         transport.tempoScale =
             songPreferences.tempoScale(for: url)
             .map { min(max($0, DesignTokens.tempoMin), DesignTokens.tempoMax) } ?? 1.0
-        // Per-song standard, else the global lock, else detection. The song
-        // value rides in `songStandard`, so it does not stick to the next load.
-        let rememberedStandard = songPreferences.standardOverride(for: url)
+        // Per-row routing governs queue loads: resolve the latest copy
+        // of the real loading row (by UUID) rather than the file, so two
+        // rows of the same URL with different settings never mix. A row
+        // with routing set wins outright (.automatic included — it does
+        // not fall back to the remembered file value); a routing-nil row
+        // (old data) resolves from the file preferences, source first.
+        // Loads without a row resolve the same way from the file.
+        // The standard rides in songStandard and the source in
+        // playbackSource, so neither sticks to the next load; a source
+        // that is no longer available prompts once, falls back to the
+        // global selection and stays stored.
+        let rowID = effectiveRoutingItemID(explicit: routingItemID, url: url)
+        let routing = resolvedRouting(for: url, routingItemID: rowID)
+        let rememberedStandard = routing.standard
+        let rememberedSource = routing.source
         var options = LoadOptions()
         if let sequence { options.sequenceMode = .single(sequence) }
         options.backend = backendSelection
+        options.playbackSource = rememberedSource
         options.standardOverride = transport.standardOverride
         options.songStandard = rememberedStandard
         options.transpose = Int8(transport.transpose)
@@ -688,7 +759,11 @@ public final class PlayerViewModel {
         }
         resetSongState()
         let request = loadRequest
+        activeRoutingItemID = rowID
         transport.songStandardOverride = rememberedStandard
+        transport.songPlaybackSource = rememberedSource
+        transport.songPlaybackSourceFellBack = false
+        currentLoadSequence = sequence
         do {
             try await engine.load(url: url, options: options)
             if effectiveMasterGainDB != 0 {
@@ -707,6 +782,7 @@ public final class PlayerViewModel {
             let soundFont = await engine.activeSoundFontReport()
             let rom = await engine.activeMT32ROMReport()
             let source = await engine.liveSourceName()
+            let playbackReport = await engine.currentPlaybackSourceReport()
             guard request == loadRequest else { return .cancelled }
             telemetrySuppressed = false
             songMetadata = metadata
@@ -730,11 +806,32 @@ public final class PlayerViewModel {
             durationSeconds = songMetadata?.durationSeconds
             refreshEngineLine()
             noteLoadDiagnostics(summary)
+            // The source passed above was re-validated by the engine
+            // (exact model unavailable / GM2-incompatible falls back);
+            // prompt once on fallback, keep the specified source
+            // reported alongside the fell-back flag, and never clear
+            // the stored setting.
+            transport.songPlaybackSourceFellBack = playbackReport?.fellBack ?? false
+            if playbackReport?.fellBack == true, let requested = playbackReport?.requested {
+                noteInvalidPlaybackSource(requested, for: url)
+            }
             noteBackendMismatch()
             loadSucceeded = true
             // Force: reloading a same-length song must move the card's
             // elapsed back to 0 even without a structural change.
             nowPlaying.sync(forceElapsedResync: true)
+            // A routing change for this row that landed while this load
+            // was in flight was skipped by the batch setter (songMetadata
+            // is nil mid-load, so its reload guard saw no current song).
+            // Re-resolve the latest routing of the active row before
+            // finishing: if it moved since load start (standard or
+            // source), reload in place with it instead of letting the
+            // stale value win. A newer load superseding this one owns
+            // the final check.
+            if request == loadRequest,
+                resolvedRouting(for: url, routingItemID: rowID) != routing {
+                await reloadCurrentSongPreservingState(url: url)
+            }
             return nil
         } catch {
             guard request == loadRequest else { return .cancelled }
@@ -873,9 +970,109 @@ public final class PlayerViewModel {
         }
     }
 
-    /// Per-song standard resolved from the cached fingerprints (nil = auto).
+    /// Per-song standard from the item's cached routing (nil = auto).
+    /// Delegates to cachedRouting(for:) so every row of the same URL
+    /// reports its own setting instead of a by-path file lookup.
     public func standardOverride(for item: PlaylistItem) -> MIDIStandard? {
-        transport.standardOverrideByPath[SynthTrackCatalog.key(for: item)]
+        cachedRouting(for: item).standard
+    }
+
+    /// Per-song playback source from the item's cached routing
+    /// (nil = follows the global/session selection). Mirrors standardOverride(for:).
+    public func playbackSource(for item: PlaylistItem) -> String? {
+        cachedRouting(for: item).source
+    }
+
+    /// The queue row that governs a load about to start, by UUID.
+    /// Priority: the explicit caller id, then the row QueueCoordinator
+    /// is handing to the loader right now (pendingRoutingItemID), then
+    /// the active row when this is a URL-only reload of the currently
+    /// loaded song. Each candidate is re-checked against the live
+    /// queue, so a stale or list-side id never governs a load.
+    private func effectiveRoutingItemID(explicit: UUID?, url: URL) -> UUID? {
+        for candidate in [explicit, queueCoordinator.pendingRoutingItemID] {
+            if let candidate,
+                queueCoordinator.queue.queue.contains(where: { $0.id == candidate })
+            {
+                return candidate
+            }
+        }
+        if let activeRoutingItemID,
+            let item = queueCoordinator.queue.queue.first(where: { $0.id == activeRoutingItemID }),
+            BookmarkResolver.resolve(item).url?.standardizedFileURL == url.standardizedFileURL
+        {
+            return activeRoutingItemID
+        }
+        return nil
+    }
+
+    /// Latest routing for a load: the live queue copy of the governing
+    /// row resolved through ItemRouting.resolved (routing-nil rows fall
+    /// back to the file preferences, source first). Without a row the
+    /// same resolution runs on a routing-nil item for the file, which
+    /// is exactly the old-data path. A specified source is passed to
+    /// the engine verbatim: the engine re-validates availability at
+    /// load and reports any fallback, which `load` turns into the
+    /// one-time prompt while the specified source stays reported.
+    /// Internal (not private) so the batch setter and the control
+    /// layer resolve the latest routing exactly as a load would when
+    /// deciding whether/how to apply a routing change live.
+    func resolvedRouting(for url: URL, routingItemID: UUID?) -> ItemRouting {
+        if let routingItemID,
+            let item = queueCoordinator.queue.queue.first(where: { $0.id == routingItemID })
+        {
+            return ItemRouting.resolved(item, preferences: songPreferences)
+        }
+        let fileItem = PlaylistItem(
+            title: url.deletingPathExtension().lastPathComponent,
+            bookmark: Data(), fallbackPath: url.path)
+        return ItemRouting.resolved(fileItem, preferences: songPreferences)
+    }
+
+    private func noteInvalidPlaybackSource(_ sourceID: String, for url: URL) {
+        let key = "\(SynthTrackCatalog.normalizedPath(url.path))|\(sourceID)"
+        guard warnedInvalidPlaybackSources.insert(key).inserted else { return }
+        toasts.enqueue(L10n.tr("ui.77be3f5eca84", sourceID))
+    }
+
+    /// Reloads the current song in place after its remembered playback
+    /// source changed (the batch setter's instant switch). Position,
+    /// play state, tempo (incl. session-only), transpose, loop, mute/solo,
+    /// the MIDI standard and the global backend selection all survive:
+    /// the load re-resolves the active row's latest routing (pending
+    /// tempo/standard saves flush first) and only that routing differs.
+    func reloadCurrentSongPreservingState(url: URL) async {
+        guard songMetadata?.url == url else { return }
+        // Engine truth, not the stream mirror: play()/pause() transition
+        // the engine synchronously, but the mirrored playbackState lags
+        // behind its stream delivery, so a switch issued right after a
+        // pause (or a fresh load's .ready) could capture the stale
+        // state and resume/stop against the user's intent.
+        let wasPlaying = await engine.currentState() == .playing
+        guard songMetadata?.url == url else { return }
+        let seconds = displaySeconds
+        let tempo = transport.tempoScale
+        let muted = transport.mutedSources
+        let soloed = transport.soloedSources
+        let sequence = currentLoadSequence
+        let routingItemID = activeRoutingItemID
+        let failure = await loadReportingError(url: url, sequence: sequence, routingItemID: routingItemID)
+        guard failure == nil, songMetadata?.url == url else { return }
+        // A session-only tempo differs from the remembered one the load
+        // just restored; reapply it without persisting.
+        if abs(transport.tempoScale - tempo) > 0.0005 {
+            await transport.setTempo(tempo, persist: false)
+        }
+        for key in muted.sorted() {
+            await transport.setMute(
+                sourcePort: UInt8(key >> 8), sourceChannel: UInt8(key & 0xff), muted: true)
+        }
+        for key in soloed.sorted() {
+            await transport.setSolo(
+                sourcePort: UInt8(key >> 8), sourceChannel: UInt8(key & 0xff), soloed: true)
+        }
+        if seconds > 0 { await transport.seek(to: seconds) }
+        if wasPlaying { await transport.play() }
     }
 
     /// Coalescing master-gain push for slider drags (latest value wins);
@@ -913,7 +1110,12 @@ public final class PlayerViewModel {
         scoreSnapshot = await engine.currentScoreSnapshot()
         await refreshLiveSource()
         soundFontEditor.soundFontReport = await engine.activeSoundFontReport()
-        if case .fixed = selection, let live = await engine.liveBackendID() {
+        // An applied per-song source wins this song's engine rebuilds;
+        // adopting the live (per-song) backend here would clobber the
+        // global selection with a per-song choice.
+        let perSongSourceApplied =
+            transport.songPlaybackSource != nil && !transport.songPlaybackSourceFellBack
+        if case .fixed = selection, !perSongSourceApplied, let live = await engine.liveBackendID() {
             backendSelection = .fixed(live)
         } else {
             backendSelection = selection
@@ -1373,6 +1575,10 @@ public final class PlayerViewModel {
     private func resetSongState() {
         loadRequest &+= 1
         transport.songStandardOverride = nil
+        transport.songPlaybackSource = nil
+        transport.songPlaybackSourceFellBack = false
+        currentLoadSequence = nil
+        activeRoutingItemID = nil
         songMetadata = nil
         lyricTimeline = LyricsTimeline()
         scoreSnapshot = nil

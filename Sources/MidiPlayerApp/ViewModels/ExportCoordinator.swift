@@ -22,6 +22,12 @@ public final class ExportCoordinator {
         public var standardOverride: MIDIStandard?
         public var currentSongURL: URL?
         public var songTitle: String?
+        /// The queue row governing the loaded song (the one the view
+        /// model's `activeRoutingItemID` points at), when it was loaded
+        /// from the queue. The current-song shortcut attaches it so the
+        /// export renders that row's routing instead of the file's
+        /// remembered preferences; nil for row-less loads.
+        public var currentItem: PlaylistItem?
         public var synthCategoryByPath: [String: SynthCategory] = [:]
         public var songMetadata: SongMetadata?
         public var effectiveStandardOverride: MIDIStandard?
@@ -58,6 +64,25 @@ public final class ExportCoordinator {
     /// on the main actor just before the progress state is cleared, so a
     /// listener can immediately start the next queued job.
     public var onExportFinished: ((ExportOutcome) -> Void)?
+
+    /// A song whose remembered per-song playback source cannot be rendered
+    /// offline as specified. Thrown by the render path so the usual export
+    /// error reporting prompts the user and the song counts as failed
+    /// instead of silently writing another source's audio into the file.
+    /// The remembered setting itself is kept untouched.
+    public struct ExportPlaybackSourceError: LocalizedError, Sendable, Equatable {
+        public var sourceID: String
+        public var sourceLabel: String
+
+        public init(sourceID: String, sourceLabel: String) {
+            self.sourceID = sourceID
+            self.sourceLabel = sourceLabel
+        }
+
+        public var errorDescription: String? {
+            L10n.tr("ui.580041f4d1", sourceLabel)
+        }
+    }
 
     public struct ExportOutcome: Sendable {
         public var cancelled = false
@@ -101,7 +126,16 @@ public final class ExportCoordinator {
         to output: URL, format: WAVFormat, rounds: Int, fade: Double, limit: Double?
     ) {
         guard let url = context.currentSongURL else { return }
-        let target = ExportTarget(title: context.songTitle ?? "MIDI", url: url)
+        // Attach the governing row (by identity) when it still points
+        // at the loaded file, so this renders its ItemRouting rather
+        // than the by-URL file preferences a duplicate-path lookup
+        // would collapse to.
+        let currentItem = context.currentItem.flatMap { item in
+            BookmarkResolver.resolve(item).url?.standardizedFileURL
+                == url.standardizedFileURL ? item : nil
+        }
+        let target = ExportTarget(
+            title: context.songTitle ?? "MIDI", url: url, item: currentItem)
         exportWAV(
             targets: [target], to: output, format: format, rounds: rounds,
             fade: fade, limit: limit, applyCurrentPerformance: true)
@@ -136,6 +170,15 @@ public final class ExportCoordinator {
         videoSettings: VideoExportSettings = VideoExportSettings()
     ) {
         guard exportTask == nil, !targets.isEmpty else { return }
+        // Per-row identity: repeated rows (the same item, or hand-built
+        // targets sharing an id) must not conflate in id-keyed
+        // bookkeeping such as the video-info table — later occurrences
+        // get a fresh id on this local copy. Order is untouched.
+        var targets = targets
+        var seenTargetIDs = Set<UUID>()
+        for index in targets.indices where !seenTargetIDs.insert(targets[index].id).inserted {
+            targets[index].id = UUID()
+        }
         // A just-made per-song standard change must ride in the export.
         flushPendingStandardSaveAction?()
         let total = targets.count
@@ -155,6 +198,10 @@ public final class ExportCoordinator {
         let listening = settings.mixerSettings
         let backend = context.backendSelection
         let standard = context.standardOverride
+        // Frozen with the batch: whether any complete MT-32 ROM set exists
+        // decides if an MT-32 per-song source can render offline at all.
+        let mt32ROMsAvailable = context.romAvailable
+        let mt32Title = context.mt32Title
         let trim = settings.trimLeadingSilence
         let encoding = forcedTextEncoding
         // One FM snapshot for the whole batch (mode + bank): changing
@@ -182,8 +229,32 @@ public final class ExportCoordinator {
             var loadOptions = LoadOptions()
             loadOptions.backend = backend
             loadOptions.standardOverride = standard
-            // P3: each exported song uses its own playlist standard when set.
-            loadOptions.songStandard = songPreferences.standardOverride(for: target.url)
+            // Per-row routing, resolved for this target alone: a target
+            // from a playlist row uses ItemRouting.resolved for that row,
+            // so duplicate rows for one file with different settings
+            // render differently and never influence each other. A legacy
+            // row (routing nil) resolves to the file's remembered
+            // preferences (source wins over standard); an automatic row
+            // resolves to neither, falling through to the global lock in
+            // standardOverride above. Direct-URL targets without a row
+            // keep the legacy by-URL preferences (see resolvedRowRouting).
+            let rowRouting = resolvedRowRouting(for: target)
+            loadOptions.songStandard = rowRouting.standard
+            // The row's source likewise. A source that cannot be
+            // rendered offline as specified fails this song (with a prompt
+            // through the export error path) instead of silently rendering
+            // a different source; other batch songs still export.
+            let playbackSource = rowRouting.source
+            guard
+                Self.canRenderOffline(
+                    playbackSource: playbackSource, mt32ROMsAvailable: mt32ROMsAvailable)
+            else {
+                throw ExportPlaybackSourceError(
+                    sourceID: playbackSource ?? "",
+                    sourceLabel: Self.playbackSourcePromptLabel(
+                        for: playbackSource ?? "", mt32Title: mt32Title))
+            }
+            loadOptions.playbackSource = playbackSource
             loadOptions.trimLeadingSilence = trim
             loadOptions.forcedEncoding = encoding
             loadOptions.fluidOptions = fluidOptions
@@ -204,11 +275,26 @@ public final class ExportCoordinator {
                     exportHeadphones: mix == .headphones,
                     progress: { report($0 * share) })
             }
+            // Build-time availability the static pre-check cannot prove
+            // (exact emu88 model, MU-2000 ROMs, one MT-32 machine) is
+            // enforced by the engine: renderOffline throws instead of
+            // rendering the fallback routing. Surface it as the same
+            // plain-language ExportPlaybackSourceError as the pre-check.
+            func renderOffline(to dest: URL, overwrite: Bool, share: Double) async throws {
+                do {
+                    try await engine.renderOffline(
+                        url: target.url, loadOptions: loadOptions,
+                        to: dest, exportOptions: options(overwrite, share),
+                        oplSettings: oplSettings)
+                } catch let unavailable as PlaybackSourceUnavailableError {
+                    throw ExportPlaybackSourceError(
+                        sourceID: unavailable.requested,
+                        sourceLabel: Self.playbackSourcePromptLabel(
+                            for: unavailable.requested, mt32Title: mt32Title))
+                }
+            }
             guard mediaFormat.needsTranscode else {
-                try await engine.renderOffline(
-                    url: target.url, loadOptions: loadOptions,
-                    to: dest, exportOptions: options(overwrite, 1.0),
-                    oplSettings: oplSettings)
+                try await renderOffline(to: dest, overwrite: overwrite, share: 1.0)
                 return
             }
             let tempDir = temporaryWorkspaceRoot.appendingPathComponent(
@@ -216,10 +302,7 @@ public final class ExportCoordinator {
             try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: tempDir) }
             let tempWAV = tempDir.appendingPathComponent("render.wav")
-            try await engine.renderOffline(
-                url: target.url, loadOptions: loadOptions,
-                to: tempWAV, exportOptions: options(true, renderShare),
-                oplSettings: oplSettings)
+            try await renderOffline(to: tempWAV, overwrite: true, share: renderShare)
             try Task.checkCancellation()
             report(renderShare)
             if mediaFormat.isVideo {
@@ -351,6 +434,68 @@ public final class ExportCoordinator {
         }
     }
 
+    /// Whether a remembered per-song playback source can be rendered
+    /// offline exactly as specified, for the cases statically knowable
+    /// before preparing the song: malformed IDs, .coremidi (an external
+    /// MIDI device - no local audio exists to render) and MT-32 when no
+    /// complete ROM set is installed. The parsing and those rules live in
+    /// MidiEngineKit (`PlaybackSourceRequest.canRenderOffline`) — the
+    /// coordinator only delegates. Availability only the engine can prove
+    /// at build time (an exact emu88 model, MU-2000 ROMs, one specific
+    /// MT-32 machine) passes this pre-check and is enforced by
+    /// `renderOffline`, which throws `PlaybackSourceUnavailableError`
+    /// when the specified source was not applied; `renderOne` turns that
+    /// into the same friendly `ExportPlaybackSourceError` below. A nil
+    /// source follows the global selection exactly as before.
+    nonisolated static func canRenderOffline(
+        playbackSource sourceID: String?, mt32ROMsAvailable: Bool
+    ) -> Bool {
+        PlaybackSourceRequest.parse(sourceID)
+            .canRenderOffline(mt32ROMsAvailable: mt32ROMsAvailable)
+    }
+
+    /// Plain-language label for the not-renderable prompt: a known backend
+    /// reads as its display name (MT-32 as the ROM-set title, mirroring
+    /// sourceLabel(for:)); an unrecognised ID is shown verbatim, mirroring
+    /// the playback prompt for an unavailable remembered source. The
+    /// backend is read through the shared `PlaybackSourceRequest` parser,
+    /// not by re-splitting the raw string here.
+    nonisolated static func playbackSourcePromptLabel(
+        for sourceID: String, mt32Title: String
+    ) -> String {
+        guard let id = PlaybackSourceRequest.parse(sourceID).backendID else {
+            return sourceID
+        }
+        return id == .mt32 ? mt32Title : displayName(for: id)
+    }
+
+    /// Standard / playback-source pair used to render one target.
+    ///
+    /// Targets resolved from a playlist row (ExportTarget.resolve) go
+    /// through ItemRouting.resolved for that row: the row's own setting
+    /// wins, a legacy row (routing nil) reads the file's remembered
+    /// preferences with source taking priority over standard, and an
+    /// automatic row yields neither (never the old file value).
+    ///
+    /// Direct-URL targets without a row keep the legacy fallback exactly
+    /// as before: both remembered preferences are read by file URL
+    /// (the engine then applies its usual precedence). The current-song
+    /// scopes (planner, control `current`, the `exportWAV(to:)`
+    /// shortcut) attach the governing queue row, so they land in the
+    /// row branch above whenever the song was loaded from the queue;
+    /// only row-less loads reach this fallback.
+    func resolvedRowRouting(
+        for target: ExportTarget
+    ) -> (standard: MIDIStandard?, source: String?) {
+        if let item = target.item {
+            let routing = ItemRouting.resolved(item, preferences: songPreferences)
+            return (standard: routing.standard, source: routing.source)
+        }
+        return (
+            standard: songPreferences.standardOverride(for: target.url),
+            source: songPreferences.playbackSource(for: target.url))
+    }
+
     public func cancelExport() { exportTask?.cancel() }
     public func videoSongInfo(for target: ExportTarget) -> VideoSongInfo {
         let normalized = SynthTrackCatalog.normalizedPath(target.url.path)
@@ -358,13 +503,24 @@ public final class ExportCoordinator {
             context.songMetadata?.url.map {
                 SynthTrackCatalog.normalizedPath($0.path) == normalized
             } ?? false
+        // A target resolved from a playlist row carries that row's own
+        // routing: the card must describe the render that will actually
+        // happen, not by-path preferences every duplicate of the file
+        // shares, and not the live song when a row merely points at the
+        // currently playing file. Direct-URL targets (no row) keep the
+        // previous live / by-path behaviour below.
+        let rowRouting: ItemRouting? = target.item.map {
+            ItemRouting.resolved($0, preferences: songPreferences)
+        }
         // P3: a playlist/global standard wins on the card, like in playback.
         let override: MIDIStandard? =
-            isCurrent
-            ? context.effectiveStandardOverride
-            : context.standardOverrideByPath[normalized]
+            target.item != nil
+            ? rowRouting?.standard
+            : isCurrent
+                ? context.effectiveStandardOverride
+                : context.standardOverrideByPath[normalized]
         var info = VideoSongInfo(title: target.title, durationSeconds: 0)
-        if isCurrent, let meta = context.songMetadata {
+        if isCurrent, target.item == nil, let meta = context.songMetadata {
             info.durationSeconds = meta.durationSeconds ?? 0
             info.standardBadge =
                 meta.container == .dk4
@@ -376,13 +532,25 @@ public final class ExportCoordinator {
             info.synthSource = currentSourceLabel()
             return info
         }
+        if isCurrent, let meta = context.songMetadata {
+            // A playlist row for the playing file still knows its length.
+            info.durationSeconds = meta.durationSeconds ?? 0
+        }
         let detected = context.synthCategoryByPath[normalized]
         let category =
             detected == .play5
             ? detected
             : (override.map { SynthCategory.parse($0.rawValue) } ?? detected)
         info.standardBadge = (category == nil || category == .unidentified) ? nil : category?.title
-        info.synthSource = estimatedSourceLabel(category: category)
+        // The row's own pinned source names the card; anything else
+        // (automatic, a standard-only row, an unparseable source) uses
+        // the estimate from the global selection as before.
+        if let source = rowRouting?.source {
+            info.synthSource = sourceLabel(forSourceID: source)
+        }
+        if info.synthSource == nil {
+            info.synthSource = estimatedSourceLabel(category: category)
+        }
         return info
     }
 
@@ -392,6 +560,14 @@ public final class ExportCoordinator {
         let descriptor = id.descriptor
         if descriptor.usesROMSetTitle { return context.mt32Title }
         return descriptor.displayName
+    }
+
+    /// Plain-language label for a pinned source ID (a BackendID raw
+    /// value or an exact-model form), read through the shared parser.
+    /// nil when the ID does not name a known backend.
+    private func sourceLabel(forSourceID sourceID: String) -> String? {
+        guard let id = PlaybackSourceRequest.parse(sourceID).backendID else { return nil }
+        return sourceLabel(for: id)
     }
 
     /// What is really sounding now.

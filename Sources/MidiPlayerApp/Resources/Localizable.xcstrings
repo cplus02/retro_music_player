@@ -13168,6 +13168,126 @@
         }
       }
     },
+    "ui.f4a653321000": {
+      "comment": "ViewModels/PlayerViewModel+SynthCatalog.swift setPlaybackSource clear",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將 %1$lld 首恢復跟隨全域音源"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset %1$lld song(s) to follow the global source"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld曲をグローバル音源に従うように戻しました"
+          }
+        }
+      }
+    },
+    "ui.77be3f5eca84": {
+      "comment": "ViewModels/PlayerViewModel.swift invalid remembered playback source",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此曲指定的音源「%1$@」已無法使用，已改用目前的音源設定；原指定已保留，恢復可用時將自動生效"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The source \"%1$@\" saved for this song is no longer available, so the current source setting was used instead. The saved setting was kept and will apply again once the source is available."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この曲に指定された「%1$@」は使用できないため、現在の音源設定で再生します。指定は保持され、使用可能になれば自動的に適用されます。"
+          }
+        }
+      }
+    },
+    "playbackSource.setTitle": {
+      "comment": "Views/AppleMusic/PlaybackSourceOverrideMenu.swift",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定播放音源"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set Playback Source"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再生音源を指定"
+          }
+        }
+      }
+    },
+    "playbackSource.specified": {
+      "comment": "Views/Components/TrackFormatBadge.swift SpecifiedPlaybackSource.helpText",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定播放音源：%1$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Specified playback source: %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定された再生音源：%1$@"
+          }
+        }
+      }
+    },
+    "playbackSource.specifiedFragment": {
+      "comment": "Views/Components/TrackFormatBadge.swift SpecifiedPlaybackSource.accessibilityFragment",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "，指定播放音源：%1$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": ", specified playback source: %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "、指定された再生音源：%1$@"
+          }
+        }
+      }
+    },
     "ui.c3461dd49d": {
       "comment": "Views/AppleMusic/RetroLCDDisplayView.swift:184",
       "extractionState": "manual",

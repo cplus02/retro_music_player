@@ -53,7 +53,9 @@ public final class PlaybackQueueCoordinator {
     /// session file, so the caller passes it when the list still exists.
     public func restore(session: QueueSession, sourceListName: String? = nil) {
         self.sourceListName = sourceListName
-        queue = session.items
+        // Session items are the queue's own saved copies: keep their ids (and
+        // routing), uniquing only duplicates an old session may carry.
+        queue = session.items.uniquingItemIDs()
         currentIndex = session.currentIndex.flatMap { queue.indices.contains($0) ? $0 : nil }
         shuffleEnabled = session.shuffleEnabled
         repeatMode = session.repeatMode
@@ -84,7 +86,9 @@ public final class PlaybackQueueCoordinator {
     }
 
     public func forceLoad(_ doc: PlaylistDocument) {
-        queue = doc.items
+        // Queue copies are independent of the source list items: fresh ids,
+        // routing (and everything else) preserved.
+        queue = doc.items.withIndependentIDs()
         currentIndex = queue.isEmpty ? nil : 0
         sourceListID = doc.id
         sourceFolderID = nil
@@ -97,7 +101,7 @@ public final class PlaybackQueueCoordinator {
     /// Loads a folder snapshot copy: the queue mirrors the folder contents
     /// without the folder becoming a stored playlist.
     public func loadFolderCopy(items: [PlaylistItem], sourceFolderID: UUID, sourceName: String) {
-        queue = items
+        queue = items.withIndependentIDs()
         currentIndex = queue.isEmpty ? nil : 0
         sourceListID = nil
         self.sourceFolderID = sourceFolderID
@@ -108,7 +112,7 @@ public final class PlaybackQueueCoordinator {
     }
 
     public func loadSingle(_ item: PlaylistItem) {
-        queue = [item]
+        queue = [item.withIndependentID()]
         currentIndex = 0
         sourceListID = nil
         sourceFolderID = nil
@@ -122,7 +126,9 @@ public final class PlaybackQueueCoordinator {
 
     public func appendItems(_ items: [PlaylistItem]) {
         let oldCount = queue.count
-        queue.append(contentsOf: items)
+        // Each appended occurrence is an independent copy (fresh id, routing
+        // preserved), so the same file/item may be queued repeatedly.
+        queue.append(contentsOf: items.withIndependentIDs())
         if currentIndex == nil, !queue.isEmpty { currentIndex = 0 }
         if !items.isEmpty {
             isDirty = true
@@ -295,6 +301,24 @@ public final class PlaybackQueueCoordinator {
         guard queue.indices.contains(index) else { return }
         queue[index] = item
         if markDirty { isDirty = true }
+    }
+
+    /// Writes `routing` onto the queue items with the given ids (last write
+    /// wins; `.automatic` is stored explicitly so it does not fall back to
+    /// older per-file preferences). Ids and `currentIndex` are untouched, so
+    /// selection and the playing position survive. The change lives only in
+    /// the queue (and its saved session) — the source list is not written.
+    /// Returns the ids that matched a queue item.
+    @discardableResult
+    public func setItemRouting(_ routing: ItemRouting, ids: Set<UUID>) -> Set<UUID> {
+        guard !ids.isEmpty else { return [] }
+        var matched = Set<UUID>()
+        for index in queue.indices where ids.contains(queue[index].id) {
+            queue[index].routing = routing
+            matched.insert(queue[index].id)
+        }
+        if !matched.isEmpty { isDirty = true }
+        return matched
     }
 
     /// Next index without consuming the shuffle bag (display only).

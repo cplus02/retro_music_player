@@ -2,6 +2,7 @@
 // U09–U10: playlist persistence, m3u, coordinator, session tests.
 
 import Foundation
+import MidiEngineKit
 import Testing
 
 @testable import MidiPlayerAppKit
@@ -597,5 +598,295 @@ private func loadedCoordinator(count: Int, name: String = "L") -> (
         let got = try #require(TrackFileReveal.urls(for: [item]).first).standardizedFileURL
         #expect(got == book.standardizedFileURL)
         #expect(got != fall.standardizedFileURL)
+    }
+}
+
+@Suite struct ItemRoutingTests {
+    @Test func codableRoundTripAllCases() throws {
+        for routing in [ItemRouting.automatic, ItemRouting.standard(.xg), ItemRouting.source("fluidsynth")] {
+            let data = try JSONEncoder().encode(routing)
+            #expect(try JSONDecoder().decode(ItemRouting.self, from: data) == routing)
+        }
+        #expect(ItemRouting.automatic.standard == nil && ItemRouting.automatic.source == nil)
+        #expect(ItemRouting.standard(.gs).standard == .gs && ItemRouting.standard(.gs).source == nil)
+        #expect(ItemRouting.source("x").source == "x" && ItemRouting.source("x").standard == nil)
+    }
+
+    @Test @MainActor func legacyJSONWithoutRoutingDecodesNil() throws {
+        let docJSON = "{\"schemaVersion\":1,\"id\":\"11111111-2222-3333-4444-555555555555\",\"name\":\"old\",\"createdAt\":\"2026-01-01T00:00:00Z\",\"modifiedAt\":\"2026-01-01T00:00:00Z\",\"items\":[{\"id\":\"11111111-2222-3333-4444-555555555556\",\"title\":\"a\",\"bookmark\":\"\",\"fallbackPath\":\"/tmp/a.mid\"}]}"
+        let doc = try JSONDecoder().decode(PlaylistDocument.self, from: Data(docJSON.utf8))
+        #expect(doc.items.first?.routing == nil)
+        let sessionJSON = "{\"schemaVersion\":1,\"items\":[{\"id\":\"11111111-2222-3333-4444-555555555556\",\"title\":\"a\",\"bookmark\":\"\",\"fallbackPath\":\"/tmp/a.mid\"}],\"shuffleEnabled\":false,\"repeatMode\":\"off\"}"
+        let session = try JSONDecoder().decode(QueueSession.self, from: Data(sessionJSON.utf8))
+        #expect(session.items.first?.routing == nil)
+    }
+
+    @Test func resolvedLegacyFallsBackToFilePreferencesSourceFirst() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("song.mid")
+        try Data("x".utf8).write(to: url)
+        let prefs = SongPreferencesStore.inMemory()
+        try prefs.setStandardOverride(.mt32, for: url)
+        try prefs.setPlaybackSource("some-source", for: url)
+        let legacy = PlaylistItem(title: "s", bookmark: Data(), fallbackPath: url.path)
+        #expect(legacy.routing == nil)
+        // Both remembered: playback source wins over standard override.
+        #expect(ItemRouting.resolved(legacy, preferences: prefs) == .source("some-source"))
+        try prefs.setPlaybackSource(nil, for: url)
+        #expect(ItemRouting.resolved(legacy, preferences: prefs) == .standard(.mt32))
+        try prefs.setStandardOverride(nil, for: url)
+        #expect(ItemRouting.resolved(legacy, preferences: prefs) == .automatic)
+    }
+
+    @Test func resolvedExplicitRoutingNeverFallsBackToFilePreferences() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("song.mid")
+        try Data("x".utf8).write(to: url)
+        let prefs = SongPreferencesStore.inMemory()
+        try prefs.setStandardOverride(.mt32, for: url)
+        try prefs.setPlaybackSource("file-source", for: url)
+        func item(_ routing: ItemRouting?) -> PlaylistItem {
+            PlaylistItem(title: "s", bookmark: Data(), fallbackPath: url.path, routing: routing)
+        }
+        // Explicit automatic does not revive the older file preferences.
+        #expect(ItemRouting.resolved(item(.automatic), preferences: prefs) == .automatic)
+        #expect(ItemRouting.resolved(item(.standard(.gs)), preferences: prefs) == .standard(.gs))
+        #expect(ItemRouting.resolved(item(.source("mine")), preferences: prefs) == .source("mine"))
+    }
+
+    @Test @MainActor func storeSetItemRoutingPersistsOnItemsLastWriteWins() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let music = tempDir()
+        defer { try? FileManager.default.removeItem(at: music) }
+        let store = PlaylistStore(baseDirectory: dir)
+        let a = makeItem(named: "a.mid", in: music)
+        let b = makeItem(named: "b.mid", in: music)
+        let doc = store.createPlaylist(named: "R", items: [a, b])
+        let modifiedBefore = try #require(store.loadDocument(id: doc.id)).modifiedAt
+        let matched = store.setItemRouting(.standard(.xg), ids: [a.id, UUID()])
+        #expect(matched == [a.id])
+        let saved = try #require(store.loadDocument(id: doc.id))
+        #expect(saved.items.first?.routing == .standard(.xg))
+        #expect(saved.items.last?.routing == nil)
+        // Routing is a preference-like write: modifiedAt (sidebar order) stays.
+        #expect(saved.modifiedAt == modifiedBefore)
+        // Last write wins; explicit automatic is stored, not cleared to nil.
+        #expect(store.setItemRouting(.automatic, ids: [a.id]) == [a.id])
+        #expect(store.loadDocument(id: doc.id)?.items.first?.routing == .automatic)
+        #expect(store.setItemRouting(.source("s"), ids: []) == [])
+    }
+
+    @Test @MainActor func queueSetItemRoutingLivesInSessionNotSourceList() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let music = tempDir()
+        defer { try? FileManager.default.removeItem(at: music) }
+        let store = PlaylistStore(baseDirectory: dir)
+        let a = makeItem(named: "a.mid", in: music)
+        var b = makeItem(named: "b.mid", in: music)
+        b.routing = .standard(.gs)
+        let doc = store.createPlaylist(named: "Q", items: [a, b])
+        let c = PlaybackQueueCoordinator()
+        c.forceLoad(doc)
+        // Queue copies: independent ids, routing preserved.
+        #expect(Set(c.queue.map(\.id)).isDisjoint(with: Set(doc.items.map(\.id))))
+        #expect(c.queue.last?.routing == .standard(.gs))
+        c.play(at: 1)
+        let qid = c.queue[0].id
+        #expect(c.setItemRouting(.source("queue-src"), ids: [qid, UUID()]) == [qid])
+        #expect(c.queue[0].routing == .source("queue-src"))
+        #expect(c.currentIndex == 1)  // selection/playing position kept
+        #expect(c.isDirty)
+        // Not written back to the source list.
+        #expect(store.loadDocument(id: doc.id)?.items.first?.routing == nil)
+        // Stored in the session snapshot and restored with ids/index intact.
+        let session = c.snapshot()
+        #expect(session.items.first?.routing == .source("queue-src"))
+        #expect(session.currentIndex == 1 && session.sourceListID == doc.id)
+        let restored = PlaybackQueueCoordinator()
+        restored.restore(session: session)
+        #expect(restored.queue.first?.routing == .source("queue-src"))
+        #expect(restored.currentIndex == 1)
+        #expect(Set(restored.queue.map(\.id)) == Set(c.queue.map(\.id)))
+        store.saveSessionNow(session)
+        #expect(store.loadSession()?.items.first?.routing == .source("queue-src"))
+    }
+
+    @Test @MainActor func sameItemAppendedTwiceToQueueStaysIndependent() {
+        let c = PlaybackQueueCoordinator()
+        let item = PlaylistItem(
+            title: "t", bookmark: Data(), fallbackPath: "/tmp/t.mid", routing: .standard(.gs))
+        c.appendItems([item, item])
+        #expect(c.queue.count == 2)
+        #expect(c.queue[0].id != item.id && c.queue[1].id != item.id)
+        #expect(c.queue[0].id != c.queue[1].id)
+        #expect(c.setItemRouting(.automatic, ids: [c.queue[0].id]) == [c.queue[0].id])
+        #expect(c.queue[0].routing == .automatic)
+        #expect(c.queue[1].routing == .standard(.gs))  // other occurrence untouched
+    }
+
+    @Test @MainActor func legacySessionCollidingWithSourceListIDsIsRepairedOnLoad() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let music = tempDir()
+        defer { try? FileManager.default.removeItem(at: music) }
+        let store = PlaylistStore(baseDirectory: dir)
+        let a = makeItem(named: "a.mid", in: music)
+        let doc = store.createPlaylist(named: "L", items: [a])
+        var sessionItem = a  // legacy session shared the list item id
+        sessionItem.routing = .standard(.mt32)
+        store.saveSessionNow(
+            QueueSession(items: [sessionItem], currentIndex: 0, sourceListID: doc.id))
+        let back = try #require(store.loadSession())
+        #expect(back.items.first?.id != a.id)
+        #expect(back.items.first?.routing == .standard(.mt32))
+        #expect(back.sourceListID == doc.id && back.currentIndex == 0)
+    }
+
+    @Test func legacyDocumentDuplicateIDsAreUniquedOnDecode() throws {
+        let shared = "11111111-2222-3333-4444-555555555556"
+        let json = "{\"schemaVersion\":1,\"id\":\"11111111-2222-3333-4444-555555555555\",\"name\":\"dup\",\"createdAt\":\"2026-01-01T00:00:00Z\",\"modifiedAt\":\"2026-01-01T00:00:00Z\",\"items\":[{\"id\":\"\(shared)\",\"title\":\"one\",\"bookmark\":\"\",\"fallbackPath\":\"/tmp/one.mid\"},{\"id\":\"\(shared)\",\"title\":\"two\",\"bookmark\":\"\",\"fallbackPath\":\"/tmp/two.mid\",\"routing\":{\"kind\":\"standard\",\"standard\":\"gs\"}}]}"
+        let doc = try JSONDecoder().decode(PlaylistDocument.self, from: Data(json.utf8))
+        #expect(doc.items.count == 2)
+        #expect(doc.items[0].id.uuidString == shared)  // first occurrence keeps id
+        #expect(doc.items[1].id != doc.items[0].id)
+        #expect(doc.items[1].routing == .standard(.gs))  // routing preserved
+    }
+
+    @Test func legacyDuplicateIDsDecodeIdenticallyOnRepeatedReads() throws {
+        let shared = "11111111-2222-3333-4444-555555555556"
+        func itemJSON(id: String, title: String, routing: String? = nil) -> String {
+            let routingJSON = routing.map { ",\"routing\":\($0)" } ?? ""
+            return "{\"id\":\"\(id)\",\"title\":\"\(title)\",\"bookmark\":\"\",\"fallbackPath\":\"/tmp/\(title).mid\"\(routingJSON)}"
+        }
+        let items = [
+            itemJSON(id: shared, title: "one"),
+            itemJSON(id: shared, title: "two", routing: "{\"kind\":\"standard\",\"standard\":\"gs\"}"),
+            itemJSON(id: shared, title: "three"),
+        ].joined(separator: ",")
+        let json = "{\"schemaVersion\":1,\"id\":\"11111111-2222-3333-4444-555555555555\",\"name\":\"dup\",\"createdAt\":\"2026-01-01T00:00:00Z\",\"modifiedAt\":\"2026-01-01T00:00:00Z\",\"items\":[\(items)]}"
+        let first = try JSONDecoder().decode(PlaylistDocument.self, from: Data(json.utf8))
+        let second = try JSONDecoder().decode(PlaylistDocument.self, from: Data(json.utf8))
+        // Repeated reads of the same legacy bytes must agree row for row, or
+        // a row addressed from one read cannot be found by the next.
+        #expect(first == second)
+        #expect(first.items.map(\.id) == second.items.map(\.id))
+        #expect(first.items[0].id.uuidString == shared)  // first occurrence keeps id
+        #expect(Set(first.items.map(\.id)).count == first.items.count)
+        #expect(first.items[1].routing == .standard(.gs))  // routing preserved
+        let sessionJSON = "{\"schemaVersion\":1,\"items\":[\(items)],\"shuffleEnabled\":false,\"repeatMode\":\"off\"}"
+        let sessionFirst = try JSONDecoder().decode(QueueSession.self, from: Data(sessionJSON.utf8))
+        let sessionSecond = try JSONDecoder().decode(QueueSession.self, from: Data(sessionJSON.utf8))
+        #expect(sessionFirst == sessionSecond)
+        #expect(Set(sessionFirst.items.map(\.id)).count == sessionFirst.items.count)
+    }
+
+    @Test @MainActor func legacyCrossListSharedIDsAreStableAndIndependent() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Legacy duplicate playlist: list B was copied from list A keeping
+        // the item UUIDs; list A also carries one intra-list duplicate.
+        let docA = "11111111-2222-3333-4444-555555555555"
+        let docB = "11111111-2222-3333-4444-555555555666"
+        let shared = "11111111-2222-3333-4444-555555555556"
+        let uniqueA = "11111111-2222-3333-4444-555555555557"
+        let uniqueB = "11111111-2222-3333-4444-555555555558"
+        func itemJSON(id: String, title: String, routing: String? = nil) -> String {
+            let routingJSON = routing.map { ",\"routing\":\($0)" } ?? ""
+            return "{\"id\":\"\(id)\",\"title\":\"\(title)\",\"bookmark\":\"\",\"fallbackPath\":\"/tmp/\(title).mid\"\(routingJSON)}"
+        }
+        func writeDoc(_ docID: String, _ name: String, _ items: [String]) throws {
+            let list = items.joined(separator: ",")
+            let json = "{\"schemaVersion\":1,\"id\":\"\(docID)\",\"name\":\"\(name)\",\"createdAt\":\"2026-01-01T00:00:00Z\",\"modifiedAt\":\"2026-01-01T00:00:00Z\",\"items\":[\(list)]}"
+            try Data(json.utf8).write(to: dir.appendingPathComponent("\(docID).json"))
+        }
+        try writeDoc(docA, "A", [
+            itemJSON(id: shared, title: "one"),
+            itemJSON(id: shared, title: "two", routing: "{\"kind\":\"standard\",\"standard\":\"gs\"}"),
+            itemJSON(id: uniqueA, title: "unique-a"),
+        ])
+        try writeDoc(docB, "B", [
+            itemJSON(id: shared, title: "one-copy"),
+            itemJSON(id: uniqueB, title: "unique-b"),
+        ])
+        let store = PlaylistStore(baseDirectory: dir)
+        let aID = try #require(UUID(uuidString: docA))
+        let bID = try #require(UUID(uuidString: docB))
+
+        // Consecutive reads agree, normal/document ids are untouched, and
+        // the shared legacy id is only retained by one list.
+        let aFirst = try #require(store.loadDocument(id: aID))
+        let aSecond = try #require(store.loadDocument(id: aID))
+        let bFirst = try #require(store.loadDocument(id: bID))
+        let bSecond = try #require(store.loadDocument(id: bID))
+        #expect(aFirst == aSecond)
+        #expect(bFirst == bSecond)
+        #expect(aFirst.id.uuidString == docA && bFirst.id.uuidString == docB)
+        #expect(aFirst.items[0].id.uuidString == shared)  // smaller doc id keeps it
+        #expect(aFirst.items[2].id.uuidString == uniqueA)  // unique ids unchanged
+        #expect(bFirst.items[1].id.uuidString == uniqueB)
+        #expect(bFirst.items[0].id.uuidString != shared)
+        #expect(Set(aFirst.items.map(\.id)).isDisjoint(with: Set(bFirst.items.map(\.id))))
+        #expect(Set(aFirst.items.map(\.id)).count == aFirst.items.count)
+        #expect(aFirst.items[1].routing == .standard(.gs))
+
+        // Routing addressed to list A's copy changes only that copy.
+        let targetA = aFirst.items[0]
+        #expect(store.setItemRouting(.standard(.xg), ids: [targetA.id]) == [targetA.id])
+        let aAfterA = try #require(store.loadDocument(id: aID))
+        let bAfterA = try #require(store.loadDocument(id: bID))
+        #expect(aAfterA.items[0].routing == .standard(.xg))
+        #expect(aAfterA.items[1].routing == .standard(.gs))  // sibling occurrence untouched
+        #expect(bAfterA.items[0].id == bFirst.items[0].id)  // still the same row
+        #expect(bAfterA.items[0].routing == nil)  // other list untouched
+
+        // And routing addressed to list B's copy changes only that copy.
+        let targetB = bAfterA.items[0]
+        #expect(store.setItemRouting(.source("b-only"), ids: [targetB.id]) == [targetB.id])
+        #expect(store.loadDocument(id: bID)?.items.first?.routing == .source("b-only"))
+        #expect(store.loadDocument(id: aID)?.items.first?.routing == .standard(.xg))
+    }
+
+    @Test @MainActor func legacySessionCollidingIDsAreStableAcrossLoads() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let music = tempDir()
+        defer { try? FileManager.default.removeItem(at: music) }
+        let store = PlaylistStore(baseDirectory: dir)
+        let a = makeItem(named: "a.mid", in: music)
+        let doc = store.createPlaylist(named: "L", items: [a])
+        var sessionItem = a  // legacy session shared the list item id
+        sessionItem.routing = .standard(.mt32)
+        store.saveSessionNow(
+            QueueSession(items: [sessionItem], currentIndex: 0, sourceListID: doc.id))
+        let first = try #require(store.loadSession())
+        let second = try #require(store.loadSession())
+        #expect(first == second)
+        #expect(first.items.first?.id != a.id)
+        #expect(first.items.first?.routing == .standard(.mt32))
+        #expect(first.sourceListID == doc.id && first.currentIndex == 0)
+    }
+
+    @Test @MainActor func relinkByIndependentQueueCopyStillFixesSourceList() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let music = tempDir()
+        defer { try? FileManager.default.removeItem(at: music) }
+        let store = PlaylistStore(baseDirectory: dir)
+        var a = makeItem(named: "a.mid", in: music)
+        a.routing = .standard(.gs)
+        let doc = store.createPlaylist(named: "L", items: [a])
+        var queueCopy = a
+        queueCopy.id = UUID()  // independent queue copy of the same song
+        let newURL = music.appendingPathComponent("found.mid")
+        try Data("x".utf8).write(to: newURL)
+        store.relink(queueCopy, in: doc.id, to: newURL)
+        let saved = try #require(store.loadDocument(id: doc.id))
+        #expect(saved.items.first?.id == a.id)  // list item identity kept
+        #expect(saved.items.first?.fallbackPath == newURL.path)
+        #expect(saved.items.first?.routing == .standard(.gs))
     }
 }

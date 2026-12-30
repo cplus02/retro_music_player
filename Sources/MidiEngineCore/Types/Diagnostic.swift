@@ -124,6 +124,10 @@ public enum DiagnosticCode: String, Sendable, Equatable, CaseIterable {
     /// continues on the bundled bank. Not a preset fallback: no preset
     /// was substituted, so diagnostics must not count it as one.
     case fmBankUnreadable
+    /// A per-song LoadOptions.playbackSource was invalid or its exact
+    /// emu88/MT-32 model was unavailable; playback continues on the
+    /// routing that would have applied without the override.
+    case playbackSourceFallback
 }
 
 /// Optional source location of a diagnostic.

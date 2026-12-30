@@ -118,13 +118,16 @@ public enum SynthTrackCatalog {
 
     /// Category of one song: a manual override wins (the file may be
     /// misdetected), then a finished background scan (newest PreScanner),
-    /// then the standard stored on the item.
+    /// then the standard stored on the item. When no explicit override is
+    /// passed, the item's own routing supplies it — an explicit
+    /// `.automatic` / `.source` routing carries no standard, so those
+    /// fall through to the scan instead of resurrecting an old value.
     public static func category(
         for item: PlaylistItem, inspected: LibraryEntry?,
         standardOverride: MIDIStandard? = nil
     ) -> SynthCategory {
         if inspected?.container?.isOPNA == true { return .play5 }
-        if let standardOverride {
+        if let standardOverride = standardOverride ?? item.routing?.standard {
             let found = SynthCategory.parse(standardOverride.rawValue)
             if found != .unidentified { return found }
         }
@@ -135,29 +138,67 @@ public enum SynthTrackCatalog {
         return SynthCategory.parse(item.standard)
     }
 
-    /// All saved playlists + the queue → one entry per distinct file, natural
-    /// alphabetical by title. Playlists come first, so an item that is in both
-    /// keeps its playlist reference; the queue only adds its own source name.
+    /// All saved playlists + the queue → one entry per distinct file *and*
+    /// effective routing, natural alphabetical by title. Playlists come
+    /// first, so an item that is in both keeps its playlist reference; the
+    /// queue only adds its own source name. Copies of one file are
+    /// independent items (own UUID, own routing): merging them into a
+    /// single category-page row would let that row's setting silently
+    /// overwrite a differently-routed copy, so copies whose effective
+    /// routing differs stay separate entries. The effective routing is
+    /// the item's explicit routing when it has one (an explicit
+    /// `.automatic` is a real setting and never falls back to the legacy
+    /// per-file preferences); legacy items (routing nil) resolve through
+    /// the per-file caches — playback source first, then standard — which
+    /// is identical for every copy of the same file, so those still merge.
     public static func build(
         playlists: [PlaylistDocument], queue: [PlaylistItem],
         inspectedByPath: [String: LibraryEntry],
-        overridesByPath: [String: MIDIStandard] = [:]
+        overridesByPath: [String: MIDIStandard] = [:],
+        playbackSourcesByPath: [String: String] = [:]
     ) -> [SynthTrackEntry] {
         struct Slot {
             var item: PlaylistItem
+            var pathKey: String
             var sources: [String]
+            var effectiveRouting: ItemRouting
         }
         var order: [String] = []
         var slots: [String: Slot] = [:]
 
+        func effectiveRouting(for item: PlaylistItem, pathKey: String) -> ItemRouting {
+            if let routing = item.routing { return routing }
+            if let source = playbackSourcesByPath[pathKey] { return .source(source) }
+            if let standard = overridesByPath[pathKey] { return .standard(standard) }
+            return .automatic
+        }
+
+        func discriminator(_ routing: ItemRouting) -> String {
+            switch routing {
+            case .automatic: return "automatic"
+            case .standard(let standard): return "standard:\(standard.rawValue)"
+            case .source(let source): return "source:\(source)"
+            }
+        }
+
         func add(_ item: PlaylistItem, source: String) {
-            let k = key(for: item)
+            let pathKey = key(for: item)
+            let routing = effectiveRouting(for: item, pathKey: pathKey)
+            let k = pathKey + "#" + discriminator(routing)
             if var slot = slots[k] {
                 if !slot.sources.contains(source) { slot.sources.append(source) }
+                // Prefer a representative that carries an explicit routing,
+                // so the category row edits the copy that actually holds
+                // the setting (copies merged here share one effective value).
+                if slot.item.routing == nil, item.routing != nil {
+                    slot.item = item
+                }
                 slots[k] = slot
             } else {
                 order.append(k)
-                slots[k] = Slot(item: item, sources: [source])
+                slots[k] = Slot(
+                    item: item, pathKey: pathKey, sources: [source],
+                    effectiveRouting: routing)
             }
         }
 
@@ -168,17 +209,17 @@ public enum SynthTrackCatalog {
 
         let entries: [SynthTrackEntry] = order.compactMap { k in
             guard let slot = slots[k] else { return nil }
-            let inspected = inspectedByPath[k]
+            let inspected = inspectedByPath[slot.pathKey]
             let parent = URL(fileURLWithPath: slot.item.fallbackPath)
                 .deletingLastPathComponent().lastPathComponent
             return SynthTrackEntry(
-                id: slot.item.id, item: slot.item, normalizedPath: k,
+                id: slot.item.id, item: slot.item, normalizedPath: slot.pathKey,
                 folderName: parent.isEmpty || slot.item.fallbackPath.isEmpty
                     ? unknownFolderName : parent,
                 sourceNames: slot.sources,
                 category: category(
                     for: slot.item, inspected: inspected,
-                    standardOverride: overridesByPath[k]),
+                    standardOverride: slot.effectiveRouting.standard),
                 durationSeconds: inspected?.durationSeconds ?? slot.item.durationSec)
         }
         return entries.sorted {

@@ -42,6 +42,13 @@ extension PlayerViewModel {
     /// 避免整份清單都是同格式時每首都跳；切換音源後重新計算。
     func noteBackendMismatch() {
         guard settings.backendMismatchHintEnabled else { return }
+        // A per-song playback source is a deliberate choice (and wins the
+        // engine's rebuilds over the global selection); the global-mismatch
+        // hint would only misdescribe what is sounding. A fell-back source
+        // sounds through the global routing again, so it hints as before.
+        guard transport.songPlaybackSource == nil || transport.songPlaybackSourceFellBack else {
+            return
+        }
         let standard = hintStandard
         guard let hint = backendMismatchHint(selection: backendSelection, standard: standard) else {
             return

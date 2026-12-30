@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Per-song preferences (tempo, loop mode and standard override), remembered
-// across launches.
+// Per-song preferences (tempo, loop mode, standard override and playback
+// source), remembered across launches.
 //
 // Storage is the system SQLite (no third-party code) under
 // `~/Library/Application Support/MIDIPlayer/song_prefs.sqlite`. A song is
 // identified by the SHA-256 of its file content, so renaming or moving the
 // file keeps its settings; a path + size + mtime table caches the hash so an
-// unchanged file is never re-read. The schema carries nullable `transpose` /
-// `preferred_backend` columns for later features.
+// unchanged file is never re-read. The schema carries a nullable `transpose`
+// column for later features; the v4 `playback_source` column supersedes the
+// reserved v1 `preferred_backend` column (legacy values are copied across
+// on migration).
 
 import MidiEngineKit
 import CryptoKit
@@ -16,7 +18,7 @@ import SQLite3
 
 public final class SongPreferencesStore: @unchecked Sendable {
     /// Schema version stored in `PRAGMA user_version`.
-    public static let schemaVersion: Int32 = 3
+    public static let schemaVersion: Int32 = 4
     /// Tempo within this distance of 1.0 counts as "default" (nothing stored).
     public static let defaultTempoTolerance = 0.001
 
@@ -328,6 +330,95 @@ public final class SongPreferencesStore: @unchecked Sendable {
         return result
     }
 
+    // MARK: - Per-song playback source
+
+    /// The remembered playback source for `url`, or nil when the song
+    /// follows the current (global/session) backend selection. The value is
+    /// a stable string ID: a `BackendID` raw value, or
+    /// `"<backend>:<machineID>"` to pin a specific machine (MT-32 ROM set).
+    public func playbackSource(for url: URL) -> String? {
+        guard let hash = try? fingerprint(of: url) else { return nil }
+        return playbackSource(forHash: hash)
+    }
+
+    public func playbackSource(forHash hash: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        var raw: String?
+        _ = try? query(
+            "SELECT playback_source FROM song_prefs WHERE content_hash=?1;",
+            bind: { Self.bind($0, 1, hash) }
+        ) { stmt in
+            if let text = sqlite3_column_text(stmt, 0) {
+                raw = String(cString: text)
+            }
+        }
+        return Self.normalizedPlaybackSource(raw)
+    }
+
+    /// Remembers (or with nil/empty clears) the playback source of `url`.
+    public func setPlaybackSource(_ value: String?, for url: URL) throws {
+        let hash = try fingerprint(of: url)
+        try setPlaybackSource(value, forHash: hash, path: url.path)
+    }
+
+    public func setPlaybackSource(
+        _ value: String?, forHash hash: String, path: String? = nil
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try setPlaybackSourceLocked(value, hash: hash, path: path)
+    }
+
+    /// Batch write (one transaction) for the playlist context menu. Hashes are
+    /// computed by the caller in the background; nothing is read here.
+    public func setPlaybackSources(
+        _ entries: [(hash: String, playbackSource: String?, path: String?)]
+    ) throws {
+        guard !entries.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        try exec("BEGIN IMMEDIATE;")
+        do {
+            for entry in entries {
+                try setPlaybackSourceLocked(
+                    entry.playbackSource, hash: entry.hash, path: entry.path)
+            }
+            try exec("COMMIT;")
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
+    /// Playback sources for `paths`, resolved with one JOIN against the cached
+    /// fingerprints (no file reads, no hashing). Keys are normalised paths.
+    public func playbackSourcesByPath(_ paths: [String]) -> [String: String] {
+        guard !paths.isEmpty else { return [:] }
+        let wanted = Set(paths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+        lock.lock()
+        defer { lock.unlock() }
+        var result: [String: String] = [:]
+        _ = try? query(
+            """
+            SELECT f.path, p.playback_source FROM file_fingerprints f
+            JOIN song_prefs p ON p.content_hash = f.content_hash
+            WHERE p.playback_source IS NOT NULL;
+            """,
+            bind: { _ in }
+        ) { stmt in
+            guard let pathText = sqlite3_column_text(stmt, 0),
+                let rawText = sqlite3_column_text(stmt, 1),
+                let source = Self.normalizedPlaybackSource(String(cString: rawText))
+            else { return }
+            let path = URL(fileURLWithPath: String(cString: pathText))
+                .standardizedFileURL.path
+            guard wanted.contains(path) else { return }
+            result[path] = source
+        }
+        return result
+    }
+
     /// Number of songs that currently have a stored row (tests / diagnostics).
     public func rowCount() -> Int {
         lock.lock()
@@ -394,6 +485,22 @@ public final class SongPreferencesStore: @unchecked Sendable {
                 COMMIT;
                 """)
         }
+        if current < 4 {
+            // `playback_source` supersedes the reserved v1 `preferred_backend`
+            // column: copy any legacy value across, then clear the old column
+            // so emptied rows can still be deleted.
+            try exec(
+                """
+                BEGIN IMMEDIATE;
+                ALTER TABLE song_prefs ADD COLUMN playback_source TEXT;
+                UPDATE song_prefs SET playback_source=preferred_backend
+                WHERE playback_source IS NULL AND preferred_backend IS NOT NULL;
+                UPDATE song_prefs SET preferred_backend=NULL
+                WHERE preferred_backend IS NOT NULL;
+                PRAGMA user_version=4;
+                COMMIT;
+                """)
+        }
     }
 
     // MARK: - Helpers (call with `lock` held unless noted)
@@ -426,6 +533,34 @@ public final class SongPreferencesStore: @unchecked Sendable {
         try deleteEmptyRowLocked(hash: hash)
     }
 
+    private func setPlaybackSourceLocked(
+        _ value: String?, hash: String, path: String?
+    ) throws {
+        if let value = Self.normalizedPlaybackSource(value) {
+            try run(
+                """
+                INSERT INTO song_prefs(content_hash, playback_source, last_path, updated_at)
+                VALUES(?1, ?2, ?3, ?4)
+                ON CONFLICT(content_hash) DO UPDATE SET
+                    playback_source=?2, last_path=COALESCE(?3, last_path), updated_at=?4;
+                """
+            ) { stmt in
+                Self.bind(stmt, 1, hash)
+                Self.bind(stmt, 2, value)
+                if let path { Self.bind(stmt, 3, path) } else { sqlite3_bind_null(stmt, 3) }
+                sqlite3_bind_double(stmt, 4, Date().timeIntervalSince1970)
+            }
+            return
+        }
+        try run(
+            "UPDATE song_prefs SET playback_source=NULL, updated_at=?2 WHERE content_hash=?1;"
+        ) {
+            Self.bind($0, 1, hash)
+            sqlite3_bind_double($0, 2, Date().timeIntervalSince1970)
+        }
+        try deleteEmptyRowLocked(hash: hash)
+    }
+
     private func clearTempoLocked(hash: String) throws {
         try run("UPDATE song_prefs SET tempo_scale=NULL, updated_at=?2 WHERE content_hash=?1;") {
             Self.bind($0, 1, hash)
@@ -439,7 +574,8 @@ public final class SongPreferencesStore: @unchecked Sendable {
             """
             DELETE FROM song_prefs WHERE content_hash=?1 AND tempo_scale IS NULL
                 AND transpose IS NULL AND preferred_backend IS NULL
-                AND standard_override IS NULL AND loop_count IS NULL;
+                AND standard_override IS NULL AND loop_count IS NULL
+                AND playback_source IS NULL;
             """
         ) { Self.bind($0, 1, hash) }
     }
@@ -510,5 +646,14 @@ public final class SongPreferencesStore: @unchecked Sendable {
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private static func bind(_ stmt: OpaquePointer, _ index: Int32, _ text: String) {
         sqlite3_bind_text(stmt, index, text, -1, transient)
+    }
+
+    /// nil and empty both mean "no remembered playback source" (clear). A
+    /// non-empty value is stored verbatim: the store treats the stable ID
+    /// as opaque, so the caller owns its format (`BackendID.rawValue` or
+    /// `"<backend>:<machineID>"`) and any parsing/fallback.
+    private static func normalizedPlaybackSource(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
     }
 }

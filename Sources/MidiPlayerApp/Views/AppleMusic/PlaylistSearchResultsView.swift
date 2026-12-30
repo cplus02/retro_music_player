@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import MidiEngineKit
 import SwiftUI
 
 /// Pure presentation of playlist search results; navigation and highlight
@@ -8,6 +9,11 @@ struct PlaylistSearchResultsView: View {
     let query: String
     let documents: [PlaylistDocument]
     let categoryOf: (PlaylistItem) -> SynthCategory
+    /// 逐曲指定規格與播放音源（nil = 自動／跟隨全域）。與其他曲目列一樣
+    /// 交給共用的 TrackFormatBadge（播放清單模式）顯示：指定音源時只顯示
+    /// music.note＋裝置名；預設不指定，呼叫端有資料時才傳入。
+    var standardOverrideOf: (PlaylistItem) -> MIDIStandard? = { _ in nil }
+    var specifiedPlaybackSourceOf: (PlaylistItem) -> SpecifiedPlaybackSource? = { _ in nil }
     /// Library-scan duration lookup (same fallback the playlist detail
     /// and queue rows use; stored items often carry no durationSec).
     let durationOf: (PlaylistItem) -> Double?
@@ -77,6 +83,11 @@ struct PlaylistSearchResultsView: View {
                         Section(L10n.tr("ui.024f795892", "\(result.tracks.count)")) {
                             ForEach(result.tracks) { match in
                                 let category = categoryOf(match.item)
+                                let chosenStandard = standardOverrideOf(match.item)
+                                let specifiedSource = specifiedPlaybackSourceOf(match.item)
+                                let badge = TrackFormatBadgePresentation.make(
+                                    category: category, chosenStandard: chosenStandard,
+                                    specifiedPlaybackSource: specifiedSource)
                                 Button {
                                     onSelectTrack(match.playlistID, match.item.id)
                                 } label: {
@@ -95,10 +106,9 @@ struct PlaylistSearchResultsView: View {
                                                 .lineLimit(1)
                                         }
                                         Spacer(minLength: DesignTokens.space4)
-                                        Label(category.title, systemImage: category.symbolName)
-                                            .font(DesignTokens.auxFont)
-                                            .foregroundStyle(Color.secondary)
-                                            .help(category.detail)
+                                        TrackFormatBadge(
+                                            category: category, chosenStandard: chosenStandard,
+                                            specifiedPlaybackSource: specifiedSource)
                                         Text(
                                             Self.durationText(
                                                 for: match.item,
@@ -115,7 +125,9 @@ struct PlaylistSearchResultsView: View {
                                 .accessibilityLabel(
                                     L10n.tr(
                                         "ui.130f7890c5", "\(match.item.title)",
-                                        "\(match.playlistName)"))
+                                        "\(match.playlistName)")
+                                        + badge.accessibilityFragment
+                                )
                                 .contextMenu {
                                     RevealTracksInFinderButton(
                                         items: [match.item], missingIDs: missingIDs)

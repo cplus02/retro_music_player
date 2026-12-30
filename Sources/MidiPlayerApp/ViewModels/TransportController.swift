@@ -25,11 +25,37 @@ public final class TransportController {
     public var standardOverride: MIDIStandard?
     public internal(set) var songStandardOverride: MIDIStandard?
     public internal(set) var standardOverrideByPath: [String: MIDIStandard] = [:]
+    /// Per-song playback-source cache by normalised path (nil/absent = follow
+    /// the global/session selection). Mirrors standardOverrideByPath; rebuilt
+    /// by refreshSynthCatalog() and updated by setPlaybackSource writes.
+    public internal(set) var playbackSourceByPath: [String: String] = [:]
+    /// The loaded song's remembered playback source, passed to the engine
+    /// verbatim at load (nil only when none is remembered, so the song then
+    /// follows the global/session selection). A remembered source that the
+    /// engine cannot apply stays recorded here and is reported through
+    /// `songPlaybackSourceFellBack`; set by the view model's load and
+    /// cleared with the song state.
+    public internal(set) var songPlaybackSource: String?
+    /// True when the engine reported the loaded song's per-song source
+    /// fell back to the original routing (invalid/unavailable exact model).
+    public internal(set) var songPlaybackSourceFellBack = false
 
     public var isPlaying: Bool { playbackState == .playing }
     public var isStandardLocked: Bool { standardOverride != nil }
     public var effectiveStandardOverride: MIDIStandard? {
         songStandardOverride ?? standardOverride
+    }
+    /// The loaded song's routing exactly as applied at load: the
+    /// remembered playback source first (verbatim - a fell-back source
+    /// stays recorded here alongside songPlaybackSourceFellBack, so
+    /// comparing against it still detects clearing/replacing it), then
+    /// the per-song standard, else automatic. Live routing switches
+    /// diff a batch's complete routing against this snapshot - never
+    /// against the menu dimension (toast) that produced the batch.
+    public var liveRouting: ItemRouting {
+        if let songPlaybackSource { return .source(songPlaybackSource) }
+        if let songStandardOverride { return .standard(songStandardOverride) }
+        return .automatic
     }
     public var detectedStandard: MIDIStandard? {
         if currentSongMetadata()?.container == .play5 { return nil }

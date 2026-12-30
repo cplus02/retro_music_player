@@ -22,10 +22,15 @@ public enum RolandROMs {
         guard let path, path.hasPrefix("/"), path != "/" else { return nil }
         return URL(fileURLWithPath: path, isDirectory: true)
     }
+    /// Models able to render a GM2 song (the gm2 filter in `resolve`).
+    package static func supportsGM2(_ key: String) -> Bool {
+        key == "sc8850" || key == "sc8820"
+    }
+
     static func resolve(_ keys: [String], preferred: String, gm2: Bool) -> String? {
         models.first { key in
             keys.contains(key) && (preferred.isEmpty || preferred == key)
-                && (!gm2 || key == "sc8850" || key == "sc8820")
+                && (!gm2 || supportsGM2(key))
         }
     }
     static func selected(_ directory: URL, gm2: Bool) -> String? {
@@ -50,13 +55,31 @@ public final class Emu88Backend: AudioSynthBackend, ArenaConsumingBackend, @unch
     public private(set) var sampleRate: Double = 48000
     public private(set) var listeningTrimDB: Float = 0
     private let requiresGM2: Bool
+    /// Per-song exact model (LoadOptions.playbackSource "emu88:<key>");
+    /// nil follows the user's global RolandROMModel selection.
+    private let fixedModelID: String?
     private var synth: Emu88Synth?
+    /// The device key actually booted (nil before `configure`).
+    package var modelID: String? { synth?.deviceKey }
     private var arena: PayloadArena?
     private let buffer = UnsafeMutablePointer<Float>.allocate(capacity: 2048)
-    public init(requiresGM2: Bool = false) { self.requiresGM2 = requiresGM2 }
+    public init(requiresGM2: Bool = false, fixedModelID: String? = nil) {
+        self.requiresGM2 = requiresGM2
+        self.fixedModelID = fixedModelID
+    }
     deinit { buffer.deallocate() }
     public func setActiveArena(_ arena: PayloadArena?) { self.arena = arena }
     public func configure(sampleRate: Double) throws {
+        // An exact per-song model is never traded for another available
+        // model: unavailable (or GM2-incompatible) throws romUnavailable.
+        if let fixedModelID {
+            guard let directory = RolandROMs.directory,
+                let key = RolandROMs.resolve(
+                    RolandROMs.scan(directory), preferred: fixedModelID, gm2: requiresGM2)
+            else { throw EngineError.romUnavailable }
+            try configure(directory: directory, key: key, sampleRate: sampleRate)
+            return
+        }
         guard let directory = RolandROMs.directory,
             let key = RolandROMs.selected(directory, gm2: requiresGM2)
         else { throw EngineError.romUnavailable }
@@ -66,7 +89,7 @@ public final class Emu88Backend: AudioSynthBackend, ArenaConsumingBackend, @unch
     /// Boot a clean context without re-reading the user's current model selection.
     package func freshCandidate() throws -> Emu88Backend {
         guard let synth else { throw EngineError.romUnavailable }
-        let candidate = Emu88Backend(requiresGM2: requiresGM2)
+        let candidate = Emu88Backend(requiresGM2: requiresGM2, fixedModelID: fixedModelID)
         try candidate.configure(directory: synth.directory, key: synth.deviceKey, sampleRate: sampleRate)
         return candidate
     }

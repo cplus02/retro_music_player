@@ -220,6 +220,7 @@ enum SongPreparer {
             hasFakeMT32
             || MT32ROMCoordinator.mt32ROMsAvailable(
                 directory: mt32ROMDirectory, machineID: mt32MachineID)
+        let initialFallbackDiagCount = diagnostics.count
         var target = initialBackend(
             selection, lockedStandard: lockedStandard, isPlay5: isPlay5,
             selectedVerdicts: selectedVerdicts, detectedMT32: detectedMT32,
@@ -229,6 +230,73 @@ enum SongPreparer {
                 detected: detectedStandards, locked: lockedStandard, profile: profile,
                 explicit: options.soundFonts, embeddedDLS: embeddedDLS != nil)
         }
+        // Per-song playbackSource override: computed only after the
+        // original routing above, so an invalid/unavailable override can
+        // fall back to exactly that routing. It never becomes a saved
+        // global selection.
+        let originalTarget = target
+        let initialFallbackDiagRange = initialFallbackDiagCount..<diagnostics.count
+        let playbackRequest = PlaybackSourceRequest.parse(options.playbackSource)
+        let playbackRaw =
+            options.playbackSource?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var playbackFellBack = false
+        var playbackBackend: BackendID?
+        var playbackModelID: String?
+        var emu88ModelID: String?
+        // True when playbackSource named emu88 (bare or exact model): the
+        // candidate build then runs as .fixed so a failure falls back to
+        // the original routing instead of the automatic fluidsynth swap.
+        var emu88PlaybackAttempted = false
+        var effectiveMT32MachineID = mt32MachineID
+        func playbackFallbackDiagnostic(fallback: BackendID) -> Diagnostic {
+            Diagnostic(
+                severity: .warning, code: .playbackSourceFallback,
+                message:
+                    "playbackSource '\(playbackRaw ?? "")' is invalid or unavailable; "
+                        + "using \(fallback.rawValue) routing"
+            )
+        }
+        switch playbackRequest {
+        case .none:
+            break
+        case .invalid:
+            playbackFellBack = true
+            diagnostics.append(playbackFallbackDiagnostic(fallback: originalTarget))
+        case .backend(let id) where id != .coremidi:
+            if id == .mt32 && !romsAvailable {
+                playbackFellBack = true
+                diagnostics.append(playbackFallbackDiagnostic(fallback: originalTarget))
+            } else if id == .mu2000 && !MU2000Backend.available {
+                playbackFellBack = true
+                diagnostics.append(playbackFallbackDiagnostic(fallback: originalTarget))
+            } else {
+                target = id
+                playbackBackend = id
+                if id == .emu88 { emu88PlaybackAttempted = true }
+            }
+        case .backend:
+            // .coremidi cannot build yet (Phase 2): treat as unavailable.
+            playbackFellBack = true
+            diagnostics.append(playbackFallbackDiagnostic(fallback: originalTarget))
+        case .emu88(let model):
+            target = .emu88
+            emu88ModelID = model
+            emu88PlaybackAttempted = true
+            playbackBackend = .emu88
+        case .mt32(let machine):
+            if hasFakeMT32
+                || MT32ROMCoordinator.mt32ROMsAvailable(
+                    directory: mt32ROMDirectory, machineID: machine)
+            {
+                target = .mt32
+                effectiveMT32MachineID = machine
+                playbackBackend = .mt32
+                playbackModelID = machine
+            } else {
+                playbackFellBack = true
+                diagnostics.append(playbackFallbackDiagnostic(fallback: originalTarget))
+            }
+        }
         // Preload needs the configured model's port count. Commit its timeline and
         // budget only on success; a fallback may have a different port mapping.
         func timeline(_ routing: PortRouting, budget: inout MemoryBudget) throws -> PreparedSong {
@@ -237,10 +305,7 @@ enum SongPreparer {
                 trimLeadingSilence: generation != 0 && options.trimLeadingSilence, budget: &budget)
         }
         var preloaded: PreparedSong?
-        let emu88 = try backendFactory.buildEmu88Candidate(
-            selection, target: &target, arena: file.arena, sourcePortCount: sourcePortCount,
-            requiresGM2: lockedStandard.map { $0 == .gm2 } ?? detectedStandards.contains(.gm2)
-        ) { backend in
+        let emu88Preload: (Emu88Backend) throws -> Void = { backend in
             var candidateBudget = budget
             let candidateRouting = PortRouting.build(
                 sourcePortCount: sourcePortCount, sourceStandards: standards,
@@ -249,6 +314,42 @@ enum SongPreparer {
             try backend.preload(song: candidate, arena: file.arena)
             preloaded = candidate
             budget = candidateBudget
+        }
+        let emu88RequiresGM2 =
+            lockedStandard.map { $0 == .gm2 } ?? detectedStandards.contains(.gm2)
+        let emu88: BuiltBackend?
+        if emu88PlaybackAttempted {
+            // Exact-model attempt: a failure must not silently become the
+            // automatic fluidsynth fallback, so build as .fixed and fall
+            // back to the original routing explicitly.
+            do {
+                let built = try backendFactory.buildEmu88Candidate(
+                    .fixed(.emu88), target: &target, arena: file.arena,
+                    sourcePortCount: sourcePortCount, requiresGM2: emu88RequiresGM2,
+                    emu88ModelID: emu88ModelID, preload: emu88Preload)
+                guard let built else { throw EngineError.romUnavailable }
+                emu88 = built
+                playbackModelID = emu88ModelID
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch EngineError.cancelled {
+                throw EngineError.cancelled
+            } catch {
+                playbackFellBack = true
+                playbackBackend = nil
+                emu88ModelID = nil
+                target = originalTarget
+                emu88 = try backendFactory.buildEmu88Candidate(
+                    selection, target: &target, arena: file.arena,
+                    sourcePortCount: sourcePortCount, requiresGM2: emu88RequiresGM2,
+                    preload: emu88Preload)
+                diagnostics.append(playbackFallbackDiagnostic(fallback: target))
+            }
+        } else {
+            emu88 = try backendFactory.buildEmu88Candidate(
+                selection, target: &target, arena: file.arena,
+                sourcePortCount: sourcePortCount, requiresGM2: emu88RequiresGM2,
+                preload: emu88Preload)
         }
         // Effective stacks per standard: resolve once, reuse for the
         // backend load, per-standard catalogs and the UI report.
@@ -291,7 +392,8 @@ enum SongPreparer {
                 target,
                 context: BackendBuildContext(
                     stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
-                    mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
+                    mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: effectiveMT32MachineID,
+                    emu88ModelID: emu88ModelID,
                     // renderOffline reserves generation zero. Its frozen frames
                     // are part of the output file, so keep their original timing.
                     accelerateMT32LoopRestore: generation != 0,
@@ -418,7 +520,8 @@ enum SongPreparer {
                     target,
                     context: BackendBuildContext(
                         stackPaths: wanted, dls: embeddedDLS, auUnit: options.auUnit,
-                        mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: mt32MachineID,
+                        mt32ROMDirectory: mt32ROMDirectory, mt32MachineID: effectiveMT32MachineID,
+                        emu88ModelID: emu88ModelID,
                         oplBankPath: oplBankPath, oplMode: oplMode,
                         fluidOptions: fluidOptions)
                 )
@@ -508,6 +611,18 @@ enum SongPreparer {
                 segments: prepared.segments, arena: arena),
             mt32SyxBankName: appliedSyxBankName
         )
+        // An applied playbackSource replaces the routing whose fallback
+        // diagnostics initialBackend recorded; those no longer describe
+        // this load. (A fell-back override keeps them: they describe the
+        // routing actually taken.)
+        let playbackMT32Applied = playbackBackend == .mt32 && !playbackFellBack
+        if playbackBackend != nil {
+            diagnostics = diagnostics.enumerated().filter { index, diagnostic in
+                !(initialFallbackDiagRange.contains(index)
+                    && (diagnostic.code == .mt32ROMFallback
+                        || diagnostic.code == .mu2000ROMFallback))
+            }.map(\.element)
+        }
         return ActiveSong(
             generation: generation, url: url, originalSMF: originalSMF, prepared: prepared,
             streams: streams,
@@ -517,7 +632,7 @@ enum SongPreparer {
             backends: backends, backendIDs: [liveID], stackPaths: wanted,
             embeddedDLS: embeddedDLS, auUnit: options.auUnit,
             mt32ROMDirectory: isMT32 ? mt32ROMDirectory : nil,
-            mt32MachineID: isMT32 ? mt32MachineID : nil, arena: arena,
+            mt32MachineID: isMT32 ? effectiveMT32MachineID : nil, arena: arena,
             metadata: metadata, lyrics: lyrics,
             lyricsTimeline: lyricsTimeline, score: score, diagnostics: diagnostics,
             loopApplies: loopApplies, loopNeedsPacing: loopNeedsPacing, catalogs: catalogs,
@@ -531,13 +646,19 @@ enum SongPreparer {
                     routing: routing, resolved: resolved,
                     embeddedDLS: embeddedDLS != nil)
                 : nil,
-            mt32ROMOverrideDirectory: mt32ExplicitROMOverride
+            mt32ROMOverrideDirectory: (mt32ExplicitROMOverride || playbackMT32Applied)
                 ? options.mt32ROMDirectory : nil,
-            mt32ROMOverrideMachineID: mt32ExplicitROMOverride
-                ? options.mt32MachineID : nil,
-            mt32ExplicitROMOverride: mt32ExplicitROMOverride,
+            mt32ROMOverrideMachineID: playbackMT32Applied
+                ? playbackModelID
+                : (mt32ExplicitROMOverride ? options.mt32MachineID : nil),
+            mt32ExplicitROMOverride: mt32ExplicitROMOverride || playbackMT32Applied,
             mt32ROMSet: isMT32 ? mt32ROMSet : nil,
-            setupSysExPreloaded: setupPreloaded, oplMode: oplMode,
+            setupSysExPreloaded: setupPreloaded,
+            playbackSourceRaw: playbackRequest == .none ? nil : playbackRaw,
+            playbackBackend: playbackFellBack ? nil : playbackBackend,
+            playbackModelID: playbackFellBack ? nil : playbackModelID,
+            playbackFellBack: playbackFellBack,
+            oplMode: oplMode,
             fluidOptions: fluidOptions
         )
     }

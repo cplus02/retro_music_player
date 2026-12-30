@@ -69,17 +69,35 @@ public enum ExportScopePlanner {
     /// so menus can show them disabled); `selected` only when the user has a
     /// selection; `wholeList` only when `listItems` is non-nil (the page is a
     /// playlist / synth category).
+    ///
+    /// The `currentSong` target carries the governing queue row — the one
+    /// `activeRoutingItemID` points at, looked up in `queue` by identity,
+    /// never the first row whose path matches the loaded file (duplicate
+    /// rows for one file may carry different routings, and only the active
+    /// row's routing is what is sounding). A nil, stale, or
+    /// different-file id leaves the target row-less (legacy by-URL
+    /// preferences), as for songs loaded without a queue row.
     public static func choices(
         currentTitle: String?, currentURL: URL?,
         queue: [PlaylistItem], selected: [PlaylistItem], listItems: [PlaylistItem]?,
-        listName: String? = nil
+        listName: String? = nil,
+        activeRoutingItemID: UUID? = nil
     ) -> [ExportScopeChoice] {
         var out: [ExportScopeChoice] = []
         if let url = currentURL {
+            let currentItem = activeRoutingItemID
+                .flatMap { id in queue.first { $0.id == id } }
+                .flatMap { item in
+                    BookmarkResolver.resolve(item).url?.standardizedFileURL
+                        == url.standardizedFileURL ? item : nil
+                }
             out.append(
                 ExportScopeChoice(
                     scope: .currentSong,
-                    targets: [ExportTarget(title: currentTitle ?? "MIDI", url: url)]))
+                    targets: [
+                        ExportTarget(
+                            title: currentTitle ?? "MIDI", url: url, item: currentItem)
+                    ]))
         } else {
             out.append(ExportScopeChoice(scope: .currentSong, targets: []))
         }

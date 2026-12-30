@@ -4,6 +4,7 @@
 
 import Foundation
 import MidiEngineKit
+@_spi(Testing) import MidiEngineKit
 import Testing
 
 @testable import MidiPlayerAppKit
@@ -198,6 +199,379 @@ import Testing
         let prefs = try dict(try await service.track(["track", "preferences", id, "--clear"]))
         #expect(prefs["tempoScale"] as? Double == 1.0)
         #expect(vm.songPreferences.tempoScale(for: url) == nil)
+    }
+
+    @Test func trackSourceListsAvailableSourcesAndSaveAutoClears() async throws {
+        let (service, vm, root) = try makeService()
+        _ = try await service.library(["library", "import", root.path])
+        #expect(await vm.library.waitForInspection())
+        let list = try entries(try await service.library(["library", "list"]))
+        let row = try #require(list.first { ($0["title"] as? String) == "plain" })
+        let id = try #require(row["id"] as? String)
+        let url = root.appendingPathComponent("plain.mid")
+        let item = try #require(vm.library.entries.first { $0.id.uuidString == id }?.item)
+
+        // Query: available list is exactly the view-model catalog,
+        // initially nothing selected (auto).
+        let initial = try dict(try await service.track(["track", "source", id]))
+        #expect(initial["playbackSource"] is NSNull)
+        #expect(initial["isAuto"] as? Bool == true)
+        #expect(initial["isCurrent"] as? Bool == false)
+        let initialSources = try #require(initial["sources"] as? [[String: Any]])
+        #expect(initialSources.count == vm.playbackSources.count)
+        #expect(
+            zip(initialSources, vm.playbackSources).allSatisfy { $0["id"] as? String == $1.id })
+        #expect(
+            initialSources.first { ($0["id"] as? String) == "fluidsynth" }?["selected"]
+                as? Bool == false)
+
+        let saved = try dict(
+            try await service.track(["track", "source", id, "fluidsynth", "--save"]))
+        #expect(saved["playbackSource"] as? String == "fluidsynth")
+        #expect(saved["isAuto"] as? Bool == false)
+        #expect(saved["saved"] as? Bool == true)
+        #expect(vm.songPreferences.playbackSource(for: url) == "fluidsynth")
+        #expect(vm.playbackSource(for: item) == "fluidsynth")
+
+        let after = try dict(try await service.track(["track", "source", id]))
+        let afterSources = try #require(after["sources"] as? [[String: Any]])
+        #expect(
+            afterSources.first { ($0["id"] as? String) == "fluidsynth" }?["selected"]
+                as? Bool == true)
+
+        // track info carries the same saved source and available list.
+        let info = try dict(try await service.track(["track", "info", id]))
+        #expect(info["playbackSource"] as? String == "fluidsynth")
+        #expect((info["sources"] as? [[String: Any]])?.count == vm.playbackSources.count)
+
+        // Like track standard/tempo, a bare value also saves.
+        let bare = try dict(try await service.track(["track", "source", id, "ymf262"]))
+        #expect(bare["playbackSource"] as? String == "ymf262")
+        #expect(vm.songPreferences.playbackSource(for: url) == "ymf262")
+
+        let cleared = try dict(try await service.track(["track", "source", id, "auto", "--save"]))
+        #expect(cleared["playbackSource"] is NSNull)
+        #expect(cleared["isAuto"] as? Bool == true)
+        #expect(vm.songPreferences.playbackSource(for: url) == nil)
+        #expect(vm.playbackSource(for: item) == nil)
+    }
+
+    @Test func trackSourceRejectsUnknownSourceAndSaveWithoutValue() async throws {
+        let (service, vm, root) = try makeService()
+        _ = try await service.library(["library", "import", root.path])
+        #expect(await vm.library.waitForInspection())
+        let list = try entries(try await service.library(["library", "list"]))
+        let id = try #require(list.first?["id"] as? String)
+        let url = root.appendingPathComponent("plain.mid")
+
+        // Bare model backends and unavailable exact models are not
+        // available ids, so they must not be stored.
+        for bad in [
+            "opna", "coremidi", "emu88", "mt32", "bogus", "emu88:no-such-model",
+            "mt32:no-such-machine", "",
+        ] {
+            do {
+                _ = try await service.track(["track", "source", id, bad, "--save"])
+                Issue.record("unknown playback source must throw: \(bad)")
+            } catch let error as ControlError {
+                guard case .invalid = error else {
+                    Issue.record("expected .invalid for \(bad), got \(error)")
+                    return
+                }
+            }
+        }
+        #expect(vm.songPreferences.playbackSource(for: url) == nil)
+
+        do {
+            _ = try await service.track(["track", "source", id, "--save"])
+            Issue.record("--save without a value must throw")
+        } catch let error as ControlError {
+            guard case .invalid = error else {
+                Issue.record("expected .invalid, got \(error)")
+                return
+            }
+        }
+
+        do {
+            _ = try await service.track(["track", "source"])
+            Issue.record("track source without an ID must throw")
+        } catch let error as ControlError {
+            guard case .invalid = error else {
+                Issue.record("expected .invalid, got \(error)")
+                return
+            }
+        }
+    }
+
+    @Test func trackSourceMissingFileCanBeQueriedButNotSaved() async throws {
+        let (service, vm, root) = try makeService()
+        _ = try await service.library(["library", "import", root.path])
+        #expect(await vm.library.waitForInspection())
+        let list = try entries(try await service.library(["library", "list"]))
+        let row = try #require(list.first { ($0["title"] as? String) == "plain" })
+        let id = try #require(row["id"] as? String)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("plain.mid"))
+
+        let state = try dict(try await service.track(["track", "source", id]))
+        let sources = try #require(state["sources"] as? [[String: Any]])
+        #expect(sources.count == vm.playbackSources.count)
+        #expect(
+            zip(sources, vm.playbackSources).allSatisfy { $0["id"] as? String == $1.id })
+
+        do {
+            _ = try await service.track(["track", "source", id, "fluidsynth", "--save"])
+            Issue.record("saving a source for a missing file must throw")
+        } catch let error as ControlError {
+            guard case .failed = error else {
+                Issue.record("expected .failed, got \(error)")
+                return
+            }
+        }
+    }
+
+    @Test func trackPreferencesClearAlsoClearsPlaybackSource() async throws {
+        let (service, vm, root) = try makeService()
+        _ = try await service.library(["library", "import", root.path])
+        #expect(await vm.library.waitForInspection())
+        let list = try entries(try await service.library(["library", "list"]))
+        let row = try #require(list.first { ($0["title"] as? String) == "plain" })
+        let id = try #require(row["id"] as? String)
+        let url = root.appendingPathComponent("plain.mid")
+
+        _ = try await service.track(["track", "source", id, "ymf262", "--save"])
+        #expect(vm.songPreferences.playbackSource(for: url) == "ymf262")
+
+        let prefs = try dict(try await service.track(["track", "preferences", id]))
+        #expect(prefs["playbackSource"] as? String == "ymf262")
+
+        let cleared = try dict(try await service.track(["track", "preferences", id, "--clear"]))
+        #expect(cleared["playbackSource"] is NSNull)
+        #expect(vm.songPreferences.playbackSource(for: url) == nil)
+    }
+
+    @Test func statusCarriesPlaybackSourceAndAvailableSources() async throws {
+        let (service, vm, _) = try makeService()
+        let status = try dict(try await service.transport(["status"]))
+        #expect(status["playbackSource"] is NSNull)
+        #expect(status["playbackSourceFellBack"] as? Bool == false)
+        let sources = try #require(status["playbackSources"] as? [[String: Any]])
+        #expect(sources.count == vm.playbackSources.count)
+        #expect(
+            zip(sources, vm.playbackSources).allSatisfy { $0["id"] as? String == $1.id })
+        #expect(sources.contains { ($0["id"] as? String) == "fluidsynth" })
+
+        let help = try #require(try await service.execute(["help", "track"]) as? [String])
+        #expect(help.contains("track source ID [sourceID|auto] [--save]"))
+    }
+
+    @Test func trackStandardAndSourceWritesAreMutuallyExclusivePerFile() async throws {
+        let (service, vm, root) = try makeService()
+        _ = try await service.library(["library", "import", root.path])
+        #expect(await vm.library.waitForInspection())
+        let list = try entries(try await service.library(["library", "list"]))
+        let id = try #require(
+            list.first { ($0["title"] as? String) == "plain" }?["id"] as? String)
+        let url = root.appendingPathComponent("plain.mid")
+
+        // LibraryEntry addressing keeps the legacy per-file default, but
+        // the two dimensions are mutually exclusive: last write wins.
+        _ = try await service.track(["track", "source", id, "fluidsynth", "--save"])
+        #expect(vm.songPreferences.playbackSource(for: url) == "fluidsynth")
+        #expect(vm.songPreferences.standardOverride(for: url) == nil)
+
+        let standard = try dict(try await service.track(["track", "standard", id, "gs", "--save"]))
+        #expect(standard["standardOverride"] as? String == "gs")
+        #expect(standard["playbackSource"] is NSNull)
+        #expect(vm.songPreferences.standardOverride(for: url) == .gs)
+        #expect(vm.songPreferences.playbackSource(for: url) == nil)
+
+        _ = try await service.track(["track", "source", id, "ymf262", "--save"])
+        #expect(vm.songPreferences.playbackSource(for: url) == "ymf262")
+        #expect(vm.songPreferences.standardOverride(for: url) == nil)
+
+        // auto clears both dimensions (explicit automatic routing).
+        _ = try await service.track(["track", "standard", id, "auto", "--save"])
+        #expect(vm.songPreferences.standardOverride(for: url) == nil)
+        #expect(vm.songPreferences.playbackSource(for: url) == nil)
+    }
+
+    /// Regression (library addressing): switching the currently loaded
+    /// song from a remembered per-file source to a standard must use
+    /// the complete old/new routing difference. The old code answered
+    /// with transport.setSongStandard only, leaving the loaded song's
+    /// playbackBackend (ymf262) winning every rebuild; auto from a
+    /// standard lock likewise left the GS lock live because the new
+    /// source (nil) equalled the live source (nil).
+    @Test func trackStandardOnLoadedSourceSongReloadsWithStandardLive() async throws {
+        let (service, vm, root) = try makeService()
+        _ = try await service.library(["library", "import", root.path])
+        #expect(await vm.library.waitForInspection())
+        let list = try entries(try await service.library(["library", "list"]))
+        let id = try #require(
+            list.first { ($0["title"] as? String) == "plain" }?["id"] as? String)
+        let url = root.appendingPathComponent("plain.mid")
+        let item = try #require(vm.library.entries.first { $0.id.uuidString == id }?.item)
+        let loadURL = BookmarkResolver.resolve(item).url ?? url
+
+        try vm.songPreferences.setPlaybackSource("ymf262", for: url)
+        let engine = vm.engine
+        let pump = Task.detached {
+            while !Task.isCancelled {
+                engine.testHooks.pump(frames: 512)
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        defer { pump.cancel() }
+
+        await vm.load(url: loadURL)
+        try #require(vm.hasSong, "load failed: \(vm.toasts.toasts.map(\.text))")
+        #expect(vm.transport.songPlaybackSource == "ymf262")
+        var sawYmf262 = false
+        for _ in 0..<1000 {
+            if await vm.engine.liveBackendID() == .ymf262 { sawYmf262 = true; break }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(sawYmf262)
+
+        // Library standard write on the loaded song: source -> standard
+        // reloads in place (source cleared, GS locked, backend moved).
+        _ = try await service.track(["track", "standard", id, "gs", "--save"])
+        #expect(vm.transport.songPlaybackSource == nil)
+        #expect(vm.transport.songStandardOverride == .gs)
+        var leftYmf262 = false
+        for _ in 0..<1000 {
+            if await vm.engine.liveBackendID() != .ymf262 { leftYmf262 = true; break }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(leftYmf262)
+        #expect(vm.songPreferences.standardOverride(for: url) == .gs)
+        #expect(vm.songPreferences.playbackSource(for: url) == nil)
+
+        // Auto from the GS lock: source component unchanged (nil), the
+        // standard clears live through the transport instead of
+        // leaving the old GS lock applied.
+        _ = try await service.track(["track", "source", id, "auto", "--save"])
+        #expect(vm.transport.songPlaybackSource == nil)
+        var clearedStandard = vm.transport.songStandardOverride == nil
+        if !clearedStandard {
+            for _ in 0..<1000 {
+                if vm.transport.songStandardOverride == nil { clearedStandard = true; break }
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+        }
+        #expect(clearedStandard)
+    }
+
+    @Test func trackStandardAndSourceAddressPlaylistAndQueueRowsByUUID() async throws {
+        let (service, vm, root) = try makeService()
+        _ = try await service.library(["library", "import", root.path])
+        #expect(await vm.library.waitForInspection())
+        let url = root.appendingPathComponent("plain.mid")
+        let list = try entries(try await service.library(["library", "list"]))
+        let libraryID = try #require(
+            list.first { ($0["title"] as? String) == "plain" }?["id"] as? String)
+
+        let created = try dict(
+            try await service.playlist(["playlist", "create", "Rows", "--path", url.path]))
+        let playlistID = try #require(created["id"] as? String)
+        let playlistUUID = try #require(UUID(uuidString: playlistID))
+        let shown = try dict(try await service.playlist(["playlist", "show", playlistID]))
+        let shownItems = try #require(shown["items"] as? [[String: Any]])
+        let rowID = try #require(shownItems.first?["id"] as? String)
+
+        // Playlist row JSON exposes its UUID plus routing fields; a legacy
+        // row specifies nothing yet but resolves to automatic.
+        let shownRow = try #require(shownItems.first)
+        #expect(shownRow["routing"] is NSNull)
+        #expect(shownRow["routingKind"] is NSNull)
+        #expect(shownRow["isLegacyRouting"] as? Bool == true)
+        #expect((shownRow["effectiveRouting"] as? [String: Any])?["kind"] as? String == "automatic")
+
+        // Read via the row UUID: no specified routing, not current.
+        let initial = try dict(try await service.track(["track", "standard", rowID]))
+        #expect(initial["scope"] as? String == "playlist")
+        #expect(initial["addressing"] as? String == "item")
+        #expect(initial["routing"] is NSNull)
+        #expect(initial["isCurrent"] as? Bool == false)
+
+        // Write standard on the row only; the per-file default is untouched.
+        let std = try dict(try await service.track(["track", "standard", rowID, "gs", "--save"]))
+        #expect(std["saved"] as? Bool == true)
+        #expect(std["standardOverride"] as? String == "gs")
+        #expect(std["specifiedStandard"] as? String == "gs")
+        #expect((std["routing"] as? [String: Any])?["kind"] as? String == "standard")
+        #expect((std["routing"] as? [String: Any])?["standard"] as? String == "gs")
+        #expect(vm.songPreferences.standardOverride(for: url) == nil)
+        #expect(
+            vm.playlistStore.loadDocument(id: playlistUUID)?.items.first?.routing
+                == .standard(.gs))
+
+        // Source write replaces the standard on the same row (last wins).
+        let src = try dict(
+            try await service.track(["track", "source", rowID, "fluidsynth", "--save"]))
+        #expect(src["playbackSource"] as? String == "fluidsynth")
+        #expect(src["specifiedPlaybackSource"] as? String == "fluidsynth")
+        #expect(src["specifiedStandard"] is NSNull)
+        #expect((src["routing"] as? [String: Any])?["kind"] as? String == "source")
+        #expect(vm.songPreferences.playbackSource(for: url) == nil)
+        #expect(vm.songPreferences.standardOverride(for: url) == nil)
+        #expect(
+            vm.playlistStore.loadDocument(id: playlistUUID)?.items.first?.routing
+                == .source("fluidsynth"))
+
+        // auto writes an explicit automatic routing on the row.
+        let auto = try dict(try await service.track(["track", "source", rowID, "auto", "--save"]))
+        #expect(auto["playbackSource"] is NSNull)
+        #expect((auto["routing"] as? [String: Any])?["kind"] as? String == "automatic")
+        #expect(
+            vm.playlistStore.loadDocument(id: playlistUUID)?.items.first?.routing == .automatic)
+
+        // A LibraryEntry (per-file) write must not override the row that
+        // has its own explicit routing.
+        _ = try await service.track(["track", "source", rowID, "fluidsynth", "--save"])
+        _ = try await service.track(["track", "standard", libraryID, "gs", "--save"])
+        #expect(vm.songPreferences.standardOverride(for: url) == .gs)
+        #expect(
+            vm.playlistStore.loadDocument(id: playlistUUID)?.items.first?.routing
+                == .source("fluidsynth"))
+        let reread = try dict(try await service.track(["track", "standard", rowID]))
+        #expect((reread["routing"] as? [String: Any])?["kind"] as? String == "source")
+        #expect(reread["effectivePlaybackSource"] as? String == "fluidsynth")
+
+        // Queue rows are addressable too, independently of the list row.
+        _ = try await service.playlist(["playlist", "append-to-queue", playlistID])
+        let queueState = try dict(try await service.queue(["queue", "list"]))
+        let queueItems = try #require(queueState["items"] as? [[String: Any]])
+        let queueRow = try #require(queueItems.first)
+        let queueRowID = try #require(queueRow["id"] as? String)
+        #expect(queueRowID != rowID)
+        #expect((queueRow["routing"] as? [String: Any])?["kind"] as? String == "source")
+
+        let qsrc = try dict(
+            try await service.track(["track", "source", queueRowID, "ymf262", "--save"]))
+        #expect(qsrc["scope"] as? String == "queue")
+        #expect(qsrc["playbackSource"] as? String == "ymf262")
+        #expect(
+            vm.queueCoordinator.queue.queue.first?.routing == .source("ymf262"))
+        // The playlist row keeps its own setting.
+        #expect(
+            vm.playlistStore.loadDocument(id: playlistUUID)?.items.first?.routing
+                == .source("fluidsynth"))
+
+        // Standard on the queue row replaces its source (last wins).
+        _ = try await service.track(["track", "standard", queueRowID, "xg", "--save"])
+        #expect(vm.queueCoordinator.queue.queue.first?.routing == .standard(.xg))
+
+        // Unknown UUIDs are not found.
+        do {
+            _ = try await service.track(["track", "standard", UUID().uuidString])
+            Issue.record("unknown track id must throw")
+        } catch let error as ControlError {
+            guard case .notFound = error else {
+                Issue.record("expected .notFound, got \(error)")
+                return
+            }
+        }
     }
 
     @Test func trackTempoRejectsOutOfRange() async throws {

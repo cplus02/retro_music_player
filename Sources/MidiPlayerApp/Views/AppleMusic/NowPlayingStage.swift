@@ -166,6 +166,25 @@ struct NowPlayingStage: View {
         }
     }
 
+    /// SongStandardMenu action for the now-playing strip. When a queue
+    /// row governs the loaded song (activeRoutingItemID), the choice goes
+    /// through the per-item setter for that row alone — last setting wins,
+    /// so picking a standard clears a pinned playback source and applies
+    /// live — instead of transport.setSongStandard, which only writes the
+    /// per-file preference and leaves the pinned source winning. Without a
+    /// governing row the original per-file behavior is kept.
+    @MainActor
+    static func selectStandard(_ standard: MIDIStandard?, shell: PlayerViewModel) {
+        let activeItem = shell.activeRoutingItemID.flatMap { id in
+            shell.queueCoordinator.queue.queue.first { $0.id == id }
+        }
+        if let activeItem {
+            shell.setStandardOverride(standard, for: [activeItem])
+        } else {
+            Task { await shell.transport.setSongStandard(standard) }
+        }
+    }
+
     private var playbackControls: some View {
         HStack(spacing: 20) {
             loopMenu
@@ -223,7 +242,7 @@ struct NowPlayingStage: View {
                         ? "DK4.M (Witch)"
                         : shell.songMetadata?.container == .play5 ? "PLAY5" : nil,
                     action: { standard in
-                        Task { await shell.transport.setSongStandard(standard) }
+                        Self.selectStandard(standard, shell: shell)
                     }
                 ) {
                     // The Menu style overrides the label's font/color

@@ -65,6 +65,13 @@ public final class PlaylistStore {
     /// Off-main file checks for the whole index/queue (foreground refresh).
     private var missingTask: Task<Void, Never>?
     private var metadataTasks: [UUID: Task<Void, Never>] = [:]
+    /// Cache for cross-list legacy item-id repair (see
+    /// `repairingCrossListCollisions(in:)`): item id -> owning document id,
+    /// plus every item id in the library. `loadDocument` runs from view
+    /// bodies, so the library scan behind this must not repeat per load;
+    /// it is recomputed lazily after any playlist-file write, a delete, or
+    /// a library refresh.
+    private var crossListItemOwners: (ownerByItemID: [UUID: UUID], allItemIDs: Set<UUID>)?
 
     public static func defaultBaseDirectory() -> URL {
         AppPaths.applicationSupportDirectory
@@ -91,6 +98,7 @@ public final class PlaylistStore {
     // MARK: - Library scan
 
     public func refreshLibrary() {
+        crossListItemOwners = nil
         loadFoldersIndex()
         cachedOrder = readOrderFile()?.ids ?? []
         var sums: [PlaylistSummary] = []
@@ -405,6 +413,9 @@ public final class PlaylistStore {
         cachedOrder = effectiveOrder
         let removedPlaylistIDs = Set(targetSummaries.map(\.id))
         summaries.removeAll { removedPlaylistIDs.contains($0.id) }
+        // The moved playlist files bypass atomicWrite, so drop the cached
+        // cross-list ownership scan explicitly.
+        crossListItemOwners = nil
         return true
     }
 
@@ -823,13 +834,113 @@ public final class PlaylistStore {
         return true
     }
 
-    public func loadDocument(id: UUID) -> PlaylistDocument? {
-        let url = fileURL(for: id)
+    /// Raw file decode with no cross-list repair (the ownership scan uses
+    /// this so repair never recurses into itself).
+    private func decodeDocument(at url: URL) -> PlaylistDocument? {
         guard let data = try? Data(contentsOf: url),
             let doc = try? JSONDecoder().decode(PlaylistDocument.self, from: data),
             doc.schemaVersion <= 1
         else { return nil }
         return doc
+    }
+
+    /// Replaces the items whose id is in `stolenIDs` with deterministic ids
+    /// derived from `namespace` + the original id + the per-id occurrence
+    /// number, skipping any candidate already in `avoiding`, among the
+    /// items themselves, or already derived. Same input bytes always
+    /// repair to the same ids; routing and every other field are kept.
+    private func deterministicReplacements(
+        in items: [PlaylistItem], stolenIDs: Set<UUID>, namespace: UUID,
+        avoiding: Set<UUID>
+    ) -> [PlaylistItem] {
+        var forbidden = avoiding.union(items.map(\.id))
+        var occurrenceByID: [UUID: Int] = [:]
+        return items.map { item in
+            occurrenceByID[item.id, default: 0] += 1
+            guard stolenIDs.contains(item.id) else { return item }
+            let occurrence = occurrenceByID[item.id] ?? 1
+            var attempt = 0
+            var candidate = PlaylistItem.deterministicReplacementID(
+                namespace: namespace, originalID: item.id, occurrence: occurrence)
+            while forbidden.contains(candidate) {
+                attempt += 1
+                candidate = PlaylistItem.deterministicReplacementID(
+                    namespace: namespace, originalID: item.id, occurrence: occurrence,
+                    attempt: attempt)
+            }
+            forbidden.insert(candidate)
+            var copy = item
+            copy.id = candidate
+            return copy
+        }
+    }
+
+    /// Item id -> owning document id (the library's smallest document id
+    /// containing it), plus every item id seen. Computed from one sorted
+    /// scan of the playlist files and cached until the next playlist-file
+    /// write / delete / refresh (see `crossListItemOwners`).
+    private func crossListOwnership() -> (ownerByItemID: [UUID: UUID], allItemIDs: Set<UUID>) {
+        if let crossListItemOwners { return crossListItemOwners }
+        let fm = FileManager.default
+        let urls =
+            ((try? fm.contentsOfDirectory(
+                at: baseDirectory, includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles])) ?? [])
+            .filter {
+                $0.pathExtension.lowercased() == "json"
+                    && $0.lastPathComponent != "queue-session.json"
+            }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        var docs: [PlaylistDocument] = []
+        var seenDocIDs = Set<UUID>()
+        for url in urls {
+            guard UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil,
+                let doc = decodeDocument(at: url),
+                seenDocIDs.insert(doc.id).inserted
+            else { continue }
+            docs.append(doc)
+        }
+        docs.sort { $0.id.uuidString < $1.id.uuidString }
+        var ownerByItemID: [UUID: UUID] = [:]
+        var allItemIDs = Set<UUID>()
+        for doc in docs {
+            for item in doc.items {
+                allItemIDs.insert(item.id)
+                if ownerByItemID[item.id] == nil { ownerByItemID[item.id] = doc.id }
+            }
+        }
+        let ownership = (ownerByItemID: ownerByItemID, allItemIDs: allItemIDs)
+        crossListItemOwners = ownership
+        return ownership
+    }
+
+    /// Legacy duplicate playlists (lists copied before `duplicate`
+    /// freshened item ids) can share item UUIDs across lists, so an id
+    /// addressed in one list would also match — and be rewritten in — the
+    /// other. The list whose document id sorts first keeps the shared id;
+    /// every other list's copy deterministically derives its own from its
+    /// document id, so consecutive reads agree and routing addressed to
+    /// one list's row never touches the other list. Normal (unique) ids
+    /// and document ids are never changed, and nothing is written here: a
+    /// later save of the repaired list persists the derived ids.
+    private func repairingCrossListCollisions(in doc: PlaylistDocument) -> PlaylistDocument {
+        guard !doc.items.isEmpty else { return doc }
+        let ownership = crossListOwnership()
+        let stolenIDs = Set(doc.items.map(\.id).filter { itemID in
+            guard let owner = ownership.ownerByItemID[itemID] else { return false }
+            return owner != doc.id
+        })
+        guard !stolenIDs.isEmpty else { return doc }
+        var repaired = doc
+        repaired.items = deterministicReplacements(
+            in: doc.items, stolenIDs: stolenIDs, namespace: doc.id,
+            avoiding: ownership.allItemIDs)
+        return repaired
+    }
+
+    public func loadDocument(id: UUID) -> PlaylistDocument? {
+        guard let doc = decodeDocument(at: fileURL(for: id)) else { return nil }
+        return repairingCrossListCollisions(in: doc)
     }
 
     public func save(_ doc: PlaylistDocument) {
@@ -902,6 +1013,9 @@ public final class PlaylistStore {
         guard let doc = loadDocument(id: id) else { return nil }
         var copy = doc
         copy.id = UUID()
+        // The copy's items are independent of the original's (fresh ids,
+        // routing preserved) so per-item routing/selection never alias.
+        copy.items = doc.items.withIndependentIDs()
         copy.name = doc.name + L10n.tr("ui.544689de04")
         copy.createdAt = Date()
         save(copy)
@@ -919,7 +1033,10 @@ public final class PlaylistStore {
         } catch {
             health.record(.playlists, error)
         }
-        if removed { summaries.removeAll { $0.id == id } }
+        if removed {
+            summaries.removeAll { $0.id == id }
+            crossListItemOwners = nil
+        }
         return doc
     }
 
@@ -939,31 +1056,18 @@ public final class PlaylistStore {
         save(doc)
     }
 
-    /// Appends ready-made items, skipping songs the list already holds
-    /// (same normalized path). New entries get a fresh id so the same item
-    /// can be added to several lists without id clashes.
+    /// Appends ready-made items. The same file may be added repeatedly:
+    /// every appended occurrence gets a fresh id (routing preserved) so
+    /// occurrences in this list never alias each other or the source items.
+    /// `skippedDuplicates` is kept for signature compatibility and is 0.
     @discardableResult
     public func appendItems(
         _ items: [PlaylistItem], to listID: UUID
     ) -> (added: Int, skippedDuplicates: Int) {
-        guard var doc = loadDocument(id: listID) else { return (0, 0) }
-        var seen = Set(doc.items.map { SynthTrackCatalog.key(for: $0) })
-        var added = 0
-        var skipped = 0
-        for item in items {
-            let key = SynthTrackCatalog.key(for: item)
-            if seen.contains(key) {
-                skipped += 1
-                continue
-            }
-            seen.insert(key)
-            var copy = item
-            copy.id = UUID()
-            doc.items.append(copy)
-            added += 1
-        }
-        if added > 0 { save(doc) }
-        return (added, skipped)
+        guard var doc = loadDocument(id: listID), !items.isEmpty else { return (0, 0) }
+        doc.items.append(contentsOf: items.withIndependentIDs())
+        save(doc)
+        return (items.count, 0)
     }
 
     /// Removes entries from the list only; files on disk are never touched.
@@ -1047,10 +1151,51 @@ public final class PlaylistStore {
 
     public func relink(_ item: PlaylistItem, in listID: UUID, to newURL: URL) {
         guard var doc = loadDocument(id: listID) else { return }
-        guard let idx = doc.items.firstIndex(where: { $0.id == item.id }) else { return }
-        doc.items[idx] = BookmarkResolver.relinked(item, newURL: newURL)
+        var targets = doc.items.indices.filter { doc.items[$0].id == item.id }
+        if targets.isEmpty, !item.fallbackPath.isEmpty {
+            // Queue copies carry independent ids; a relink addressed by a
+            // queue copy still finds its list item by the old path. Only
+            // the list item's own fields change (its id/routing preserved).
+            targets = doc.items.indices.filter { doc.items[$0].fallbackPath == item.fallbackPath }
+        }
+        guard !targets.isEmpty else { return }
+        for idx in targets {
+            doc.items[idx] = BookmarkResolver.relinked(doc.items[idx], newURL: newURL)
+            missingIDs.remove(doc.items[idx].id)
+        }
         missingIDs.remove(item.id)
         save(doc)
+    }
+
+    /// Writes `routing` onto the list items with the given ids, in whichever
+    /// saved lists hold them (last write wins; `.automatic` is stored
+    /// explicitly so it does not fall back to older per-file preferences).
+    /// The setting lives on the items in the list files — never in the
+    /// per-file preferences store. Like `updateShortTrackSkip`, this does
+    /// not bump `modifiedAt` (routing is not part of the summary). Returns
+    /// the ids that matched an item in a list this call actually wrote.
+    @discardableResult
+    public func setItemRouting(_ routing: ItemRouting, ids: Set<UUID>) -> Set<UUID> {
+        guard !ids.isEmpty else { return [] }
+        var matched = Set<UUID>()
+        for summary in summaries where !summary.isUnreadable {
+            guard var doc = loadDocument(id: summary.id) else { continue }
+            var docMatched = Set<UUID>()
+            for index in doc.items.indices where ids.contains(doc.items[index].id) {
+                doc.items[index].routing = routing
+                docMatched.insert(doc.items[index].id)
+            }
+            guard !docMatched.isEmpty else { continue }
+            do {
+                let data = try JSONEncoder().encode(doc)
+                try atomicWrite(data, to: fileURL(for: doc.id))
+                health.recordSuccess(.playlists)
+                matched.formUnion(docMatched)
+            } catch {
+                health.record(.playlists, error)
+            }
+        }
+        return matched
     }
 
     // MARK: - Queue session (500ms debounce, restores paused)
@@ -1085,8 +1230,21 @@ public final class PlaylistStore {
     public func loadSession() -> QueueSession? {
         let url = baseDirectory.appendingPathComponent("queue-session.json")
         guard let data = try? Data(contentsOf: url),
-            let s = try? JSONDecoder().decode(QueueSession.self, from: data)
+            var s = try? JSONDecoder().decode(QueueSession.self, from: data)
         else { return nil }
+        // Legacy sessions saved queue copies sharing the source list's item
+        // ids. Those copies are independent now: deterministically derive
+        // colliding ids (routing and everything else kept, stable across
+        // loads of the same session file) so the restored queue never
+        // aliases the source list. Sessions written by current code have
+        // no collisions and pass through untouched.
+        if let sid = s.sourceListID, let doc = loadDocument(id: sid) {
+            let listIDs = Set(doc.items.map(\.id))
+            if s.items.contains(where: { listIDs.contains($0.id) }) {
+                s.items = deterministicReplacements(
+                    in: s.items, stolenIDs: listIDs, namespace: sid, avoiding: listIDs)
+            }
+        }
         refreshMissing(for: s.items)
         return s
     }
@@ -1140,6 +1298,14 @@ public final class PlaylistStore {
             _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
         } else {
             try FileManager.default.moveItem(at: tmp, to: url)
+        }
+        // A rewritten playlist file can change cross-list item ownership;
+        // other writes (folders index, order file, queue session, exports)
+        // cannot, so they leave the cached ownership scan alone.
+        if url.pathExtension.lowercased() == "json",
+            url.deletingLastPathComponent().path == baseDirectory.path
+        {
+            crossListItemOwners = nil
         }
     }
 

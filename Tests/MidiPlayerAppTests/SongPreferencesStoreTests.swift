@@ -473,6 +473,166 @@ private func makeV1Database(
     }
 }
 
+// MARK: - Per-song playback source (schema v4)
+
+@Suite(TraditionalChinese()) struct SongPlaybackSourcePreferenceTests {
+    @Test func playbackSourceRoundTripAndClearingOnlyThatValue() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let song = dir.appendingPathComponent("a.mid")
+        try minimalMIDI().write(to: song)
+        let store = try SongPreferencesStore(url: nil)
+
+        #expect(store.playbackSource(for: song) == nil)
+        #expect(store.playbackSource(for: dir.appendingPathComponent("missing.mid")) == nil)
+        try store.setPlaybackSource("mt32:mt32_1_07", for: song)
+        #expect(store.playbackSource(for: song) == "mt32:mt32_1_07")
+        #expect(store.rowCount() == 1)
+        try store.setPlaybackSource("fluidsynth", for: song)  // update, one row
+        #expect(store.playbackSource(for: song) == "fluidsynth" && store.rowCount() == 1)
+
+        try store.setTempoScale(1.25, for: song)
+        try store.setStandardOverride(.gs, for: song)
+        try store.setLoopMode(.infinite, for: song)
+        try store.setPlaybackSource(nil, for: song)  // clear playback source only
+        #expect(store.playbackSource(for: song) == nil)
+        #expect(store.tempoScale(for: song) == 1.25)
+        #expect(store.standardOverride(for: song) == .gs)
+        #expect(store.loopMode(for: song) == .infinite)
+        #expect(store.rowCount() == 1)
+
+        try store.setPlaybackSource("ymf262", for: song)
+        try store.setTempoScale(1.0, for: song)  // clear tempo only
+        try store.setStandardOverride(nil, for: song)  // clear standard only
+        try store.setLoopMode(.off, for: song)  // clear loop only
+        #expect(store.playbackSource(for: song) == "ymf262")
+        #expect(store.rowCount() == 1)  // row stays for the playback source
+
+        try store.setPlaybackSource("", for: song)  // empty also clears
+        #expect(store.playbackSource(for: song) == nil && store.rowCount() == 0)
+    }
+
+    @Test func playbackSourceSurvivesReopenAndFollowsContent() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbURL = dir.appendingPathComponent("prefs.sqlite")
+        let a = dir.appendingPathComponent("a.mid")
+        let b = dir.appendingPathComponent("b.mid")
+        let moved = dir.appendingPathComponent("renamed.mid")
+        try minimalMIDI().write(to: a)
+        try minimalMIDI(note: 64).write(to: b)
+        do {
+            let store = try SongPreferencesStore(url: dbURL)
+            try store.setPlaybackSource("mt32:cm32l_1_02", for: a)
+            #expect(store.playbackSource(for: b) == nil)
+        }
+        try FileManager.default.moveItem(at: a, to: moved)
+        let store = try SongPreferencesStore(url: dbURL)
+        #expect(store.userVersion() == SongPreferencesStore.schemaVersion)
+        #expect(store.playbackSource(for: moved) == "mt32:cm32l_1_02")
+        #expect(store.playbackSource(for: b) == nil)
+    }
+
+    @Test func playbackSourcesByPathUsesCachedFingerprintsOnly() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = dir.appendingPathComponent("a.mid")
+        let b = dir.appendingPathComponent("b.mid")
+        try minimalMIDI(note: 60).write(to: a)
+        try minimalMIDI(note: 64).write(to: b)
+        let store = try SongPreferencesStore(url: nil)
+        try store.setPlaybackSource("mt32:mt32_1_07", for: a)
+        try store.setPlaybackSource("emu88", for: b)
+
+        let map = store.playbackSourcesByPath([a.path, b.path])
+        let keyA = URL(fileURLWithPath: a.path).standardizedFileURL.path
+        let keyB = URL(fileURLWithPath: b.path).standardizedFileURL.path
+        #expect(map[keyA] == "mt32:mt32_1_07")
+        #expect(map[keyB] == "emu88")
+
+        // A path never hashed has no cached fingerprint: no row, no source.
+        let ghost = dir.appendingPathComponent("ghost.mid")
+        try minimalMIDI(note: 67).write(to: ghost)
+        #expect(store.playbackSourcesByPath([ghost.path]).isEmpty)
+        #expect(store.playbackSourcesByPath([]).isEmpty)
+    }
+
+    @Test func batchWriteIsOneTransaction() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = dir.appendingPathComponent("a.mid")
+        let b = dir.appendingPathComponent("b.mid")
+        try minimalMIDI(note: 60).write(to: a)
+        try minimalMIDI(note: 64).write(to: b)
+        let store = try SongPreferencesStore(url: nil)
+        let hashA = try store.fingerprint(of: a)
+        let hashB = try store.fingerprint(of: b)
+        try store.setPlaybackSources([
+            (hash: hashA, playbackSource: "mt32:mt32_1_04", path: a.path),
+            (hash: hashB, playbackSource: "fluidsynth", path: b.path),
+        ])
+        #expect(store.playbackSource(forHash: hashA) == "mt32:mt32_1_04")
+        #expect(store.playbackSource(forHash: hashB) == "fluidsynth")
+        #expect(store.rowCount() == 2)
+
+        // A nil batch entry clears only that song's playback source.
+        try store.setPlaybackSources([
+            (hash: hashA, playbackSource: nil, path: a.path),
+            (hash: hashB, playbackSource: "ymf262", path: b.path),
+        ])
+        #expect(store.playbackSource(forHash: hashA) == nil)
+        #expect(store.playbackSource(forHash: hashB) == "ymf262")
+        #expect(store.rowCount() == 1)
+    }
+
+    @Test func v3MigrationPreservesPreferencesAndCopiesPreferredBackend() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbURL = dir.appendingPathComponent("old.sqlite")
+        let song = dir.appendingPathComponent("old.mid")
+        try minimalMIDI().write(to: song)
+        let hash = try SongPreferencesStore.sha256(of: song)
+        try makeV1Database(at: dbURL, rows: [])
+        do {
+            var db: OpaquePointer?
+            guard sqlite3_open(dbURL.path, &db) == SQLITE_OK else {
+                throw SongPreferencesStore.StoreError.sqlite("open failed")
+            }
+            defer { sqlite3_close(db) }
+            let sql = """
+                ALTER TABLE song_prefs ADD COLUMN standard_override TEXT;
+                ALTER TABLE song_prefs ADD COLUMN loop_count INTEGER;
+                INSERT INTO song_prefs(
+                    content_hash, tempo_scale, standard_override, loop_count, preferred_backend)
+                VALUES('\(hash)', 1.5, 'gs', 0, 'mt32:mt32_1_07');
+                PRAGMA user_version=3;
+                """
+            try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        }
+        let store = try SongPreferencesStore(url: dbURL)
+        #expect(store.userVersion() == SongPreferencesStore.schemaVersion)
+        #expect(store.tempoScale(for: song) == 1.5)
+        #expect(store.standardOverride(for: song) == .gs)
+        #expect(store.loopMode(for: song) == .infinite)
+        // Legacy `preferred_backend` becomes the playback source.
+        #expect(store.playbackSource(for: song) == "mt32:mt32_1_07")
+
+        try store.setPlaybackSource(nil, for: song)  // clear source only
+        #expect(store.playbackSource(for: song) == nil)
+        #expect(store.tempoScale(for: song) == 1.5)
+        #expect(store.standardOverride(for: song) == .gs)
+        #expect(store.loopMode(for: song) == .infinite)
+
+        try store.setPlaybackSource("fluidsynth", for: song)
+        try store.setTempoScale(1.0, for: song)
+        try store.setStandardOverride(nil, for: song)
+        try store.setLoopMode(.off, for: song)
+        #expect(store.playbackSource(for: song) == "fluidsynth" && store.rowCount() == 1)
+        try store.setPlaybackSource(nil, for: song)
+        #expect(store.playbackSource(for: song) == nil && store.rowCount() == 0)
+    }
+}
+
 @Suite(TraditionalChinese()) struct SongPreferencesDegradedTests {
     /// Degraded mode (no database): reads degrade to no-value, writes
     /// throw `StoreError.unavailable`, and nothing traps.
@@ -481,6 +641,8 @@ private func makeV1Database(
         #expect(store.isDegraded)
         #expect(store.tempoScale(forHash: "deadbeef") == nil)
         #expect(store.standardOverride(forHash: "deadbeef") == nil)
+        #expect(store.playbackSource(forHash: "deadbeef") == nil)
+        #expect(store.playbackSourcesByPath(["/tmp/missing.mid"]).isEmpty)
         #expect(store.rowCount() == 0)
         #expect(store.userVersion() == 0)
         do {
@@ -494,6 +656,24 @@ private func makeV1Database(
         do {
             try store.setStandardOverride(.gm1, forHash: "deadbeef")
             Issue.record("degraded standard write should throw")
+        } catch let error as SongPreferencesStore.StoreError {
+            #expect(error == .unavailable)
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        do {
+            try store.setPlaybackSource("mt32:mt32_1_07", forHash: "deadbeef")
+            Issue.record("degraded playback source write should throw")
+        } catch let error as SongPreferencesStore.StoreError {
+            #expect(error == .unavailable)
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        do {
+            try store.setPlaybackSources([
+                (hash: "deadbeef", playbackSource: "mt32:mt32_1_07", path: nil)
+            ])
+            Issue.record("degraded playback source batch write should throw")
         } catch let error as SongPreferencesStore.StoreError {
             #expect(error == .unavailable)
         } catch {

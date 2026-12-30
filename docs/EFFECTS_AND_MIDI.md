@@ -627,3 +627,53 @@ MT-32 的殘響參數在系統區，SysEx 位址是 `10 00 01`（模式 0–3）
 - 時間差：以互相關量得高音質落後 32 個樣本（0.67 ms），與降頻器群延遲同數量級，不是曲目層級的漂移。
 - **仍未驗**：關閉 ProFX 時兩種音質的相關係數 0.89，開啟 ProFX 後降到 0.66——表示 GS 主機效果層在 96 kHz 下的行為與 48 kHz 不同（音色差異，電平未失控）。這點尚未驗收，暫時不宣稱高音質在 GS 效果上與一般等價。
 
+## 09　逐曲播放音源｜指定、徽章標示與備援限制（現行 diff）
+
+> 本節只核對現行工作區 diff 裡的程式碼路徑（`ItemRouting`／`PlaylistItem.routing` 與 `setItemRouting`、`LoadOptions.playbackSource`／`songStandard` 與 `resolvedRouting`、`SongPreferencesStore` 逐檔預設、`PlaybackSourceCatalog`／`PlayerViewModel.playbackSources` 驗證快取、音源清單／選單、徽章、`track source`／`track standard` 控制指令、待播佇列副本與匯出 `renderOffline`／`resolvedRowRouting`）。本次僅更新文件，**未重跑測試套件，不宣稱任何測試通過；實機桌面驗收未完成、即時切換尚待複驗**，其餘指定／備援行為仍以程式碼為準。
+
+### 指定如何存放與套用
+
+- **GUI**：清單／佇列列右鍵「指定播放音源 ▸」可多選批次設定，不必先播放；規格面同理經 `setStandardOverride(_:for:)`。選「自動」不是刪欄位，而是明確寫入 `.automatic`。正在播放的歌曲若被批次以同一列 UUID 命中（或無佇列列主導載入時的孤兒逐檔寫入命中同一檔案）且有效指定改變，會原地重載並保留位置、播放狀態、速度（含當次工作階段速度）、移調、循環、靜音／獨奏與全域規格鎖。
+- **存放（逐列為主、最後寫入者生效）**：指定的權威值是該列自身的 `ItemRouting`——三擇一的 `.automatic`／`.standard(MIDIStandard)`／`.source(String)`，存於播放清單文件的 `PlaylistItem.routing` 或佇列工作階段的列上。規格與播放裝置互斥、`setItemRouting` 每次整值覆寫，所以寫入裝置取代規格、寫入規格取代裝置，選自動寫入 `.automatic`。清單面與佇列面各以 UUID 命中後只寫命中列；兩邊都未命中的孤兒才經背景任務寫逐檔預設（`writeFileRouting` 同時寫入兩維，另一維為 nil）。
+- **逐檔預設與舊資料兼容**：只有 `routing == nil`（舊版寫入、尚無此欄的列）才在解析時回落到 `SongPreferencesStore` 的逐檔預設——以內容 SHA-256 雜湊為鍵（改名／搬移仍沿用），裝置優先於規格（`ItemRouting.resolved` 與 `cachedRouting` 同序）。明確的 `.automatic` 不回落、也不復活舊逐檔值。逐檔預設的 `playback_source` 欄屬 schema v4（遷移時把舊 v1 保留欄 `preferred_backend` 的值抄入新欄並清空舊欄），值是穩定字串 id，儲存層視為不透明字串，由呼叫方負責格式。
+- **同一檔案可重複、待播是副本**：`PlaylistStore.appendItems` 對每一列次發新 UUID（`skippedDuplicates` 僅為相容簽名、恆 0），故同檔多列各自獨立、指定互不覆寫；音源分類頁也依有效指定拆列（舊列解析結果對同檔各列相同時才合併）。待播佇列是清單列的獨立副本：載入清單／資料夾與追加都發新 UUID（保留當時的路由），改佇列列不回寫清單列、改清單列不回寫佇列副本；還原舊工作階段時保留副本自身 UUID，舊檔夾帶的重複 UUID 由 `uniquingItemIDs` 修復（第一列保留、其餘發新）。
+- **套用範圍與速度／循環不變**：載入時以主導的佇列列 UUID 解析有效指定（無列主導時以該檔的逐檔預設解析），裝置走 `LoadOptions.playbackSource`、規格走 `songStandard` 傳入引擎，只作用於該次載入，不寫成全域 `BackendSelection`；該曲其後重建仍優先於全域選擇，例外見下方 GM2 限制。速度與曲內循環仍是逐檔（內容雜湊）設定，路由寫入不觸碰它們。
+
+### id 形式與可用清單
+
+引擎 `PlaybackSourceRequest.parse` 接受：裸後端 rawValue（大小寫不敏感，如 `fluidsynth`、`ymf262`、`mu2000`、`audiounit`、裸 `emu88`／`mt32`），或精確機型形式 `emu88:<deviceKey>`／`mt32:<machineID>`（機型 token 逐字比對、不得含空白或第二個冒號）。空字串、未知後端、給不吃機型的後端附加機型、空機型 token、雙冒號以上皆為 invalid。
+
+GUI／控制面的可用清單更窄，順序為 `fluidsynth`、`emu88:<機型>`、`ymf262`、`mt32:<機型>`、`mu2000`、`audiounit`，且**每一列都必須先通過非同步驗證才入列**（`PlaybackSourceCatalog.build` 是純組裝、不做 I/O，選單只讀 `PlayerViewModel` 快取，不同步掃描）：`fluidsynth` 需設定中第一個啟用的 SoundFont 通過 `inspectSoundFont` 標頭驗證；`emu88:<機型>` 來自 `RolandROM.scan` 對 Roland ROM 目錄（環境變數 `MIDI_PLAYER_ROLAND_ROM` 優先於 `RolandROMDirectory`）掃出的**全部可用機型**（不只目前已持久化選定的機型），再以 `RolandROM.models` 已知機型過濾、去重複；`ymf262` 未自選 WOPL 時以內建 DMXOPL 視為可用，自選時以 `OPL3Settings.validateBank` 離線驗證；`mt32:<機型>` 只列 `romLibrary.inspection.complete` 的完整組（control＋PCM＋reverb 齊備）；`mu2000` 僅在 `validateMU2000ROM` 對設定目錄完整驗證通過時入列，不再固定列出；`audiounit` 僅在系統元件列舉找得到 Apple DLSMusicDevice 時入列。驗證快取在啟動時非同步刷新、設定變更（`UserDefaults` 寫入）後去抖 300 ms 再刷新，指紋（inputKey）未變則跳過重掃，較新的刷新會丟棄過期結果；啟動初值僅以已設定項目種子（非空預設 SoundFont 棧、`resolvedOplBankPath == nil`、AudioUnit），MU-2000／Roland／MT-32 在驗證落地前不入列。不列裸 `emu88`／`mt32`、不列 `opna`（僅自動路由 PLAY5／DK4）、不列 `coremidi`（Phase 2 尚未實作）。
+
+### 徽章標示（指定播放裝置時只顯示 ♪；待播清單無裝置指定時只顯示規格圖示）
+
+分類列（`SynthTrackRow`）、待播清單列（`QueueRow`）、播放清單列（`PlaylistDetailView` 的 `PlaylistTrackRow`，搜尋結果列同）都共用 `TrackFormatBadge`，曲目旁只顯示這一組徽章。播放清單／音源分類在沒有指定裝置時沿用原規格顯示；右側待播清單（佇列模式）`displayMode == .queue` 在沒有指定裝置時只顯示原規格圖示一個圖示。兩者的規格圖示都維持原來的分類圖示（`category.symbolName`）：
+
+- **播放清單／音源分類全自動**（沒有指定規格、也沒有指定音源）：維持原樣，只有原規格圖示＋規格名稱，灰色，沒有圖釘、沒有音符。
+- **播放清單／音源分類只指定規格、沒有指定播放裝置**：圖釘（`pin.fill`）＋原規格圖示＋規格名稱，琥珀色，沒有音符。
+- **待播清單沒有指定播放裝置（全自動或只指定規格）**：都只顯示原規格圖示（`category.symbolName`）一個圖示，無文字、無圖釘、沒有音符；只指定規格時以既有琥珀色區分（全自動為灰色），規格名稱只保留在 hover 與 VoiceOver。
+- **指定播放裝置（該列目前那一個有效指定是裝置）**：不加圖釘、也不顯示規格。播放清單／音源分類只顯示 ♪（`music.note`）＋裝置名；右側待播清單只顯示 ♪。規格與裝置不能同時是有效指定（最後寫入者已取代另一維度），hover 與 VoiceOver 只說明目前那一個指定，不再有第二維度可被吞沒或復活。
+
+徽章裡的規格名稱（播放清單／音源分類沒有指定裝置時顯示的部分；待播清單沒有指定裝置時不上畫面，只保留在 hover 與 VoiceOver）來自已指定規格或已辨識分類，**不由所指定音源的機型推測**（例如指定了 SC-88Pro，規格名稱不會因此變成 GS；辨識結果為待辨識或 XG 時仍顯示該結果）。指定播放裝置且為播放清單模式時，裝置名以最低 layout priority 先截斷，完整裝置名保留在 hover 說明與 VoiceOver 無障礙標籤（「指定播放音源：…」）；待播清單指定裝置時只顯示 ♪、無裝置名或省略號佔位。hover 與無障礙標籤仍說明指定內容。清除裝置指定是把該列明確寫成自動（或改寫為規格，最後寫入者生效）：播放清單／音源分類回到全自動的原規格顯示，待播清單回到只顯示原規格圖示（灰色），先前被取代的規格指定不會復活——但若該列本是舊版 `routing == nil` 且清除走的是逐檔預設寫入，則兩維皆清、回到逐檔預設解析之外的全自動。限制：標示代表「已指定某 id」，**不代表當下真的由該音源發聲**——指定已失效（不在可用清單）時仍依 id 還原名稱顯示（emu88 查機型名稱表、mt32 用機型 id 原文、其他後端用選單名稱、其餘原文），hover 與 VoiceOver 同樣保留該裝置名。驗證：相關測例與執行結果見本節開頭備註。
+
+### `track source` 控制指令
+
+- `track source <ID>`：回報已存指定、是否自動、可用清單（每筆含 `id`／`name`／`selected`）、全域選擇與（若是目前歌曲）是否已備援。目標 ID 若是清單／佇列列，則回報該列自身的有效指定（`scope`／`addressing: item`），不是檔案的共用值——同檔多列可各報各的。
+- `track source <ID> <sourceID|auto> [--save]`：給值即儲存（有無 `--save` 皆可），`auto`（別名 `automatic|clear|none|default`）明確清除；`--save` 未給值為錯誤。列目標經 `setPlaybackSource` 只寫該列（最後寫入者取代規格）；library 目標寫逐檔預設，同時清除另一維度（`auto` 兩維皆清），`track standard` 反向亦然。
+- 值必須與可用清單 id 精確對應（大小寫不敏感，存入清單 canonical 形式）：裸 `emu88`／`mt32`、不可用機型、未知 id 一律拒絕，不會存入一份日後靜默備援的指定。寫入逐檔預設需要檔案計算內容雜湊，檔案缺失時無法儲存；寫入既有列本身直接以 UUID 命中，不需重算雜湊。
+- 設定目前歌曲且有效音源改變時立即原地重載（命中判定同 GUI：同一主導列 UUID，或無主導列時的同檔孤兒寫入；同檔另一列的副本指定不算）；`track info`、`track preferences` 與 transport 狀態也會回報 `playbackSource`／`playbackSourceFellBack`／`playbackSources`，`track preferences --clear` 一併清除逐曲音源與逐檔規格／裝置預設。
+
+### 備援限制（失效時實際發聲不一定是指定音源）
+
+- **App 層不以可用清單先驗、原樣傳入引擎**：載入解析 `resolvedRouting(for:routingItemID:)`（主導佇列列以 `ItemRouting.resolved` 解析，舊列回落逐檔預設、裝置優先）取出的裝置 id 不再以 `playbackSources` 目錄為閘——啟動時驗證快取可能尚未就緒，未就緒不代表該指定不可用；載入時以 `LoadOptions.playbackSource` 原樣傳入，引擎在載入時重驗精確機型／ROM 等並回報備援。備援時已載入歌曲的 `songPlaybackSource` 仍保留原指定、以 `songPlaybackSourceFellBack` 區分實際未套用，載入後依引擎回報只提示一次（歸一化路徑＋音源一組鍵），已存指定保留不清除。可用清單只供選單／控制面列舉與儲存時 canonical 對應，不決定已存指定能否載入。
+- **引擎 invalid／不可用**：字串 invalid、精確機型不可用、裸 `mt32` 無 ROM、裸 `mu2000` 不可用、`coremidi` 尚未實作等，改走「沒有此指定本來會走的」原始路由，並記錄 `playbackSourceFallback` warning 診斷（訊息指明改用的後端）；`currentPlaybackSourceReport()` 的 `fellBack` 為真，即使備援路由剛好落在同一個後端亦然。已套用指定時，原本依原始路由記錄的 MT-32／MU2000 ROM 備援診斷會移除（不再描述實際載入）；備援時保留。
+- **精確 emu88 機型不換機**：`emu88:<key>` 不可用絕不以其他可用機型頂替；GM2 曲目只接受支援 GM2 的機型（SC-8850／SC-8820）。初次載入失敗走原始路由備援；而已套用的精確機型在重建時失敗則直接拋錯、保留舊的確切實例繼續發聲，不中途默默換成 FluidSynth。若重建時曲目變成需要 GM2 而指定機型不支援，則改走一般解析（不套用此指定）。
+- **提示聯動**：逐曲音源已套用時，抑制全域「音源／格式不符」的 mismatch 提示（避免誤述實際發聲）；一旦備援，則恢復成全域路由的提示行為。
+- 已存指定在失效時**保留**，ROM／機型日後恢復可用即可在下次載入重新套用；但備援的那一次載入之後，該曲的重建都按備援路由（`playbackFellBack`），指定標示仍在、實際發聲可能是備援音源。
+
+### 匯出限制（`renderOffline` 不靜默換音源）
+
+- **逐列套用**：`ExportCoordinator.renderOne` 對每一首匯出曲目以 `resolvedRowRouting(for:)` 解析該目標列的 `ItemRouting`（清單列用 `ItemRouting.resolved`：明確指定為主、舊列回落逐檔預設且裝置優先、明確自動不回落；同檔重複列各以自身指定匯出、互不借用），再把裝置寫入該次 `LoadOptions.playbackSource`、規格寫入 `songStandard`。無列的直接 URL 目標維持舊路：以 URL 讀該檔的逐檔規格與裝置預設，交由引擎既有優先序套用。無指定時沿用全域／外圍路由，不受本節限制。
+- **靜態先驗**：委派 `PlaybackSourceRequest.canRenderOffline(mt32ROMsAvailable:)`——`nil` 可匯出；字串 invalid 不可；`coremidi` 不可（外部裝置沒有可離線渲染的本機音訊）；裸 `mt32` 與 `mt32:<機型>` 僅在有完整 ROM 組時可；其餘後端與精確 `emu88:<機型>` 在靜態層暫放行，因為能否建構只能在建構時證明。先驗不過時該曲即拋 `ExportPlaybackSourceError`（標籤以 ROM 集標題／後端顯示名／原文呈現），記為失敗、已存指定原封保留，批次其餘曲目照常匯出，不寫入備援路由的音訊。
+- **建構時複驗**：引擎 `renderOffline` 以獨立後端棧備妥曲目後複核——指定存在但備援（`playbackFellBack`）、實際後端或首位後端不符、或精確機型不符時，拋 `PlaybackSourceUnavailableError` 且不觸碰輸出檔；`ExportCoordinator` 將其轉為同一種 `ExportPlaybackSourceError`。因此精確 emu88 機型不可用、MU-2000 ROM 缺失、特定 MT-32 機型不可用等「建構才知道」的失效，離線匯出會失敗並提示，不會靜默以其他音源代打；這比即時播放更嚴格（即時播放保留上述備援路由）。
+- 驗證範圍：靜態可匯出判定、提示標籤與 `renderOfflineRejectsSpecifiedSourceThatFallsBack` 等行為以程式碼為準；本次文件更新未重跑測試，桌面實機匯出流程仍待驗收，不宣稱全過。

@@ -107,6 +107,7 @@ struct QueueColumnView: View {
             } else {
                 let durationOf = shell.library.durationLookup()
                 let skipPref = shell.queueCoordinator.effectiveShortTrackSkip
+                let playbackSources = shell.playbackSources
                 List(selection: $selectedIDs) {
                     ForEach(
                         Array(shell.queueCoordinator.queue.queue.enumerated()), id: \.element.id
@@ -122,6 +123,8 @@ struct QueueColumnView: View {
                             scannedDuration: durationOf(item),
                             category: shell.synthCategory(for: item),
                             standardOverride: shell.standardOverride(for: item),
+                            specifiedPlaybackSource: PlaybackSourcePresentation.specified(
+                                id: shell.playbackSource(for: item), among: playbackSources),
                             isSkippedShort: index != shell.queueCoordinator.queue.currentIndex
                                 && skipPref.shouldSkip(durationSeconds: knownDuration)
                         )
@@ -174,6 +177,11 @@ struct QueueColumnView: View {
                     StandardOverrideMenu(
                         values: picked.map { shell.standardOverride(for: $0) },
                         onSelect: { std in shell.setStandardOverride(std, for: picked) }
+                    )
+                    PlaybackSourceOverrideMenu(
+                        values: picked.map { shell.playbackSource(for: $0) },
+                        options: shell.playbackSources,
+                        onSelect: { src in shell.setPlaybackSource(src, for: picked) }
                     )
                     if !picked.isEmpty {
                         Divider()

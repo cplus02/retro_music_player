@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Playlist CRUD: create / rename / duplicate / delete + restore, item edits
-// (append with dedupe, remove, reorder) and queue → playlist.
+// (append allowing same-file repeats, remove, reorder) and queue → playlist.
 
 import Foundation
 import MidiEngineCore
@@ -224,13 +224,19 @@ private final class Harness {
     @Test @MainActor func duplicateMakesIndependentCopy() throws {
         let h = try Harness()
         defer { h.tearDown() }
-        let doc = h.player.queueCoordinator.createPlaylist(named: "Mix", items: [try h.item("a.mid")])
+        var original = try h.item("a.mid")
+        original.routing = .standard(.gs)
+        let doc = h.player.queueCoordinator.createPlaylist(named: "Mix", items: [original])
         let copy = try #require(h.player.queueCoordinator.duplicatePlaylist(id: doc.id))
         #expect(copy.id != doc.id)
         #expect(copy.name == "Mix 複本")
         #expect(copy.items.count == 1)
+        // Copy items are independent (fresh ids) but keep their routing.
+        #expect(copy.items.first?.id != doc.items.first?.id)
+        #expect(copy.items.first?.routing == .standard(.gs))
         h.store.removeItems(ids: Set(copy.items.map(\.id)), from: copy.id)
         #expect(h.store.loadDocument(id: doc.id)?.items.count == 1)
+        #expect(h.store.loadDocument(id: doc.id)?.items.first?.routing == .standard(.gs))
         #expect(h.player.queueCoordinator.duplicatePlaylist(id: UUID()) == nil)
     }
 
@@ -260,24 +266,32 @@ private final class Harness {
         #expect(h.player.queueCoordinator.queue.queue.count == 2)
     }
 
-    @Test @MainActor func appendItemsDedupesByPathAndFreshIDs() throws {
+    @Test @MainActor func appendItemsAllowsRepeatedFilesWithFreshIDs() throws {
         let h = try Harness()
         defer { h.tearDown() }
-        let a = try h.item("a.mid")
+        var a = try h.item("a.mid")
+        a.routing = .source("src-a")
         let b = try h.item("b.mid")
         let doc = h.store.createPlaylist(named: "L", items: [a])
+        // Same file may be added repeatedly; every occurrence is an
+        // independent copy (fresh id, routing preserved).
         let result = h.store.appendItems([a, b, b], to: doc.id)
-        #expect(result.added == 1)
-        #expect(result.skippedDuplicates == 2)
+        #expect(result.added == 3)
+        #expect(result.skippedDuplicates == 0)
         let saved = try #require(h.store.loadDocument(id: doc.id))
-        #expect(saved.items.map(\.title) == ["a", "b"])
-        #expect(saved.items[1].id != b.id)  // fresh id
-        let none = h.store.appendItems([a, b], to: doc.id)
-        #expect(none.added == 0 && none.skippedDuplicates == 2)
+        #expect(saved.items.map(\.title) == ["a", "a", "b", "b"])
+        #expect(Set(saved.items.map(\.id)).count == 4)
+        #expect(saved.items[0].id == a.id)  // seeded item keeps its id
+        #expect(saved.items[1].id != a.id && saved.items[1].routing == .source("src-a"))
+        #expect(saved.items[2].id != b.id && saved.items[3].id != b.id)
+        #expect(saved.items[2].id != saved.items[3].id)
+        let again = h.store.appendItems([a, b], to: doc.id)
+        #expect(again.added == 2 && again.skippedDuplicates == 0)
+        #expect(h.store.loadDocument(id: doc.id)?.items.count == 6)
         #expect(h.store.appendItems([a], to: UUID()) == (0, 0))
     }
 
-    @Test @MainActor func addFilesToPlaylistExpandsFoldersAndSkipsDuplicates() throws {
+    @Test @MainActor func addFilesToPlaylistExpandsFoldersAndAllowsRepeats() throws {
         let h = try Harness()
         defer { h.tearDown() }
         let folder = h.root.appendingPathComponent("pack")
@@ -288,8 +302,11 @@ private final class Harness {
         let doc = h.player.queueCoordinator.createPlaylist(named: "Pack")
         h.player.queueCoordinator.addFilesToPlaylist([folder], listID: doc.id)
         #expect(h.store.loadDocument(id: doc.id)?.items.count == 2)
+        // Re-adding the same file is allowed: a second, independent entry.
         h.player.queueCoordinator.addFilesToPlaylist([folder.appendingPathComponent("x.mid")], listID: doc.id)
-        #expect(h.store.loadDocument(id: doc.id)?.items.count == 2)
+        let saved = try #require(h.store.loadDocument(id: doc.id))
+        #expect(saved.items.count == 3)
+        #expect(Set(saved.items.map(\.id)).count == 3)
     }
 
     @Test @MainActor func removeAndMoveItems() throws {

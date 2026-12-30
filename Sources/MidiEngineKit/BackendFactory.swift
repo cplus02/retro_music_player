@@ -19,6 +19,9 @@ struct BackendBuildContext: Sendable {
     var mt32ROMDirectory: URL?
     var mt32MachineID: String?
     var mt32ROMSetOverride: MT32ROMSet?
+    /// Per-song exact emu88 model (LoadOptions.playbackSource
+    /// "emu88:<key>"); nil follows the global RolandROMModel selection.
+    var emu88ModelID: String? = nil
     // Backend switches and ROM replacements are live; export opts out at preparation.
     var accelerateMT32LoopRestore = true
     /// User-selected WOPL bank for ymf262 (nil = bundled DMXOPL
@@ -79,12 +82,15 @@ extension BackendFactory {
     /// catalog selection, preset pinning and reporting. Never persist the fallback.
     func buildEmu88Candidate(
         _ selection: BackendSelection, target: inout BackendID, arena: PayloadArena,
-        sourcePortCount: Int, requiresGM2: Bool, preload: (Emu88Backend) throws -> Void
+        sourcePortCount: Int, requiresGM2: Bool, emu88ModelID: String? = nil,
+        preload: (Emu88Backend) throws -> Void
     ) throws -> BuiltBackend? {
         guard target == .emu88 else { return nil }
         do {
             let built = try build(
-                .emu88, context: BackendBuildContext(arena: arena, requiresGM2: requiresGM2))
+                .emu88,
+                context: BackendBuildContext(
+                    arena: arena, requiresGM2: requiresGM2, emu88ModelID: emu88ModelID))
             // Firmware sees the original port numbers during preload. Folding
             // only the later events would initialize a different port.
             guard sourcePortCount <= built.backend.supportedPortCount else {
@@ -129,7 +135,8 @@ struct LiveBackendFactory: BackendFactory {
     func build(_ target: BackendID, context: BackendBuildContext) throws -> BuiltBackend {
         switch target {
         case .emu88:
-            let backend = Emu88Backend(requiresGM2: context.requiresGM2)
+            let backend = Emu88Backend(
+                requiresGM2: context.requiresGM2, fixedModelID: context.emu88ModelID)
             backend.setActiveArena(context.arena)
             try backend.configure(sampleRate: 48_000)
             return BuiltBackend(

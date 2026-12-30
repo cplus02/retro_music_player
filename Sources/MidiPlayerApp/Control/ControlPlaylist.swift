@@ -392,6 +392,9 @@ extension PlayerControlService {
             "standard": plOpt(item.standard),
             "category": category.rawValue,
         ]
+        // The row's own UUID is "id" above; expose its specified routing
+        // (and the effective one for legacy rows) alongside it.
+        for (key, value) in controlRoutingFields(for: item) { row[key] = value }
         if let duration = entry?.durationSeconds, duration.isFinite {
             row["durationSeconds"] = duration
         }
@@ -480,9 +483,10 @@ extension PlayerControlService {
         for token in trackTokens {
             items.append(try track(token).item)
         }
-        // Dedupe by canonical track path (same rule as appendItems), first wins.
-        var seen = Set<String>()
-        return items.filter { seen.insert(SynthTrackCatalog.key(for: $0)).inserted }
+        // No dedupe: the same file may be added repeatedly, and every
+        // occurrence is an independent row (the store/queue assign fresh
+        // UUIDs per occurrence, routing preserved), mirroring the GUI.
+        return items
     }
 
     // MARK: - Subcommands
@@ -681,12 +685,15 @@ extension PlayerControlService {
     }
 
     private func plRelinkOne(_ item: PlaylistItem, in listID: UUID, to url: URL) {
-        // QueueCoordinator.relinkQueueItem fixes the queue copy (and the list
-        // when it is the queue source); the store relink then covers a target
-        // list that is not the queue source. Both are idempotent.
-        if let queueItem = plQC.queue.queue.first(where: { $0.id == item.id }) {
-            plQC.relinkQueueItem(queueItem, to: url)
-        }
+        // The queue holds an independent copy of this row (fresh UUID), so
+        // matching queue rows by the list row's UUID never finds it. Hand
+        // the list row itself to relinkQueueItem: it resolves the actual
+        // queue copy (source list + mirror position) and preserves that
+        // copy's id and routing, relinking the source list too when this
+        // list is the queue source. It no-ops when the queue has no copy.
+        plQC.relinkQueueItem(item, to: url)
+        // Covers a target list that is not the queue source. Idempotent
+        // with the relink above.
         plStore.relink(item, in: listID, to: url)
     }
 

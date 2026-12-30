@@ -14,14 +14,20 @@ import Testing
     @Test @MainActor func loadFolderCopySetsFolderSource() {
         let c = PlaybackQueueCoordinator()
         let folderID = UUID()
-        let items = [makeItem("a"), makeItem("b")]
+        var a = makeItem("a")
+        a.routing = .source("src-a")
+        let items = [a, makeItem("b")]
 
         c.loadFolderCopy(items: items, sourceFolderID: folderID, sourceName: "資料夾")
 
         #expect(c.sourceFolderID == folderID)
         #expect(c.sourceListID == nil)
         #expect(c.sourceListName == "資料夾")
-        #expect(c.queue.map(\.id) == items.map(\.id))
+        // Queue copies are independent of the source items (fresh ids),
+        // with routing and selection position preserved.
+        #expect(c.queue.count == items.count)
+        #expect(Set(c.queue.map(\.id)).isDisjoint(with: Set(items.map(\.id))))
+        #expect(c.queue.first?.routing == .source("src-a"))
         #expect(c.currentIndex == 0)
         #expect(!c.isDirty)
     }
@@ -94,6 +100,9 @@ import Testing
         #expect(c.sourceFolderID == folder.id)
         #expect(c.sourceListID == nil)
         #expect(c.sourceListName == folder.name)
+        // Loading into the queue copies independently of the list items
+        // (folderPlaybackItems above still reports the list items' ids).
+        #expect(Set(c.queue.map(\.id)).isDisjoint(with: Set(items.map(\.id))))
     }
 
     @Test @MainActor func snapshotRestoreKeepsFolderSource() {

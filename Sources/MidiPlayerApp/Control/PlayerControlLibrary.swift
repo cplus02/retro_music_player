@@ -3,7 +3,8 @@
 // LibraryStore / SongPreferencesStore through the view model, so CLI state
 // and GUI state are the same state. Library removal only drops index rows;
 // audio files on disk are never touched. Per-song preferences (tempo +
-// standard override) are content-hash keyed, so they need the real file.
+// standard override + playback source) are content-hash keyed, so they
+// need the real file.
 
 import Foundation
 import MidiEngineKit
@@ -84,6 +85,8 @@ extension PlayerControlService {
             "track info ID",
             "track sequences ID",
             "track standard ID [mt32|gs|xg|gm2|gm1|gm|auto] [--save]",
+            "track source ID [sourceID|auto] [--save]",
+            "track standard|source ID also accepts a playlist/queue item UUID (per-row routing; last write wins)",
             "track tempo ID [0.25...4.0|reset]",
             "track preferences ID [--clear]",
         ]

@@ -16,16 +16,26 @@ public struct QueueRow: View {
     let scannedDuration: Double?
     /// 背景掃描得到的合成器種類，交給共用的 `TrackFormatBadge` 顯示。
     let category: SynthCategory
-    /// Per-song standard override (nil = automatic). Non-nil pins the
-    /// category badge amber; the badge itself is always visible.
+    /// Per-song standard override (nil = automatic). Non-nil makes the
+    /// category badge amber (no pin icon in queue mode); the badge itself
+    /// is always visible.
     let standardOverride: MIDIStandard?
+    /// 逐曲指定播放音源（nil = 跟隨全域）。與規格指定共用同一組徽章
+    /// （TrackFormatBadge 佇列模式）：指定時只顯示 music.note 一個
+    /// 圖示，不顯示圖釘、規格圖示／名稱、裝置名或省略號佔位，完整
+    /// 裝置名保留在 hover 與 VoiceOver。無指定音源時（全自動或只
+    /// 指定規格）都只顯示原 category.symbolName 一個圖示，無文字、
+    /// 無圖釘，只指定規格時以既有琥珀色區分。
+    let specifiedPlaybackSource: SpecifiedPlaybackSource?
     /// 啟用「跳過短曲」時被標記的短曲整列輕微淡化（目前播放中不淡化）。
     let isSkippedShort: Bool
 
     public init(
         item: PlaylistItem, index: Int, isCurrent: Bool, isMissing: Bool = false,
         scannedDuration: Double? = nil, category: SynthCategory = .unidentified,
-        standardOverride: MIDIStandard? = nil, isSkippedShort: Bool = false
+        standardOverride: MIDIStandard? = nil,
+        specifiedPlaybackSource: SpecifiedPlaybackSource? = nil,
+        isSkippedShort: Bool = false
     ) {
         self.scannedDuration = scannedDuration
         self.item = item
@@ -34,7 +44,25 @@ public struct QueueRow: View {
         self.isMissing = isMissing
         self.category = category
         self.standardOverride = standardOverride
+        self.specifiedPlaybackSource = specifiedPlaybackSource
         self.isSkippedShort = isSkippedShort
+    }
+
+    /// 與 TrackFormatBadge 相同畫面模式（佇列模式）的呈現值，整列
+    /// 無障礙標籤同用它：畫面只顯示一個圖示（指定音源時 music.note，
+    /// 否則原 category.symbolName），但朗讀保留完整裝置名、規格詞與
+    /// 指定成因（規格詞只來自指定規格或辨識分類，不從指定音源的
+    /// 機型推測）。
+    var badgePresentation: TrackFormatBadgePresentation {
+        TrackFormatBadgePresentation.make(
+            category: category, chosenStandard: standardOverride,
+            specifiedPlaybackSource: specifiedPlaybackSource,
+            displayMode: .queue)
+    }
+
+    /// 整列無障礙標籤（測試直接核對圖釘成因，不靠顏色區分）。
+    var combinedAccessibilityLabel: String {
+        "\(item.title)\(L10n.tr("format.separator"))\(badgePresentation.specText)\(isMissing ? L10n.tr("ui.f8152136f3") : "")\(isCurrent ? L10n.tr("ui.a559b048aa") : "")\(badgePresentation.accessibilityFragment)"
     }
 
     public var body: some View {
@@ -69,7 +97,10 @@ public struct QueueRow: View {
                 }
             }
             Spacer(minLength: DesignTokens.space4)
-            TrackFormatBadge(category: category, chosenStandard: standardOverride)
+            TrackFormatBadge(
+                category: category, chosenStandard: standardOverride,
+                specifiedPlaybackSource: specifiedPlaybackSource,
+                displayMode: .queue)
             Text(
                 (item.durationSec ?? scannedDuration).flatMap {
                     $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil
@@ -93,9 +124,7 @@ public struct QueueRow: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(
-            "\(item.title)\(L10n.tr("format.separator"))\(category.title)\(isMissing ? L10n.tr("ui.f8152136f3") : "")\(isCurrent ? L10n.tr("ui.a559b048aa") : "")"
-        )
+        .accessibilityLabel(combinedAccessibilityLabel)
         .helpIfNotEmpty(missingTip)
     }
 

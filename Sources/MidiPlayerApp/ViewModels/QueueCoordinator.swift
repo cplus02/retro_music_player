@@ -62,6 +62,18 @@ public final class QueueCoordinator {
     let toasts: ToastCenter
 
     var loadSongAction: (URL) async -> Void = { _ in }
+    /// UUID of the queue row currently being handed to the loader.
+    /// Set immediately before each candidate load and cleared after,
+    /// so PlayerViewModel resolves that row's latest routing instead
+    /// of the file preference (same URL in two rows must not mix).
+    var pendingRoutingItemID: UUID?
+    /// The row whose routing governs the loading/loaded song: the row
+    /// in flight when a load is running, otherwise the queue's current
+    /// row. PlayerViewModel keeps the authoritative activeRoutingItemID
+    /// for the loaded song itself.
+    public var activeRoutingItemID: UUID? {
+        pendingRoutingItemID ?? queue.currentItem?.id
+    }
     var playAction: () async -> Void = {}
     var hasSongProvider: () -> Bool = { false }
     var currentSongURLProvider: () -> URL? = { nil }
@@ -470,7 +482,7 @@ public final class QueueCoordinator {
                 }
             }
             // 已知長曲或探測無法判定：載入後以實際曲長複檢保底。
-            await loadSongAction(url)
+            await loadCandidate(item, url: url, load: loadSongAction)
             let expected = url.standardizedFileURL
             let loadedOK =
                 hasSongProvider()
@@ -495,8 +507,8 @@ public final class QueueCoordinator {
             }
             // 合格：已載入完成，移動指標並就緒（autoPlay 接續播放）。
             queue.play(at: index)
-            if resolved.isStale, let sid = queue.sourceListID {
-                playlistStore.relink(item, in: sid, to: url)
+            if resolved.isStale {
+                relinkSourceCounterpart(for: item, at: index, to: url)
             }
             syncQueueState()
             guard generation == navigationGeneration else { return false }
@@ -526,14 +538,106 @@ public final class QueueCoordinator {
         if queue.queue.isEmpty {
             queue.loadSingle(item)
             syncQueueState()
-            await load(url)
+            // Tag with the copy actually in the queue (loadSingle may
+            // have rebuilt its UUID), not the item handed in.
+            await loadCandidate(queue.queue.first ?? item, url: url, load: load)
             if hasSongProvider() { await playAction() }
             return
         }
+        let appendedIndex = queue.queue.count
         queue.appendItems([item])
-        queue.moveToPlayNext(from: queue.queue.count - 1)
-        guard let index = queue.queue.firstIndex(where: { $0.id == item.id }) else { return }
+        // appendItems may rebuild UUIDs: capture the copy now in the
+        // queue (before the move) and find it by that id afterwards —
+        // never look the incoming item's id up in the queue.
+        guard queue.queue.indices.contains(appendedIndex) else { return }
+        let copyID = queue.queue[appendedIndex].id
+        queue.moveToPlayNext(from: appendedIndex)
+        guard let index = queue.queue.firstIndex(where: { $0.id == copyID }) else { return }
         _ = await playQueueItem(at: index, load: load)
+    }
+
+    // MARK: - Queue-copy identity
+
+    /// Index of `item` in `items` without assuming a shared UUID.
+    /// Queue copies of a saved list get fresh UUIDs, so a list item and
+    /// its queue copy usually differ. Fallbacks, in order: the item's
+    /// own id, a unique fallbackPath match, then the mirror index
+    /// (valid only when the counterpart is the row at the same position
+    /// in a list the queue was copied from — only trusted when the
+    /// paths also agree, so duplicate files never cross-wire).
+    private func matchingIndex(
+        in items: [PlaylistItem], for item: PlaylistItem, mirrorIndex: Int?
+    ) -> Int? {
+        if let i = items.firstIndex(where: { $0.id == item.id }) { return i }
+        if !item.fallbackPath.isEmpty {
+            let pathMatches = items.indices.filter { items[$0].fallbackPath == item.fallbackPath }
+            if pathMatches.count == 1 { return pathMatches[0] }
+            if let mirrorIndex, items.indices.contains(mirrorIndex),
+                items[mirrorIndex].fallbackPath == item.fallbackPath
+            {
+                return mirrorIndex
+            }
+        }
+        return nil
+    }
+
+    /// The queue row for `item`, whether the caller holds the queue
+    /// copy itself or the saved-list row it was copied from.
+    private func queueIndex(for item: PlaylistItem) -> Int? {
+        if let i = queue.queue.firstIndex(where: { $0.id == item.id }) { return i }
+        guard let sid = queue.sourceListID, let doc = playlistStore.loadDocument(id: sid),
+            let listIndex = doc.items.firstIndex(where: { $0.id == item.id })
+        else { return nil }
+        return matchingIndex(in: queue.queue, for: item, mirrorIndex: listIndex)
+    }
+
+    /// The saved-list counterpart of a queue row (by id when the copy
+    /// kept it, else by unique path / mirror position).
+    private func sourceListItem(for queueItem: PlaylistItem, at queueIndex: Int?) -> PlaylistItem? {
+        guard let sid = queue.sourceListID, let doc = playlistStore.loadDocument(id: sid)
+        else { return nil }
+        if let i = doc.items.firstIndex(where: { $0.id == queueItem.id }) { return doc.items[i] }
+        if let i = matchingIndex(in: doc.items, for: queueItem, mirrorIndex: queueIndex) {
+            return doc.items[i]
+        }
+        return nil
+    }
+
+    /// Rewrites the source list counterpart's bookmark/path. The store
+    /// relink matches by item id, so the counterpart row we found — not
+    /// the queue copy, whose UUID differs — is what gets passed.
+    private func relinkSourceCounterpart(
+        for queueItem: PlaylistItem, at queueIndex: Int?, to url: URL
+    ) {
+        guard let sid = queue.sourceListID,
+            let listItem = sourceListItem(for: queueItem, at: queueIndex)
+        else { return }
+        playlistStore.relink(listItem, in: sid, to: url)
+    }
+
+    /// Hands one candidate row to the loader, tagging the load with
+    /// the row's real queue UUID (re-resolved here, so a list-side id
+    /// or a snapshot taken before the queue rebuilt its UUIDs still
+    /// lands on the actual queue copy). PlayerViewModel reads the tag
+    /// and resolves the latest copy of that row at load time.
+    private func loadCandidate(_ item: PlaylistItem, url: URL, load: (URL) async -> Void) async {
+        let rowID = queueIndex(for: item).map { queue.queue[$0].id } ?? item.id
+        pendingRoutingItemID = rowID
+        defer {
+            if pendingRoutingItemID == rowID { pendingRoutingItemID = nil }
+        }
+        await load(url)
+    }
+
+    /// A saved document copied into the queue: fresh item UUIDs with
+    /// every row's own routing kept, so list and queue copies are
+    /// independent rows. (PlaybackQueueCoordinator may rebuild UUIDs
+    /// again on the way in; copying twice is harmless.)
+    private func queueCopyDoc(_ doc: PlaylistDocument) -> PlaylistDocument {
+        PlaylistDocument(
+            id: doc.id, name: doc.name, createdAt: doc.createdAt, modifiedAt: doc.modifiedAt,
+            items: freshItems(doc.items), shortTrackSkip: doc.shortTrackSkip,
+            parentFolderID: doc.parentFolderID)
     }
 
     func syncQueueState() {
@@ -576,9 +680,12 @@ public final class QueueCoordinator {
 
     public func openList(_ doc: PlaylistDocument, force: Bool = false) {
         indexDocumentFilesForDurationScan(doc)
+        // Queue copies get fresh UUIDs (routing kept); the pending doc
+        // stays the saved-list document so a later confirm re-copies it.
+        let copy = queueCopyDoc(doc)
         if force {
-            queue.forceLoad(doc)
-        } else if queue.loadListCopy(doc) == .needsConfirm {
+            queue.forceLoad(copy)
+        } else if queue.loadListCopy(copy) == .needsConfirm {
             pendingListDoc = doc
             return
         }
@@ -591,7 +698,7 @@ public final class QueueCoordinator {
         // 使用者修正後可以再按一次儲存／不儲存。
         if saveFirst == true, !saveQueueReportingResult() { return }
         pendingListDoc = nil
-        queue.forceLoad(doc)
+        queue.forceLoad(queueCopyDoc(doc))
         syncQueueState()
     }
 
@@ -794,7 +901,7 @@ public final class QueueCoordinator {
                 }
             }
             // 已知長曲或探測無法判定：載入後以實際曲長複檢保底。
-            await loadSongAction(url)
+            await loadCandidate(item, url: url, load: loadSongAction)
             let expected = url.standardizedFileURL
             let loadedOK =
                 hasSongProvider()
@@ -814,8 +921,8 @@ public final class QueueCoordinator {
             guard loadedOK else { continue }  // 損毀／載入失敗：續跳
             // 合格：已載入完成，直接切過去（不重載同一首歌）。
             queue.play(at: candidate)
-            if resolved.isStale, let sid = queue.sourceListID {
-                playlistStore.relink(item, in: sid, to: url)
+            if resolved.isStale {
+                relinkSourceCounterpart(for: item, at: candidate, to: url)
             }
             syncQueueState()
             guard generation == navigationGeneration else { return .superseded }
@@ -949,16 +1056,19 @@ public final class QueueCoordinator {
     /// Commit the source and clean flag only after this specific write succeeds.
     func saveQueueReportingResult(as newName: String? = nil) -> Bool {
         var doc: PlaylistDocument
+        // The saved rows are independent copies: fresh UUIDs, each
+        // row's routing kept, so the list never shares a row UUID
+        // with the queue it was written from.
         if newName == nil, let id = queue.sourceListID,
             let existing = playlistStore.loadDocument(id: id)
         {
             doc = existing
-            doc.items = queue.queue
+            doc.items = freshItems(queue.queue)
         } else {
             let name = newName ?? queue.sourceListName ?? ""
             doc = PlaylistDocument(
                 name: name.isEmpty ? L10n.tr("copy.untitledList") : name,
-                items: queue.queue, shortTrackSkip: effectiveShortTrackSkip)
+                items: freshItems(queue.queue), shortTrackSkip: effectiveShortTrackSkip)
         }
         guard playlistStore.saveReportingResult(doc) else { return false }
         queue.markSaved(sourceID: doc.id, name: doc.name)
@@ -999,14 +1109,17 @@ public final class QueueCoordinator {
     /// (same as the saved list's relink). When the source list holds the
     /// track it is fixed there too, so the queue stays clean.
     public func relinkQueueItem(_ item: PlaylistItem, to url: URL) {
-        guard let idx = queue.queue.firstIndex(where: { $0.id == item.id }) else { return }
-        let fixed = BookmarkResolver.relinked(item, newURL: url)
+        // The caller may hold the queue copy or the saved-list row it
+        // was copied from (fresh UUIDs make those differ): find the
+        // actual queue row first, and build the fix from it so its id
+        // and per-row routing survive the relink.
+        guard let idx = queueIndex(for: item) else { return }
+        let queueItem = queue.queue[idx]
+        let fixed = BookmarkResolver.relinked(queueItem, newURL: url)
         var syncedToSource = false
-        if let sid = queue.sourceListID {
-            let inList =
-                playlistStore.loadDocument(id: sid)?.items.contains { $0.id == item.id } == true
-            playlistStore.relink(item, in: sid, to: url)  // no-op when not in the list
-            syncedToSource = inList && !queue.isDirty
+        if let listItem = sourceListItem(for: queueItem, at: idx), let sid = queue.sourceListID {
+            playlistStore.relink(listItem, in: sid, to: url)
+            syncedToSource = !queue.isDirty
         }
         queue.replaceItem(at: idx, with: fixed, markDirty: !syncedToSource)
         playlistStore.refreshMissing(for: [fixed])
@@ -1015,15 +1128,22 @@ public final class QueueCoordinator {
     }
 
     /// Appends a saved list's tracks to the end of the queue (no replace).
+    /// Every appended row is an independent queue copy (fresh UUID,
+    /// routing kept), so the same list — or the same file — can be
+    /// appended any number of times without rows colliding.
     public func appendListToQueue(id: UUID) {
         guard let doc = playlistStore.loadDocument(id: id) else {
             toasts.enqueue(DesignTokens.Copy.listUnreadable)
             return
         }
         let wasEmpty = queue.queue.isEmpty
-        queue.appendItems(doc.items)
+        let oldCount = queue.queue.count
+        queue.appendItems(freshItems(doc.items))
+        // refreshMissing tracks by item id: pass the copies actually
+        // in the queue, not the list rows they were copied from.
+        let appended = Array(queue.queue[oldCount..<queue.queue.count])
         applyAutoSort(wasEmpty: wasEmpty)
-        playlistStore.refreshMissing(for: doc.items)
+        playlistStore.refreshMissing(for: appended)
         syncQueueState()
         syncPlaylistStandardsAction()
         toasts.enqueue(DesignTokens.Copy.addedToQueue(doc.items.count))
@@ -1102,19 +1222,25 @@ public final class QueueCoordinator {
     }
 
     private func loadQueueItem(_ item: PlaylistItem, load: (URL) async -> Void) async {
-        let resolved = BookmarkResolver.resolve(item)
+        // Work from the actual queue copy (the caller may hold a list
+        // row or a pre-rebuild snapshot): its latest bookmark and
+        // routing are what govern this load.
+        let rowIndex = queueIndex(for: item)
+        let rowItem = rowIndex.map { queue.queue[$0] } ?? item
+        let resolved = BookmarkResolver.resolve(rowItem)
         guard let url = resolved.url else {
-            toasts.enqueue(L10n.tr("format.label", DesignTokens.Copy.missingFile, item.title))
+            toasts.enqueue(L10n.tr("format.label", DesignTokens.Copy.missingFile, rowItem.title))
             // 缺檔時卸載舊歌：否則佇列已指到新歌，播放鍵卻續播舊歌。
             resetSongStateAction()
             clearVoicesAction()
             await engine.unload()
             return
         }
-        await load(url)
-        // Refresh stale bookmark silently (path fallback hit).
-        if resolved.isStale, let sid = queue.sourceListID {
-            playlistStore.relink(item, in: sid, to: url)
+        await loadCandidate(rowItem, url: url, load: load)
+        // Refresh stale bookmark silently (path fallback hit) on the
+        // source-list counterpart (the store relink matches by id).
+        if resolved.isStale {
+            relinkSourceCounterpart(for: rowItem, at: rowIndex, to: url)
         }
     }
 
@@ -1185,7 +1311,7 @@ public final class QueueCoordinator {
                     continue
                 }
             }
-            await loadSongAction(url)
+            await loadCandidate(item, url: url, load: loadSongAction)
             let expected = url.standardizedFileURL
             let loadedOK =
                 hasSongProvider()
@@ -1212,8 +1338,8 @@ public final class QueueCoordinator {
             }
             // 確認這首合格且載入成功才移動 currentIndex（尾端全短曲／保底卸載不錯停在短曲上）。
             queue.play(at: nxt)
-            if resolved.isStale, let sid = queue.sourceListID {
-                playlistStore.relink(item, in: sid, to: url)
+            if resolved.isStale {
+                relinkSourceCounterpart(for: item, at: nxt, to: url)
             }
             syncQueueState()
             guard generation == navigationGeneration else { return }
@@ -1303,7 +1429,9 @@ public final class QueueCoordinator {
 
     // MARK: - Items
 
-    /// Adds MIDI files / folders (folders are expanded). Duplicates are skipped.
+    /// Adds MIDI files / folders (folders are expanded). The same
+    /// file may be added any number of times; each row keeps its own
+    /// routing.
     public func addFilesToPlaylist(_ urls: [URL], listID: UUID) {
         let files = MIDIFileIntake.midiFiles(in: urls)
         guard !files.isEmpty else {
@@ -1329,7 +1457,9 @@ public final class QueueCoordinator {
             let fresh = after.items.filter { !known.contains($0.id) }
             if !fresh.isEmpty {
                 let wasEmpty = queue.queue.isEmpty
-                queue.appendItems(fresh)
+                // Independent queue copies of the new list rows (fresh
+                // UUIDs, routing kept) — not the list rows themselves.
+                queue.appendItems(freshItems(fresh))
                 applyAutoSort(wasEmpty: wasEmpty)
                 syncQueueState()
             }
@@ -1438,7 +1568,7 @@ public final class QueueCoordinator {
             return false
         }
         if queue.queue.isEmpty {
-            queue.loadFolderCopy(items: items, sourceFolderID: folder.id, sourceName: folder.name)
+            queue.loadFolderCopy(items: freshItems(items), sourceFolderID: folder.id, sourceName: folder.name)
             syncQueueState()
             syncPlaylistStandardsAction()
             _ = await playQueueItem(at: 0)
@@ -1458,7 +1588,7 @@ public final class QueueCoordinator {
             playlistStore.folders.first(where: { $0.id == pending.folderID })?.name
             ?? pending.folderName
         queue.loadFolderCopy(
-            items: pending.items, sourceFolderID: pending.folderID, sourceName: name)
+            items: freshItems(pending.items), sourceFolderID: pending.folderID, sourceName: name)
         syncQueueState()
         syncPlaylistStandardsAction()
         _ = await playQueueItem(at: 0)
@@ -1472,7 +1602,7 @@ public final class QueueCoordinator {
 
     @discardableResult
     func startPlaylist(_ doc: PlaylistDocument) async -> Bool {
-        queue.forceLoad(doc)
+        queue.forceLoad(queueCopyDoc(doc))
         syncQueueState()
         syncPlaylistStandardsAction()
         let skip = effectiveShortTrackSkip
@@ -1513,7 +1643,7 @@ public final class QueueCoordinator {
                     continue
                 }
             }
-            await loadSongAction(url)
+            await loadCandidate(item, url: url, load: loadSongAction)
             let expected = url.standardizedFileURL
             let loadedOK =
                 hasSongProvider()
@@ -1532,8 +1662,8 @@ public final class QueueCoordinator {
             guard generation == navigationGeneration else { return false }
             guard loadedOK else { continue }
             queue.play(at: index)
-            if resolved.isStale, let sid = queue.sourceListID {
-                playlistStore.relink(item, in: sid, to: url)
+            if resolved.isStale {
+                relinkSourceCounterpart(for: item, at: index, to: url)
             }
             syncQueueState()
             guard generation == navigationGeneration else { return false }
@@ -1572,22 +1702,42 @@ public final class QueueCoordinator {
     }
 
     /// 加入待播清單 for playlist rows: missing files are skipped (and said so).
+    /// The rows themselves are appended (fresh UUIDs, per-row routing
+    /// kept) — never round-tripped through URLs, which would drop each
+    /// row's setting and re-resolve it from the file. The same file in
+    /// several rows stays several rows.
     public func appendItemsToQueue(_ items: [PlaylistItem]) {
+        var copies: [PlaylistItem] = []
         var urls: [URL] = []
         var missing = 0
         for item in items {
-            if let url = BookmarkResolver.resolve(item).url {
-                urls.append(url)
-            } else {
+            let resolved = BookmarkResolver.resolve(item)
+            guard let url = resolved.url else {
                 missing += 1
+                continue
             }
+            urls.append(url)
+            // Stale bookmark (path fallback hit): store the resolved
+            // location on the copy, keeping its routing and title.
+            copies.append(resolved.isStale ? BookmarkResolver.relinked(item, newURL: url) : item)
         }
-        guard !urls.isEmpty else {
+        guard !copies.isEmpty else {
             if missing > 0 { toasts.enqueue(L10n.tr("ui.f71b9527f7", Int64(missing))) }
             return
         }
-        appendToQueue(urls: urls)
-        var note = DesignTokens.Copy.addedToQueue(urls.count)
+        library.add(urls: urls)
+        let wasEmpty = queue.queue.isEmpty
+        let oldCount = queue.queue.count
+        queue.appendItems(freshItems(copies))
+        let appended = Array(queue.queue[oldCount..<queue.queue.count])
+        applyAutoSort(wasEmpty: wasEmpty)
+        playlistStore.refreshMissing(for: appended)
+        syncQueueState()
+        if copies.count == 1, queue.queue.count == 1 {
+            closePlaylistAction()
+        }
+        syncPlaylistStandardsAction()
+        var note = DesignTokens.Copy.addedToQueue(copies.count)
         if missing > 0 { note += L10n.tr("ui.89eaa1cdd5", Int64(missing)) }
         toasts.enqueue(note)
     }
@@ -1658,7 +1808,7 @@ public final class QueueCoordinator {
             let item = playlistStore.makeItem(for: url)
             queue.loadSingle(item)
             syncQueueState()
-            await loadSongAction(url)
+            await loadCandidate(queue.queue.first ?? item, url: url, load: loadSongAction)
             guard generation == navigationGeneration else { return .openedSingle(url) }
             if hasSongProvider(), loadedIsZeroTrack() {
                 await unloadTriedShortSong()
@@ -1683,13 +1833,18 @@ public final class QueueCoordinator {
         // the target is confirmed qualified.
         let items = supported.map { playlistStore.makeItem(for: $0) }
         let wasEmpty = queue.queue.isEmpty
+        let oldCount = queue.queue.count
         queue.appendItems(items)
+        // appendItems may rebuild UUIDs: capture the copies actually
+        // in the queue (in append order, paired with their URLs)
+        // instead of looking the incoming items' ids up afterwards.
+        let appendedCopies = Array(queue.queue[oldCount..<queue.queue.count])
         applyAutoSort(wasEmpty: wasEmpty)
         syncQueueState()
         // 排序後新檔案的位置會變：依它們在佇列中的實際順序，從第一個可播的開始。
-        let ordered = zip(supported, items)
-            .compactMap { url, item in
-                queue.queue.firstIndex(where: { $0.id == item.id }).map { (index: $0, url: url) }
+        let ordered = zip(supported, appendedCopies)
+            .compactMap { url, copy in
+                queue.queue.firstIndex(where: { $0.id == copy.id }).map { (index: $0, url: url) }
             }
             .sorted { $0.index < $1.index }
         let skip = effectiveShortTrackSkip
@@ -1727,7 +1882,7 @@ public final class QueueCoordinator {
                     continue
                 }
             }
-            await loadSongAction(url)
+            await loadCandidate(item, url: url, load: loadSongAction)
             let expected = url.standardizedFileURL
             let loadedOK =
                 hasSongProvider()

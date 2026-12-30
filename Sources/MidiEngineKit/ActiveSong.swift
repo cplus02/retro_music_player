@@ -66,6 +66,15 @@ struct ActiveSong: Sendable {
     /// (K2TEST10_10). Set once in prepare(); re-synced post-handoff via
     /// adoptLoopData after the seek chase restores the fresh device.
     var setupSysExPreloaded: Bool
+    // Per-song LoadOptions.playbackSource resolution (rebuild fidelity:
+    // setBackend / standard-change rebuilds re-apply the exact backend +
+    // model instead of the saved global selection). `playbackBackend` is
+    // nil when the song carried no override or the override fell back.
+    var playbackSourceRaw: String? = nil
+    var playbackBackend: BackendID? = nil
+    /// Applied exact model: emu88 device key or MT-32 machine ID.
+    var playbackModelID: String? = nil
+    var playbackFellBack: Bool = false
     /// OPL3 mode the live FM backend was built with (meaningful only when
     /// `backendIDs == [.ymf262]`; lets `applyOplMode` skip a no-op rebuild).
     var oplMode: OPL3Mode = .professional

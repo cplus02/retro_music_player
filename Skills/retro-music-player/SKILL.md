@@ -180,6 +180,13 @@ Repeat `--track` or `--path` for multiple inputs. Omit both for an empty
 list. `--from-queue` saves a nonempty queue and cannot take other inputs.
 Use the returned `data.id` for a new or duplicated list.
 
+Adding a file that is already in the list (or repeating the same
+`--track`/`--path` in one command) appends a new row each time:
+`playlist add` does not skip duplicates (`data.added` counts every
+occurrence; `data.skippedDuplicates` stays 0), and each occurrence
+gets its own item UUID in `show` for independent per-row routing
+(see Track source and standard below).
+
 ### Playlist folders
 
 Playlists can sit in folders (`playlist folder`) up to two levels deep;
@@ -237,6 +244,54 @@ queue, use `append-to-queue` instead. Verify with `queue list` and `status`.
 - Use `--json` throughout. Verify edits with `playlist show` (order, items,
   missing files) or `playlist list` (deletion or list order). Report any
   missing tracks rather than assuming every entry is playable.
+
+## Track source and standard (per-song routing)
+
+`track source` and `track standard` take one ID plus an optional value
+(no value = query). The ID picks the scope:
+
+- **Library id** (`id` from `rmp library search`/`list`): the per-file
+  default for that file.
+- **Row id** (item `id` from `rmp playlist show` or `rmp queue list`):
+  routing stored on that single row. Queue rows are independent copies
+  with their own UUIDs, so changing a queue row does not change the
+  matching playlist row, or vice versa. A row's own setting (including
+  `auto`) wins for that row; a later library-id write does not override
+  it.
+
+Query first, then copy a source id verbatim from `data.sources[].id` —
+a backend id (`fluidsynth`, `audiounit`, `ymf262`, `mu2000`) or a model
+id (`emu88:<model>`, `mt32:<machine>`). Only currently available sources
+are listed: bare `emu88`/`mt32` and unlisted model ids are rejected and
+nothing is saved. Giving a value saves it (`--save` optional, but
+`--save` without a value is an error); `auto` clears the override.
+Querying a missing file works; saving for one fails.
+
+```sh
+rmp track source "<library-id>" --json            # data.playbackSource (null = auto), data.isAuto, data.sources[]
+rmp track source "<library-id>" "<id-from-sources>" --json
+rmp track source "<library-id>" auto --json       # clear
+```
+
+Standard and source are mutually exclusive, last write wins — for a
+library id and for a row alike, setting one clears the other, and
+`auto` on either clears both. Standard values are
+`mt32|gs|xg|gm2|gm1|gm|auto` (see `rmp track standard --help`):
+
+```sh
+rmp track standard "<id>" gs --json                  # standard set, saved source cleared
+rmp track source "<id>" "<id-from-sources>" --json   # source set, standard cleared
+```
+
+The same file can be added to a playlist repeatedly; every occurrence
+is its own row (own UUID, own routing), and `playlist add` does not
+skip duplicates. Set routing per row with that row's UUID from `show`:
+
+```sh
+rmp playlist add "<playlist-id>" --path "/abs/song.mid" --path "/abs/song.mid" --json
+rmp playlist show "<playlist-id>" --json      # two rows, two item ids
+rmp track source "<row-1-item-id>" "<id-from-sources>" --json  # changes only row 1
+```
 
 ## Safety: confirmations and untrusted data
 

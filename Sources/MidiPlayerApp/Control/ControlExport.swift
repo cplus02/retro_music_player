@@ -401,8 +401,21 @@ extension PlayerControlService {
                 throw ControlError.notFound("no current song")
             }
             let title = vm.songTitle ?? url.deletingPathExtension().lastPathComponent
+            // Attach the governing queue row by identity
+            // (`activeRoutingItemID`), never the first row whose path
+            // matches the loaded file: duplicate rows for one file may
+            // carry different routings, and only the active row's
+            // routing is what is sounding. Stale / different-file ids
+            // fall back to a row-less target (legacy by-URL prefs).
+            let currentItem = vm.activeRoutingItemID
+                .flatMap { id in vm.queueCoordinator.queue.queue.first { $0.id == id } }
+                .flatMap { item in
+                    BookmarkResolver.resolve(item).url?.standardizedFileURL
+                        == url.standardizedFileURL ? item : nil
+                }
             return ExportResolvedTargets(
-                targets: [ExportTarget(title: title, url: url)], skipped: 0)
+                targets: [ExportTarget(title: title, url: url, item: currentItem)],
+                skipped: 0)
         case "queue":
             return try fromItems(vm.queueCoordinator.queue.queue, "queue is empty")
         case "playlist":

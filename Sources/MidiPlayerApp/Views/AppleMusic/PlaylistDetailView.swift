@@ -44,6 +44,7 @@ struct PlaylistDetailView<ManageItems: View>: View {
                 } else {
                     ScrollViewReader { proxy in
                         let durationOf = shell.library.durationLookup()
+                        let playbackSources = shell.playbackSources
                         List(selection: $selectedIDs) {
                             ForEach(items, id: \.element.id) { offset, item in
                                 let isHighlighted =
@@ -51,8 +52,11 @@ struct PlaylistDetailView<ManageItems: View>: View {
                                     == HighlightedPlaylistTrack(playlistID: id, itemID: item.id)
                                 let category = shell.synthCategory(for: item)
                                 let chosenStandard = shell.standardOverride(for: item)
+                                let specifiedPlaybackSource = PlaybackSourcePresentation.specified(
+                                    id: shell.playbackSource(for: item), among: playbackSources)
                                 PlaylistTrackRow(
                                     item: item, category: category, chosenStandard: chosenStandard,
+                                    specifiedPlaybackSource: specifiedPlaybackSource,
                                     durationText: (item.durationSec ?? durationOf(item)).flatMap {
                                         $0 > 0 ? DesignTokens.Copy.formatClock($0) : nil
                                     } ?? "--:--"
@@ -251,6 +255,10 @@ struct PlaylistDetailView<ManageItems: View>: View {
             StandardOverrideMenu(
                 values: picked.map { shell.standardOverride(for: $0) },
                 onSelect: { shell.setStandardOverride($0, for: picked) })
+            PlaybackSourceOverrideMenu(
+                values: picked.map { shell.playbackSource(for: $0) },
+                options: shell.playbackSources,
+                onSelect: { shell.setPlaybackSource($0, for: picked) })
             Button(L10n.tr("ui.4548fcc14c")) {
                 appendToQueue { shell.queueCoordinator.appendItemsToQueue(picked) }
             }
@@ -291,6 +299,10 @@ private struct PlaylistTrackRow: View {
     let item: PlaylistItem
     let category: SynthCategory
     let chosenStandard: MIDIStandard?
+    /// 逐曲指定播放音源（nil = 跟隨全域），與規格指定共用同一組徽章
+    /// （TrackFormatBadge 播放清單模式）：指定時只顯示 music.note＋裝置名，
+    /// 不顯示圖釘、規格圖示或規格名，本列不另畫標示。
+    let specifiedPlaybackSource: SpecifiedPlaybackSource?
     let durationText: String
 
     var body: some View {
@@ -299,7 +311,9 @@ private struct PlaylistTrackRow: View {
                 .lineLimit(1)
                 .trackPathHelp(item.fallbackPath)
             Spacer(minLength: DesignTokens.space4)
-            TrackFormatBadge(category: category, chosenStandard: chosenStandard)
+            TrackFormatBadge(
+                category: category, chosenStandard: chosenStandard,
+                specifiedPlaybackSource: specifiedPlaybackSource)
             Text(durationText)
                 .font(DesignTokens.auxFont)
                 .monospacedDigit()

@@ -75,6 +75,18 @@ public struct LoadOptions: Sendable, Equatable {
     /// and never becomes the saved global lock.
     public var songStandard: MIDIStandard?
     public var backend: BackendSelection?
+    /// Per-song sound-source override (this load only; never saved as a
+    /// global setting). Either a `BackendID` raw value ("fluidsynth",
+    /// "emu88", "ymf262", "mt32", "mu2000", "opna", "audiounit") or an
+    /// exact-model form "emu88:<deviceKey>" / "mt32:<machineID>". When the
+    /// string is invalid or the exact model is unavailable, the load
+    /// falls back to the routing that would have applied without it and
+    /// records a `.playbackSourceFallback` diagnostic (see
+    /// `MIDIPlayerEngine.currentPlaybackSourceReport()`). Offline export
+    /// is stricter: `renderOffline` throws
+    /// `PlaybackSourceUnavailableError` instead of writing the fallback
+    /// routing's audio, so a specified source is never silently swapped.
+    public var playbackSource: String?
     public var transpose: Int8?
     public var tempoScale: Double?
     public var loopMode: LoopMode?
@@ -102,6 +114,7 @@ public struct LoadOptions: Sendable, Equatable {
         standardOverride: MIDIStandard? = nil,
         songStandard: MIDIStandard? = nil,
         backend: BackendSelection? = nil,
+        playbackSource: String? = nil,
         transpose: Int8? = nil,
         tempoScale: Double? = nil,
         loopMode: LoopMode? = nil,
@@ -118,6 +131,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.standardOverride = standardOverride
         self.songStandard = songStandard
         self.backend = backend
+        self.playbackSource = playbackSource
         self.transpose = transpose
         self.tempoScale = tempoScale
         self.loopMode = loopMode
@@ -129,6 +143,117 @@ public struct LoadOptions: Sendable, Equatable {
         self.trimLeadingSilence = trimLeadingSilence
         self.forcedEncoding = forcedEncoding
         self.fluidOptions = fluidOptions
+    }
+}
+
+/// Parsed form of `LoadOptions.playbackSource`.
+///
+/// - `.backend(id)`: a bare `BackendID` raw value (backend matched
+///   case-insensitively; model follows the global selection).
+/// - `.emu88(modelID)` / `.mt32(machineID)`: exact-model forms; the model
+///   token is matched verbatim (emu88 device keys and MT-32 machine IDs
+///   are lowercase) and contains no whitespace or further colon.
+/// - `.invalid`: a non-nil string that is empty, names an unknown
+///   backend, attaches a model to a backend that takes none, or has an
+///   empty model token. Callers fall back to the original routing.
+///
+/// This is the one shared parser/query for `LoadOptions.playbackSource`:
+/// the App and CLI read routing facts through it instead of splitting the
+/// raw string (or switching over `BackendID`) locally.
+public enum PlaybackSourceRequest: Sendable, Equatable {
+    case none
+    case invalid
+    case backend(BackendID)
+    case emu88(modelID: String)
+    case mt32(machineID: String)
+
+    public static func parse(_ raw: String?) -> PlaybackSourceRequest {
+        guard let raw else { return .none }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .invalid }
+        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
+        switch parts.count {
+        case 1:
+            guard let id = BackendID(rawValue: String(parts[0]).lowercased()) else {
+                return .invalid
+            }
+            return .backend(id)
+        case 2:
+            let model = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !model.isEmpty,
+                !model.contains(where: { $0.isWhitespace })
+            else { return .invalid }
+            switch String(parts[0]).lowercased() {
+            case "emu88": return .emu88(modelID: model)
+            case "mt32": return .mt32(machineID: model)
+            default: return .invalid
+            }
+        default:
+            return .invalid
+        }
+    }
+
+    /// The backend this request names, if it is a well-formed request at
+    /// all (`.emu88(model)` / `.mt32(machine)` name their fixed backend).
+    /// nil for `.none` and `.invalid`.
+    public var backendID: BackendID? {
+        switch self {
+        case .none, .invalid: nil
+        case .backend(let id): id
+        case .emu88: .emu88
+        case .mt32: .mt32
+        }
+    }
+
+    /// The exact-model token (emu88 device key / MT-32 machine ID), if any.
+    public var modelID: String? {
+        switch self {
+        case .emu88(let model), .mt32(let model): model
+        case .none, .invalid, .backend: nil
+        }
+    }
+
+    /// Whether this request can be rendered offline exactly as specified,
+    /// judging only what is statically knowable from the request itself:
+    /// a malformed string never can; `.coremidi` never can (an external
+    /// device has no local audio to render); MT-32 can only when a complete
+    /// ROM set is installed (`mt32ROMsAvailable`). Availability only a
+    /// backend build can prove (an exact emu88 model, MU-2000 ROMs, one
+    /// specific MT-32 machine) is deliberately not guessed here —
+    /// `renderOffline` re-checks the prepared song and throws
+    /// `PlaybackSourceUnavailableError` when the specified source was
+    /// not applied. `.none` follows the surrounding routing as usual.
+    public func canRenderOffline(mt32ROMsAvailable: Bool) -> Bool {
+        switch self {
+        case .none: true
+        case .invalid: false
+        case .backend(.coremidi): false
+        case .backend(.mt32): mt32ROMsAvailable
+        case .mt32: mt32ROMsAvailable
+        case .backend, .emu88: true
+        }
+    }
+}
+
+/// `renderOffline` rejected a specified `LoadOptions.playbackSource`:
+/// the string was invalid, or the exact backend/model it named could not
+/// be built, so preparation fell back to the surrounding routing. Offline
+/// export throws this instead of writing another source's audio into the
+/// file; live playback keeps its documented fallback. `requested` is the
+/// trimmed string as passed; `backendID` is the backend it named (nil
+/// when the string did not parse to one).
+public struct PlaybackSourceUnavailableError: Error, LocalizedError, Sendable, Equatable {
+    public var requested: String
+    public var backendID: BackendID?
+
+    public init(requested: String, backendID: BackendID?) {
+        self.requested = requested
+        self.backendID = backendID
+    }
+
+    public var errorDescription: String? {
+        "playbackSource '\\(requested)' is invalid or unavailable; "
+            + "offline export refuses to substitute another sound source"
     }
 }
 
@@ -347,6 +472,33 @@ public enum MT32ROMActiveReport: Sendable, Equatable {
     case fallbackMapping(requestedMachineID: String?)
     /// The live MT32Backend's loaded set.
     case active(MT32ROMSetInfo)
+}
+
+/// What a load actually did with `LoadOptions.playbackSource`
+/// (query via `MIDIPlayerEngine.currentPlaybackSourceReport()`; the
+/// matching fallback also appears as a `.playbackSourceFallback`
+/// diagnostic). `requested` is the trimmed string as passed (nil when
+/// the song carried no override); `backendID`/`modelID` describe the
+/// backend actually sounding at query time — `modelID` is the live
+/// emu88 device key or MT-32 machine ID, nil for other backends.
+/// `fellBack` is true when an override was requested but not fully
+/// applied (invalid string, or the exact model unavailable), even if
+/// the fallback routing happens to land on the same backend.
+public struct PlaybackSourceReport: Sendable, Equatable {
+    public var requested: String?
+    public var backendID: BackendID?
+    public var modelID: String?
+    public var fellBack: Bool
+
+    public init(
+        requested: String? = nil, backendID: BackendID? = nil,
+        modelID: String? = nil, fellBack: Bool = false
+    ) {
+        self.requested = requested
+        self.backendID = backendID
+        self.modelID = modelID
+        self.fellBack = fellBack
+    }
 }
 
 /// `applyMT32ROMSelection()` outcome.

@@ -65,6 +65,7 @@ struct SynthCategoryView: View {
     var body: some View {
         let entries = shell.synthEntries(for: category)
         let shown = filteredSynth(entries)
+        let playbackSources = shell.playbackSources
         return VStack(alignment: .leading, spacing: 0) {
             synthHeader(category, entries: entries)
             if entries.isEmpty {
@@ -78,7 +79,9 @@ struct SynthCategoryView: View {
                     ForEach(shown) { entry in
                         SynthTrackRow(
                             entry: entry, isMissing: shell.playlistStore.isMissing(entry.item),
-                            standardOverride: shell.standardOverride(for: entry.item)
+                            standardOverride: shell.standardOverride(for: entry.item),
+                            specifiedPlaybackSource: PlaybackSourcePresentation.specified(
+                                id: shell.playbackSource(for: entry.item), among: playbackSources)
                         )
                         .tag(entry.id)
                         .contentShape(Rectangle())
@@ -148,6 +151,10 @@ struct SynthCategoryView: View {
         StandardOverrideMenu(
             values: picked.map { shell.standardOverride(for: $0.item) },
             onSelect: { shell.setStandardOverride($0, for: picked.map(\.item)) })
+        PlaybackSourceOverrideMenu(
+            values: picked.map { shell.playbackSource(for: $0.item) },
+            options: shell.playbackSources,
+            onSelect: { shell.setPlaybackSource($0, for: picked.map(\.item)) })
         Button(L10n.tr("ui.4548fcc14c")) {
             appendToQueue { shell.appendSynthEntriesToQueue(picked) }
         }
