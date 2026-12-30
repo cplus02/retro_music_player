@@ -211,6 +211,11 @@ final class Session {
         let sub = args.dropFirst().first ?? ""
         switch verb {
         case "playlist":
+            if sub == "folder" {
+                // Read-only sidebar load + play (through the confirm flow);
+                // folder create/rename/delete stay blocked like other edits.
+                return ["list", "play"].contains(args.dropFirst(2).first ?? "")
+            }
             return ["list", "show", "play", "play-track", "append-to-queue"].contains(sub)
         case "queue":
             return [
@@ -240,6 +245,7 @@ final class Session {
                 args[0] == "play" || args.starts(with: ["queue", "play"])
                     || args.starts(with: ["playlist", "play"])
                     || args.starts(with: ["playlist", "play-track"])
+                    || args.starts(with: ["playlist", "folder", "play"])
             {
                 showRoll()
             }

@@ -2,10 +2,155 @@
 // Left navigation + track table + queue pane for the btop-style TUI.
 // Read-only browsing: this file never edits the saved library or saved
 // playlists. It only opens them and plays / queues tracks by safe ID.
-// Playing a playlist (or a track from one) replaces the queue, so it goes
+// Playing a playlist or folder (or a track from one) replaces the queue, so it goes
 // through Session.confirm (the dirty-queue "--yes" gate on the server side
 // stays in force); plain library play goes through "play --id".
 import Foundation
+
+/// Pure assembly of the playlist section of the nav sidebar from the
+/// `playlist list` rows and the `playlist folder list` rows.
+///
+/// Ordering within each container is subfolders first (folder-list
+/// order), then the playlists filed directly in that container
+/// (playlist-list order) — the two Control calls carry no shared
+/// interleaving order, so that grouping is the TUI's stable choice.
+/// Folders nest (a folder may hold a subfolder, whose own playlists
+/// sit one level deeper; valid data tops out at that second level),
+/// default to expanded, and report playlistCount as the total number
+/// of playlists in their subtree — the same scope `playlist folder
+/// play` plays. A playlist whose parentFolderID names no known folder
+/// stays at the root rather than disappearing, and a folder in the
+/// same situation (or locked in a parent cycle) is likewise promoted
+/// to the root so nothing is ever hidden.
+enum PlaylistSidebarTree {
+    enum Item: Equatable {
+        case folder(id: String, name: String, depth: Int, playlistCount: Int, isCollapsed: Bool)
+        case playlist(id: String, name: String, trackCount: Int, depth: Int)
+    }
+
+    static func build(
+        playlists: [Row], folders: [Row], collapsedFolderIDs: Set<String>
+    ) -> [Item] {
+        struct PlaylistRec {
+            let id: String
+            let name: String
+            let trackCount: Int
+            let parentID: String?
+        }
+        struct FolderRec {
+            let id: String
+            let name: String
+            let parentID: String?
+        }
+
+        func nonEmpty(_ raw: String) -> String? {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+
+        var playlistRecs: [PlaylistRec] = []
+        for row in playlists {
+            guard let id = nonEmpty(str(row, "id")) else { continue }
+            var name = str(row, "name")
+            if name.isEmpty { name = str(row, "title") }
+            if name.isEmpty { name = "(未命名)" }
+            playlistRecs.append(
+                PlaylistRec(
+                    id: id, name: name, trackCount: Int(num(row, "count")),
+                    parentID: nonEmpty(str(row, "parentFolderID"))))
+        }
+
+        var folderRecs: [FolderRec] = []
+        var seenFolderIDs = Set<String>()
+        for row in folders {
+            guard let id = nonEmpty(str(row, "id")), seenFolderIDs.insert(id).inserted
+            else { continue }
+            let rawName = str(row, "name")
+            folderRecs.append(
+                FolderRec(
+                    id: id, name: rawName.isEmpty ? "(未命名資料夾)" : rawName,
+                    parentID: nonEmpty(str(row, "parentFolderID"))))
+        }
+        let folderIDs = Set(folderRecs.map(\.id))
+
+        var childFolders: [String: [FolderRec]] = [:]
+        var rootFolders: [FolderRec] = []
+        for folder in folderRecs {
+            if let parentID = folder.parentID, parentID != folder.id,
+                folderIDs.contains(parentID)
+            {
+                childFolders[parentID, default: []].append(folder)
+            } else {
+                rootFolders.append(folder)
+            }
+        }
+
+        var playlistsByFolder: [String: [PlaylistRec]] = [:]
+        var rootPlaylists: [PlaylistRec] = []
+        for playlist in playlistRecs {
+            if let parentID = playlist.parentID, folderIDs.contains(parentID) {
+                playlistsByFolder[parentID, default: []].append(playlist)
+            } else {
+                rootPlaylists.append(playlist)
+            }
+        }
+
+        func subtreePlaylistCount(of folderID: String) -> Int {
+            var seen: Set<String> = [folderID]
+            var stack = [folderID]
+            var total = 0
+            while let current = stack.popLast() {
+                total += playlistsByFolder[current]?.count ?? 0
+                for child in childFolders[current] ?? []
+                where seen.insert(child.id).inserted {
+                    stack.append(child.id)
+                }
+            }
+            return total
+        }
+
+        // Folders reachable from a root folder (ignoring collapse) are
+        // emitted there; anything left over sits in a parent cycle and
+        // is promoted below so its playlists are not lost.
+        var reachableFromRoot = Set<String>()
+        var reachableStack = rootFolders.map(\.id)
+        while let current = reachableStack.popLast() {
+            guard reachableFromRoot.insert(current).inserted else { continue }
+            reachableStack.append(contentsOf: (childFolders[current] ?? []).map(\.id))
+        }
+
+        var items: [Item] = []
+        var emitted = Set<String>()
+        func emitPlaylists(_ recs: [PlaylistRec], depth: Int) {
+            for rec in recs {
+                items.append(
+                    .playlist(
+                        id: rec.id, name: rec.name, trackCount: rec.trackCount, depth: depth))
+            }
+        }
+        func emitFolder(_ folder: FolderRec, depth: Int) {
+            guard emitted.insert(folder.id).inserted else { return }
+            let collapsed = collapsedFolderIDs.contains(folder.id)
+            items.append(
+                .folder(
+                    id: folder.id, name: folder.name, depth: depth,
+                    playlistCount: subtreePlaylistCount(of: folder.id),
+                    isCollapsed: collapsed))
+            guard !collapsed else { return }
+            for child in childFolders[folder.id] ?? [] {
+                emitFolder(child, depth: depth + 1)
+            }
+            emitPlaylists(playlistsByFolder[folder.id] ?? [], depth: depth + 1)
+        }
+
+        for folder in rootFolders { emitFolder(folder, depth: 0) }
+        for folder in folderRecs where !reachableFromRoot.contains(folder.id) {
+            emitFolder(folder, depth: 0)
+        }
+        emitPlaylists(rootPlaylists, depth: 0)
+        return items
+    }
+}
 
 /// Extra state owned by the browser pane; Session carries one instance
 /// (`var browser = BrowserState()`).
@@ -14,6 +159,9 @@ struct BrowserState {
     var filter: (category: String, query: String, rows: [Row])?
     var librarySelectedID: String?
     var playlistSelectedID: String?
+    var playlistFolderRows: [Row] = []
+    /// Folders the user collapsed in this session (absent = expanded).
+    var collapsedPlaylistFolderIDs: Set<String> = []
     var queueSelectedID: String?
     var navSelectedKey = ""
     var navScroll = 0
@@ -40,11 +188,14 @@ extension Session {
             case allTracks
             case category(String)  // raw synth category ("mt32", "gm", ...)
             case playlist(id: String, name: String)
+            case folder(id: String, name: String, isCollapsed: Bool)
             case header  // section label, never selectable
         }
         var kind: Kind
         var title: String
         var count: Int? = nil
+        /// Sidebar indent level (0 = flush); folder children sit deeper.
+        var depth = 0
         var isHeader: Bool {
             if case .header = kind { return true }
             return false
@@ -55,6 +206,7 @@ extension Session {
             case .allTracks: return "all"
             case .category(let raw): return "cat:\(raw)"
             case .playlist(let id, _): return "pl:\(id)"
+            case .folder(let id, _, _): return "fld:\(id)"
             case .header: return "hdr:\(title)"
             }
         }
@@ -94,20 +246,25 @@ extension Session {
                     count: counts[raw, default: 0]))
         }
         items.append(NavItem(kind: .header, title: "播放清單"))
-        if playlistRows.isEmpty {
+        let tree = PlaylistSidebarTree.build(
+            playlists: playlistRows, folders: browser.playlistFolderRows,
+            collapsedFolderIDs: browser.collapsedPlaylistFolderIDs)
+        if tree.isEmpty {
             items.append(NavItem(kind: .header, title: "(無播放清單)"))
         } else {
-            for row in playlistRows {
-                let id = str(row, "id")
-                guard !id.isEmpty else { continue }
-                var name = str(row, "name")
-                if name.isEmpty { name = str(row, "title") }
-                if name.isEmpty { name = "(未命名)" }
-                items.append(
-                    NavItem(
-                        kind: .playlist(id: id, name: name),
-                        title: name,
-                        count: Int(num(row, "count"))))
+            for item in tree {
+                switch item {
+                case .folder(let id, let name, let depth, let playlistCount, let isCollapsed):
+                    items.append(
+                        NavItem(
+                            kind: .folder(id: id, name: name, isCollapsed: isCollapsed),
+                            title: name, count: playlistCount, depth: depth))
+                case .playlist(let id, let name, let trackCount, let depth):
+                    items.append(
+                        NavItem(
+                            kind: .playlist(id: id, name: name),
+                            title: name, count: trackCount, depth: depth))
+                }
             }
         }
         return items
@@ -205,6 +362,18 @@ extension Session {
             }
         } catch {
             setMessage("播放清單載入失敗：\(error.localizedDescription)", error: true)
+        }
+
+        do {
+            let value = try await RMP.call(["playlist", "folder", "list"])
+            if let dict = value as? Row {
+                browser.playlistFolderRows = dict["folders"] as? [Row] ?? []
+            }
+        } catch {
+            // Without the folder rows every playlist falls back to the
+            // root level in the sidebar; nothing is hidden.
+            browser.playlistFolderRows = []
+            setMessage("播放清單資料夾載入失敗：\(error.localizedDescription)", error: true)
         }
 
         if screen == .playlist, openPlaylistID != nil {
@@ -394,8 +563,15 @@ extension Session {
             let countText = item.count.map { "\($0)" } ?? ""
             let countWidth = countText.count
             let titleWidth = max(box.w - 2 - countWidth - (countWidth > 0 ? 1 : 0), 0)
+            let indent = String(repeating: "  ", count: max(item.depth, 0))
+            let titleText: String
+            if case .folder(_, _, let isCollapsed) = item.kind {
+                titleText = indent + (isCollapsed ? "▸ " : "▾ ") + item.title
+            } else {
+                titleText = indent + item.title
+            }
             put(
-                box.x + 2, y, item.title, isSel ? .normal : ink,
+                box.x + 2, y, titleText, isSel ? .normal : ink,
                 width: titleWidth, bold: isSel || isActive, inverse: isSel)
             if countWidth > 0 {
                 put(
@@ -642,6 +818,12 @@ extension Session {
             browseRestoreTrackSelection(id: browser.librarySelectedID)
         case .playlist(let id, let name):
             await browseOpenPlaylist(id: id, name: name)
+        case .folder(let id, _, _):
+            if browser.collapsedPlaylistFolderIDs.contains(id) {
+                browser.collapsedPlaylistFolderIDs.remove(id)
+            } else {
+                browser.collapsedPlaylistFolderIDs.insert(id)
+            }
         case .header:
             break
         }
@@ -683,8 +865,23 @@ extension Session {
         await loadQueue()
     }
 
+    private func browsePlaySelectedFolder() async {
+        let items = browseNavItems()
+        guard items.indices.contains(navIndex),
+            case .folder(let id, let name, _) = items[navIndex].kind
+        else { return }
+        guard let playlistCount = items[navIndex].count, playlistCount > 0 else {
+            setMessage("資料夾「\(name)」沒有播放清單")
+            return
+        }
+        await confirm(
+            ["playlist", "folder", "play", id, "--yes"],
+            "播放資料夾「\(name)」全部歌曲（會取代目前佇列）")
+        await loadQueue()
+    }
+
     /// `p`: play the open playlist's selected track, or the nav-selected
-    /// playlist. Returns false when neither applies (Main: play/pause).
+    /// playlist/folder. Returns false when neither applies (Main: play/pause).
     private func browsePlaylistKey() async -> Bool {
         if screen == .playlist, browseTrackRows().indices.contains(trackIndex) {
             await browsePlaySelectedTrack()
@@ -692,11 +889,17 @@ extension Session {
         }
         if focus == .nav {
             let items = browseNavItems()
-            if items.indices.contains(navIndex),
-                case .playlist = items[navIndex].kind
-            {
-                await browsePlaySelectedPlaylist()
-                return true
+            if items.indices.contains(navIndex) {
+                switch items[navIndex].kind {
+                case .playlist:
+                    await browsePlaySelectedPlaylist()
+                    return true
+                case .folder:
+                    await browsePlaySelectedFolder()
+                    return true
+                default:
+                    break
+                }
             }
         }
         return false

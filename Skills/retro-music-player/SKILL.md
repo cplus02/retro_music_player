@@ -321,6 +321,8 @@ These are per-song settings, unlike lowercase `y`, which opens the
 global/session sound-source panel. A row showing `♪` followed by a source
 name has a playback source specified for it.
 
+在 TUI 側欄，播放清單依資料夾分組顯示（最多兩層，資料夾內可再有子資料夾並縮排呈現；預設展開，收合時只顯示資料夾名稱與清單數）。在資料夾項目上按 Enter 展開／收合、按 p 播放整個資料夾（經既有確認流程取代佇列）；清單的 parentFolderID 對不到資料夾時留在根層，不會遺失。
+
 ## Safety: confirmations and untrusted data
 
 - **Confirmations:** some operations are destructive or hard to undo.

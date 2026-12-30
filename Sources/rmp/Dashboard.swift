@@ -186,7 +186,7 @@ extension Session {
             } else if focus == .queue {
                 local = "Enter 播放  J/K 移動  d 移除  u 復原  Y 音源  C 規格"
             } else if focus == .nav {
-                local = "Enter 開啟  p 播放清單  Y/C 逐曲"
+                local = "Enter 開啟/收合資料夾  p 清單/資料夾  Y/C 逐曲"
             } else if screen != .monitor {
                 local = "Enter 播放  a 加入  n 排下一首  Y 音源  C 規格"
             } else {
@@ -212,7 +212,7 @@ extension Session {
             "y → 0–5 切換全域音源（FM：m 模式 b 音色庫 x 重置）  g 音場  E 匯出",
             "v 捲軸 / 混音器  i 樂器（★ 自訂、FX 效果）  m 靜音  s 獨奏  r 重設",
             "t 跳過短曲：開關與秒數  » 自動跳過，仍可手動播放",
-            "曲庫與清單：a 加入  n 下一首  p 清單  Y 逐曲音源  C 逐曲規格 ♪",
+            "曲庫與清單：a 加入  n 下一首  p 清單/資料夾  資料夾 Enter 展開/收合  Y 逐曲音源  C 逐曲規格 ♪",
             "待播佇列：J/K 移動  d 移除  u 復原  Y 音源  C 規格 · 不寫回清單",
             "點選面板、雙擊曲目播放、滾輪選擇、拖曳進度與音量",
             "Ctrl-L 重繪  Ctrl-R 更新曲庫  h 指令列表  : 指令  Esc 返回",
