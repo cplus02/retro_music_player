@@ -184,11 +184,11 @@ extension Session {
             if controls.active || showHelp {
                 local = "Esc 返回"
             } else if focus == .queue {
-                local = "Enter 播放  J/K 移動  d 移除  u 復原"
+                local = "Enter 播放  J/K 移動  d 移除  u 復原  Y 音源  C 規格"
             } else if focus == .nav {
-                local = "Enter 開啟  p 播放清單"
+                local = "Enter 開啟  p 播放清單  Y/C 逐曲"
             } else if screen != .monitor {
-                local = "Enter 播放  a 加入  n 排下一首"
+                local = "Enter 播放  a 加入  n 排下一首  Y 音源  C 規格"
             } else {
                 local = "m 靜音  s 獨奏  r 重設"
             }
@@ -196,7 +196,7 @@ extension Session {
                 transportButtons.contains { $0.1 == "t" } ? "" : "t 跳過短曲 \(shortSkipLabel)  "
             put(
                 1, y,
-                "h 指令列表  ? 說明  │ \(local)  │ \(skipHint)Tab 切換  Space 播放  ←→ 跳轉  +/- 音量  y 音源  g 音場  : 指令",
+                "h 指令列表  ? 說明  │ \(local)  │ \(skipHint)Tab 切換  Space 播放  ←→ 跳轉  +/- 音量  y 全域音源  g 音場  : 指令",
                 .muted,
                 width: width - 2)
         }
@@ -209,11 +209,11 @@ extension Session {
             "Space 暫停 / 播放  b/N 上一首 / 下一首  x 停止",
             "←/→ 跳轉 5 秒  +/- 音量  M 主靜音  R 清單重播  S 隨機",
             "L 曲內循環：輪數 ↵ / 0 關 / i 無限  </> 速度  [/] 移調",
-            "y → 0–5 切換音源（FM：m 模式 b 音色庫 x 重置）  g 音場  E 匯出",
+            "y → 0–5 切換全域音源（FM：m 模式 b 音色庫 x 重置）  g 音場  E 匯出",
             "v 捲軸 / 混音器  i 樂器（★ 自訂、FX 效果）  m 靜音  s 獨奏  r 重設",
             "t 跳過短曲：開關與秒數  » 自動跳過，仍可手動播放",
-            "曲庫與清單：a 加入佇列  n 排下一首  p 播放清單",
-            "待播佇列：J/K 移動  d 移除  u 復原 · 不寫回播放清單",
+            "曲庫與清單：a 加入  n 下一首  p 清單  Y 逐曲音源  C 逐曲規格 ♪",
+            "待播佇列：J/K 移動  d 移除  u 復原  Y 音源  C 規格 · 不寫回清單",
             "點選面板、雙擊曲目播放、滾輪選擇、拖曳進度與音量",
             "Ctrl-L 重繪  Ctrl-R 更新曲庫  h 指令列表  : 指令  Esc 返回",
             "q 離開介面並繼續播放  Shift+Q 完全退出播放器",

@@ -56,8 +56,7 @@ extension PlayerControlService {
         let url = controlLibraryResolvedURL(entry)
         var dict = controlLibraryEntryDict(
             entry, index: controlLibraryIndex(of: entry),
-            missing: vm.library.isMissing(entry),
-            override: vm.standardOverride(for: entry.item))
+            missing: vm.library.isMissing(entry))
         if let url { dict["url"] = url.path }
         dict["fileExists"] = url != nil
 

@@ -256,6 +256,86 @@ import Testing
         #expect(vm.playbackSource(for: item) == nil)
     }
 
+    /// Library list rows carry per-row routing fields (mirroring the
+    /// playlist/queue rows' controlRoutingFields), read from the
+    /// cached routing only: a specified source is visible on its row,
+    /// an unspecified row reports null, and the byte-identical fixture
+    /// copies at different paths (plain.mid / songGS.mid, same
+    /// content hash) stay independent — a list that hashed each file
+    /// would leak the source across both rows.
+    @Test func libraryListRowsCarrySpecifiedRoutingIndependentlyPerPath() async throws {
+        let (service, vm, root) = try makeService()
+        _ = try await service.library(["library", "import", root.path])
+        #expect(await vm.library.waitForInspection())
+        let initial = try entries(try await service.library(["library", "list"]))
+        let plainInitial = try #require(
+            initial.first { ($0["title"] as? String) == "plain" })
+        let id = try #require(plainInitial["id"] as? String)
+        #expect(plainInitial["playbackSource"] is NSNull)
+        #expect(plainInitial["specifiedPlaybackSource"] is NSNull)
+        #expect(plainInitial["specifiedStandard"] is NSNull)
+        #expect(plainInitial["routing"] is NSNull)
+        #expect(plainInitial["routingKind"] is NSNull)
+        #expect(
+            (plainInitial["effectiveRouting"] as? [String: Any])?["kind"] as? String == "automatic")
+        #expect(plainInitial["effectivePlaybackSource"] is NSNull)
+        #expect(plainInitial["effectiveStandard"] is NSNull)
+
+        _ = try await service.track(["track", "source", id, "fluidsynth", "--save"])
+
+        let listed = try entries(try await service.library(["library", "list"]))
+        let plain = try #require(listed.first { ($0["title"] as? String) == "plain" })
+        #expect(plain["playbackSource"] as? String == "fluidsynth")
+        #expect(plain["specifiedPlaybackSource"] as? String == "fluidsynth")
+        #expect(plain["specifiedStandard"] is NSNull)
+        #expect(plain["routingKind"] as? String == "source")
+        #expect((plain["routing"] as? [String: Any])?["kind"] as? String == "source")
+        #expect((plain["routing"] as? [String: Any])?["source"] as? String == "fluidsynth")
+        #expect((plain["effectiveRouting"] as? [String: Any])?["kind"] as? String == "source")
+        #expect(
+            (plain["effectiveRouting"] as? [String: Any])?["source"] as? String == "fluidsynth")
+        #expect(plain["effectivePlaybackSource"] as? String == "fluidsynth")
+        #expect(plain["effectiveStandard"] is NSNull)
+
+        // Same content, different path: the source specified on plain
+        // must not appear on the songGS row.
+        let other = try #require(listed.first { ($0["title"] as? String) == "songGS" })
+        #expect(other["playbackSource"] is NSNull)
+        #expect(other["specifiedPlaybackSource"] is NSNull)
+        #expect(other["specifiedStandard"] is NSNull)
+        #expect(other["routing"] is NSNull)
+        #expect(other["routingKind"] is NSNull)
+        #expect(
+            (other["effectiveRouting"] as? [String: Any])?["kind"] as? String == "automatic")
+        #expect(other["effectivePlaybackSource"] is NSNull)
+
+        // Search shares the library list builder, fields included.
+        let searched = try entries(try await service.library(["library", "search", "plain"]))
+        #expect(searched.count == 1)
+        #expect(searched.first?["playbackSource"] as? String == "fluidsynth")
+        #expect(searched.first?["specifiedPlaybackSource"] as? String == "fluidsynth")
+
+        // A standard specified on the same row replaces the source
+        // (last write wins per file); the other row stays unspecified.
+        _ = try await service.track(["track", "standard", id, "gs", "--save"])
+        let standardListed = try entries(try await service.library(["library", "list"]))
+        let plainStandard = try #require(
+            standardListed.first { ($0["title"] as? String) == "plain" })
+        #expect(plainStandard["specifiedStandard"] as? String == "gs")
+        #expect(plainStandard["effectiveStandard"] as? String == "gs")
+        #expect(plainStandard["routingKind"] as? String == "standard")
+        #expect(
+            (plainStandard["routing"] as? [String: Any])?["standard"] as? String == "gs")
+        #expect(plainStandard["playbackSource"] is NSNull)
+        #expect(plainStandard["specifiedPlaybackSource"] is NSNull)
+        #expect(plainStandard["effectivePlaybackSource"] is NSNull)
+        let otherAfter = try #require(
+            standardListed.first { ($0["title"] as? String) == "songGS" })
+        #expect(otherAfter["playbackSource"] is NSNull)
+        #expect(otherAfter["specifiedStandard"] is NSNull)
+        #expect(otherAfter["effectiveStandard"] is NSNull)
+    }
+
     @Test func trackSourceRejectsUnknownSourceAndSaveWithoutValue() async throws {
         let (service, vm, root) = try makeService()
         _ = try await service.library(["library", "import", root.path])

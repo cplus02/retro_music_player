@@ -215,8 +215,7 @@ extension PlayerControlService {
             "offset": offset,
             "entries": page.enumerated().map { index, entry in
                 controlLibraryEntryDict(
-                    entry, index: offset + index + 1, missing: vm.library.isMissing(entry),
-                    override: vm.standardOverride(for: entry.item))
+                    entry, index: offset + index + 1, missing: vm.library.isMissing(entry))
             },
         ]
         if let limit { out["limit"] = limit }
@@ -241,8 +240,7 @@ extension PlayerControlService {
             "offset": offset,
             "entries": page.enumerated().map { index, entry in
                 controlLibraryEntryDict(
-                    entry, index: offset + index + 1, missing: true,
-                    override: vm.standardOverride(for: entry.item))
+                    entry, index: offset + index + 1, missing: true)
             },
         ]
         if let limit { out["limit"] = limit }
@@ -298,9 +296,7 @@ extension PlayerControlService {
             "skipped": max(0, expanded.count - added),
             "recursive": recursive,
             "entries": newEntries.enumerated().map { index, entry in
-                controlLibraryEntryDict(
-                    entry, index: index + 1, missing: false,
-                    override: vm.standardOverride(for: entry.item))
+                controlLibraryEntryDict(entry, index: index + 1, missing: false)
             },
             "errors": errors,
         ] as [String: Any]
@@ -378,9 +374,7 @@ extension PlayerControlService {
         var out: [String: Any] = [
             "rescanning": urls.count,
             "entries": rescannedEntries.enumerated().map { index, entry in
-                controlLibraryEntryDict(
-                    entry, index: index + 1, missing: false,
-                    override: vm.standardOverride(for: entry.item))
+                controlLibraryEntryDict(entry, index: index + 1, missing: false)
             },
             "errors": errors,
         ]
@@ -415,8 +409,7 @@ extension PlayerControlService {
         }
         let removedDicts = targets.enumerated().map { index, entry in
             controlLibraryEntryDict(
-                entry, index: index + 1, missing: vm.library.isMissing(entry),
-                override: vm.standardOverride(for: entry.item))
+                entry, index: index + 1, missing: vm.library.isMissing(entry))
         }
         vm.library.remove(ids: Set(targets.map(\.id)))
         vm.refreshSynthCatalog()
@@ -481,33 +474,66 @@ extension PlayerControlService {
     }
 }
 
-/// JSON dict for one library row. `index` is the 1-based position in the
-/// returned list (display only; always address tracks by UUID `id`).
-@MainActor
-func controlLibraryEntryDict(
-    _ entry: LibraryEntry, index: Int, missing: Bool, override: MIDIStandard?
-) -> [String: Any] {
-    var dict: [String: Any] = [
-        "id": entry.id.uuidString,
-        "itemId": entry.item.id.uuidString,
-        "index": index,
-        "title": entry.item.title,
-        "path": entry.item.fallbackPath,
-        "folder": entry.folderName,
-        "inspected": entry.inspected,
-        "missing": missing,
-        "standards": entry.standards,
-        "category": PlayerControlService.libraryEffectiveCategory(of: entry, override: override)
-            .rawValue,
-        "addedAt": entry.addedAt.ISO8601Format(),
-    ]
-    if let format = entry.formatDescription { dict["format"] = format }
-    if let container = entry.container {
-        dict["container"] = controlLibraryContainerName(container)
+extension PlayerControlService {
+
+    /// JSON dict for one library row. `index` is the 1-based position in the
+    /// returned list (display only; always address tracks by UUID `id`).
+    ///
+    /// Routing: a library row has no stored routing apart from its item's
+    /// own routing and the per-file defaults, both of which
+    /// `vm.cachedRouting(for:)` folds together (synth catalog by item
+    /// UUID, then the item's routing, then the path-keyed caches) as a
+    /// pure cache read. The row therefore never hashes a file, and rows
+    /// for identical-content files at different paths stay independent.
+    /// That cached routing is the row's specified routing as well as its
+    /// effective one (mirroring the GUI library rows and the
+    /// `track source` / `track standard` library states): automatic
+    /// means nothing is specified, reported as null like a legacy
+    /// playlist row, while the effective fields still resolve to
+    /// automatic. `playbackSource` mirrors the specified source: the
+    /// source id when one is specified, otherwise null.
+    func controlLibraryEntryDict(
+        _ entry: LibraryEntry, index: Int, missing: Bool
+    ) -> [String: Any] {
+        let routing = vm.cachedRouting(for: entry.item)
+        let specified: ItemRouting? = routing == .automatic ? nil : routing
+        let kind: Any
+        switch specified {
+        case .automatic: kind = "automatic"
+        case .standard: kind = "standard"
+        case .source: kind = "source"
+        case nil: kind = NSNull()
+        }
+        var dict: [String: Any] = [
+            "id": entry.id.uuidString,
+            "itemId": entry.item.id.uuidString,
+            "index": index,
+            "title": entry.item.title,
+            "path": entry.item.fallbackPath,
+            "folder": entry.folderName,
+            "inspected": entry.inspected,
+            "missing": missing,
+            "standards": entry.standards,
+            "category": Self.libraryEffectiveCategory(of: entry, override: routing.standard)
+                .rawValue,
+            "routing": specified.map { controlRoutingDict($0) } ?? NSNull(),
+            "routingKind": kind,
+            "specifiedStandard": specified?.standard?.rawValue ?? NSNull(),
+            "specifiedPlaybackSource": specified?.source ?? NSNull(),
+            "effectiveRouting": controlRoutingDict(routing),
+            "effectiveStandard": routing.standard?.rawValue ?? NSNull(),
+            "effectivePlaybackSource": routing.source ?? NSNull(),
+            "playbackSource": specified?.source ?? NSNull(),
+            "addedAt": entry.addedAt.ISO8601Format(),
+        ]
+        if let format = entry.formatDescription { dict["format"] = format }
+        if let container = entry.container {
+            dict["container"] = controlLibraryContainerName(container)
+        }
+        if let duration = entry.durationSeconds { dict["durationSeconds"] = duration }
+        if let segments = entry.segmentCount { dict["segmentCount"] = segments }
+        return dict
     }
-    if let duration = entry.durationSeconds { dict["durationSeconds"] = duration }
-    if let segments = entry.segmentCount { dict["segmentCount"] = segments }
-    return dict
 }
 
 func controlLibraryContainerName(_ container: SongContainer) -> String {

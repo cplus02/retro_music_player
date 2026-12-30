@@ -66,17 +66,7 @@ extension Session {
     }
 
     private func browseCategoryDisplay(_ raw: String) -> String {
-        switch raw.lowercased() {
-        case "mt32": return "MT-32"
-        case "gs": return "GS"
-        case "xg": return "XG"
-        case "gm2": return "GM2"
-        case "gm", "gm1": return "GM"
-        case "play5": return "PLAY5"
-        case "unidentified": return "待辨識"
-        case "": return "--"
-        default: return raw.uppercased()
-        }
+        TrackRouting.categoryDisplay(raw)
     }
 
     private func browseCategoryCounts() -> [String: Int] {
@@ -421,11 +411,15 @@ extension Session {
         return seconds > 0 ? clockText(seconds) : "--:--"
     }
 
-    private func browseSynthText(_ row: Row) -> String {
-        let category = str(row, "category")
-        if !category.isEmpty { return browseCategoryDisplay(category) }
-        let standard = str(row, "standard")
-        return standard.isEmpty ? "--" : browseCategoryDisplay(standard)
+    /// Available playback sources from status (playbackSources, the
+    /// same catalog track source returns as sources); used only to
+    /// resolve display names for specified sources.
+    private var browseSourceCatalog: [Row] {
+        status["playbackSources"] as? [Row] ?? []
+    }
+
+    private func browseSynthText(_ row: Row, width: Int) -> String {
+        TrackRouting.synthColumnText(in: row, sources: browseSourceCatalog, width: width)
     }
 
     private func browseFormatText(_ row: Row) -> String {
@@ -503,8 +497,8 @@ extension Session {
                 let durPadded = String(repeating: " ", count: max(durW - dur.count, 0)) + dur
                 put(durX, y, durPadded, isSel ? .normal : .muted, width: durW, inverse: isSel)
                 put(
-                    synthX, y, browseSynthText(row), isSel ? .normal : .normal, width: synthW,
-                    inverse: isSel)
+                    synthX, y, browseSynthText(row, width: synthW), isSel ? .normal : .normal,
+                    width: synthW, inverse: isSel)
                 put(
                     fmtX, y, browseFormatText(row), isSel ? .normal : .muted, width: fmtW,
                     inverse: isSel)
@@ -552,14 +546,19 @@ extension Session {
 
         let markerW = 2
         let durW = box.w < 33 ? 5 : 8
+        // Synth/source column between title and duration; narrower in
+        // the side pane so the title keeps usable width.
+        let synthW = box.w >= 38 ? 12 : (box.w >= 32 ? 9 : 7)
         let indexW = max(2, "\(queueRows.count)".count)
         let indexX = box.x + markerW
         let titleX = indexX + indexW + 1
         let durX = box.right - durW
-        let titleW = max(durX - titleX - 1, 0)
+        let synthX = durX - synthW - 1
+        let titleW = max(synthX - titleX - 1, 0)
 
         put(indexX, box.y, "#", .muted, width: indexW, bold: true)
         put(titleX, box.y, "標題", .muted, width: titleW, bold: true)
+        put(synthX, box.y, "合成器", .muted, width: synthW, bold: true)
         put(durX, box.y, "時長", .muted, width: durW, bold: true)
 
         if queueRows.isEmpty && listHeight > 0 {
@@ -595,6 +594,9 @@ extension Session {
                             ? .red
                             : skipped ? .muted : .normal
                 put(titleX, y, title, titleInk, width: titleW, inverse: isSel)
+                put(
+                    synthX, y, browseSynthText(row, width: synthW), isSel ? .normal : .normal,
+                    width: synthW, inverse: isSel)
                 let dur = browseDurationText(row)
                 let durPadded = String(repeating: " ", count: max(durW - dur.count, 0)) + dur
                 put(durX, y, durPadded, isSel ? .normal : .muted, width: durW, inverse: isSel)
@@ -800,6 +802,94 @@ extension Session {
         return true
     }
 
+    /// Selected row for the per-track routing keys: the queue row when
+    /// the queue pane has focus, otherwise the centre library/playlist row.
+    private func browseRoutingTarget() -> (row: Row, inQueue: Bool)? {
+        if focus == .queue {
+            guard queueRows.indices.contains(queueIndex) else { return nil }
+            return (queueRows[queueIndex], true)
+        }
+        guard screen != .monitor else { return nil }
+        let rows = browseTrackRows()
+        guard rows.indices.contains(trackIndex) else { return nil }
+        return (rows[trackIndex], false)
+    }
+
+    private func browseTrackState(_ args: [String]) async throws -> Row {
+        guard let state = try await RMP.call(args) as? Row else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return state
+    }
+
+    /// Y: cycle the selected row playback source (auto, then the
+    /// available sources reported by track source). Distinct from y,
+    /// which opens the global synth panel.
+    private func browseCycleSelectedSource() async -> Bool {
+        guard focus == .queue || screen != .monitor else { return false }
+        guard let (row, inQueue) = browseRoutingTarget() else {
+            setMessage("沒有選取的曲目", error: true)
+            return true
+        }
+        let id = str(row, "id")
+        guard !id.isEmpty else {
+            setMessage("沒有選取的曲目", error: true)
+            return true
+        }
+        do {
+            let state = try await browseTrackState(["track", "source", id])
+            let sources = state["sources"] as? [Row] ?? browseSourceCatalog
+            let available = TrackRouting.availableSourceIDs(in: sources)
+            guard !available.isEmpty else {
+                setMessage("沒有可用音源", error: true)
+                return true
+            }
+            let argument = TrackRouting.nextSourceArgument(
+                available: available, specified: TrackRouting.specifiedSourceID(in: state))
+            let response = try await browseTrackState(["track", "source", id, argument])
+            let resultID =
+                TrackRouting.specifiedSourceID(in: response)
+                ?? (argument == "auto" ? nil : argument)
+            let resultSources = response["sources"] as? [Row] ?? sources
+            if let resultID {
+                let name = TrackRouting.sourceName(forID: resultID, in: resultSources)
+                setMessage("逐曲音源：♪ \(name)")
+            } else {
+                setMessage("逐曲音源：自動")
+            }
+            if inQueue { await loadQueue() } else { await loadBrowser() }
+        } catch {
+            setMessage("切換逐曲音源失敗：\(error.localizedDescription)", error: true)
+        }
+        return true
+    }
+
+    /// C: cycle the selected row standard (auto, gm, gm2, gs, mt32, xg).
+    private func browseCycleSelectedStandard() async -> Bool {
+        guard focus == .queue || screen != .monitor else { return false }
+        guard let (row, inQueue) = browseRoutingTarget() else {
+            setMessage("沒有選取的曲目", error: true)
+            return true
+        }
+        let id = str(row, "id")
+        guard !id.isEmpty else {
+            setMessage("沒有選取的曲目", error: true)
+            return true
+        }
+        do {
+            let state = try await browseTrackState(["track", "standard", id])
+            let next = TrackRouting.nextStandardToken(in: state)
+            let response = try await browseTrackState(["track", "standard", id, next])
+            let result =
+                response.isEmpty ? next : TrackRouting.specifiedStandardToken(in: response)
+            setMessage("逐曲規格：\(TrackRouting.standardDisplay(result))")
+            if inQueue { await loadQueue() } else { await loadBrowser() }
+        } catch {
+            setMessage("切換逐曲規格失敗：\(error.localizedDescription)", error: true)
+        }
+        return true
+    }
+
     func showRoll() {
         focusPane(.monitor)
         screen = .monitor
@@ -912,6 +1002,8 @@ extension Session {
             case "a": return await browseAddSelectedTrack()
             case "n": return await browseEnqueueSelectedNext()
             case "p": return await browsePlaylistKey()
+            case "Y": return await browseCycleSelectedSource()
+            case "C": return await browseCycleSelectedStandard()
             case "d":
                 setMessage("只能在佇列面板按 d 移除")
                 return true
@@ -980,6 +1072,8 @@ extension Session {
             case "a":
                 setMessage("已在佇列中")
                 return true
+            case "Y": return await browseCycleSelectedSource()
+            case "C": return await browseCycleSelectedStandard()
             default: return false  // n / p fall through to global transport
             }
 
@@ -1025,6 +1119,8 @@ extension Session {
             case "a": return await browseAddSelectedTrack()
             case "n": return await browseEnqueueSelectedNext()
             case "p": return await browsePlaylistKey()
+            case "Y": return await browseCycleSelectedSource()
+            case "C": return await browseCycleSelectedStandard()
             case "d":
                 setMessage("只能在佇列面板按 d 移除")
                 return true
