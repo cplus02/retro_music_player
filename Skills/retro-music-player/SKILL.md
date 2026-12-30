@@ -1,6 +1,6 @@
 ---
 name: retro-music-player
-description: Control Retro Music Player on macOS through the `rmp` CLI. Use for music search, playback, queue control, status, listening effects (soundstage), FM/OPL3 modes and WOPL sound banks, FluidSynth ProFX and GeneralUser mapping switches, and managing saved playlists (播放清單), including creating, editing, reordering, playing, importing and exporting M3U lists.
+description: Control Retro Music Player on macOS through the `rmp` CLI. Use for music search, playback, queue control, status, per-song playback source and MIDI standard routing, listening effects (soundstage), FM/OPL3 modes and WOPL sound banks, FluidSynth ProFX and GeneralUser mapping switches, and managing saved playlists (播放清單), including creating, editing, reordering, playing, importing and exporting M3U lists.
 ---
 
 # Retro Music Player (`rmp`)
@@ -27,7 +27,10 @@ rmp status --json          # what the app is doing right now
 ```
 
 Use `rmp <verb> --help` (or the matching entry in `capabilities --json`) for
-the exact argument form of any verb before calling it.
+the exact argument form of any verb before calling it. The main command list
+includes the per-song routing verbs `track source ID [sourceID|auto] [--save]`
+and `track standard ID [...]` under `track`; use `rmp track source --help`
+before calling them.
 
 Always use explicit commands with `--json` for automation, never bare `rmp`
 or `rmp tui` (interactive dashboard). `--text` is for human-readable output.
@@ -259,6 +262,23 @@ queue, use `append-to-queue` instead. Verify with `queue list` and `status`.
   `auto`) wins for that row; a later library-id write does not override
   it.
 
+In `status --json`, `data.playbackSource` is the loaded song's remembered
+source (`null` = follows the global/session selection);
+`data.playbackSourceFellBack` is true when that source could not be applied
+at load and playback fell back to the original routing (the saved setting is
+kept, not cleared); `data.playbackSources[]` lists the currently available
+sources (`id`/`name`/`selected`, with `selected` marking that remembered
+source). `track info <library-id>` reports the same per-file picture:
+`data.playbackSource` (`null` = auto), `data.sources[]`, and
+`data.effectiveRouting` (`{"kind": "automatic"|"standard"|"source", ...}`).
+`playlist show` and `queue list` rows carry per-row routing fields:
+`specifiedStandard` / `specifiedPlaybackSource` (the row's own setting, or
+`null`), `routingKind` / `isLegacyRouting` (a legacy row specifies nothing
+and resolves through the per-file default; an explicit `auto` row has
+`routingKind: "automatic"` and is not legacy), and `effectiveRouting` /
+`effectiveStandard` / `effectivePlaybackSource` (the resolved routing for
+that row).
+
 Query first, then copy a source id verbatim from `data.sources[].id` —
 a backend id (`fluidsynth`, `audiounit`, `ymf262`, `mu2000`) or a model
 id (`emu88:<model>`, `mt32:<machine>`). Only currently available sources
@@ -292,6 +312,14 @@ rmp playlist add "<playlist-id>" --path "/abs/song.mid" --path "/abs/song.mid" -
 rmp playlist show "<playlist-id>" --json      # two rows, two item ids
 rmp track source "<row-1-item-id>" "<id-from-sources>" --json  # changes only row 1
 ```
+
+## TUI (`rmp tui`)
+
+In the interactive dashboard, on the selected track row: `Y` changes that
+row's per-song playback source, and `C` changes its per-song MIDI standard.
+These are per-song settings, unlike lowercase `y`, which opens the
+global/session sound-source panel. A row showing `♪` followed by a source
+name has a playback source specified for it.
 
 ## Safety: confirmations and untrusted data
 
